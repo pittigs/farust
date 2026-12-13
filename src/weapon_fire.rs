@@ -924,17 +924,142 @@ mod tests {
         assert!(saw, "the Loyalist never fired");
     }
 
+    /// Phase 214: every UEF weapon the sim fires is drawn as FA's data says (kind, beam width,
+    /// beam ticks, beam texture, shell mesh, shell trail and impact, muzzle and beam-end
+    /// emitters); the bombers and the Battlecruiser no longer draw the procedural beam, its Hiro
+    /// cannon is its FA beam, and the Fatboy's riot guns / AA / torpedo keep their own shells.
     #[test]
-    fn per_weapon_fx_is_fa_cybran_ids_only() {
+    fn phase214_uef_weapon_fire_matches_fa_on_fa_data() {
+        let Some(g) = fa_game_dir() else {
+            return;
+        };
         if !crate::effects::per_weapon_fx_enabled() {
             return;
         }
-        for id in ["URL0303", "url0402", "XRB2308", "DRA0202", "URS0202"] {
+        let rows = parity(&g, "uef", None, false).expect("parity");
+        assert!(rows.len() >= 90, "{} rows", rows.len());
+        let red: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.verdict.as_ref().map(|v| format!("{} {} {}: {v}", r.fa.unit, r.fa.slot, r.fa.label)))
+            .collect();
+        assert!(red.is_empty(), "red rows:\n{}", red.join("\n"));
+        let row = |u: &str, l: &str| rows.iter().find(|r| r.fa.unit == u && r.fa.label == l).expect(l);
+        for (u, l) in [("UEA0103", "Bomb"), ("UEA0304", "Bomb"), ("UEA0304", "LinkedRailGun1"), ("DEA0202", "Bomb")] {
+            let d = &row(u, l).now;
+            assert!(!d.beam && !d.procedural, "{u} {l} drew a beam");
+        }
+        for l in ["HiroCannonFront", "HiroCannonBack"] {
+            let r = row("XES0307", l);
+            assert!(r.fa.beam, "FA's Hiro cannon is a collision beam");
+            assert!(r.now.beam && !r.now.procedural && (r.now.beam_width - 0.66).abs() < 1e-3 && r.now.beam_ticks == 10);
+        }
+        let novax = row("XEA0002", "OrbitalDeathLaserWeapon");
+        assert!(novax.now.beam && (novax.now.beam_width - 0.8).abs() < 1e-3 && novax.now.beam_ticks == 80);
+        // FA's riot-gun shell has no mesh (trail only): no stand-in mesh (it was the Fatboy's
+        // gauss shell before).
+        assert_eq!(row("UEL0401", "RightRiotgun").now.shell_mesh, None);
+        for (l, mesh) in [("RightAAGun", "taarailgun01"), ("Torpedo", "tananglertorpedo02")] {
+            let k = row("UEL0401", l).now.shell_mesh.clone().unwrap_or_default().to_ascii_lowercase();
+            assert!(k.is_empty() || k.ends_with(mesh), "Fatboy {l}: {k}");
+        }
+        // The ACU's gun is its own (5 FA muzzle emitters, 3 kept by the Phase 181 budget).
+        let acu = row("UEL0001", "RightZephyr");
+        assert_eq!(acu.fa.fa_counts[0], 5);
+        assert!(budget_waiver(&acu.fa).is_some());
+        assert!(acu.fa.muzzle.iter().all(|m| m.contains("terran_commander_cannon_flash")), "{:?}", acu.fa.muzzle);
+    }
+
+    #[test]
+    fn per_weapon_fx_is_fa_ids_of_the_listed_factions_only() {
+        if crate::effects::per_weapon_fx_mask() != crate::effects::parse_per_weapon_fx(None) {
+            return;
+        }
+        for id in ["URL0303", "url0402", "XRB2308", "DRA0202", "URS0202", "UEL0201", "XES0307", "DEA0202", "uel0001"] {
             assert!(crate::effects::per_weapon_fx(id), "{id}");
         }
-        for id in ["UEL0201", "UAL0401", "XSL0303", "drone_pod", "rustborn_rail_tripod", "URL03030"] {
+        // Aeon and Seraphim keep the Phase 181 look until Phases 215 / 216; content units always.
+        for id in ["UAL0401", "XAL0203", "XSL0303", "drone_pod", "rustborn_rail_tripod", "URL03030", "UEL02010"] {
             assert!(!crate::effects::per_weapon_fx(id), "{id}");
         }
+    }
+
+    #[test]
+    fn per_weapon_fx_switch_parses_faction_lists() {
+        use crate::effects::{Faction, parse_per_weapon_fx, per_weapon_fx_bit};
+        let (u, a, c, s) = (
+            per_weapon_fx_bit(Faction::Uef),
+            per_weapon_fx_bit(Faction::Aeon),
+            per_weapon_fx_bit(Faction::Cybran),
+            per_weapon_fx_bit(Faction::Seraphim),
+        );
+        assert_eq!(parse_per_weapon_fx(None), c | u);
+        assert_eq!(parse_per_weapon_fx(Some("1")), c | u);
+        assert_eq!(parse_per_weapon_fx(Some("")), c | u);
+        assert_eq!(parse_per_weapon_fx(Some("0")), 0);
+        // The look before Phase 214 (Cybran only) and a Phase 215 preview.
+        assert_eq!(parse_per_weapon_fx(Some("cybran")), c);
+        assert_eq!(parse_per_weapon_fx(Some(" Cybran , UEF,aeon ")), c | u | a);
+        assert_eq!(parse_per_weapon_fx(Some("all")), u | a | c | s);
+        assert_eq!(parse_per_weapon_fx(Some("bogus")), 0);
+    }
+
+    #[test]
+    fn verdict_checks_muzzle_impact_trail_and_texture() {
+        use crate::render_prep::FxAuditRecord as A;
+        let mut p = fa(false, 0.0, 0.0);
+        p.muzzle = vec!["m1".into(), "m2".into()];
+        p.impact = vec!["i1".into()];
+        p.trail = vec!["t1".into()];
+        let ok = Drawn {
+            shot_fx: vec![A::Emitters(p.muzzle.clone())],
+            shell_trail: p.trail.clone(),
+            shell_impact: p.impact.clone(),
+            ..Drawn::default()
+        };
+        assert!(verdict(&p, 5, &ok).is_none());
+        // Another weapon's muzzle (the Phase 181 per-unit look), a generic flash, or none.
+        assert!(verdict(&p, 5, &Drawn { shot_fx: vec![A::Emitters(vec!["x".into()])], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shot_fx: vec![A::GenericFlash], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shot_fx: vec![], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shell_trail: vec![], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shell_impact: vec!["x".into()], ..ok.clone() }).is_some());
+        // A hitscan AA shot has no sim shell: its shell effects are not compared.
+        assert!(verdict(&p, 5, &Drawn { aa_shot: true, shell_trail: vec![], ..ok.clone() }).is_none());
+        // FA lists no muzzle emitters: nothing may be drawn at the muzzle.
+        let mut q = p.clone();
+        q.muzzle.clear();
+        assert!(verdict(&q, 5, &Drawn { shot_fx: vec![], ..ok.clone() }).is_none());
+        assert!(verdict(&q, 5, &ok).is_some());
+        // A beam: its end-point emitters and its textures.
+        let mut b = fa(true, 0.66, 1.0);
+        b.muzzle = vec!["m".into()];
+        b.impact = vec!["hit".into()];
+        b.beam_tex = vec!["hiro.dds".into()];
+        let beam = Drawn {
+            beam: true,
+            beam_width: 0.66,
+            beam_ticks: 10,
+            beam_tex: vec!["hiro.dds".into()],
+            shot_fx: vec![A::Emitters(vec!["m".into()]), A::Emitters(vec!["hit".into()])],
+            ..Drawn::default()
+        };
+        assert!(verdict(&b, 67, &beam).is_none());
+        assert!(verdict(&b, 67, &Drawn { beam_tex: vec!["other.dds".into()], ..beam.clone() }).is_some());
+        assert!(verdict(&b, 67, &Drawn { shot_fx: vec![A::Emitters(vec!["m".into()])], ..beam.clone() }).is_some());
+        assert!(
+            verdict(&b, 67, &Drawn { shot_fx: vec![A::Emitters(vec!["m".into()]), A::GenericExplosion], ..beam })
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn budget_waiver_names_what_the_library_drops() {
+        let mut f = fa(false, 0.0, 0.0);
+        f.fa_counts = [3, 4, 0];
+        assert!(budget_waiver(&f).is_none());
+        f.fa_counts = [5, 14, 0];
+        let w = budget_waiver(&f).expect("waiver");
+        assert!(w.contains("muzzle 5→3") && w.contains("impact union 14→4"), "{w}");
     }
 
     #[test]
