@@ -105,6 +105,9 @@ pub const FORMATION_PACE_ROUTE_SPACINGS: i64 = 10;
 /// Phase 190 (rules 35): ground units keep their centre at least `min(radius, this)` outside
 /// a structure's or construction site's FA `Footprint` box.
 pub const FOOTPRINT_CLEARANCE: i64 = SCALE / 2;
+/// Phase 190 (rules 35): a builder at most this far outside build reach walks straight in when
+/// the line is clear ([`Skirmish::build_shortcut`]): two 4 m path cells.
+pub const BUILD_SHORTCUT: i64 = 8 * SCALE;
 /// Snap radius for placing an extractor onto a mass marker or hydro onto hydro marker (milli).
 pub const MASS_SNAP: i64 = 8 * SCALE;
 /// Energy cost of one ACU Overcharge shot (5000 energy in FA).
@@ -1075,8 +1078,8 @@ impl<'a> ObstacleView<'a> {
     /// Steering around a footprint box. `None` when the step `from -> to` enters no box (or the
     /// mover already stands inside one: [`Skirmish::resolve_footprints`] moves it out).
     /// Otherwise `Some((q, goal_inside))`: `q` is the same-length step along the box's face
-    /// toward the corner (visible from `from`) that leaves the shortest way to `wp` (or `from`
-    /// when that is blocked too), and `goal_inside` says `wp` itself lies in the box.
+    /// toward the next corner on the shorter way round the box to `wp` (or `from` when that
+    /// is blocked too), and `goal_inside` says `wp` itself lies in the box.
     ///
     /// The 4 m path grid blocks only the cell under a small building's centre (FA paths on a
     /// 1 m grid), so a leg through an open neighbour cell may clip the building's body; without
@@ -1090,16 +1093,55 @@ impl<'a> ObstacleView<'a> {
         if e.strictly_contains(wp.0, wp.1) {
             return Some((from, true));
         }
-        // A corner is visible (reachable along the outside) when `from` lies on the outer side
-        // of one of the two faces meeting there.
-        let visible = |k: (i64, i64)| {
-            (if k.0 == e.x0 { from.0 <= e.x0 } else { from.0 >= e.x1 })
-                || (if k.1 == e.z0 { from.1 <= e.z0 } else { from.1 >= e.z1 })
+        // Corners counter-clockwise; walk the perimeter both ways from where the mover stands
+        // to the first corner with a clear line to `wp`, and take the shorter way round (a
+        // "nearest corner" rule flipped back and forth in the gap between two buildings).
+        let k = [(e.x0, e.z0), (e.x1, e.z0), (e.x1, e.z1), (e.x0, e.z1)];
+        // A line from corner `i` to `wp` runs through the box iff it heads inward on both axes.
+        let clear = |i: usize| {
+            let (dx, dz) = (wp.0 - k[i].0, wp.1 - k[i].1);
+            let in_x = if k[i].0 == e.x0 { dx > 0 } else { dx < 0 };
+            let in_z = if k[i].1 == e.z0 { dz > 0 } else { dz < 0 };
+            !(in_x && in_z)
         };
-        let corner = [(e.x0, e.z0), (e.x1, e.z0), (e.x0, e.z1), (e.x1, e.z1)]
-            .into_iter()
-            .filter(|&k| k != from && visible(k))
-            .min_by_key(|&k| isqrt(dist_sq(from, k)) + isqrt(dist_sq(k, wp)));
+        let (west, east, south, north) = (from.0 <= e.x0, from.0 >= e.x1, from.1 <= e.z0, from.1 >= e.z1);
+        // (first corner counter-clockwise, first corner clockwise) from the mover's spot.
+        let (ccw0, cw0) = match (west, east, south, north) {
+            (true, _, true, _) => (0, 0),
+            (_, true, true, _) => (1, 1),
+            (_, true, _, true) => (2, 2),
+            (true, _, _, true) => (3, 3),
+            (_, _, true, _) => (1, 0),
+            (_, true, _, _) => (2, 1),
+            (_, _, _, true) => (3, 2),
+            _ => (0, 3),
+        };
+        let way = |first: usize, step: usize| {
+            let mut at = from;
+            let mut cost = 0i64;
+            let mut i = first;
+            for _ in 0..4 {
+                if k[i] != at {
+                    cost += isqrt(dist_sq(at, k[i]));
+                    at = k[i];
+                }
+                if clear(i) {
+                    return cost + isqrt(dist_sq(k[i], wp));
+                }
+                i = (i + step) % 4;
+            }
+            i64::MAX
+        };
+        // At a corner itself the first corner each way is the next one round.
+        let (a, b) = if ccw0 == cw0 && k[ccw0] == from { ((ccw0 + 1) % 4, (cw0 + 3) % 4) } else { (ccw0, cw0) };
+        let (ca, cb) = (way(a, 1), way(b, 3));
+        let corner = if ca == i64::MAX && cb == i64::MAX {
+            None
+        } else if ca <= cb {
+            Some(k[a])
+        } else {
+            Some(k[b])
+        };
         let Some(corner) = corner else { return Some((from, false)) };
         let mut q = Vec2 { x: from.0, y: from.1 };
         Skirmish::approach(&mut q, corner, isqrt(dist_sq(from, to)).max(1));
@@ -9864,6 +9906,38 @@ impl Skirmish {
         }
     }
 
+    /// Phase 190 (rules 35): ground builder `id` heading for the site `goal` of its front
+    /// `Build` order is out of build reach by at most [`BUILD_SHORTCUT`], and the straight line
+    /// that brings it half a metre inside reach stays on open cells of its layer's grid
+    /// (structures included) and outside every structure / site footprint. FA's builders close
+    /// such gaps straight; farust's 4 m grid forbids the diagonal between two blocked cells, so
+    /// the path walked around the whole base (40 m for a 4 m step in a dense base).
+    fn build_shortcut(&self, id: UnitId, goal: (i64, i64)) -> bool {
+        let Some(u) = self.units.get(&id) else { return false };
+        let Some(UnitOrder::Build { unit_type, x, y }) = u.orders.front() else { return false };
+        if (*x, *y) != goal || u.domain == NavDomain::Air {
+            return false;
+        }
+        let Some(layer) = Self::unit_layer(u) else { return false };
+        let target_r = self.catalog.get(unit_type).map(|t| t.radius).unwrap_or(0);
+        let range = self.catalog.get(&u.type_id).map(|t| t.build_range).unwrap_or(0);
+        let p = (u.pos.x, u.pos.y);
+        let need = isqrt(dist_sq(p, goal)) - (range + target_r + u.radius);
+        if need <= 0 || need > BUILD_SHORTCUT {
+            return false;
+        }
+        let g = self.layer_grid(layer);
+        let c = u.radius.clamp(0, FOOTPRINT_CLEARANCE);
+        let len = need + SCALE / 2;
+        let n = len / (SCALE / 2) + 1;
+        (1..=n).all(|k| {
+            let mut q = Vec2 { x: p.0, y: p.1 };
+            Self::approach(&mut q, goal, len * k / n);
+            let cell = g.world_to_cell(q.x, q.y);
+            !g.is_blocked(cell.0, cell.1) && self.obstacles_at((q.x, q.y), c).next().is_none()
+        })
+    }
+
     /// Phase 190 (rules 35): one straight step of ground unit `id` toward `goal` past the end of
     /// its snapped path: guarded by the terrain-only grid of its layer, and never into a
     /// structure's or construction site's footprint (it stops at the edge instead).
@@ -11223,6 +11297,13 @@ impl Skirmish {
                         _ => GoalExit::Through,
                     }
                 };
+                // Phase 190 (rules 35): a builder a few metres short of build range with a clear
+                // straight line closes in directly instead of walking the grid path, which loops
+                // around the base when buildings block the 4 m cells in between.
+                if !follow.contains_key(&id) && self.build_shortcut(id, intent.goal()) {
+                    self.final_approach(id, intent.goal());
+                    continue;
+                }
                 // Phase 190 (rules 35): a unit whose target (a structure, a site, a unit next to
                 // one) stands on a blocked cell walks its path to the nearest open cell; once it is
                 // at least as close to the target as that cell, it closes the rest of the way
