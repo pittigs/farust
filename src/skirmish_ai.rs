@@ -484,7 +484,9 @@ pub struct Profile {
     ///   starts (`POWER_STALE`) stops counting, and T2+ engineers on wandering reclaim or
     ///   stale orders are re-tasked while T2+ power is wanted;
     /// - an emergency in a T2+ army always wants power (another T2, or assisting);
-    /// - at 95 % of the unit cap, idle T1 engineers reclaim surplus T1 generators.
+    /// - at 95 % of the unit cap, idle T1 engineers reclaim surplus T1 generators;
+    /// - Lattice Wells ordered or under construction count against the energy income in the
+    ///   Well check (`fields.rs`), so Wells never outgrow the generators.
     ///
     /// Off in every built-in profile except the tuned `hard` (`data/ai/hard.profile`).
     pub power_tech: bool,
