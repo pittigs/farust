@@ -180,6 +180,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         "=0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots)",
     ),
     env(
+        "FARUST_TARMACS",
+        Class::Dev,
+        "=0 turns off FA's tarmac pads under structures (Phase 219 before / after shots)",
+    ),
+    env(
         "FARUST_CONSTRUCTION_STYLES",
         Class::Dev,
         "=0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement)",

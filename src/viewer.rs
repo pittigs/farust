@@ -2005,6 +2005,14 @@ pub(crate) struct GpuSceneResources {
     dyn_decal_bgs: Vec<Option<wgpu::BindGroup>>,
     dyn_decal_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
     pub dyn_decal_rev: u64,
+    /// Phase 219: FA's tarmac pads — texture paths, their bind groups (`None`: not in the
+    /// install), the geometry per texture, and the (pad revision, camera fade) last uploaded.
+    tarmac_textures: Vec<String>,
+    tarmac_bgs: Vec<Option<wgpu::BindGroup>>,
+    tarmac_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
+    pub tarmac_key: (u64, u64),
+    /// The map's pad textures were loaded (once per match).
+    pub tarmac_preloaded: bool,
     /// Phase 153: [`crate::tree_fx::TreeFx::revision`] of the uploaded felled trees.
     pub trees_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -2243,6 +2251,62 @@ fn upload_texture_2d(
         },
         size,
     );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Phase 219: an RGBA8 image (capped to the low-end texture size) with its full box-filtered
+/// mip chain, built off the frame thread ([`crate::tarmacs::decode_textures`]).
+pub(crate) struct MippedRgba {
+    pub base: RgbaImage,
+    pub mips: Vec<(Vec<u8>, u32, u32)>,
+}
+
+impl MippedRgba {
+    pub(crate) fn new(img: &RgbaImage) -> Self {
+        let base = capped_rgba(img).into_owned();
+        let (w, h) = (base.width.max(1), base.height.max(1));
+        let mips = rgba_mip_chain(&base.pixels, w, h, mip_level_count(w, h));
+        Self { base, mips }
+    }
+}
+
+/// Phase 219: a 2D texture with its mip chain (tarmac pads are 1024² and seen from up to
+/// ~165 m, where a single level aliases and reads the whole image).
+fn upload_texture_2d_mipped(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    img: &MippedRgba,
+    format: wgpu::TextureFormat,
+    label: &str,
+) -> wgpu::TextureView {
+    let (w, h) = (img.base.width.max(1), img.base.height.max(1));
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1 + img.mips.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let write = |level: u32, pixels: &[u8], lw: u32, lh: u32| {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * lw), rows_per_image: Some(lh) },
+            wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+        );
+    };
+    write(0, &img.base.pixels, w, h);
+    for (k, (pixels, lw, lh)) in img.mips.iter().enumerate() {
+        write(k as u32 + 1, pixels, *lw, *lh);
+    }
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
@@ -5058,6 +5122,11 @@ impl GpuSceneResources {
             decal_batches,
             dyn_decal_bgs: Vec::new(),
             dyn_decal_geo: Vec::new(),
+            tarmac_textures: Vec::new(),
+            tarmac_bgs: Vec::new(),
+            tarmac_geo: Vec::new(),
+            tarmac_key: (u64::MAX, 0),
+            tarmac_preloaded: false,
             dyn_decal_rev: u64::MAX,
             trees_rev: u64::MAX,
             static_overlay,
@@ -5807,6 +5876,61 @@ impl GpuSceneResources {
             .collect();
         self.dyn_decal_geo = (0..images.len()).map(|_| None).collect();
         self.dyn_decal_rev = u64::MAX;
+    }
+
+    /// Phase 219: the tarmac texture paths uploaded so far (in bind-group order).
+    pub(crate) fn tarmac_textures(&self) -> &[String] {
+        &self.tarmac_textures
+    }
+
+    /// Phase 219: adds tarmac textures (`None`: missing in the install, nothing drawn).
+    pub(crate) fn add_tarmac_textures(&mut self, device: &wgpu::Device, textures: Vec<(String, Option<MippedRgba>)>) {
+        for (path, img) in textures {
+            let label = format!("tarmac_{}", self.tarmac_bgs.len());
+            let bg = img.as_ref().map(|img| {
+                let view =
+                    upload_texture_2d_mipped(device, &self.queue, img, wgpu::TextureFormat::Rgba8UnormSrgb, &label);
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&label),
+                    layout: &self.bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler_clamp),
+                        },
+                    ],
+                })
+            });
+            self.tarmac_textures.push(path);
+            self.tarmac_bgs.push(bg);
+            self.tarmac_geo.push(None);
+        }
+        self.tarmac_key = (u64::MAX, 0);
+    }
+
+    /// Phase 219: replaces the tarmac geometry (one mesh per texture, in texture order).
+    pub(crate) fn set_tarmac_geometry(
+        &mut self,
+        device: &wgpu::Device,
+        meshes: &[(Vec<crate::scene::GpuVertex>, Vec<u32>)],
+    ) {
+        for (slot, (vertices, indices)) in self.tarmac_geo.iter_mut().zip(meshes) {
+            *slot = (!indices.is_empty()).then(|| {
+                let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("tarmac_vb"),
+                    contents: bytemuck::cast_slice(vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("tarmac_ib"),
+                    contents: bytemuck::cast_slice(indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                (vb, ib, indices.len() as u32)
+            });
+        }
     }
 
     /// Phase 41: replaces the geometry of dynamic decal `kind`.
@@ -6820,6 +6944,23 @@ impl GpuSceneResources {
                 {
                     st.add(*idx_n, 1);
                     rpass.draw_indexed(0..*idx_n, 0, 0..1);
+                }
+            }
+        }
+        // Phase 219: FA's tarmac pads, over the map decals and under the contact shadows and
+        // the dynamic marks.
+        if self.tarmac_geo.iter().any(Option::is_some) {
+            rpass.set_pipeline(&self.scene_pipes.decal_pipeline);
+            if self.shadow_quality.enabled() {
+                rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            }
+            for (geo, bg) in self.tarmac_geo.iter().zip(&self.tarmac_bgs) {
+                if let (Some((vb, ib, n)), Some(bg)) = (geo, bg) {
+                    rpass.set_bind_group(0, bg, &[]);
+                    rpass.set_vertex_buffer(0, vb.slice(..));
+                    rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    st.add(*n, 1);
+                    rpass.draw_indexed(0..*n, 0, 0..1);
                 }
             }
         }

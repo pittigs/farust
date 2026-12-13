@@ -4003,6 +4003,7 @@ mod tests {
                 water_params: ScMapWaterParams::default(),
                 props: Vec::new(),
                 props_tail_range: None,
+                terrain_type_tail_range: None,
                 props_dirty: false,
                 skybox: None,
                 wave_generators: Vec::new(),

@@ -2642,6 +2642,7 @@ impl ContentUnit {
             uniform_scale: 1.0,
             has_uniform_scale: false,
             mesh_extents: [None; 3],
+            tarmacs: Vec::new(),
             weapons: self.weapon_display(),
             personal_shield: false,
             bank_factor: 0.0,
