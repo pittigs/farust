@@ -47,6 +47,7 @@ mod chat;
 mod chat_filter;
 mod choke_bench;
 mod clip;
+mod clip_moments;
 mod coach;
 mod colorblind;
 mod combat;
