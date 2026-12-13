@@ -15869,12 +15869,100 @@ taken in the same mesh units per second as the goal; no FA unit's timing was com
   `AnimationOpen`, `AnimationActivate`, …) is either played at the right moment or waived
   by name in `anim --coverage`.
 
-### Phase 219 — Tarmac pads under structures (planned; presentation only)
-- Open since Phase 159: FA's `Display.Tarmacs` decals (12 textures on 226 units, terrain
-  variants in `tarmacs.lua`, random quarter turns, fade-in after the build, left behind on
-  death). The wrong pad was removed; the right one is not drawn.
+### Phase 219 — Tarmac pads under structures (done 2026-12-13 on `t3/phase-219-tarmac-pads`; presentation only; look awaits the owner's base shots)
+- Open since Phase 159: FA's `Display.Tarmacs` decals (12 textures, terrain variants in
+  `tarmacs.lua`, random quarter turns, left behind on death). The wrong pad was removed; the
+  right one is not drawn.
 - Exit: pads under every FA structure that declares one, against the owner's base shots;
   decal cost inside the Phase 154 budget with a 200-structure base.
+
+**Cause.** Phase 159 (`b958ffb`) tracked FA pads as 12 dynamic decal kinds (first blueprint
+entry, from a generated `data/tarmacs.txt`), but `encode_draw` only draws kinds `[3, 2, 1, 0]`:
+the pads were tracked and their 12 textures uploaded (~36 MiB), and nothing was drawn.
+
+**Measured: what FA does** (install read-only: `lua.scd` `lua/defaultunits.lua`
+`StructureUnit.CreateTarmac` / `DestroyTarmac` / `OnKilled` / `UpgradingState`,
+`lua/sim/Unit.lua` `OnStartBuild`, `lua/EffectUtilities.lua` `CreateSeraphimBuildBaseThread`,
+`lua/tarmacs.lua`, `lua/TerrainTypes.lua`, `lua/aibrain.lua`; `mohodata.scd`
+`lua/sim/ScenarioUtilities.lua`; all `units.scd` `*_unit.bp`; `env.scd` `env/Common/decals/Tarmacs/`):
+
+| | FA | farust before | farust now |
+|---|---|---|---|
+| Which units | 226 blueprints mention tarmacs: 221 `Display.Tarmacs` entries, 9 without texture (XSC8013–8020 `Albedo = ' '`, XRC2201 none), 5 only `General.TarmacDecal` (UAB3102/3202, UAS0305, XSB3102/3202; never read by `CreateTarmac`). Every call site needs `Physics.FlattenSkirt`: **211 structures** draw a pad (OPE6001 is mobile). T1 PD and T1 AA (e.g. UEB2101, UEB2104) have none | 209 rows of `data/tarmacs.txt`, not drawn | the extractor (`tarmacs::parse_tarmacs`) on the install's blueprints: the same 211 (test) |
+| Entry | `Display.Tarmacs[Random(1, n)]`; every FA unit has one entry | first entry | hash pick over all entries |
+| Textures | 12 albedos `Tar6x/8x/12x_[aeon_/cybran_/seraphim_]01_albedo` (6x 512², 8x/12x 1024²), each with a `_normals`; no `Glow`, no `Albedo2` on any unit | 12 albedos | the albedo + terrain suffix; normals not drawn (open point) |
+| Size | `Width` (X) × `Length` (Z): 12.8 × 12.8 on most; 6.4 (6x and a few 8x); 8 × 8 UEB2305, UEB4301, URB4203; 6 × 6 UAB5204; 7.8 XSC2201; 25.8 XSC1901; 42 OPE6006; 12 × 12.8 XRB3301. The `Tar6x/8x/12x` name is not the size (Tar8x textures lie at 12.8 m on 73 units) | square of `Length` | `Width` × `Length` |
+| Orientation | `Orientations[Random(1, m)] × 0.01745`: {0, 90, 180, 270} on 205 entries, {0} on 7 (T3 land factories `xx0301`, concrete `xx5204`) | id mod list | hash of position + type over the list, FA's 0.01745 |
+| Terrain variant | `Albedo .. GetTarmacType(faction, GetTerrainType(x, z).Name)`, faction from the unit id's 2nd letter (`e a r s`). Only the Seraphim table has entries: `_Evergreen`, `_RedRock`, `_Desert`, `_Tropical`, `_Tundra`, `_Lava`, `_Geothermal` (Dirt01/03, Vegetation01, Rocky01, Concrete01 → none). The UEF / Aeon / Cybran variant files in `env.scd` are never selected | none | the same; the map's terrain-type grid is now read (`ScMap::terrain_type_at`) |
+| Layer | only `GetCurrentLayer() == 'Land'` (mexes / hydros may sit on the seabed, AA / TMD on water) | all | terrain at or above the water line |
+| When it appears | `Unit.OnStartBuild`: the builder starts a `FlattenSkirt` unit without a pad → at **build start**, full alpha (no fade in the Lua; the engine side is not readable). Map-placed units on creation | at completion | at build start (first frame of the build job) |
+| Upgrade | `OnStartBuild` runs before `UpgradingState` destroys the old pad and hands the old entry + heading on: the pad is unchanged across the upgrade | — | kept |
+| Seraphim | `CreateSeraphimBuildBaseThread` (structures, not upgrades) calls `CreateTarmac` again at completion: a second pad, fresh rolls, on top | — | the same (second layer) |
+| Cancelled build | `OnFailedToBeBuilt` → `DestroyTarmac` | — | removed |
+| Death | `OnKilled`: all pads destroyed, one created again with the stored entry and heading, `lifeTime = DeathLifetime or 300` s (300 on 162, 200 on XSB1201, absent on 49). `RemoveWhenDead` false on all 212 | kept forever | one pad for `DeathLifetime`, fading like the other timed marks |
+| Distance | `FadeOut` is the decal's LOD parameter: 150 on all but UEB5204 (300) | none | faded out over `FadeOut` ± 10 % of eye distance (unit LOD band) |
+
+**Done.**
+- `src/tarmacs.rs` (new): extractor, `tarmacs.lua` / `TerrainTypes.lua` readers, `TarmacRules`
+  (built from the loaded unit assets), FA's two `Random` rolls as a hash of the structure's
+  position and type (`roll_key`, layer 1 = the Seraphim second roll) — same on every peer and
+  replay, no sim RNG; `PadTracker` (build jobs → pad at build start, structure → kept,
+  upgrade → kept, failed site → gone, structure gone → death pad), map resolve (land check,
+  suffix), camera fade, terrain-draped grid (≤ 1.6 m steps).
+- `src/scmap.rs`: the full-resolution terrain-type grid after the water masks
+  (`terrain_type_at`, `terrain_type_codes`); the writer is unchanged (tail verbatim).
+- `src/viewer.rs` / `src/play.rs`: pad textures with full mip chains (decoded and mipped in
+  parallel, one pass over `env.scd`), preloaded on the first frame for the match's factions and
+  the map's terrain variants, others on first use; pads drawn with the decal pipeline over the
+  map decals and under the contact shadows / marks; geometry rebuilt only when pads or their
+  quantised camera fade change. Decal alpha × 1 / 0.9 cancels the pinned shader's 0.9.
+- `src/decals.rs`: the Phase 159 tarmac kinds and `data/tarmacs.txt` are gone (no FA-derived
+  table in the repo any more).
+- Kill switch `FARUST_TARMACS=0`; `bench-render --structures FACTION[:N]` (a finished base).
+
+**Tests.** `tarmacs::tests`: extractor (entries, blank albedo, defaults, `FlattenSkirt` gate,
+display info), terrain variants (`tarmacs.lua` / `TerrainTypes.lua` shapes, suffix by faction
+and code, texture path, faction letter), choice (stable, all four quarter turns, FA's
+constant, per-layer roll, entry spread, distance fade), lifecycle in the test world (pad at
+build start before the structure exists, same pad at completion, kill → one pad with the
+stored heading for `DeathLifetime`, fading, gone; cancelled build → nothing; upgrade keeps the
+pad; Seraphim second layer; seek reset), and on the install: 211 padded units, the stock maps'
+terrain codes all named, every texture they can draw present in `env.scd` (SCMP_016 →
+`_desert`, SCMP_026 → `_redrock`, SCMP_001/009 → `_evergreen`).
+
+**Unchanged (checked).** `RULES_VERSION` 39, no sim / protocol file touched,
+`farust sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, shader pins unchanged.
+
+**Performance** (`bench-render SCMP_009 --structures F:200 --units 1 --frames 300 --no-sim
+--camera-dist 110 --size 1920x1080`, cores 0–3, load average 20–37; off → on, two rounds each):
+200 structures, 160 with pads (320 layers for Seraphim). GPU p50: UEF 1.16 → 1.18, Aeon
+1.06–1.07 → 1.09, Cybran 1.07 → 1.10, Seraphim 1.01 → 1.06 ms. CPU prep p50 within noise
+(0.96–1.09 → 1.02–1.14 ms). Steady-state `render.tarmacs` ≈ 0 ms; the first frame (part of
+loading) decodes the match's textures: 14–47 ms on this loaded machine. Texture memory with
+mips: 5.6 MiB per 8x / 12x, 1.4 MiB per 6x texture (all four factions on SCMP_009: 15 textures
+≈ 63 MiB; one faction: 3–6). Perf gate pinned (`taskset -c 0`): branch PASS twice (frame
+−0.6 … +9.9 %); the trunk binary back to back FAILED on the same machine (render_crowd
++15.3 %, content_factions +14.5 %): load noise.
+
+**Evidence.** Before / after stills of a 200-structure base per FA faction (FA art: kept out of
+the repo, `/tmp/phase219/stills/<faction>_base_{before,after}.png`).
+
+**Not verified.** No live match was watched. The engine's decal behaviour is C++, not
+readable: whether `FadeOut` is a plain eye distance (assumed, like the mesh `LODCutoff`),
+whether timed decals fade over their whole life (farust: `(1 − age)^0.7` like its other
+marks) and the draw order of overlapping pads. Pads drape on the unflattened terrain.
+
+**Open points for the owner.**
+- FA's `Alpha Normals` pad decal (relief of the concrete) is not drawn: farust has no normal
+  decal path (map normal decals are skipped too). A shader change re-pins the decal shader.
+- A structure that disappears without dying in FA (`Destroy`, e.g. reclaimed alive) keeps its
+  pad forever; farust cannot tell that from a kill and gives every vanished structure the
+  death pad.
+- Content factions (Bloom, Rustborn, Lattice) declare no `Display.Tarmacs`: no pads (not
+  invented here).
+- After a replay seek, a structure's pad is rolled for its current type (FA keeps the type it
+  was first built as across upgrades), and complete Seraphim structures get the second roll
+  unless their upgrade was seen.
 
 ### Phase 220 — Shields that look and behave like FA's (planned; presentation first)
 - Bubble mesh and shader per faction (`ImpactMesh`, `Mesh`, `MeshZ`), impact ripples at the
