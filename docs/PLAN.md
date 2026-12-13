@@ -12541,3 +12541,63 @@ briefed, no art was changed to chase them.
   on x86-64 Linux only.
 - The look in a live skirmish.
 - A GPU path for BC textures (not built, see above).
+
+### Phase 192 — Cybran structure render bug (done; presentation only)
+
+**Report.** The owner sent two screenshots from live skirmishes ("cybren has a bug", then
+"aeon has the same problame like cybran"): producing FA factories (Cybran T1 air factory
+URB0102; Aeon land factories) with pale, washed-out bodies and sub-parts — rings, arms, pads,
+pods — sticking out at the edges, as if posed or placed wrong. Small units and other
+structures in the same frames look normal.
+
+**Unit and cause.** Not one unit: every FA factory without a blueprint door clip. Phase 161
+made factory clip choice FA-faithful (Cybran land/air loop `AnimationBuild`; URB0102/UEB0102
+play their `AnimationFinishBuildLand` platform; UEF/Aeon/Seraphim factories play no skeletal
+clip while building), but the Phase 61 procedural-door heuristic stayed on top of it:
+`sca::RigBoneControls::door_bones` were filled by bone-name guessing (`ring*`, `pad_*`,
+`*_arm`, `pod*`, `slider*`, …) for every factory without a door clip, and the production door
+driver (`door_open` → 1 from 78 % progress plus a 2.2 s hold per finished unit) rotates those
+bones 0.45 rad / dips them on every cycle. Measured on the installed data (CPU skinning,
+bind pose vs `door_open = 1`): UAB0101/UAB0201 move 673/639 vertices by more than 0.3 m
+(max 0.85 m — rings and tier arms swing off the disc, corner pads land beside the factory),
+URB0101's build arms are driven a second time on top of their `AnimationBuild` clip,
+XSB0101's pods move 0.65 m, UEB0101's lifters/pads likewise. Tilted sub-parts also catch the
+sun face-on, which reads as the pale grey wash in the screenshots. The Aeon FA reference
+photo the owner sent (finished UAB0101: dark tower, team rings, pads on the corners) matches
+our idle render; only the producing state was wrong.
+
+**Fix.** `render_prep::build_unit_rig_and_fx`: FA units (`ext.content_art.is_none()`) no
+longer get procedural factory door bones at either `detect_procedural_bones` call site.
+Door *clips* are untouched (URB0102 keeps its work loop and platform clip; UEB0102 likewise),
+as are the Cybran work clips, upgrade/activate/idle-life layers, and every content-factory
+rig (Bloom/Rustborn/Lattice keep the heuristic; their construction looks are a separate
+phase's work).
+
+**Regression?** No. The heuristic and the door driver are unchanged between `d147230` and
+HEAD (no door-related diff in `src/sca.rs` / `src/render_prep.rs`); Phase 188's rim light is
+gated to content units (`fade[3] == 0` for FA) and Phase 189's single-decode loader touches
+only content art. This is the old Phase 61 invention, visible since Phase 161 pinned the
+clip side. Before/after evidence was rendered to a temp folder only (no FA art in git):
+idle and producing top-down snapshots of URB0102, UAB0101, UAB0102, UEB0101, XSB0101 and a
+URB0101 upgrade before the fix, plus the vertex-displacement numbers above; after the fix the
+pinning test proves the door pose is a no-op for no-clip FA factories.
+
+**Tests.** `phase192_fa_factories_have_no_procedural_doors` (installed data; skipped without
+an install, like the Phase 161 pin): every FA factory rig has empty `door_bones`, URB0102
+keeps its work and door clips, and `door_open = 1` produces a bit-identical palette for
+UAB0101, UAB0201, URB0101, UEB0101 and XSB0101. It fails on the pre-fix code with the
+16 Aeon ring/arm bones listed. All other factions and tiers go through the same roster-wide
+assertion (30+ FA factories), so UEF and Seraphim are covered by construction.
+
+**Shared files touched.** Only `src/render_prep.rs` (rig building + test) and these docs.
+No shader change (`src/scene.rs`, `src/viewer.rs` untouched), no sim change: `RULES_VERSION`
+and `tests/golden-hashes.txt` unchanged, `sim-run --ticks 10000 --hash` stays
+`35db8f2bd7a6faf2`.
+
+**Not verified.** The look in a live skirmish by the owner (fixed-time snapshots cannot
+show the 60 fps door cycle the owner saw; the CPU skinning numbers and the palette pin
+stand in for it). UEF air/naval factory arm sliders are script-driven in FA
+(`StartArmsMoving`, marked "not idle" by the Phase 179 extractor); they stay unmodelled —
+those factories are now static while building instead of rotating wrongly, a smaller wrong.
+A factory placed partly on a slope can still sink its base into the uphill ground (seen in
+reproduction on SCMP_009's start slope); that is the Phase 139 grounding rule, not this bug.

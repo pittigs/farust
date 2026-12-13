@@ -4037,7 +4037,14 @@ fn build_unit_rig_and_fx(
                 && rig.walk.is_none()
                 && !inf.has_hover_fx
                 && !inf.has_treads;
-            rig.detect_procedural_bones(is_air, fx.winged, is_factory, is_transport || is_staging, is_land_vehicle);
+            // Phase 192: FA factories without a door clip never move while building (Phase 161:
+            // UEF / Aeon / Seraphim play no skeletal build clip; Cybran land / air / naval move
+            // through their work clip, which already drives the same arm bones). The Phase 61
+            // name heuristic swung rings, pods, pads and those same arms a second time on every
+            // production cycle. Content factories keep the heuristic (their art has no FA
+            // counterpart to check against).
+            let factory_doors = is_factory && utype.ext.content_art.is_some();
+            rig.detect_procedural_bones(is_air, fx.winged, factory_doors, is_transport || is_staging, is_land_vehicle);
 
             fx.motion_kind = if !is_mobile {
                 MotionAnimKind::Stationary
@@ -4058,7 +4065,9 @@ fn build_unit_rig_and_fx(
         }
         None => {
             let is_land_vehicle = is_mobile && !is_air && utype.domain != NavDomain::Naval;
-            rig.detect_procedural_bones(is_air, fx.winged, is_factory, is_transport || is_staging, is_land_vehicle);
+            // Phase 192: same FA factory-door rule as the `Some` branch above.
+            let factory_doors = is_factory && utype.ext.content_art.is_some();
+            rig.detect_procedural_bones(is_air, fx.winged, factory_doors, is_transport || is_staging, is_land_vehicle);
             fx.motion_kind = if !is_mobile {
                 MotionAnimKind::Stationary
             } else if is_air {
@@ -9190,6 +9199,54 @@ mod tests {
             if id != "RUSTBORN_CLANKER" {
                 assert!(a.rig.as_ref().is_none_or(|r| r.controls.tread_bones.is_empty()), "{id}");
             }
+        }
+    }
+
+    /// Phase 192: FA factories get no procedural door bones. FA plays a skeletal build/door
+    /// motion only through blueprint clips (Cybran `AnimationBuild` work loops, the
+    /// `AnimationFinishBuildLand` platform of URB0102 / UEB0102); every other FA factory is
+    /// static while it produces (Phase 161). The Phase 61 name heuristic swung rings, pods,
+    /// pads and the Cybran build arms (already clip-driven) by up to ~0.85 m on every
+    /// production cycle — the pale, displaced sub-parts on producing Cybran / Aeon factories.
+    /// Skipped without an FA install (CI), like the Phase 161 installed-data pin.
+    #[test]
+    fn phase192_fa_factories_have_no_procedural_doors() {
+        let units_scd = crate::scd::gamedata_dir(&crate::scd::default_game_dir()).join("units.scd");
+        if !units_scd.is_file() {
+            eprintln!("skipping: no FA units.scd at {}", units_scd.display());
+            return;
+        }
+        let game_dir = crate::scd::default_game_dir();
+        let cat = crate::skirmish::Catalog::load(&game_dir).expect("catalog");
+        let living = LivingBattlefield::load(Some(&game_dir), &cat);
+        let mut factories = 0;
+        for (id, utype) in &cat.types {
+            if !utype.role.is_factory() || utype.ext.content_art.is_some() {
+                continue;
+            }
+            factories += 1;
+            let rig = living.asset(id).and_then(|a| a.rig.as_ref());
+            if let Some(r) = rig {
+                assert!(
+                    r.controls.door_bones.is_empty(),
+                    "{id}: FA factory must not get procedural door bones ({:?})",
+                    r.controls.door_bones.iter().map(|(i, _)| r.bones[*i].name.as_str()).collect::<Vec<_>>()
+                );
+            }
+        }
+        assert!(factories >= 30, "expected the FA factory roster, got {factories}");
+        // The clip-driven factories keep their FA clips (Cybran work loop, platform door).
+        let urb0102 = living.asset("URB0102").and_then(|a| a.rig.as_ref()).expect("URB0102 rig");
+        assert!(urb0102.work.is_some(), "URB0102 keeps its AnimationBuild work clip");
+        assert!(urb0102.door.is_some(), "URB0102 keeps its AnimationFinishBuildLand platform clip");
+        // Pose consequence: a fully "open door" changes nothing for a no-clip FA factory.
+        for id in ["UAB0101", "UAB0201", "URB0101", "UEB0101", "XSB0101"] {
+            let rig = living.asset(id).and_then(|a| a.rig.as_ref()).unwrap_or_else(|| panic!("{id} rig"));
+            let pose = rig.bind_pose();
+            let still = rig.palette_from_pose_ex(&pose, crate::sca::ProceduralPose::default());
+            let open =
+                rig.palette_from_pose_ex(&pose, crate::sca::ProceduralPose { door_open: 1.0, ..Default::default() });
+            assert_eq!(still, open, "{id}: door_open must not deform an FA factory without a door clip");
         }
     }
 }
