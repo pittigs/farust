@@ -588,7 +588,8 @@ pub fn unit_pick_center(session: &PlaySession, scmap: &ScMap, u: &crate::skirmis
     let scale = SCALE as f32;
     let interp = session.interp.borrow();
     let v = interp.unit_visual(u);
-    let ty = sample_terrain_y(scmap, v.xz[0], v.xz[1]);
+    // Phase 209: a seabed walker is drawn (and so picked) on the bed under the water.
+    let ty = crate::play::sample_ground_y(scmap, v.xz[0], v.xz[1], crate::play::walks_on_seabed(u));
     let half_h = session.world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * 0.5).unwrap_or(0.5);
     [v.xz[0], ty + v.altitude + half_h.max(0.2), v.xz[1]]
 }

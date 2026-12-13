@@ -56,7 +56,8 @@ UnitBlueprint {
             },
             RangeCategory = 'UWRC_DirectFire',
             WeaponCategory = 'Direct Fire',
-            TurretBoneYaw = 'body',
+            TurretBoneYaw = 'turret',
+            TurretBonePitch = 'turret_pitch',
             TurretYawSpeed = 140,
             BeamLifetime = 0.2,
             Buffs = {

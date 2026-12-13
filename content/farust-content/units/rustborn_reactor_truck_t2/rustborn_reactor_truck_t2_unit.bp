@@ -48,6 +48,7 @@ UnitBlueprint {
                     Rate = 0.6,
                 },
             },
+            Wheels = { 'wheel_l_01', 'wheel_r_01', 'wheel_l_02', 'wheel_r_02', 'wheel_l_03', 'wheel_r_03' },
         },
     },
     Economy = {

@@ -287,6 +287,12 @@ pub struct IdleLife {
     pub sliders: Vec<Slider>,
     pub storage: Vec<StorageSlide>,
     pub effects: Vec<IdleEffect>,
+    /// Phase 212: bones that roll with the unit's ground speed about their own x axis (the
+    /// wheels of a land vehicle), declared instead of moved by their name.
+    pub wheels: Vec<String>,
+    /// Phase 212: bones that only the art's own clips move (a rotor its move clip spins, a
+    /// factory arm its build clip swings, a dozer blade that must stay put): no rule moves them.
+    pub clip_only: Vec<String>,
 }
 
 // Every float is sanitised on parse (finite), so equality is reflexive.
@@ -301,6 +307,14 @@ impl IdleLife {
             && self.sliders.is_empty()
             && self.storage.is_empty()
             && self.effects.is_empty()
+            && self.wheels.is_empty()
+            && self.clip_only.is_empty()
+    }
+
+    /// Phase 212: whether anything here runs on the idle clocks (clips, rotators, sliders,
+    /// storage, effects); `false` for a table that only declares wheels / clip-only bones.
+    pub fn has_runtime(&self) -> bool {
+        !Self { wheels: Vec::new(), clip_only: Vec::new(), ..self.clone() }.is_empty()
     }
 
     /// Short human summary (`2 rot, 4 slide, 3 fx`).
@@ -323,6 +337,12 @@ impl IdleLife {
         }
         if let Some(c) = &self.loop_clip {
             parts.push(format!("{c} looped"));
+        }
+        if !self.wheels.is_empty() {
+            parts.push(format!("{} wheels", self.wheels.len()));
+        }
+        if !self.clip_only.is_empty() {
+            parts.push(format!("{} clip-only", self.clip_only.len()));
         }
         if parts.is_empty() { "-".into() } else { parts.join(", ") }
     }
@@ -380,8 +400,10 @@ pub fn lint_blueprint(root: &Value) -> Vec<String> {
     }
 }
 
-const TOP_KEYS: [&str; 9] =
-    ["IdleClip", "OpenClip", "OpenWhen", "LoopClip", "LoopWhen", "Rotators", "Sliders", "Storage", "Effects"];
+const TOP_KEYS: [&str; 11] = [
+    "IdleClip", "OpenClip", "OpenWhen", "LoopClip", "LoopWhen", "Rotators", "Sliders", "Storage", "Effects", "Wheels",
+    "ClipOnly",
+];
 const STORE_KEYS: [&str; 4] = ["Bone", "Resource", "Empty", "Full"];
 const ROT_KEYS: [&str; 7] = ["Bone", "Axis", "Speed", "Accel", "Goal", "Sweep", "When"];
 const SLIDE_KEYS: [&str; 5] = ["Bone", "Goal", "Speed", "Mode", "When"];
@@ -426,6 +448,9 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
     life.open_gate = top_gate("OpenWhen", &mut errs);
     life.loop_clip = t.get_str("LoopClip").map(str::to_string);
     life.loop_gate = top_gate("LoopWhen", &mut errs);
+    // Phase 212: declared wheels and clip-only bones (plain bone-name lists).
+    life.wheels = t.get("Wheels").map(Value::string_list).unwrap_or_default();
+    life.clip_only = t.get("ClipOnly").map(Value::string_list).unwrap_or_default();
     for (i, r) in t.get("Rotators").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
         let what = format!("IdleLife.Rotators[{}]", i + 1);
         unknown_keys(r, &ROT_KEYS, &what, &mut errs);
@@ -667,6 +692,12 @@ pub fn to_lua(life: &IdleLife) -> String {
             let _ = writeln!(s, "        {{ {} }},", p.join(", "));
         }
         s.push_str("    },\n");
+    }
+    for (key, list) in [("Wheels", &life.wheels), ("ClipOnly", &life.clip_only)] {
+        if !list.is_empty() {
+            let names: Vec<String> = list.iter().map(|b| format!("'{b}'")).collect();
+            let _ = writeln!(s, "    {key} = {{ {} }},", names.join(", "));
+        }
     }
     s.push('}');
     s
@@ -2937,6 +2968,8 @@ TypeClass = XRB3
                 rate: 2.5,
                 ..IdleEffect::default()
             }],
+            wheels: vec!["wheel_l_01".into(), "wheel_r_01".into()],
+            clip_only: vec!["rotor_01".into()],
         };
         let root = bp(&to_lua(&life));
         assert_eq!(lint_blueprint(&root), Vec::<String>::new());
@@ -2961,6 +2994,16 @@ TypeClass = XRB3
             assert!(errs.contains(want), "missing '{want}' in:\n{errs}");
         }
         assert!(from_blueprint(&bp("IdleLife = { }")).is_none());
+    }
+
+    #[test]
+    fn wheels_and_clip_only_bones_are_a_declaration_without_runtime() {
+        let life = from_blueprint(&bp("IdleLife = { Wheels = { 'wheel_l_01' }, ClipOnly = { 'blade', 'rotor_01' } }"))
+            .expect("a declaration-only table is not empty");
+        assert_eq!(life.wheels, vec!["wheel_l_01".to_string()]);
+        assert_eq!(life.clip_only, vec!["blade".to_string(), "rotor_01".to_string()]);
+        assert!(!life.has_runtime());
+        assert!(IdleLife { idle_clip: true, ..life }.has_runtime());
     }
 
     #[test]

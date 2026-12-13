@@ -15476,31 +15476,162 @@ Turning on `effects::per_weapon_fx` for a faction and running `farust weapon-fir
 **Open for the owner.** A look check of a Cybran fight (Loyalist, Monkeylord, Rhino, ACU with
 MLG). Is the thin FA-width beam right, or does it need a larger pixel floor?
 
-### Phase 209 — Seabed walkers walk on the seabed (planned; note from the owner's play, 2026-12-13)
+### Phase 209 — Seabed walkers walk on the seabed (done 2026-12-13 on `t3/phase-209-seabed-walkers`; presentation only; the rules half is a proposal for Phase 222, waiting for the owner)
 
 **Report.** "cybran is moving above the water withe the monkey": a Monkeylord (URL0402)
 crossing open water on the surface.
 
-**Cause (read, not yet reproduced).** URL0402 is `MotionType = 'RULEUMT_Amphibious'` with
-`LayerChangeOffsetHeight = -3`: in FA it walks on the seabed, under water. farust folds
-`RULEUMT_Amphibious` and `RULEUMT_AmphibiousFloating` into one `MotionKind::Amphibious`
-(`src/skirmish.rs`, motion-type match), so seabed walkers are handled like the floating
-engineers and hover on the surface. The same holds for every other `RULEUMT_Amphibious`
-unit (ACUs, SACUs, the amphibious tanks and experimentals).
+**Cause (reproduced, confirmed with one correction).** URL0402 is `MotionType =
+'RULEUMT_Amphibious'` (`LayerChangeOffsetHeight = -3`); in FA it walks on the seabed. The
+sim folds `RULEUMT_Amphibious`, `RULEUMT_AmphibiousFloating` (and, for pathing domain,
+`RULEUMT_Hover`) into one amphibious class, so the renderer could not tell walkers from
+floaters. The correction: the renderer did not "place them like floating engineers" on
+purpose; it placed *every* non-air unit at `play::sample_terrain_y` = `max(terrain, water)`,
+so anything in water stood on the water plane unless a later branch sank it (subs, Phase 194).
+Reproduced with the new `anim --snapshots` scene on SCMP_009 (numbers below): every walker's
+drawn origin was at the surface (17.50) over a bed 1.3 to 6.7 m lower.
 
-**Work.**
-- List every FA and content unit per motion type and how it is drawn in water today.
-- Draw seabed walkers on the seabed (terrain height, not the water plane), with the water
-  surface over them, a wake / bubble trail and FA's `LayerChangeOffsetHeight` on entry and
-  exit; floating units stay on the surface.
-- Decide the rules half with the owner: in FA a unit on the seabed is on the `Seabed`
-  layer (most direct-fire weapons cannot hit it, torpedoes can; many of its own weapons do
-  not fire under water). If the sim treats them as surface units today, changing it is a
-  rules bump with golden re-pin and an AI check (naval maps, Seton's).
+**Measured first: FA and content units by `Physics.MotionType`** (every `*_unit.bp` in
+units.scd plus `content/farust-content`; script output, no FA files kept; the weapon counts in
+the proposal use the 383 FA units with a `PRODUCT*` category):
 
-**Exit.** A Monkeylord and an ACU crossing a lake are drawn on the bed in a before / after
-pair; the motion-type table is in the phase notes; the layer rules either match FA or are
-waived by the owner.
+| MotionType | FA / content | units | `LayerChangeOffsetHeight` | `Elevation` | FA `MovementEffects` layers | farust sim class (nav grid) | drawn before 209 | drawn after 209 |
+|---|---|---|---|---|---|---|---|---|
+| `RULEUMT_Amphibious` | 17 / 14 | ACUs UAL/UEL/URL/XSL0001, SACUs UAL/UEL/URL/XSL0301, UAL0401, UEL0401, URL0402, XRL0403, XSL0401, URL0203, XEL0305, XRL0305, XSL0303; content: Bloom arborist / gardener / grafter / lancer beetle / seedling / wandering grove, Lattice architect / assembler / builder swarm / conduit / kernel / seed, Rustborn foreman / scrap leviathan | -0.2 (URL0203) to -3.25 (UAL0401); none on XEL0305, XRL0403, XSL0303, XSL0401 and all content | 1 on UEL0401, else none | Land (all); Seabed on the 8 ACUs/SACUs (`UnderWater01`), XSL0303 (`UnderWater01`), UEL0401 (`Shoreline01`) | Amphibious (seabed slope limit) | **on the water surface** (wrong) | on the drawn terrain under the water |
+| `RULEUMT_AmphibiousFloating` | 8 / 0 | engineers UEL/URL0105, 0208, 0309, XEL0209; URS0201 (Cybran destroyer) | none, URS0201 -1 | none | Land / Water | Amphibious (same grid as walkers) | surface | surface (unchanged, correct) |
+| `RULEUMT_Hover` | 19 / 17 | Aeon/Seraphim hover tanks, engineers, UEL0203 Riptide, DAL0310, XSL0402, OPC2002; content: Lattice drones, Rustborn hopper / skyhooks | none | 0.11 to 2.5 | Land / Water | Amphibious domain, Hover grid | surface + `Elevation` (Phase 190) | unchanged, correct |
+| `RULEUMT_Water` | 27 / 17 | ships | none | none | Water | Naval | surface, rocking | unchanged |
+| `RULEUMT_SurfacingSub` | 13 / 2 | subs, UAS0401, UES0401, XSS0201 | none | -1.5 to -5 | Sub / Water | Naval | sunk (Phase 194) | unchanged |
+| `RULEUMT_Land` | 50 / 45 | land units | none | none | Land | Land (no water) | terrain | unchanged |
+| `RULEUMT_Air` | 60 / 26 | aircraft | n/a | n/a | Air | Air | flight | unchanged |
+
+Already right, struck with evidence: floating engineers (URL0105 in the snapshot: drawn
+17.50 over 3.70 m of water, before and after), hover units (Phase 190 test
+`phase190_hover_elevation_comes_from_the_blueprint`), ships and subs (Phase 194), the
+`AnimationWater` clip of the floating engineers (unchanged path). Height used by the sim for
+targeting: none; the sim is 2D plus air altitude, the renderer draws shots to `surface + 1.2`
+(direct) / `surface + 0.35` (arcs) at the target's XZ. Not changed here.
+`LayerChangeOffsetHeight` is read but not used for drawing (FA's engine uses it for the
+layer switch, see the proposal; a walker's drawn origin is simply on the terrain).
+
+**Done (render only; `RULES_VERSION`, protocol, goldens and `sim-run --ticks 10000 --hash`
+= `35db8f2bd7a6faf2` unchanged).**
+- `MotionSpec::seabed` (`RULEUMT_Amphibious` only), render-only like Phase 190's
+  `hover_elevation`: the sim never reads it. 17 FA units have it (test), all 14 content
+  `RULEUMT_Amphibious` units too.
+- `play::sample_ground_y` / `seabed_drop` / `walks_on_seabed`: a seabed walker that is not
+  carried is drawn on `scene::sample_terrain_mesh_height` (the drawn terrain, seabed
+  included). The drop goes into the unit's `extra_lift`, so everything that reads the unit's
+  drawn height follows: the mesh, shadow casting (same instance), personal shield, selection
+  ring, health / shield / build bars, battlefield strategic icon anchor, muzzle and build-bone
+  positions (build beams leave the submerged ACU's bones), `FxUnit` (death FX). The drop is
+  continuous at the waterline: walkers follow the shore slope down, no pop (test, max 0.5 m
+  per tick on a 1:4 slope; measured < 0.5).
+- Ground contact (Phase 139) on the bed: `ground_tilt_on` / `footprint_hang_on` sample the
+  bed for seabed walkers (pitch / roll with the seabed slope; on the SCMP_009 shore the
+  Monkeylord's centre is drawn 0.77 m under the bed centre because its wide footprint rests
+  on the low corner, same rule as on land slopes).
+- Picking (`controls::unit_pick_center`) aims at the bed; order path lines (pending orders)
+  start at the unit on the bed.
+- Wrecks: a deep-water wreck now sinks from the height the unit was drawn at (a walker's wreck
+  stays on the bed instead of popping up to the surface; a sub's starts at its submerged depth;
+  a surface ship is unchanged).
+- Bubbles: FA's `MovementEffects.Seabed` (`UnderWater01` = `underwater_bubbles_01_emit.bp` in
+  `TerrainTypes.lua`, on the hull bones) is read into `UnitDisplayInfo::seabed_bubbles`
+  (8 ACUs/SACUs and XSL0303); a moving walker more than 0.8 m under water sends the existing
+  procedural bubble puffs up at the surface over it (~6 per second). Walkers without that entry
+  (Monkeylord, Megalith, Wagner, GC, Fatboy's `Shoreline01`) get none, as FA's data says. Not
+  the FA emitter itself: farust does not play terrain-type movement emitters for any layer yet
+  (no `GroundKickup` on land either).
+- Water: no shader change needed. The Phase 76 refraction copies the opaque pass with units
+  in it, so a walker on the bed reads as under the water (tinted, distorted, the surface and
+  its reflection over it); the old `water_quality=off` surface is alpha 0.05 + fresnel.
+
+**Evidence** (temp folder only, FA units, not in git; `farust anim --snapshots DIR --map
+SCMP_009`, new scene 5): `seabed_shore.png`, `seabed_deep.png`, `seabed_acu.png`.
+Drawn origin y, before → after (surface 17.50):
+
+| unit | shore shot: depth / bed | before | after | deep shot: depth / bed | before | after |
+|---|---|---|---|---|---|---|
+| URL0402 Monkeylord | 1.80 / 15.69 | 17.50 | 14.92 | 4.01 / 13.48 | 17.50 | 13.05 |
+| UEL0001 ACU | 1.28 / 16.22 | 17.50 | 16.12 | 3.68 / 13.83 | 17.50 | 13.79 |
+| URL0203 Wagner | 5.92 / 11.60 | 17.49 | 11.59 | 6.71 / 10.79 | 17.50 | 10.79 |
+| URL0105 engineer (floats) | 0.66 / 16.92 | 17.50 | 17.50 | 3.70 / 13.81 | 17.50 | 17.50 |
+
+Looked at: before, the Monkeylord stands on the water with its full mirror image under it;
+after, its legs are under the surface on the shore and in 4 m of water only the body and gun
+break the surface. `seabed_acu.png` (ACU in 3.74 m of water, selected, 60 % health, building a
+sonar): the selection ring and the health / build bars sit with the ACU under the water (ring
+seen through the refraction, partly broken up by the waves), the order line runs from the ACU
+to the site.
+
+**Tests.** `seabed209_tests.rs`: `seabed_drop_follows_the_shore_and_is_zero_on_land`,
+`seabed_walker_is_drawn_on_the_bed_and_a_floater_on_the_surface` (real frame builder: walker
+at the 4 m bed, floater at the 10 m surface, walker on land at 20 m; pick centre under water),
+`seabed_walker_walks_down_the_shore_without_a_pop`, `motion_type_sets_the_seabed_flag`,
+`seabed_bubbles_come_from_movement_effects_seabed`, `phase209_fa_seabed_walkers_from_the_install`
+(17 FA walkers; engineers, Sparky, hover tanks and subs are not);
+`render_prep::tests::phase209_deep_water_wreck_sinks_from_where_the_unit_was_drawn`. The two
+frame tests fail with the drop switched off (checked).
+
+**Checks.** `cargo fmt --check` clean; `cargo clippy --release -- -D warnings` clean (also
+`--tests`); `cargo test --release --no-fail-fast`: 1538 passed, 2 failed, 23 ignored, the two
+known trunk reds only (`phase103_exit_modes_on_fa_data`, `phase124_ai_plays_bloom_on_fa_data`).
+Perf gate pinned (`taskset -c 0`): first run failed `render_crowd` frame +13.7 % and the known
+`menu_shell` load; trunk and branch binaries back to back (2 rounds each, `--compare`):
+`render_crowd` frame −0.7 %, `sim_battle` −0.1 %, `content_factions` −0.5 %, `menu_shell`
+−1.1 % frame / +0.7 % load, all PASS; second gate run: only the known `menu_shell` load fail
+(`render_crowd` +2.6 %).
+
+**Not verified.**
+- Not watched in a live match: the bubble trail is not visible in the stills (the ACU is
+  hidden behind the Monkeylord in the shore shot and stands still while building in the close
+  up); the walk clip on the bed was not checked frame by frame (it is the same clip and
+  ground-contact path as on land).
+- Projectiles and beams fired at a submerged walker still end at `surface + 1.2` above it (the
+  sim lets surface weapons hit it, see below): a tank shooting a submerged ACU now visibly hits
+  the water over its head. That mismatch is the visible argument for Phase 222; not hidden here.
+- Minimap dots and strategic icons are XZ only (unchanged by construction); the strategic
+  icon anchor follows the drawn height, its depth test against the water was not checked at
+  strategic zoom.
+- `URS0201` (Cybran destroyer, `RULEUMT_AmphibiousFloating`, NAVAL): which sim domain it gets
+  was not checked here; it is not a seabed walker either way.
+- Fatboy's `Shoreline01` seabed effect (shore foam) is not drawn.
+
+**Rules proposal for Phase 222 (written only; owner decides).** FA puts a walker on the
+`Seabed` layer when it is under water (`LayerChangeOffsetHeight` reads as the depth offset at
+which the layer switches, e.g. -0.9 for ACUs, -3 for the Monkeylord: to confirm against the
+engine in 222). Counted over the 383 FA units (`FireTargetLayerCapsTable` key = the shooter's
+layer, value = target layers; `AboveWaterTargetsOnly` / `AboveWaterFireOnly` override it):
+
+| question | FA data | farust sim today |
+|---|---|---|
+| Which weapons can hit a unit on the seabed? | 64 of 301 surface-attack weapons list `Seabed` without `AboveWaterTargetsOnly`: 42 `Anti Navy` (torpedoes, depth charges), 20 `Defense` (anti-torpedo), 1 bomb, 1 missile; on 44 units (20 naval, 9 structures, 7 air, 7 land walkers' own torpedoes, 1 other). The other 237 (85 direct fire, 34 naval direct fire, 29 missiles, 20 artillery, 7 experimental direct fire, 48 AA, ...) cannot (190 weapons carry `AboveWaterTargetsOnly`). | A walker in water is a land target: every anti-surface weapon hits it, and **no** torpedo can (`naval_only` weapons need a `Naval` domain target; torpedo-only units such as subs skip it when picking targets). Inverted against FA. |
+| Which of a walker's own weapons fire from the bed? | 13 of 61: the torpedoes of the Monkeylord, Megalith, Wagner, XRL0305, Fatboy, XSL0303 and the Cybran ACU (`NaniteTorpedoTube` enhancement), 2 anti-torpedo defences, the UEF ACU's tactical / nuke missiles (enhancements) and the Seraphim ACU / SACU `Missile` weapon. 41 weapons carry `AboveWaterFireOnly`; 7 walkers have no weapon under water (Aeon ACU and SACU, GC UAL0401, UEF SACU, Cybran SACU, Percival XEL0305, Ythotha XSL0401). FA checks the muzzle: in shallow water a tall walker's guns may still be above it. | All 61 fire anywhere. |
+| Who sees a walker under water? | Sonar on 67 units, `WaterVisionRadius` on 62 (16 of the 17 walkers carry it), radar on 55; FA's radar does not see the `Seabed`/`Sub` layers, sonar does (to confirm with Phase 224). | Radar and vision see it like a land unit. |
+| Transports | All 17 walkers have a `TransportClass` (2 to 10); FA loads them on land only. | Not layer aware (to check in 226). |
+| Pathing | Floating engineers ride the surface in FA. | They share the walkers' grid with the seabed slope limit (pathing, not presentation). |
+
+What 222 would change: a per-unit layer (`Land` / `Seabed` by depth against
+`LayerChangeOffsetHeight`, mirrored for subs), weapon target filters from
+`FireTargetLayerCapsTable` + `AboveWaterTargetsOnly` per target layer, fire permission from
+the shooter's layer + `AboveWaterFireOnly`, sonar-only detection of the seabed layer, then the
+renderer's projectile end point at the drawn target. Rules bump, golden re-pin, AI matrix
+(Phase 228 tool) before / after on Seton's Clutch and two other naval maps.
+
+Expected impact (to measure, not measured): a commander in water becomes immune to 237 of 301
+weapons and killable only by torpedoes, torpedo bombers, torpedo-carrying walkers and naval
+units; most ACUs that walk into the sea stop shooting (7 walkers fully silent). The AI must
+(a) count only weapons that can reach the target's layer in its threat maps, (b) build torpedo
+answers on water maps, (c) not lose its own commander by sending it through deep water where
+it cannot shoot back. Cybran gains the most (Monkeylord, Megalith, Wagner and the ACU kit keep
+torpedoes under water); the Aeon GC and the Seraphim Ythotha lose all fire while submerged,
+the Fatboy keeps only its torpedo. With
+the current hard-AI faction order (Cybran ≈ Aeon ≫ Seraphim > UEF) this probably widens the
+Cybran lead on naval maps; balance is the playerbase's call after the rules match FA.
+
+Owner decisions: (1) take FA's layer rules as above in 222 (recommended, FA parity); (2) if
+yes, whether the AI threat changes ship in the same rules bump or one after.
 
 ## Roadmap — Phases 210–249: true to FA in play, a believable opponent, shippable (planned 2026-12-13)
 
@@ -15696,13 +15827,125 @@ in the temp folder.
 geometry and on the stores rising straight up, not on the engine's code. Slider *speed* is
 taken in the same mesh units per second as the goal; no FA unit's timing was compared.
 
-### Phase 212 — Content turrets turn their turret (planned; presentation only)
+### Phase 212 — Content turrets turn their turret (done 2026-12-13 on `t3/phase-212-content-turrets`; presentation only; awaiting the owner's look check)
 - Source: 76 content blueprints carry `TurretBoneYaw = 'body'` (generator default), the
   bulldozer among them although its rig has `turret` and `turret_pitch` bones.
 - Check what turns in game for each; set the yaw / pitch bones from the authored rig's
   tags in the three unit generators; add an `art-audit` row: an armed unit with a `turret`
   bone must aim with it.
 - Exit: `art-audit` reports 0 armed units whose hull slews to aim unless the design says so.
+- Also taken here: Phase 210's open point (content bones that move by name).
+
+**Measured first.** The hull of a content unit never slewed to aim, `'body'` or not: the sim
+turns no hull towards a target (it only slews `WeaponState::yaw`; a winged aircraft's
+forward arc is the one exception), and the renderer never read a content unit's gameplay
+blueprint bones: it aimed the rig's reserved `turret` / `turret_pitch` bones
+(`ContentUnit::weapon_display`, Phase 184). What `'body'` broke was the pairing of the drawn
+turret with its sim weapon, and only one turret per rig was aimed.
+
+| Armed content units (96) | Blueprint before | Rig | What turned when aiming, before | Now |
+|---|---|---|---|---|
+| 70 | `TurretBoneYaw = 'body'` | `turret` (+ `turret_pitch`) | the first turret in bone order, on the target bearing, any target layer (no sim pairing) | blueprint names the rig's group; the turret follows its sim weapon's slewed yaw and layers |
+| of which 11 multi-turret: Kraken Seed, Reef Titan, Bastion Hull, Conduit, Shard, Skimmer, Dreadnought, Ironclad, Raft, Ram Ship, Scrap Leviathan | | 2–4 groups | only one; the Leviathan turned its rear quad flak (`turret_05`, first in bone order) and left the main gun forward | every group slews; surface weapons take the groups in order, AA the last group |
+| 12 (mortars, silos, torpedo / AA batteries: Antibody Spire, Boomer Pod, Eel, Ironwood Mortar, Mortar Bloom, Rot Seed Silo, Dirty Bomb Silo, Diver, Interceptor Battery, Rail Tripod, Slag Mortar, Wreck Cannon) | no `TurretBoneYaw` (not turreted in the sim) | `turret` | the turret, on the target bearing | **already right**, unchanged (naming a yaw bone would make them turreted in the sim: a rules change) |
+| 14 fixed mounts | 6 `'body'`, 8 none | no `turret` bone | nothing (the aircraft's flight path aims) | unchanged; **design says the hull aims**, see below |
+
+Fixed mounts (no turret bone; the authoring scripts' design): Bloom Blight Bomber ("central
+downward bomb calyx"), Dropper ("downward drop calyx"), Glider ("the seed body and its guns at
+the centre"), Monarch ("long needle seed fuselage" interceptor), Pollen Bomber ("seed torpedo
+slung under the belly"), Stinger Swarm ("each pod carries a thorn gun"), Wasp ("two forward
+thorn guns"); Lattice Corona ("a forward emitter needle on each outboard hull"), Eclipse
+Bomber and Pulse Bomber (bombers), Needle ("under-wing needle emitters"); Rustborn Buzzard
+("twin chainguns under the nose"), Junk Bomber (bomb bay), Vulture ("two nose cannons").
+
+**Done (A, aim).**
+- `src/rig_bones.py` reads each art's authored rig (glb skin joints); the three generators
+  name the rig's turret group in `TurretBoneYaw` and its pitch bone in `TurretBonePitch`
+  (one plan per unit over every loadout, hardpoint options included). Only weapons that
+  already named a yaw bone get one, so all 98 `TurretBoneYaw` entries stay present (the sim
+  reads the key only as present / absent: `skirmish.rs` `turreted`, the winged forward arc).
+  The 6 fixed-mount aircraft keep `'body'`.
+- `ContentUnit::weapon_display`: one aim entry per turret group (`turret[_NN]` with the
+  `turret_pitch*` / `barrel*` / `muzzle*` bones below it), so every turret slews, kicks its
+  own barrels and pairs with the sim weapon naming it; barrels named `barrel_02_01` now count
+  as reserved barrels (they never recoiled).
+- `art-audit`: an armed content unit whose rig has a turret fails if a weapon aims with any
+  other bone ("aims with a non-turret bone (Shredder TurretBoneYaw 'body')"); a summary line
+  lists the fixed mounts. Before: 70 armed units named `'body'` on a rig with a turret; now 0,
+  82 aim with their turret, 14 fixed mounts.
+- Stills, five units aimed 90° off their heading (`farust asset view --aim 90,10`, trunk
+  binary + old package against this branch): `docs/art/phase212/aim_before_after.png`. The
+  bulldozer is the same before and after (its turret always turned); the Reef Titan,
+  Dreadnought, Bastion Hull and Scrap Leviathan now turn every turret (the Leviathan's main
+  gun turns at all for the first time).
+
+**Done (B, bones that move by name).** The 171 bones on 41 units, decided from the authoring
+scripts and declared through `idle_life.py` (new `Display.IdleLife` keys, documented in
+`docs/modding/idle-life.md`):
+
+| Bones | Units | Intent (authoring script) | Declared as |
+|---|---|---|---|
+| 130 `wheel_*` | 16 Rustborn land units | "the engine spins them from speed" (`tracks186`, PIPELINE §2.3) | `Wheels` (every `wheel_*` bone of the rig) |
+| 18 `arm_l` / `arm_r` | 9 Bloom nurseries | graft arms carrying the build emitters, swung by the idle / build clips | `ClipOnly` |
+| 9 `rear_ramp` | Rustborn crawler T1–T3, barges, skyhooks (one art) | swung by the crawler's build clip | `ClipOnly` |
+| 13 `rotor_*` | Buzzard, Junk Bomber, Kite, Rotor, Skyhook Lifter, Vulture | ducted fans "spun about its axis by the clips" (`duct186`, the Buzzard's move clip) | `ClipOnly` |
+| 1 `radar_01` | Lattice Ping | spun by its idle / move clips (`hover_clips(spin=...)`) | `ClipOnly` |
+
+No bone needed a rotator: every spinning part is already spun by its own clips, so the name
+rule spun it a second time (about local y, the wrong axis for the forward-thrust ducts). The
+dozer blade is declared nothing (it must not move; Phase 201 limited the rule to aircraft).
+
+**Measured (B).** `farust anim --content-motions` dumps every content unit's run-time motion
+(motion model, wheel / spinner / door / gear / nacelle / idle bones); new developer switch
+`FARUST_CONTENT_NAME_RULES` (docs/SETTINGS.md).
+- After the declarations, name rules on against off: **identical for all 194 content units**
+  (the 41 included). So, as the plan allowed, **the name rules are removed for content**
+  (default off; `FARUST_CONTENT_NAME_RULES=1` brings them back for a comparison).
+- Old package, rules on against off: 41 units differ (the list above).
+- Old package against new, rules on: the 16 wheeled units draw the same; the 25 units with
+  `ClipOnly` bones lose the second motion (nursery arms no longer swing out by 0.45 rad per
+  produced unit, crawler ramps no longer dip, rotors / radar no longer get the extra
+  80°/s spin about y). Intended.
+- `art-audit` LINT now reads "looks like a wheel / spinner / door but Display.IdleLife does not
+  declare it: it stays still" and also covers wheels of land units with a move clip (on the
+  old package: 208 lines on 39 units; now 0).
+
+**Done (C).** Test `render_prep::phase212_content_units_declare_their_motion_and_aim_every_turret`:
+builds every content unit's render assets with the name rules on and off and fails, naming
+the unit and bones, if they differ (a new unit with an undeclared `rotor` / `wheel_*` / door
+bone); the bulldozer rolls its 12 declared wheels and nothing moves its `blade`; the Rotor's
+fans get no rule spin; the Reef Titan aims three turrets, `turret` paired with ReefCannon; no
+weapon of a rig with a turret names `body`. Verified to fail on the old blueprints. Plus
+`structure_idle` round-trip / declaration-only tests for `Wheels` / `ClipOnly`.
+
+**Checks.** `cargo fmt --check`, `cargo clippy --release -- -D warnings` clean; `cargo test
+--release --no-fail-fast` 1556 passed, 0 failed, 21 ignored; `sim-run --ticks 10000 --hash`
+35db8f2bd7a6faf2; `RULES_VERSION` 39, protocol and golden pins untouched; `art-audit --check`
+Bloom 66/66, Lattice 71/71, Rustborn 57/57, 0 LINT; `asset check` ok (2459 files). Generators
+re-run twice: byte-identical. Perf gate (`taskset -c 0`, back to back, trunk / branch):
+`content_factions` +9.4 % / +7.6 % and +8.6 % / +9.1 %, all scenes PASS; no difference beyond
+noise. The content package hash changes (sha256 `abffe795…`): only the faction wire hash
+(lobby compatibility, like any content change) reads it; no golden pin covers content games.
+
+**Not verified.**
+- No live match watched: turret pairing, the slew and the removed second motions are read
+  from the run-time dumps, the test and the stills (the stills pose every turret with one
+  aim; in play each follows its own weapon).
+- Turret groups no weapon names (Reef Titan / Dreadnought `turret_02`, Bastion Hull
+  `turret_02`, Leviathan `turret_04`, Kraken Seed / Shard / Ironclad `turret_02`) still track
+  the unit's target on its bearing, any layer, as all turrets did before.
+- Which weapon sits on which turret follows a rule (surface weapons in order, AA last), not
+  per-unit design data: the authoring scripts do not say.
+
+**Open for the owner.**
+- Rules phase (not done here, it would change the sim): the 6 fixed-mount aircraft with
+  `TurretBoneYaw = 'body'` (Glider, Monarch, Stinger Swarm, Wasp, Buzzard, Vulture) are
+  turreted in the sim, so they fire sideways and backwards while their guns are fixed
+  forward; FA-style they would get a forward cone. The 12 non-turreted units with a rig
+  turret (mortars, silos, Eel, Diver, Rail Tripod, Wreck Cannon, ...) fire at once at any
+  bearing; naming their yaw bone would give them a `TurretYawSpeed` slew.
+- Mods: content-art mod units that relied on the name rules (a `wheel` that rolled by its
+  name) now stand still until they declare `Wheels` / rotators; `art-audit` LINT lists them.
 
 ### Phase 213 — What an unfinished unit may do (planned; may need a rules bump)
 - Source: the owner's shot of a T2 shield under construction with a bubble around it
