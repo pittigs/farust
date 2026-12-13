@@ -8,7 +8,27 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v34 — current (protocol v31, replay header v10, settings schema 19)
+### rules v35 — current (protocol v31, replay header v10, settings schema 19)
+
+- **Phase 198: visible commander upgrades.**
+  - **Upgrades tab.** Selecting a commander or support commander shows an **Upgrades** tab
+    beside the T1–T4 tech tabs, in the Modern and Classic HUD.
+  - **Controls.** K toggles the panel. Shift+K picks the next installable upgrade and K
+    installs it; Esc closes the panel. The gamepad build radial has an Upgrades ring.
+  - **Panel.** Grouped by slot. Each row shows:
+    - icon, name, mass, energy and build time at the commander's own build rate;
+    - a one-line effect, or why the row is locked;
+    - remove and cancel buttons.
+
+    Tooltips carry FA's full description.
+  - **Hint.** A first-time hint points at the tab after 3 minutes of play.
+  - **Audit.** A scripted audit runs every enhancement of every commander: cost, time,
+    effect, prerequisites, slots and replay. Results and open gaps are in `docs/PLAN.md`.
+  - **Sim fixes (rules 35).** Rustborn Overclock now costs the documented 5 hp/s of
+    regeneration. The Aeon support commander's Stability Suppressant now widens its gun's
+    blast radius. Games without these two upgrades are unchanged.
+
+### rules v34 (protocol v31, replay header v10, settings schema 19)
 
 - **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
   and sim hashes unchanged).
