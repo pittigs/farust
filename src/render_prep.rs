@@ -9100,6 +9100,73 @@ mod tests {
     use super::*;
     use crate::sim::SCALE;
 
+    /// Phase 211: every FA slider and storage manip travels as far in the drawn scene as in
+    /// FA. Sliders (`CreateSlider` goals) are raw mesh units in the bone's frame, so FA moves
+    /// them `goal × UniformScale` metres; storage manips (`CreateStorageManip`) are metres in
+    /// the bone's frame. Measured from the skinning palette of the real rig.
+    #[test]
+    fn fa_slider_and_storage_travel_matches_fa_metres() {
+        let game_dir = crate::scd::default_game_dir();
+        let units_scd = crate::scd::gamedata_dir(&game_dir).join("units.scd");
+        if !crate::structure_idle::enabled() || !units_scd.is_file() {
+            return;
+        }
+        let catalog = crate::skirmish::Catalog::load(&game_dir).unwrap();
+        let idle = FaIdle::load(&game_dir, &catalog);
+        let mut rows = 0;
+        for (id, life) in idle.lives.iter().filter(|(_, l)| !l.sliders.is_empty() || !l.storage.is_empty()) {
+            let Some(utype) = catalog.types.get(id) else { continue };
+            let l = id.to_ascii_lowercase();
+            let read = |suf: &str| crate::scd::read_scd_file_ci(&units_scd, &format!("units/{l}/{l}{suf}")).unwrap().1;
+            let scm = ScmMesh::parse(&read("_lod0.scm")).unwrap();
+            let bp = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(&read("_unit.bp"))).unwrap();
+            let s = crate::scene::bp_uniform_scale(&bp).unwrap();
+            let b = scm.bounds.unwrap();
+            let span_raw = raw_mesh_span(b.min, b.max);
+            let target = unit_mesh_span(utype, span_raw, Some(s));
+            let (off, sc) = normalization_for_bounds(b.min, b.max, target);
+            let mut rig = crate::sca::UnitRig::new(scm.bones.clone(), off, sc);
+            rig.set_idle_bones(life, span_raw / target);
+            let all = rig.controls.idle_bones.clone();
+            let pose = rig.bind_pose();
+            for ib in all {
+                use crate::sca::IdleMotion as M;
+                let (kind, fa_m, clock) = match ib.motion {
+                    M::Hold { goal, .. } => ("slider", goal.iter().map(|v| v * v).sum::<f32>().sqrt() * s, 0.0),
+                    M::PingPong { goal, speed } => {
+                        let len = goal.iter().map(|v| v * v).sum::<f32>().sqrt();
+                        ("ping-pong slider", len * s, len / speed.max(1e-6))
+                    }
+                    M::Storage { empty, full, .. } => {
+                        // Back to metres: the rig holds them in raw mesh units.
+                        let d = [0, 1, 2].map(|k| (full[k] - empty[k]) * target / span_raw);
+                        ("storage", d.iter().map(|v| v * v).sum::<f32>().sqrt(), 0.0)
+                    }
+                    _ => continue,
+                };
+                rig.controls.idle_bones = vec![ib];
+                let at = |pp: crate::sca::ProceduralPose| rig.palette_from_pose_ex(&pose, pp)[ib.bone][3];
+                let rest = at(crate::sca::ProceduralPose { storage: Some([0.0, 0.0]), ..Default::default() });
+                let far = at(crate::sca::ProceduralPose {
+                    storage: Some([1.0, 1.0]),
+                    idle_open: [1e4; crate::sca::IDLE_GATES],
+                    idle_clock: [clock; crate::sca::IDLE_GATES],
+                    ..Default::default()
+                });
+                let d = [0, 1, 2].map(|k| far[k] - rest[k]);
+                let drawn = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let name = &scm.bones[ib.bone].name;
+                eprintln!("{id} {name} {kind}: FA {fa_m:.3} m, drawn {drawn:.3} m (up {:+.3})", d[1]);
+                assert!((drawn - fa_m).abs() <= 0.1 * fa_m.max(1e-3), "{id} {name}: FA {fa_m} drawn {drawn}");
+                // Read in the bone's own frame, every FA store rises straight up as it fills
+                // (in the mesh frame most of them would slide sideways).
+                assert!(kind != "storage" || d[1] >= 0.99 * drawn, "{id} {name}: {d:?}");
+                rows += 1;
+            }
+        }
+        assert!(rows >= 13, "{rows} slider / storage bones");
+    }
+
     /// Phase 210: the idle emitters of every FA unit (mobile ones and shield generators
     /// included) still find a sprite layer in the 256-layer VFX array.
     #[test]

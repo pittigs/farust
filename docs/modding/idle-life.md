@@ -98,6 +98,14 @@ The bone glides between the two as the army's stores change (FA `CreateStorageMa
 | `Mode` | `'Hold'` (default) \| `'PingPong'` | `Hold` slides to the goal once and stays. `PingPong` glides between rest and the goal. |
 | `When` | `'Always'` (default) \| `'Active'` \| `'Stopped'` | |
 
+Slider and storage units differ on purpose, the same way they differ in FA. A slider
+`Goal` is in raw mesh units, the units of the `.scm` file, like FA's `CreateSlider`
+without `SetWorldUnits`. In the game it moves `Goal × UniformScale` metres, or for
+content art fitted to its footprint, `Goal` times that fit. Storage `Empty` and `Full`
+are metres, like FA's `CreateStorageManip`. Both are offsets in the bone's own frame.
+Phase 211 measured every FA slider and storage bone this way; see
+`fa_slider_and_storage_travel_matches_fa_metres`.
+
 ### Effect
 
 Each effect needs at least one of `Kind`, `Emitter` or `Template`.
