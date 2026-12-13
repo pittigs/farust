@@ -554,6 +554,9 @@ pub struct UnitDisplayInfo {
     pub has_treads: bool,
     /// `RULEUMT_Hover` or `Display.MovementEffects.Land.Hover` present.
     pub has_hover_fx: bool,
+    /// Phase 209: `Display.MovementEffects.Seabed.Effects` names FA's `UnderWater01` terrain
+    /// movement effect (`underwater_bubbles_01_emit.bp`): ACUs, SACUs, XSL0303.
+    pub seabed_bubbles: bool,
     /// Phase 139: `Physics.Elevation` (FA world units the mesh origin of a hover unit rides
     /// above the surface; `0` when absent).
     pub elevation: f32,
@@ -700,6 +703,13 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
                 })
             })
         });
+    let seabed_bubbles = display
+        .and_then(|d| d.get("MovementEffects"))
+        .and_then(|m| m.get("Seabed"))
+        .and_then(|l| l.get("Effects"))
+        .is_some_and(|e| {
+            e.table_list().iter().any(|ef| ef.get_str("Type").is_some_and(|t| t.eq_ignore_ascii_case("UnderWater01")))
+        });
     let build_bones = bp.get("General").and_then(|g| g.get("BuildBones"));
     let build_effect_bones =
         build_bones.and_then(|b| b.get("BuildEffectBones")).map(Value::string_list).unwrap_or_default();
@@ -750,6 +760,7 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         motion_type,
         has_treads,
         has_hover_fx,
+        seabed_bubbles,
         elevation: physics.and_then(|p| p.get_f64("Elevation")).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0)
             as f32,
         uniform_scale: bp_uniform_scale(bp).unwrap_or(1.0),

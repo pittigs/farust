@@ -543,8 +543,12 @@ impl WreckView<'_> {
             let sink_age = if dp.is_some_and(|p| p.was_air) { (age - WRECK_AIR_FALL_SECS).max(0.0) } else { age };
             let s = sink_fraction(sink_age, WRECK_SINK_SECS);
             let list_sign = if w.id.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let bed = floor - scmap.water.elevation;
+            // Phase 209: a unit that died below the surface (a seabed walker on the bed, a
+            // submerged sub) sinks from where it was drawn instead of popping up to the surface.
+            let start = dp.filter(|p| !p.was_air).map_or(0.0, |p| (p.world_y - scmap.water.elevation).clamp(bed, 0.0));
             return Some(WreckTransform {
-                dy: (floor - scmap.water.elevation) * s,
+                dy: start + (bed - start) * s,
                 yaw: preserved_yaw,
                 pitch: target_pitch + 0.30 * s,
                 roll: target_roll + list_sign * 0.42 * s,
@@ -1137,6 +1141,8 @@ struct UnitFxInfo {
     is_builder: bool,
     recoil_return_secs: f32,
     build_rate: f32,
+    /// Phase 209: bubbles over a moving seabed walker (FA `MovementEffects.Seabed` `UnderWater01`).
+    seabed_bubbles: bool,
 }
 
 /// Barrel pitch toward a target `dist` m away and `dy` m higher. Phase 193: a sim artillery
@@ -1196,6 +1202,7 @@ impl Default for UnitFxInfo {
             is_builder: false,
             recoil_return_secs: RECOIL_RETURN_SECS,
             build_rate: 1.0,
+            seabed_bubbles: false,
         }
     }
 }
@@ -1656,9 +1663,15 @@ fn measure_walk_stride(
 /// heading `yaw` and half extents `half = [right, forward]` (conventions of [`ypr_basis`]:
 /// nose-up pitch positive, positive roll lowers the local +X side).
 pub fn ground_tilt(scmap: &ScMap, xz: [f32; 2], yaw: f32, half: [f32; 2]) -> (f32, f32) {
+    ground_tilt_on(scmap, xz, yaw, half, false)
+}
+
+/// [`ground_tilt`] on the seabed (`seabed = true`: the drawn terrain under the water, for
+/// seabed walkers) or on the terrain / water surface.
+pub fn ground_tilt_on(scmap: &ScMap, xz: [f32; 2], yaw: f32, half: [f32; 2], seabed: bool) -> (f32, f32) {
     let (sy, cy) = yaw.sin_cos();
     let (hx, hz) = (half[0].max(0.25), half[1].max(0.25));
-    let h = |dx: f32, dz: f32| crate::play::sample_terrain_y(scmap, xz[0] + dx, xz[1] + dz);
+    let h = |dx: f32, dz: f32| crate::play::sample_ground_y(scmap, xz[0] + dx, xz[1] + dz, seabed);
     let (front, back) = (h(sy * hz, cy * hz), h(-sy * hz, -cy * hz));
     let (right, left) = (h(cy * hx, -sy * hx), h(-cy * hx, sy * hx));
     (((front - back) / (2.0 * hz)).atan(), ((left - right) / (2.0 * hx)).atan())
@@ -1681,6 +1694,11 @@ pub fn footprint_drop(scmap: &ScMap, xz: [f32; 2], half: [f32; 2]) -> f32 {
 /// `y = 0` plane, half extents `half` along `l` / `fw`) of a hull at `pos` with basis
 /// `(l, _, fw)`; `> 0` means a corner hangs in the air.
 pub fn footprint_hang(scmap: &ScMap, pos: [f32; 3], l: [f32; 3], fw: [f32; 3], half: [f32; 2]) -> f32 {
+    footprint_hang_on(scmap, pos, l, fw, half, false)
+}
+
+/// [`footprint_hang`] over the seabed (`seabed = true`) or the terrain / water surface.
+pub fn footprint_hang_on(scmap: &ScMap, pos: [f32; 3], l: [f32; 3], fw: [f32; 3], half: [f32; 2], seabed: bool) -> f32 {
     [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
         .iter()
         .map(|&(a, b)| {
@@ -1689,7 +1707,7 @@ pub fn footprint_hang(scmap: &ScMap, pos: [f32; 3], l: [f32; 3], fw: [f32; 3], h
                 pos[1] + l[1] * a * half[0] + fw[1] * b * half[1],
                 pos[2] + l[2] * a * half[0] + fw[2] * b * half[1],
             ];
-            p[1] - crate::play::sample_terrain_y(scmap, p[0], p[2])
+            p[1] - crate::play::sample_ground_y(scmap, p[0], p[2], seabed)
         })
         .fold(f32::NEG_INFINITY, f32::max)
 }
@@ -2557,6 +2575,8 @@ enum VfxOp<'a> {
     Explosion([f32; 3], f32),
     Contrail([f32; 3], f32),
     Wake([f32; 3], [f32; 3], f32),
+    /// Phase 209: rising bubbles at a point (the surface over a moving seabed walker).
+    Bubbles([f32; 3]),
     /// Phase 179: a structure's attached idle emitter `(emitter, pos, scale, max particle size)`.
     IdleEmitter(&'a crate::effects::CompiledEmitter, [f32; 3], f32, f32),
     /// Phase 179: a procedural idle particle `(kind, pos, rgb, scale)`.
@@ -2571,6 +2591,7 @@ impl VfxOp<'_> {
             VfxOp::Explosion(p, s) => vfx.spawn_explosion(p, s),
             VfxOp::Contrail(p, s) => vfx.spawn_contrail(p, s),
             VfxOp::Wake(p, v, s) => vfx.spawn_wake(p, v, s),
+            VfxOp::Bubbles(p) => vfx.spawn_bubbles(p),
             VfxOp::IdleEmitter(em, p, s, max) => vfx.spawn_emitter_capped(
                 em,
                 p,
@@ -2985,6 +3006,16 @@ fn update_unit_vis<'a>(
         st.water_w = if primed { approach(st.water_w, tw, dt / 0.6) } else { tw };
     }
 
+    // Phase 209: seabed walkers (`RULEUMT_Amphibious`: ACUs, SACUs, Monkeylord, Wagner, ...)
+    // stand on the drawn terrain under the water, with the water surface over them; floating
+    // amphibians (engineers) and hover units stay on the surface. The drop is continuous at the
+    // waterline, so walkers follow the shore slope down. Render-only: the sim has no ground
+    // height and projectiles still end at the surface above them (Phase 222 does the layers).
+    let on_bed =
+        u.domain != NavDomain::Naval && fx.motion_kind != MotionAnimKind::HoverModel && crate::play::walks_on_seabed(u);
+    let bed_dy = if on_bed { crate::play::seabed_drop(scmap, xy[0], xy[1]) } else { 0.0 };
+    st.extra_lift += bed_dy;
+
     // Phase 139: ground contact. Land units (not hover, not carried) pitch / roll with the
     // drawn terrain under their footprint; structures rest on its lowest point.
     st.ground_pitch = 0.0;
@@ -3010,13 +3041,13 @@ fn update_unit_vis<'a>(
             st.ground_dy = footprint_drop(scmap, xy, half);
         } else {
             let yaw = if st.heading_init { st.heading } else { 0.0 };
-            let (gp, gr) = ground_tilt(scmap, xy, yaw, half);
+            let (gp, gr) = ground_tilt_on(scmap, xy, yaw, half, on_bed);
             st.ground_pitch = gp;
             st.ground_roll = gr;
             // Suspension pitch / roll (and crests) pivot on the base edge that stays down
             // instead of lifting the other end off the ground.
             let (l, _, fw) = ypr_basis(yaw, st.pitch + gp, st.bank + gr);
-            st.ground_dy = -footprint_hang(scmap, [xy[0], terrain_y, xy[1]], l, fw, half).max(0.0);
+            st.ground_dy = -footprint_hang_on(scmap, [xy[0], terrain_y + bed_dy, xy[1]], l, fw, half, on_bed).max(0.0);
         }
     }
     let lift = if u.domain == NavDomain::Air && uvis.altitude > 0.0 {
@@ -3702,6 +3733,25 @@ fn update_unit_vis<'a>(
             }
             out.vfx.push(VfxOp::Wake(add_scaled(bow, l, side * r * 0.2), wake_out, 0.45 * r));
             out.vfx.push(VfxOp::Wake(stern, add_scaled([0.0; 3], fw, -0.6), 0.6 * r));
+        }
+    }
+
+    // Phase 209: FA's `MovementEffects.Seabed` (`UnderWater01` = `underwater_bubbles_01_emit.bp`
+    // on the hull bones) for a seabed walker moving under water: bubbles break the surface over
+    // it. Walkers without that entry (Monkeylord, Megalith, Wagner, ...) get none, as in FA.
+    // `wake_accum` is free here: seabed walkers are neither ships nor hover units.
+    if vis
+        && on_bed
+        && fx.seabed_bubbles
+        && speed > 0.3
+        && bed_dy < -0.8
+        && let Some(wl) = water
+    {
+        st.wake_accum += if primed { dt * 6.0 } else { 0.0 };
+        let n = (st.wake_accum.floor() as usize).min(2);
+        st.wake_accum -= n as f32;
+        for _ in 0..n {
+            out.vfx.push(VfxOp::Bubbles([xy[0], wl + 0.05, xy[1]]));
         }
     }
 
@@ -4523,6 +4573,7 @@ fn build_unit_rig_and_fx(
             fx.winged = inf.winged;
             fx.contrail = inf.winged && (inf.max_airspeed >= 14.0 || utype.tier >= 2);
             fx.build_rate = inf.build_rate.clamp(0.25, 10.0);
+            fx.seabed_bubbles = inf.seabed_bubbles;
             if let Some(rr) = ws
                 .iter()
                 .filter(|w| w.recoil_return_speed > 0.01 && w.recoil_distance.abs() > 0.01)
@@ -9546,6 +9597,200 @@ pub fn cmd_anim_snapshots(
         }
     }
 
+    // 5. Phase 209 seabed snapshot: seabed walkers (`RULEUMT_Amphibious`: Monkeylord, UEF ACU,
+    // Wagner) and a floating engineer (`RULEUMT_AmphibiousFloating`) walk from a shore into
+    // deep water. `seabed_shore.png` is taken while the ACU walks down the slope,
+    // `seabed_deep.png` once the Monkeylord is in deep water. Evidence only (FA units).
+    if map.scmap.water.has_water {
+        let wl = map.scmap.water.elevation;
+        let h_at = |x: f32, z: f32| crate::scene::sample_scmap_height(&map.scmap, x, z);
+        let (mw, mh) = (map.scmap.map_width, map.scmap.map_height);
+        // Deep spot (at least 6 m of water) with the nearest shore (dry land) within 90 m.
+        let mut best: Option<(f32, [f32; 2], [f32; 2])> = None;
+        for gz in (24..map.scmap.map_height as i64 - 24).step_by(12) {
+            for gx in (24..map.scmap.map_width as i64 - 24).step_by(12) {
+                let (fx, fz) = (gx as f32, gz as f32);
+                if h_at(fx, fz) > wl - 6.0 {
+                    continue;
+                }
+                for k in 0..16 {
+                    let a = k as f32 * std::f32::consts::TAU / 16.0;
+                    let (dx, dz) = (a.cos(), a.sin());
+                    let shore = (1..90).map(|s| s as f32).find(|&s| h_at(fx + dx * s, fz + dz * s) > wl + 0.8);
+                    // A walkable shore: no step over 0.35 m per metre from the deep spot to 6 m
+                    // inland (cliffs stop the walkers at the waterline).
+                    let gentle = |s: f32| {
+                        (0..(s as i32 + 6)).all(|i| {
+                            let i = i as f32;
+                            (h_at(fx + dx * (i + 1.0), fz + dz * (i + 1.0)) - h_at(fx + dx * i, fz + dz * i)).abs()
+                                < 0.35
+                        })
+                    };
+                    if let Some(s) = shore.filter(|&s| s >= 12.0 && gentle(s)) {
+                        let land = [fx + dx * (s + 6.0), fz + dz * (s + 6.0)];
+                        let inside = land[0] > 8.0 && land[1] > 8.0 && land[0] < mw - 8.0 && land[1] < mh - 8.0;
+                        if inside && h_at(land[0], land[1]) > wl + 0.5 && best.is_none_or(|b| s < b.0) {
+                            best = Some((s, [fx, fz], land));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, deep, land)) = best {
+            let (mut w, _) = make_sandbox()?;
+            let dir = {
+                let d = [deep[0] - land[0], deep[1] - land[1]];
+                let n = d[0].hypot(d[1]).max(1e-3);
+                [d[0] / n, d[1] / n]
+            };
+            let side = [-dir[1], dir[0]];
+            let at = |back: f32, lat: f32| {
+                let p = [land[0] - dir[0] * back + side[0] * lat, land[1] - dir[1] * back + side[1] * lat];
+                ((p[0] * scale_f) as i64, (p[1] * scale_f) as i64)
+            };
+            let mut ids = Vec::new();
+            for (tid, back, lat) in
+                [("URL0402", 4.0, -9.0), ("UEL0001", 0.0, 0.0), ("URL0203", 0.0, 5.0), ("URL0105", 0.0, 9.0)]
+            {
+                if let Some(id) = w.spawn_unit(0, tid, at(back, lat)) {
+                    ids.push((tid, id));
+                }
+            }
+            for &(_, id) in &ids {
+                let goal = ((deep[0] * scale_f) as i64, (deep[1] * scale_f) as i64);
+                w.issue(0, Command::Move { units: vec![id], x: goal.0, y: goal.1, queue: false });
+            }
+            let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+            session.fog_of_war = false;
+            let m_fresh = meshes.clone();
+            let depth_of = |s: &crate::play::PlaySession, tid: &str| {
+                ids.iter().find(|(t, _)| *t == tid).and_then(|&(_, id)| s.world.unit(id)).map(|u| {
+                    let (x, z) = (u.pos.x as f32 / scale_f, u.pos.y as f32 / scale_f);
+                    (wl - h_at(x, z), [x, z])
+                })
+            };
+            let mut shots = 0;
+            for _ in 0..1200 {
+                session.interp.borrow_mut().capture_before_step(&session.world);
+                session.world.step();
+                let acu = depth_of(&session, "UEL0001");
+                let ml = depth_of(&session, "URL0402");
+                let (name, focus) = match (shots, acu, ml) {
+                    (0, Some((d, p)), _) if d > 1.2 => ("seabed_shore", p),
+                    (1, _, Some((d, p))) if d > 4.0 => ("seabed_deep", p),
+                    _ => {
+                        let cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, wl, aspect);
+                        let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+                        continue;
+                    }
+                };
+                let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, wl, aspect);
+                cam.target = [focus[0], wl, focus[1]];
+                cam.distance = 46.0;
+                cam.yaw = dir[0].atan2(dir[1]) + 1.2;
+                cam.pitch = 0.42;
+                let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+                let out = out_dir.join(format!("{name}.png"));
+                let gpu = crate::play::render_skirmish_snapshot(
+                    Some(game_dir),
+                    &session,
+                    &map,
+                    &m_fresh,
+                    width,
+                    height,
+                    &out,
+                    Some(cam),
+                )?;
+                println!(
+                    "snapshot [{name}]: {} ({width}x{height}, {gpu}, tick={})",
+                    out.display(),
+                    session.world.tick()
+                );
+                for &(tid, id) in &ids {
+                    if let Some(u) = session.world.unit(id) {
+                        let (x, z) = (u.pos.x as f32 / scale_f, u.pos.y as f32 / scale_f);
+                        let (lift, _, _) = m_fresh.living.unit_render_pose_override(
+                            u,
+                            session.interp.borrow().unit_visual(u),
+                            m_fresh.living.frame_time(),
+                        );
+                        let drawn = crate::play::sample_terrain_y(&map.scmap, x, z) + lift;
+                        println!(
+                            "  {tid}: water depth {:.2} m, bed y {:.2}, surface y {:.2}, drawn origin y {:.2}",
+                            wl - h_at(x, z),
+                            crate::scene::sample_terrain_mesh_height(&map.scmap, x, z),
+                            wl,
+                            drawn
+                        );
+                    }
+                }
+                shots += 1;
+                if shots == 2 {
+                    break;
+                }
+            }
+            if shots < 2 {
+                println!("snapshot [seabed]: only {shots} of 2 shots (walkers did not reach the depths)");
+            }
+            // `seabed_acu.png`: the submerged ACU close up, selected and damaged (selection ring,
+            // health bar, strategic icon), building a sonar from the bed (build beams).
+            if let Some(&(_, acu)) = ids.iter().find(|(t, _)| *t == "UEL0001") {
+                session.world.set_unit_hp_pct(acu, 60);
+                session.selected = vec![acu];
+                // A sonar (a water structure) a few metres deeper than the ACU: built from the bed.
+                let p = session.world.unit(acu).map(|u| (u.pos.x, u.pos.y)).unwrap_or_default();
+                let site = session.world.snap_build_pos(
+                    "UEB3102",
+                    p.0 + (dir[0] * 7.0 * scale_f) as i64,
+                    p.1 + (dir[1] * 7.0 * scale_f) as i64,
+                );
+                session.world.issue(
+                    0,
+                    Command::Build { builder: acu, unit_type: "UEB3102".into(), x: site.0, y: site.1, queue: false },
+                );
+                let mut taken = false;
+                for _ in 0..600 {
+                    session.interp.borrow_mut().capture_before_step(&session.world);
+                    session.world.step();
+                    let Some((d, p)) = depth_of(&session, "UEL0001") else { break };
+                    let building = session.world.unit(acu).is_some_and(|u| u.build.is_some());
+                    let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, wl, aspect);
+                    cam.target = [p[0], wl - 1.0, p[1]];
+                    cam.distance = 24.0;
+                    cam.yaw = dir[0].atan2(dir[1]) + 1.5;
+                    cam.pitch = 0.5;
+                    let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+                    if !(building && d > 0.8 && session.world.tick().is_multiple_of(5)) {
+                        continue;
+                    }
+                    let out = out_dir.join("seabed_acu.png");
+                    let gpu = crate::play::render_skirmish_snapshot(
+                        Some(game_dir),
+                        &session,
+                        &map,
+                        &m_fresh,
+                        width,
+                        height,
+                        &out,
+                        Some(cam),
+                    )?;
+                    println!(
+                        "snapshot [seabed_acu]: {} ({width}x{height}, {gpu}, tick={}, ACU in {d:.2} m of water)",
+                        out.display(),
+                        session.world.tick()
+                    );
+                    taken = true;
+                    break;
+                }
+                if !taken {
+                    println!("snapshot [seabed_acu]: skipped (the ACU did not build from under water)");
+                }
+            }
+        } else {
+            println!("snapshot [seabed]: skipped (no deep water near a shore on {map_name})");
+        }
+    }
+
     Ok(())
 }
 
@@ -9553,6 +9798,36 @@ pub fn cmd_anim_snapshots(
 mod tests {
     use super::*;
     use crate::sim::SCALE;
+
+    /// Phase 209: a unit that died on the seabed (or a submerged sub) sinks from where it was
+    /// drawn; a ship that died on the surface still sinks from the surface.
+    #[test]
+    fn phase209_deep_water_wreck_sinks_from_where_the_unit_was_drawn() {
+        let mut sm = crate::pick_tests::flat_scmap();
+        sm.heightmap.iter_mut().for_each(|h| *h = 400); // 4 m bed under 10 m water
+        let w = crate::skirmish::Wreck {
+            id: 3,
+            type_id: "RT".into(),
+            pos: crate::sim::Vec2 { x: 100 * SCALE, y: 100 * SCALE },
+            mass_left: 1,
+        };
+        let pose = |world_y: f32, age: f32| {
+            let mut dead = U32Map::default();
+            dead.insert(3, DeadPose { yaw: 0.0, pitch: 0.0, roll: 0.0, world_y, was_air: false, impacted: false });
+            let mut seen = U32Map::default();
+            seen.insert(3, (0.0, 0));
+            let v = WreckView { time: age, dying: Vec::new(), wrecks_seen: &seen, dead_poses: &dead };
+            v.pose(&w, &sm).unwrap().dy
+        };
+        // On the bed (drawn origin y 4): stays on the bed from the first frame.
+        assert!((pose(4.0, 0.0) + 6.0).abs() < 1e-4);
+        assert!((pose(4.0, 30.0) + 6.0).abs() < 1e-4);
+        // On the surface: starts at the surface, ends on the bed (unchanged behaviour).
+        assert!(pose(10.0, 0.0).abs() < 1e-4);
+        assert!((pose(10.0, 30.0) + 6.0).abs() < 1e-4);
+        // Half way down (a submerged sub): starts there.
+        assert!((pose(8.0, 0.0) + 2.0).abs() < 1e-4);
+    }
 
     /// Phase 211: every FA slider and storage manip travels as far in the drawn scene as in
     /// FA. Sliders (`CreateSlider` goals) are raw mesh units in the bone's frame, so FA moves

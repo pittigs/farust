@@ -15476,31 +15476,162 @@ Turning on `effects::per_weapon_fx` for a faction and running `farust weapon-fir
 **Open for the owner.** A look check of a Cybran fight (Loyalist, Monkeylord, Rhino, ACU with
 MLG). Is the thin FA-width beam right, or does it need a larger pixel floor?
 
-### Phase 209 — Seabed walkers walk on the seabed (planned; note from the owner's play, 2026-12-13)
+### Phase 209 — Seabed walkers walk on the seabed (done 2026-12-13 on `t3/phase-209-seabed-walkers`; presentation only; the rules half is a proposal for Phase 222, waiting for the owner)
 
 **Report.** "cybran is moving above the water withe the monkey": a Monkeylord (URL0402)
 crossing open water on the surface.
 
-**Cause (read, not yet reproduced).** URL0402 is `MotionType = 'RULEUMT_Amphibious'` with
-`LayerChangeOffsetHeight = -3`: in FA it walks on the seabed, under water. farust folds
-`RULEUMT_Amphibious` and `RULEUMT_AmphibiousFloating` into one `MotionKind::Amphibious`
-(`src/skirmish.rs`, motion-type match), so seabed walkers are handled like the floating
-engineers and hover on the surface. The same holds for every other `RULEUMT_Amphibious`
-unit (ACUs, SACUs, the amphibious tanks and experimentals).
+**Cause (reproduced, confirmed with one correction).** URL0402 is `MotionType =
+'RULEUMT_Amphibious'` (`LayerChangeOffsetHeight = -3`); in FA it walks on the seabed. The
+sim folds `RULEUMT_Amphibious`, `RULEUMT_AmphibiousFloating` (and, for pathing domain,
+`RULEUMT_Hover`) into one amphibious class, so the renderer could not tell walkers from
+floaters. The correction: the renderer did not "place them like floating engineers" on
+purpose; it placed *every* non-air unit at `play::sample_terrain_y` = `max(terrain, water)`,
+so anything in water stood on the water plane unless a later branch sank it (subs, Phase 194).
+Reproduced with the new `anim --snapshots` scene on SCMP_009 (numbers below): every walker's
+drawn origin was at the surface (17.50) over a bed 1.3 to 6.7 m lower.
 
-**Work.**
-- List every FA and content unit per motion type and how it is drawn in water today.
-- Draw seabed walkers on the seabed (terrain height, not the water plane), with the water
-  surface over them, a wake / bubble trail and FA's `LayerChangeOffsetHeight` on entry and
-  exit; floating units stay on the surface.
-- Decide the rules half with the owner: in FA a unit on the seabed is on the `Seabed`
-  layer (most direct-fire weapons cannot hit it, torpedoes can; many of its own weapons do
-  not fire under water). If the sim treats them as surface units today, changing it is a
-  rules bump with golden re-pin and an AI check (naval maps, Seton's).
+**Measured first: FA and content units by `Physics.MotionType`** (every `*_unit.bp` in
+units.scd plus `content/farust-content`; script output, no FA files kept; the weapon counts in
+the proposal use the 383 FA units with a `PRODUCT*` category):
 
-**Exit.** A Monkeylord and an ACU crossing a lake are drawn on the bed in a before / after
-pair; the motion-type table is in the phase notes; the layer rules either match FA or are
-waived by the owner.
+| MotionType | FA / content | units | `LayerChangeOffsetHeight` | `Elevation` | FA `MovementEffects` layers | farust sim class (nav grid) | drawn before 209 | drawn after 209 |
+|---|---|---|---|---|---|---|---|---|
+| `RULEUMT_Amphibious` | 17 / 14 | ACUs UAL/UEL/URL/XSL0001, SACUs UAL/UEL/URL/XSL0301, UAL0401, UEL0401, URL0402, XRL0403, XSL0401, URL0203, XEL0305, XRL0305, XSL0303; content: Bloom arborist / gardener / grafter / lancer beetle / seedling / wandering grove, Lattice architect / assembler / builder swarm / conduit / kernel / seed, Rustborn foreman / scrap leviathan | -0.2 (URL0203) to -3.25 (UAL0401); none on XEL0305, XRL0403, XSL0303, XSL0401 and all content | 1 on UEL0401, else none | Land (all); Seabed on the 8 ACUs/SACUs (`UnderWater01`), XSL0303 (`UnderWater01`), UEL0401 (`Shoreline01`) | Amphibious (seabed slope limit) | **on the water surface** (wrong) | on the drawn terrain under the water |
+| `RULEUMT_AmphibiousFloating` | 8 / 0 | engineers UEL/URL0105, 0208, 0309, XEL0209; URS0201 (Cybran destroyer) | none, URS0201 -1 | none | Land / Water | Amphibious (same grid as walkers) | surface | surface (unchanged, correct) |
+| `RULEUMT_Hover` | 19 / 17 | Aeon/Seraphim hover tanks, engineers, UEL0203 Riptide, DAL0310, XSL0402, OPC2002; content: Lattice drones, Rustborn hopper / skyhooks | none | 0.11 to 2.5 | Land / Water | Amphibious domain, Hover grid | surface + `Elevation` (Phase 190) | unchanged, correct |
+| `RULEUMT_Water` | 27 / 17 | ships | none | none | Water | Naval | surface, rocking | unchanged |
+| `RULEUMT_SurfacingSub` | 13 / 2 | subs, UAS0401, UES0401, XSS0201 | none | -1.5 to -5 | Sub / Water | Naval | sunk (Phase 194) | unchanged |
+| `RULEUMT_Land` | 50 / 45 | land units | none | none | Land | Land (no water) | terrain | unchanged |
+| `RULEUMT_Air` | 60 / 26 | aircraft | n/a | n/a | Air | Air | flight | unchanged |
+
+Already right, struck with evidence: floating engineers (URL0105 in the snapshot: drawn
+17.50 over 3.70 m of water, before and after), hover units (Phase 190 test
+`phase190_hover_elevation_comes_from_the_blueprint`), ships and subs (Phase 194), the
+`AnimationWater` clip of the floating engineers (unchanged path). Height used by the sim for
+targeting: none; the sim is 2D plus air altitude, the renderer draws shots to `surface + 1.2`
+(direct) / `surface + 0.35` (arcs) at the target's XZ. Not changed here.
+`LayerChangeOffsetHeight` is read but not used for drawing (FA's engine uses it for the
+layer switch, see the proposal; a walker's drawn origin is simply on the terrain).
+
+**Done (render only; `RULES_VERSION`, protocol, goldens and `sim-run --ticks 10000 --hash`
+= `35db8f2bd7a6faf2` unchanged).**
+- `MotionSpec::seabed` (`RULEUMT_Amphibious` only), render-only like Phase 190's
+  `hover_elevation`: the sim never reads it. 17 FA units have it (test), all 14 content
+  `RULEUMT_Amphibious` units too.
+- `play::sample_ground_y` / `seabed_drop` / `walks_on_seabed`: a seabed walker that is not
+  carried is drawn on `scene::sample_terrain_mesh_height` (the drawn terrain, seabed
+  included). The drop goes into the unit's `extra_lift`, so everything that reads the unit's
+  drawn height follows: the mesh, shadow casting (same instance), personal shield, selection
+  ring, health / shield / build bars, battlefield strategic icon anchor, muzzle and build-bone
+  positions (build beams leave the submerged ACU's bones), `FxUnit` (death FX). The drop is
+  continuous at the waterline: walkers follow the shore slope down, no pop (test, max 0.5 m
+  per tick on a 1:4 slope; measured < 0.5).
+- Ground contact (Phase 139) on the bed: `ground_tilt_on` / `footprint_hang_on` sample the
+  bed for seabed walkers (pitch / roll with the seabed slope; on the SCMP_009 shore the
+  Monkeylord's centre is drawn 0.77 m under the bed centre because its wide footprint rests
+  on the low corner, same rule as on land slopes).
+- Picking (`controls::unit_pick_center`) aims at the bed; order path lines (pending orders)
+  start at the unit on the bed.
+- Wrecks: a deep-water wreck now sinks from the height the unit was drawn at (a walker's wreck
+  stays on the bed instead of popping up to the surface; a sub's starts at its submerged depth;
+  a surface ship is unchanged).
+- Bubbles: FA's `MovementEffects.Seabed` (`UnderWater01` = `underwater_bubbles_01_emit.bp` in
+  `TerrainTypes.lua`, on the hull bones) is read into `UnitDisplayInfo::seabed_bubbles`
+  (8 ACUs/SACUs and XSL0303); a moving walker more than 0.8 m under water sends the existing
+  procedural bubble puffs up at the surface over it (~6 per second). Walkers without that entry
+  (Monkeylord, Megalith, Wagner, GC, Fatboy's `Shoreline01`) get none, as FA's data says. Not
+  the FA emitter itself: farust does not play terrain-type movement emitters for any layer yet
+  (no `GroundKickup` on land either).
+- Water: no shader change needed. The Phase 76 refraction copies the opaque pass with units
+  in it, so a walker on the bed reads as under the water (tinted, distorted, the surface and
+  its reflection over it); the old `water_quality=off` surface is alpha 0.05 + fresnel.
+
+**Evidence** (temp folder only, FA units, not in git; `farust anim --snapshots DIR --map
+SCMP_009`, new scene 5): `seabed_shore.png`, `seabed_deep.png`, `seabed_acu.png`.
+Drawn origin y, before → after (surface 17.50):
+
+| unit | shore shot: depth / bed | before | after | deep shot: depth / bed | before | after |
+|---|---|---|---|---|---|---|
+| URL0402 Monkeylord | 1.80 / 15.69 | 17.50 | 14.92 | 4.01 / 13.48 | 17.50 | 13.05 |
+| UEL0001 ACU | 1.28 / 16.22 | 17.50 | 16.12 | 3.68 / 13.83 | 17.50 | 13.79 |
+| URL0203 Wagner | 5.92 / 11.60 | 17.49 | 11.59 | 6.71 / 10.79 | 17.50 | 10.79 |
+| URL0105 engineer (floats) | 0.66 / 16.92 | 17.50 | 17.50 | 3.70 / 13.81 | 17.50 | 17.50 |
+
+Looked at: before, the Monkeylord stands on the water with its full mirror image under it;
+after, its legs are under the surface on the shore and in 4 m of water only the body and gun
+break the surface. `seabed_acu.png` (ACU in 3.74 m of water, selected, 60 % health, building a
+sonar): the selection ring and the health / build bars sit with the ACU under the water (ring
+seen through the refraction, partly broken up by the waves), the order line runs from the ACU
+to the site.
+
+**Tests.** `seabed209_tests.rs`: `seabed_drop_follows_the_shore_and_is_zero_on_land`,
+`seabed_walker_is_drawn_on_the_bed_and_a_floater_on_the_surface` (real frame builder: walker
+at the 4 m bed, floater at the 10 m surface, walker on land at 20 m; pick centre under water),
+`seabed_walker_walks_down_the_shore_without_a_pop`, `motion_type_sets_the_seabed_flag`,
+`seabed_bubbles_come_from_movement_effects_seabed`, `phase209_fa_seabed_walkers_from_the_install`
+(17 FA walkers; engineers, Sparky, hover tanks and subs are not);
+`render_prep::tests::phase209_deep_water_wreck_sinks_from_where_the_unit_was_drawn`. The two
+frame tests fail with the drop switched off (checked).
+
+**Checks.** `cargo fmt --check` clean; `cargo clippy --release -- -D warnings` clean (also
+`--tests`); `cargo test --release --no-fail-fast`: 1538 passed, 2 failed, 23 ignored, the two
+known trunk reds only (`phase103_exit_modes_on_fa_data`, `phase124_ai_plays_bloom_on_fa_data`).
+Perf gate pinned (`taskset -c 0`): first run failed `render_crowd` frame +13.7 % and the known
+`menu_shell` load; trunk and branch binaries back to back (2 rounds each, `--compare`):
+`render_crowd` frame −0.7 %, `sim_battle` −0.1 %, `content_factions` −0.5 %, `menu_shell`
+−1.1 % frame / +0.7 % load, all PASS; second gate run: only the known `menu_shell` load fail
+(`render_crowd` +2.6 %).
+
+**Not verified.**
+- Not watched in a live match: the bubble trail is not visible in the stills (the ACU is
+  hidden behind the Monkeylord in the shore shot and stands still while building in the close
+  up); the walk clip on the bed was not checked frame by frame (it is the same clip and
+  ground-contact path as on land).
+- Projectiles and beams fired at a submerged walker still end at `surface + 1.2` above it (the
+  sim lets surface weapons hit it, see below): a tank shooting a submerged ACU now visibly hits
+  the water over its head. That mismatch is the visible argument for Phase 222; not hidden here.
+- Minimap dots and strategic icons are XZ only (unchanged by construction); the strategic
+  icon anchor follows the drawn height, its depth test against the water was not checked at
+  strategic zoom.
+- `URS0201` (Cybran destroyer, `RULEUMT_AmphibiousFloating`, NAVAL): which sim domain it gets
+  was not checked here; it is not a seabed walker either way.
+- Fatboy's `Shoreline01` seabed effect (shore foam) is not drawn.
+
+**Rules proposal for Phase 222 (written only; owner decides).** FA puts a walker on the
+`Seabed` layer when it is under water (`LayerChangeOffsetHeight` reads as the depth offset at
+which the layer switches, e.g. -0.9 for ACUs, -3 for the Monkeylord: to confirm against the
+engine in 222). Counted over the 383 FA units (`FireTargetLayerCapsTable` key = the shooter's
+layer, value = target layers; `AboveWaterTargetsOnly` / `AboveWaterFireOnly` override it):
+
+| question | FA data | farust sim today |
+|---|---|---|
+| Which weapons can hit a unit on the seabed? | 64 of 301 surface-attack weapons list `Seabed` without `AboveWaterTargetsOnly`: 42 `Anti Navy` (torpedoes, depth charges), 20 `Defense` (anti-torpedo), 1 bomb, 1 missile; on 44 units (20 naval, 9 structures, 7 air, 7 land walkers' own torpedoes, 1 other). The other 237 (85 direct fire, 34 naval direct fire, 29 missiles, 20 artillery, 7 experimental direct fire, 48 AA, ...) cannot (190 weapons carry `AboveWaterTargetsOnly`). | A walker in water is a land target: every anti-surface weapon hits it, and **no** torpedo can (`naval_only` weapons need a `Naval` domain target; torpedo-only units such as subs skip it when picking targets). Inverted against FA. |
+| Which of a walker's own weapons fire from the bed? | 13 of 61: the torpedoes of the Monkeylord, Megalith, Wagner, XRL0305, Fatboy, XSL0303 and the Cybran ACU (`NaniteTorpedoTube` enhancement), 2 anti-torpedo defences, the UEF ACU's tactical / nuke missiles (enhancements) and the Seraphim ACU / SACU `Missile` weapon. 41 weapons carry `AboveWaterFireOnly`; 7 walkers have no weapon under water (Aeon ACU and SACU, GC UAL0401, UEF SACU, Cybran SACU, Percival XEL0305, Ythotha XSL0401). FA checks the muzzle: in shallow water a tall walker's guns may still be above it. | All 61 fire anywhere. |
+| Who sees a walker under water? | Sonar on 67 units, `WaterVisionRadius` on 62 (16 of the 17 walkers carry it), radar on 55; FA's radar does not see the `Seabed`/`Sub` layers, sonar does (to confirm with Phase 224). | Radar and vision see it like a land unit. |
+| Transports | All 17 walkers have a `TransportClass` (2 to 10); FA loads them on land only. | Not layer aware (to check in 226). |
+| Pathing | Floating engineers ride the surface in FA. | They share the walkers' grid with the seabed slope limit (pathing, not presentation). |
+
+What 222 would change: a per-unit layer (`Land` / `Seabed` by depth against
+`LayerChangeOffsetHeight`, mirrored for subs), weapon target filters from
+`FireTargetLayerCapsTable` + `AboveWaterTargetsOnly` per target layer, fire permission from
+the shooter's layer + `AboveWaterFireOnly`, sonar-only detection of the seabed layer, then the
+renderer's projectile end point at the drawn target. Rules bump, golden re-pin, AI matrix
+(Phase 228 tool) before / after on Seton's Clutch and two other naval maps.
+
+Expected impact (to measure, not measured): a commander in water becomes immune to 237 of 301
+weapons and killable only by torpedoes, torpedo bombers, torpedo-carrying walkers and naval
+units; most ACUs that walk into the sea stop shooting (7 walkers fully silent). The AI must
+(a) count only weapons that can reach the target's layer in its threat maps, (b) build torpedo
+answers on water maps, (c) not lose its own commander by sending it through deep water where
+it cannot shoot back. Cybran gains the most (Monkeylord, Megalith, Wagner and the ACU kit keep
+torpedoes under water); the Aeon GC and the Seraphim Ythotha lose all fire while submerged,
+the Fatboy keeps only its torpedo. With
+the current hard-AI faction order (Cybran ≈ Aeon ≫ Seraphim > UEF) this probably widens the
+Cybran lead on naval maps; balance is the playerbase's call after the rules match FA.
+
+Owner decisions: (1) take FA's layer rules as above in 222 (recommended, FA parity); (2) if
+yes, whether the AI threat changes ship in the same rules bump or one after.
 
 ## Roadmap — Phases 210–249: true to FA in play, a believable opponent, shippable (planned 2026-12-13)
 

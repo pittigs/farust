@@ -2600,6 +2600,7 @@ impl ContentUnit {
             motion_type: motion_type.to_string(),
             has_treads: false,
             has_hover_fx: motion_type == "RULEUMT_Hover",
+            seabed_bubbles: false,
             elevation: 0.0,
             uniform_scale: 1.0,
             has_uniform_scale: false,
