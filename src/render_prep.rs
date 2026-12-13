@@ -9444,7 +9444,7 @@ pub const IDLE_PGENS: [(&str, [&str; 3]); 7] = [
 ];
 
 /// Phase 179: a sandbox on `map_name` with the content factions loaded, and a flat dry spot.
-fn idle_sandbox(
+pub(crate) fn idle_sandbox(
     game_dir: &Path,
     map_name: &str,
 ) -> Result<(crate::skirmish::Skirmish, crate::skirmish::MapContext, crate::skirmish::Catalog, (i64, i64)), String> {

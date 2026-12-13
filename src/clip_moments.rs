@@ -913,6 +913,198 @@ pub fn print_report(rows: &[KeyRow], detail: u8, check: bool) -> Result<(), Stri
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Frame strips (evidence; FA art, written outside the repository)
+// ---------------------------------------------------------------------------------------------
+
+/// One strip: a name and the frames it saved.
+struct Strip {
+    name: String,
+    frames: Vec<std::path::PathBuf>,
+}
+
+/// A headless session around one unit, stepping sim and render together.
+struct StripRig<'a> {
+    session: crate::play::PlaySession,
+    map: crate::skirmish::MapContext,
+    meshes: &'a crate::play::UnitMeshCache,
+    cam: crate::camera::OrbitCamera,
+    game_dir: &'a Path,
+    out_dir: &'a Path,
+    size: (u32, u32),
+}
+
+impl StripRig<'_> {
+    fn step(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            // Endless stores: upgrades and shots never stall.
+            for a in self.session.world.armies_mut() {
+                a.mass = a.mass_cap.max(a.mass);
+                a.energy = a.energy_cap.max(a.energy);
+            }
+            self.session.interp.borrow_mut().capture_before_step(&self.session.world);
+            self.session.world.step();
+            let _ = crate::play::build_skirmish_render_frame(&self.session, &self.map.scmap, self.meshes, &self.cam);
+        }
+    }
+
+    fn shot(&self, name: &str, frame: &str) -> Result<std::path::PathBuf, String> {
+        let out = self.out_dir.join(format!("{name}_{frame}.png"));
+        crate::play::render_skirmish_snapshot(
+            Some(self.game_dir),
+            &self.session,
+            &self.map,
+            self.meshes,
+            self.size.0,
+            self.size.1,
+            &out,
+            Some(self.cam.clone()),
+        )?;
+        println!("  {} (tick {})", out.display(), self.session.world.tick());
+        Ok(out)
+    }
+}
+
+/// `farust anim --clip-strips DIR [GAME_DIR] [--map M] [--size WxH]`: start / middle / end
+/// frames of the Phase 218 clip moments (FA art: write them outside the repository):
+/// each faction's T1 land factory and mass extractor upgrading, a deploying artillery piece
+/// per faction, and the `AnimationPermOpen` hatches opening after construction.
+pub fn cmd_clip_strips(game_dir: &Path, map_name: &str, out_dir: &Path, size: (u32, u32)) -> Result<(), String> {
+    use crate::sim::SCALE;
+    use crate::skirmish::Command;
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+    let (_, _, catalog, _) = crate::render_prep::idle_sandbox(game_dir, map_name)?;
+    let meshes = crate::play::UnitMeshCache::load(Some(game_dir), &catalog);
+    let aspect = size.0 as f32 / size.1.max(1) as f32;
+    let new_rig = |focus: (i64, i64), dist: f32| -> Result<(StripRig<'_>, (i64, i64)), String> {
+        let (w, map, _, c) = crate::render_prep::idle_sandbox(game_dir, map_name)?;
+        let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+        session.fog_of_war = false;
+        let at = (c.0 + focus.0 * SCALE, c.1 + focus.1 * SCALE);
+        let (fx, fz) = (at.0 as f32 / SCALE as f32, at.1 as f32 / SCALE as f32);
+        let fy = crate::play::sample_terrain_y(&map.scmap, fx, fz);
+        let mut cam = crate::camera::OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, fy, aspect);
+        cam.target = [fx, fy + 1.0, fz];
+        cam.distance = dist;
+        cam.yaw = 0.35;
+        cam.pitch = 0.42;
+        Ok((StripRig { session, map, meshes: &meshes, cam, game_dir, out_dir, size }, at))
+    };
+    let mut strips: Vec<Strip> = Vec::new();
+
+    // (a) Upgrades: T1 land factory -> T2, T1 mass extractor -> T2.
+    let upgrades: [(&str, &str, &str); 8] = [
+        ("uef_factory", "UEB0101", "UEB0201"),
+        ("aeon_factory", "UAB0101", "UAB0201"),
+        ("cybran_factory", "URB0101", "URB0201"),
+        ("seraphim_factory", "XSB0101", "XSB0201"),
+        ("uef_mex", "UEB1103", "UEB1202"),
+        ("aeon_mex", "UAB1103", "UAB1202"),
+        ("cybran_mex", "URB1103", "URB1202"),
+        ("seraphim_mex", "XSB1103", "XSB1202"),
+    ];
+    for (name, from, to) in upgrades {
+        let dist = if name.ends_with("factory") { 30.0 } else { 12.0 };
+        let (mut r, at) = new_rig((0, 0), dist)?;
+        let id = r.session.world.spawn_unit(0, from, at).ok_or_else(|| format!("cannot spawn {from}"))?;
+        r.step(30);
+        let mut frames = vec![r.shot(name, "0_before")?];
+        r.session.world.issue(0, Command::Upgrade { unit: id, target_type: to.to_string() });
+        let prog = |r: &StripRig<'_>| {
+            r.session.world.unit(id).and_then(|u| u.build.as_ref()).map_or(-1, |j| j.progress_permille())
+        };
+        for (k, want) in [(1, 50), (2, 500), (3, 950)] {
+            let mut guard = 0;
+            while prog(&r) < want && r.session.world.unit(id).is_some_and(|u| u.type_id == from) && guard < 20_000 {
+                r.step(1);
+                guard += 1;
+            }
+            frames.push(r.shot(name, &format!("{k}_progress{}", want / 10))?);
+        }
+        let mut guard = 0;
+        while r.session.world.unit(id).is_some_and(|u| u.type_id == from) && guard < 20_000 {
+            r.step(1);
+            guard += 1;
+        }
+        r.step(20);
+        frames.push(r.shot(name, &format!("4_done_{}", to.to_ascii_lowercase()))?);
+        strips.push(Strip { name: name.to_string(), frames });
+    }
+
+    // (b) Deploying artillery / unpacking weapons (target 40 units away, beyond MinRadius).
+    let deployers: [(&str, &str, i64); 5] = [
+        ("uef_artillery", "UEL0304", 40),
+        ("cybran_artillery", "URL0304", 40),
+        ("seraphim_artillery", "XSL0304", 40),
+        ("aeon_sniper", "XAL0305", 30),
+        ("uef_mml", "UEL0111", 25),
+    ];
+    for (name, id_s, range) in deployers {
+        let (mut r, at) = new_rig((0, 0), 11.0)?;
+        let id = r.session.world.spawn_unit(0, id_s, at).ok_or_else(|| format!("cannot spawn {id_s}"))?;
+        r.step(30);
+        let mut frames = vec![r.shot(name, "0_packed")?];
+        // The target appears only now, so the weapon starts packed.
+        let target =
+            r.session.world.spawn_unit(1, "UEB1301", (at.0 + range * SCALE, at.1)).ok_or("cannot spawn the target")?;
+        r.session.world.rebuild_spatial();
+        r.session.world.issue(0, Command::Attack { units: vec![id], target, queue: false });
+        let frac = |r: &StripRig<'_>| {
+            r.session.world.unit(id).map_or(0.0, |u| {
+                u.weapons
+                    .iter()
+                    .find(|w| w.fire.unpacks)
+                    .map_or(0.0, |w| unpack_fraction(w.unpacked, w.fire.unpack_ticks))
+            })
+        };
+        for (k, want) in [(1, 0.5), (2, 1.0)] {
+            let mut guard = 0;
+            while frac(&r) < want && guard < 600 {
+                r.step(1);
+                guard += 1;
+            }
+            println!("  {name}: sim unpack fraction {:.2} after {guard} ticks", frac(&r));
+            frames.push(r.shot(name, &format!("{k}_unpacked{}", (want * 100.0) as u32))?);
+        }
+        strips.push(Strip { name: name.to_string(), frames });
+    }
+
+    // (c) `AnimationPermOpen`: hatches open once after construction (spawned into a running view).
+    let openers: [(&str, &str); 5] = [
+        ("aeon_t3_sam", "UAB2304"),
+        ("aeon_t2_flak", "UAB2204"),
+        ("uef_smd", "UEB4302"),
+        ("cybran_smd", "URB4302"),
+        ("seraphim_smd", "XSB4302"),
+    ];
+    for (name, id_s) in openers {
+        let (mut r, at) = new_rig((0, 0), 12.0)?;
+        r.step(30);
+        r.session.world.spawn_unit(0, id_s, at).ok_or_else(|| format!("cannot spawn {id_s}"))?;
+        let mut frames = Vec::new();
+        for (k, ticks) in [(0, 1), (1, 9), (2, 40)] {
+            r.step(ticks);
+            frames.push(r.shot(name, &format!("{k}_t{}", r.session.world.tick()))?);
+        }
+        strips.push(Strip { name: name.to_string(), frames });
+    }
+
+    // One image per strip (frames side by side) when ImageMagick is installed.
+    for s in &strips {
+        let out = out_dir.join(format!("strip_{}.png", s.name));
+        let ok = std::process::Command::new("convert")
+            .args(s.frames.iter().map(|p| p.as_os_str()))
+            .arg("+append")
+            .arg(&out)
+            .status()
+            .is_ok_and(|st| st.success());
+        if ok {
+            println!("strip {}: {}", s.name, out.display());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

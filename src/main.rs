@@ -285,7 +285,7 @@ pub const USAGE: &[&str] = &[
     "  farust textures [FILE.scd] [--limit N] [--check]",
     "  farust dds <PATH> [FILE.scd] [--png OUT.png]",
     "  farust effects [GAME_DIR] [--check] [--coverage] | effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png]  (FA blueprints, coverage, Phase 144 frame strips)",
-    "  farust anim <list|UNIT_ID|--coverage [--idle]|--idle-dump ID,..|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
+    "  farust anim <list|UNIT_ID|--coverage [--idle] [--keys [--all]] [--check]|--clip-strips DIR|--idle-dump ID,..|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
     "  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)",
     "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)",
     "  farust presentation --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--json]   (Phase 128 voice / icon / tooltip / tutorial coverage per faction)",
@@ -1098,6 +1098,25 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
+    // Phase 218: frame strips of upgrades, unpacking weapons and opening hatches.
+    if let Some(out_dir) = flag_str(args, "--clip-strips") {
+        let size = parse_size_flag(args).unwrap_or((960, 540));
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--")
+                    && !matches!(
+                        args.get(i.saturating_sub(1)).map(String::as_str),
+                        Some("--clip-strips" | "--size" | "--map")
+                    )
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        let map_name = flag_str(args, "--map").unwrap_or("SCMP_001");
+        return clip_moments::cmd_clip_strips(&game_dir, map_name, Path::new(out_dir), size);
+    }
     // Phase 179: structure idle life snapshots / timing.
     if flag_str(args, "--idle-snapshots").is_some() || has_flag(args, "--idle-bench") {
         let game_dir = args
@@ -1140,7 +1159,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
         return render_prep::cmd_anim_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
     }
     if args.len() < 3 {
-        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle]|--idle-dump ID,..|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
+        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle] [--keys [--all]] [--check]|--clip-strips DIR|--idle-dump ID,..|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
     }
     let target = args[2].as_str();
     let check = has_flag(args, "--check");
