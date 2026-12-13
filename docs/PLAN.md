@@ -12816,8 +12816,22 @@ base build's `hard` bit for bit (same game hashes).
 - `hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it` (Lattice gate): passes. The
   conduit now stands at tick 6 830 instead of 28 260, with 56 units sent through gates by tick
   6 840 (base: 8 by tick 33 610).
-- The `ai.hard_vs_normal_4242` golden pin and the balance-patch sample are unchanged: the pinned
-  3 000-tick match never reaches 10 T1 generators.
+- The `ai.hard_vs_normal_4242` golden pin passes unchanged.
+- **Balance-patch sample `sample-striker-v1.0.0` (`--synthetic`): fails one gate.** It is a
+  separate CI workflow, not part of `ci-ok`.
+  - The tuner's "no pairing moves more than 15 points further from 50 %" gate (24 games per
+    pairing, hard AI):
+    - base: uef vs cybran 41.7 % → 29.2 % (+12.5 points), all gates pass;
+    - new: 41.7 % → 25.0 % (+16.7 points), FAIL.
+  - The unpatched side is the same; the patched side lost one more game in 24. One standard
+    error at this size is about 10 points.
+  - The other tuner gates pass: the "expected uef up" gate and the hard-vs-`hard52` edge gate
+    (62.5 % → 87.5 %, same as base).
+  - **Left failing.** Proposed (not applied), either of:
+    - (a) as Phase 183 did, re-measure with the new hard and set `max_worsen` above the
+      measured noise (20);
+    - (b) better: give the sample enough seeds (for example `seeds = "1-48"`, 96 games per
+      pairing, one standard error about 5 points) and keep 15.
 - New test `power_tech_builds_power_at_the_armys_tier`:
   - the T2 engineer builds T2;
   - a T1 engineer builds no T1 for a plain shortfall, but builds one in an emergency;
@@ -12853,4 +12867,30 @@ Everything else is in `src/skirmish_ai.rs`, `src/skirmish_ai/power_probe.rs` (ne
 - `normal` (the menu default) still has the old behaviour. The owner's game may have been on
   `normal`; switching it on there is a one-line profile change, but it was not measured.
 - No human games; no live 8-army game in the client.
-- The FA-data tests (FA install present) were run as listed under Checks.
+- Perf-budget `menu_shell` load (see Checks) could not be measured cleanly on this machine.
+
+**Checks** (2026-12-13, all in the foreground):
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --release --all-targets --locked -- -D warnings`: clean.
+- `FA_PATH=/nonexistent cargo test --release --locked`: 1 447 passed, **1 failed** (the coach
+  synthetic suite above), 13 ignored.
+- `cargo test --release --locked` with the FA install: 1 445 passed, 3 failed, 13 ignored.
+  - The coach synthetic suite fails as above.
+  - `phase104_exit_every_solution_reaches_gold` (`hold_the_ridge` scores 1 and loses) and
+    `phase103_exit_modes_on_fa_data` (KotH is won by army 1, but not by the hill) also fail with
+    `power_tech = 0`, which reproduces the base `hard`. They are pre-existing FA-data failures,
+    not caused by this phase; the KotH game ends at tick 8 541 instead of 8 369.
+  - `phase105_exit_20_fa_games_flag_injected_mistakes` and
+    `phase155_hard_plays_varga_pass_and_winter_duel_on_fa_data` pass.
+- `cargo build --release --locked`: ok.
+- `farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `farust modding-ref --check`: up to date (6 pages).
+- `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: **gates FAILED**, one
+  tuner gate (see above; base passes).
+- `taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`: **FAIL** on
+  `menu_shell` load: 27.9 → 70.4 ms (+152 %); frame times and heap are within budget.
+  - The base binary (f76e534) fails the same way in the same minute: 70.1 ms, +151 %.
+  - The machine was loaded by other agents' matches (load average 18–25), and the settings file
+    was written by a newer build (schema 20).
+  - Not caused by this phase, which does not touch the menu. Not re-measured on an idle
+    machine.
