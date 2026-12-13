@@ -68,9 +68,12 @@ const JOB_GRACE: u64 = 30;
 /// from 27 mass/s).
 const POWER_AFFORD_S: i64 = 120;
 /// Phase 196: lower-tier engineers assisting one T2 / T3 generator at most.
-const POWER_ASSISTS: usize = 4;
-/// Phase 196: engineers of the top land-factory tier a `power_tech` army keeps.
+const POWER_ASSISTS: usize = 6;
+/// Phase 196: engineers of the top land-factory tier a `power_tech` army keeps (plus
+/// one per `POWER_ENG_INCOME` mass/s, at most `POWER_ENGINEERS_MAX`).
 const POWER_ENGINEERS: usize = 2;
+const POWER_ENG_INCOME: i64 = 50;
+const POWER_ENGINEERS_MAX: usize = 6;
 /// Phase 196: T1 generators standing at which a `power_tech` army with only T1 land
 /// factories reserves its frontier factory for T2 (the next tier is then the answer to
 /// its energy demand; a pending generator no longer blocks that upgrade).
@@ -3408,7 +3411,8 @@ impl Smart {
                     + usize::from(f.build.as_ref().is_some_and(|j| j.unit_type == ty))
             })
             .sum();
-        POWER_ENGINEERS.saturating_sub(have + queued)
+        let want = (POWER_ENGINEERS + (v.inc_m_s() / POWER_ENG_INCOME).max(0) as usize).min(POWER_ENGINEERS_MAX);
+        want.saturating_sub(have + queued)
     }
 
     /// Phase 196: a T1 generator for an idle T1 engineer to reclaim — only while the army
