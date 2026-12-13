@@ -10,6 +10,14 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v34 — current (protocol v31, replay header v10, settings schema 19)
 
+- **Phase 192: FA factories no longer swing invented door parts** (presentation only; rules,
+  replays and sim hashes unchanged). A name-based "procedural door" guess left over from
+  Phase 61 rotated factory rings, pads, pods and build arms on every production cycle —
+  producing Cybran and Aeon factories showed pale, displaced sub-parts (the owner's
+  screenshots). FA factories now move only through their blueprint clips (Cybran build-arm
+  loops, the Cybran/UEF air-factory platform), as in the original game; the new factions'
+  factories are unchanged.
+
 - **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
   and sim hashes unchanged).
   - **Formats.** Original-faction textures ship block-compressed:
