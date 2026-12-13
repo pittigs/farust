@@ -15696,13 +15696,125 @@ in the temp folder.
 geometry and on the stores rising straight up, not on the engine's code. Slider *speed* is
 taken in the same mesh units per second as the goal; no FA unit's timing was compared.
 
-### Phase 212 — Content turrets turn their turret (planned; presentation only)
+### Phase 212 — Content turrets turn their turret (done 2026-12-13 on `t3/phase-212-content-turrets`; presentation only; awaiting the owner's look check)
 - Source: 76 content blueprints carry `TurretBoneYaw = 'body'` (generator default), the
   bulldozer among them although its rig has `turret` and `turret_pitch` bones.
 - Check what turns in game for each; set the yaw / pitch bones from the authored rig's
   tags in the three unit generators; add an `art-audit` row: an armed unit with a `turret`
   bone must aim with it.
 - Exit: `art-audit` reports 0 armed units whose hull slews to aim unless the design says so.
+- Also taken here: Phase 210's open point (content bones that move by name).
+
+**Measured first.** The hull of a content unit never slewed to aim, `'body'` or not: the sim
+turns no hull towards a target (it only slews `WeaponState::yaw`; a winged aircraft's
+forward arc is the one exception), and the renderer never read a content unit's gameplay
+blueprint bones: it aimed the rig's reserved `turret` / `turret_pitch` bones
+(`ContentUnit::weapon_display`, Phase 184). What `'body'` broke was the pairing of the drawn
+turret with its sim weapon, and only one turret per rig was aimed.
+
+| Armed content units (96) | Blueprint before | Rig | What turned when aiming, before | Now |
+|---|---|---|---|---|
+| 70 | `TurretBoneYaw = 'body'` | `turret` (+ `turret_pitch`) | the first turret in bone order, on the target bearing, any target layer (no sim pairing) | blueprint names the rig's group; the turret follows its sim weapon's slewed yaw and layers |
+| of which 11 multi-turret: Kraken Seed, Reef Titan, Bastion Hull, Conduit, Shard, Skimmer, Dreadnought, Ironclad, Raft, Ram Ship, Scrap Leviathan | | 2–4 groups | only one; the Leviathan turned its rear quad flak (`turret_05`, first in bone order) and left the main gun forward | every group slews; surface weapons take the groups in order, AA the last group |
+| 12 (mortars, silos, torpedo / AA batteries: Antibody Spire, Boomer Pod, Eel, Ironwood Mortar, Mortar Bloom, Rot Seed Silo, Dirty Bomb Silo, Diver, Interceptor Battery, Rail Tripod, Slag Mortar, Wreck Cannon) | no `TurretBoneYaw` (not turreted in the sim) | `turret` | the turret, on the target bearing | **already right**, unchanged (naming a yaw bone would make them turreted in the sim: a rules change) |
+| 14 fixed mounts | 6 `'body'`, 8 none | no `turret` bone | nothing (the aircraft's flight path aims) | unchanged; **design says the hull aims**, see below |
+
+Fixed mounts (no turret bone; the authoring scripts' design): Bloom Blight Bomber ("central
+downward bomb calyx"), Dropper ("downward drop calyx"), Glider ("the seed body and its guns at
+the centre"), Monarch ("long needle seed fuselage" interceptor), Pollen Bomber ("seed torpedo
+slung under the belly"), Stinger Swarm ("each pod carries a thorn gun"), Wasp ("two forward
+thorn guns"); Lattice Corona ("a forward emitter needle on each outboard hull"), Eclipse
+Bomber and Pulse Bomber (bombers), Needle ("under-wing needle emitters"); Rustborn Buzzard
+("twin chainguns under the nose"), Junk Bomber (bomb bay), Vulture ("two nose cannons").
+
+**Done (A, aim).**
+- `src/rig_bones.py` reads each art's authored rig (glb skin joints); the three generators
+  name the rig's turret group in `TurretBoneYaw` and its pitch bone in `TurretBonePitch`
+  (one plan per unit over every loadout, hardpoint options included). Only weapons that
+  already named a yaw bone get one, so all 98 `TurretBoneYaw` entries stay present (the sim
+  reads the key only as present / absent: `skirmish.rs` `turreted`, the winged forward arc).
+  The 6 fixed-mount aircraft keep `'body'`.
+- `ContentUnit::weapon_display`: one aim entry per turret group (`turret[_NN]` with the
+  `turret_pitch*` / `barrel*` / `muzzle*` bones below it), so every turret slews, kicks its
+  own barrels and pairs with the sim weapon naming it; barrels named `barrel_02_01` now count
+  as reserved barrels (they never recoiled).
+- `art-audit`: an armed content unit whose rig has a turret fails if a weapon aims with any
+  other bone ("aims with a non-turret bone (Shredder TurretBoneYaw 'body')"); a summary line
+  lists the fixed mounts. Before: 70 armed units named `'body'` on a rig with a turret; now 0,
+  82 aim with their turret, 14 fixed mounts.
+- Stills, five units aimed 90° off their heading (`farust asset view --aim 90,10`, trunk
+  binary + old package against this branch): `docs/art/phase212/aim_before_after.png`. The
+  bulldozer is the same before and after (its turret always turned); the Reef Titan,
+  Dreadnought, Bastion Hull and Scrap Leviathan now turn every turret (the Leviathan's main
+  gun turns at all for the first time).
+
+**Done (B, bones that move by name).** The 171 bones on 41 units, decided from the authoring
+scripts and declared through `idle_life.py` (new `Display.IdleLife` keys, documented in
+`docs/modding/idle-life.md`):
+
+| Bones | Units | Intent (authoring script) | Declared as |
+|---|---|---|---|
+| 130 `wheel_*` | 16 Rustborn land units | "the engine spins them from speed" (`tracks186`, PIPELINE §2.3) | `Wheels` (every `wheel_*` bone of the rig) |
+| 18 `arm_l` / `arm_r` | 9 Bloom nurseries | graft arms carrying the build emitters, swung by the idle / build clips | `ClipOnly` |
+| 9 `rear_ramp` | Rustborn crawler T1–T3, barges, skyhooks (one art) | swung by the crawler's build clip | `ClipOnly` |
+| 13 `rotor_*` | Buzzard, Junk Bomber, Kite, Rotor, Skyhook Lifter, Vulture | ducted fans "spun about its axis by the clips" (`duct186`, the Buzzard's move clip) | `ClipOnly` |
+| 1 `radar_01` | Lattice Ping | spun by its idle / move clips (`hover_clips(spin=...)`) | `ClipOnly` |
+
+No bone needed a rotator: every spinning part is already spun by its own clips, so the name
+rule spun it a second time (about local y, the wrong axis for the forward-thrust ducts). The
+dozer blade is declared nothing (it must not move; Phase 201 limited the rule to aircraft).
+
+**Measured (B).** `farust anim --content-motions` dumps every content unit's run-time motion
+(motion model, wheel / spinner / door / gear / nacelle / idle bones); new developer switch
+`FARUST_CONTENT_NAME_RULES` (docs/SETTINGS.md).
+- After the declarations, name rules on against off: **identical for all 194 content units**
+  (the 41 included). So, as the plan allowed, **the name rules are removed for content**
+  (default off; `FARUST_CONTENT_NAME_RULES=1` brings them back for a comparison).
+- Old package, rules on against off: 41 units differ (the list above).
+- Old package against new, rules on: the 16 wheeled units draw the same; the 25 units with
+  `ClipOnly` bones lose the second motion (nursery arms no longer swing out by 0.45 rad per
+  produced unit, crawler ramps no longer dip, rotors / radar no longer get the extra
+  80°/s spin about y). Intended.
+- `art-audit` LINT now reads "looks like a wheel / spinner / door but Display.IdleLife does not
+  declare it: it stays still" and also covers wheels of land units with a move clip (on the
+  old package: 208 lines on 39 units; now 0).
+
+**Done (C).** Test `render_prep::phase212_content_units_declare_their_motion_and_aim_every_turret`:
+builds every content unit's render assets with the name rules on and off and fails, naming
+the unit and bones, if they differ (a new unit with an undeclared `rotor` / `wheel_*` / door
+bone); the bulldozer rolls its 12 declared wheels and nothing moves its `blade`; the Rotor's
+fans get no rule spin; the Reef Titan aims three turrets, `turret` paired with ReefCannon; no
+weapon of a rig with a turret names `body`. Verified to fail on the old blueprints. Plus
+`structure_idle` round-trip / declaration-only tests for `Wheels` / `ClipOnly`.
+
+**Checks.** `cargo fmt --check`, `cargo clippy --release -- -D warnings` clean; `cargo test
+--release --no-fail-fast` 1556 passed, 0 failed, 21 ignored; `sim-run --ticks 10000 --hash`
+35db8f2bd7a6faf2; `RULES_VERSION` 39, protocol and golden pins untouched; `art-audit --check`
+Bloom 66/66, Lattice 71/71, Rustborn 57/57, 0 LINT; `asset check` ok (2459 files). Generators
+re-run twice: byte-identical. Perf gate (`taskset -c 0`, back to back, trunk / branch):
+`content_factions` +9.4 % / +7.6 % and +8.6 % / +9.1 %, all scenes PASS; no difference beyond
+noise. The content package hash changes (sha256 `abffe795…`): only the faction wire hash
+(lobby compatibility, like any content change) reads it; no golden pin covers content games.
+
+**Not verified.**
+- No live match watched: turret pairing, the slew and the removed second motions are read
+  from the run-time dumps, the test and the stills (the stills pose every turret with one
+  aim; in play each follows its own weapon).
+- Turret groups no weapon names (Reef Titan / Dreadnought `turret_02`, Bastion Hull
+  `turret_02`, Leviathan `turret_04`, Kraken Seed / Shard / Ironclad `turret_02`) still track
+  the unit's target on its bearing, any layer, as all turrets did before.
+- Which weapon sits on which turret follows a rule (surface weapons in order, AA last), not
+  per-unit design data: the authoring scripts do not say.
+
+**Open for the owner.**
+- Rules phase (not done here, it would change the sim): the 6 fixed-mount aircraft with
+  `TurretBoneYaw = 'body'` (Glider, Monarch, Stinger Swarm, Wasp, Buzzard, Vulture) are
+  turreted in the sim, so they fire sideways and backwards while their guns are fixed
+  forward; FA-style they would get a forward cone. The 12 non-turreted units with a rig
+  turret (mortars, silos, Eel, Diver, Rail Tripod, Wreck Cannon, ...) fire at once at any
+  bearing; naming their yaw bone would give them a `TurretYawSpeed` slew.
+- Mods: content-art mod units that relied on the name rules (a `wheel` that rolled by its
+  name) now stand still until they declare `Wheels` / rotators; `art-audit` LINT lists them.
 
 ### Phase 213 — What an unfinished unit may do (planned; may need a rules bump)
 - Source: the owner's shot of a T2 shield under construction with a bubble around it
