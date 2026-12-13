@@ -1727,6 +1727,8 @@ struct Job {
     /// and how many of them are generators per tier (index 1..=3).
     energy: i64,
     gen_tiers: [u32; 4],
+    /// Phase 196: energy drain (milli per tick) of the Lattice Wells in `items`.
+    well_e: i64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1829,6 +1831,8 @@ struct View<'a> {
     /// hydros, and planned generators per tier (index 1..=3).
     planned_e: i64,
     planned_gen: [u32; 4],
+    /// Phase 196: energy drain (milli per tick) of Lattice Wells ordered or under construction.
+    planned_well_e: i64,
 }
 
 impl View<'_> {
@@ -1847,6 +1851,7 @@ impl View<'_> {
     }
     /// Phase 196: counts a planned / unfinished structure's energy output.
     fn add_planned_power(&mut self, ty: &str) {
+        self.planned_well_e += well_drain(self.w, ty);
         if let Some((e, t)) = power_of(self.w, ty) {
             self.planned_e += e;
             if let Some(t) = t {
@@ -1858,6 +1863,11 @@ impl View<'_> {
     fn energy_emergency(&self) -> bool {
         self.energy * 10 < self.energy_cap && self.inc_e < self.dem_e
     }
+}
+
+/// Phase 196: energy drain (milli per tick) of a Lattice Well type; 0 for anything else.
+fn well_drain(w: &Skirmish, ty: &str) -> i64 {
+    w.catalog().get(ty).and_then(|t| t.ext.layer.field.lattice_well).map_or(0, |(e, _)| e)
 }
 
 /// Phase 196: `(energy output in milli per tick, generator tier 1..=3)` of a generator or
@@ -2377,6 +2387,7 @@ impl Smart {
             site_budget: 900,
             planned_e: 0,
             planned_gen: [0; 4],
+            planned_well_e: 0,
         };
         let cat = w.catalog();
         for u in w.units() {
@@ -2454,6 +2465,7 @@ impl Smart {
                 continue;
             }
             v.planned_e += job.energy;
+            v.planned_well_e += job.well_e;
             for t in 1..4 {
                 v.planned_gen[t] += job.gen_tiers[t];
             }
@@ -3909,7 +3921,7 @@ impl Smart {
         let items = self.with_root_nodes(v, builder, items);
         let items = self.with_field_nodes(v, builder, items);
         let w = v.w;
-        let mut job = Job { tick: v.tick, items: Vec::new(), energy: 0, gen_tiers: [0; 4] };
+        let mut job = Job { tick: v.tick, items: Vec::new(), energy: 0, gen_tiers: [0; 4], well_e: 0 };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
             let Some(role) = role_of(w, &ty) else { break };
             let half = box_half_of(w, &ty);
@@ -3920,6 +3932,9 @@ impl Smart {
             v.planned[role.code() as usize] += 1;
             v.reserved.push(crate::skirmish::RectBox::from_center(x, y, half));
             job.items.push((role, (x, y)));
+            let well_e = well_drain(w, &ty_power);
+            job.well_e += well_e;
+            v.planned_well_e += well_e;
             if let Some((e, t)) = power_of(w, &ty_power) {
                 job.energy += e;
                 v.planned_e += e;
