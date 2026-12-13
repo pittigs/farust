@@ -12738,40 +12738,46 @@ base build's `hard` bit for bit (same game hashes).
 
 | | new vs old | new vs `hard52` | old vs `hard52` (reference, same seeds) |
 |---|---|---|---|
-| **all 300** | 154-114-32 (56.7) | 134-135-31 (49.8) | OLD52 |
-| SCMP_001 | 10-6-4 (60.0) | 11-1-8 (75.0) | OLD52 |
-| SCMP_002 | 11-7-2 (60.0) | 10-10-0 (50.0) | OLD52 |
-| SCMP_005 | 2-5-13 (42.5) | 6-1-13 (62.5) | OLD52 |
-| SCMP_009 | 15-5-0 (75.0) | 11-9-0 (55.0) | OLD52 |
-| SCMP_014 | 12-8-0 (60.0) | 10-9-1 (52.5) | OLD52 |
-| SCMP_003 | 13-5-2 (70.0) | 9-11-0 (45.0) | OLD52 |
-| SCMP_004 | 14-3-3 (77.5) | 6-12-2 (35.0) | OLD52 |
-| SCMP_006 | 9-7-4 (55.0) | 7-9-4 (45.0) | OLD52 |
-| SCMP_007 | 11-8-1 (57.5) | 12-7-1 (62.5) | OLD52 |
-| SCMP_010 | 10-10-0 (50.0) | **4-15-1 (22.5)** | OLD52 |
-| SCMP_012 | 11-8-1 (57.5) | 7-13-0 (35.0) | OLD52 |
-| SCMP_013 | 10-10-0 (50.0) | 11-8-1 (57.5) | OLD52 |
-| SCMP_016 | 8-11-1 (42.5) | 6-14-0 (30.0) | OLD52 |
-| SCMP_019 | 10-10-0 (50.0) | 10-10-0 (50.0) | OLD52 |
-| SCMP_023 | 8-11-1 (42.5) | 14-6-0 (70.0) | OLD52 |
-| uef:uef | 17-20-7 (46.6) | 20-20-4 (50.0) | OLD52 |
-| cybran:cybran | 26-17-1 (60.2) | 13-24-7 (37.5) | OLD52 |
-| aeon:aeon | 21-17-6 (54.5) | 27-15-2 (63.6) | OLD52 |
-| seraphim:seraphim | 22-19-1 (53.6) | 19-22-1 (46.4) | OLD52 |
-| bloom:bloom | 27-11-4 (69.0) | 15-23-4 (40.5) | OLD52 |
-| lattice:lattice | 22-16-4 (57.1) | 26-10-6 (69.0) | OLD52 |
-| rustborn:rustborn | 19-14-9 (56.0) | 14-21-7 (41.7) | OLD52 |
+| **all 300** | 154-114-32 (56.7) | 134-135-31 (49.8) | 123-137-40 (47.7) |
+| SCMP_001 | 10-6-4 (60.0) | 11-1-8 (75.0) | 8-2-10 (65.0) |
+| SCMP_002 | 11-7-2 (60.0) | 10-10-0 (50.0) | 7-11-2 (40.0) |
+| SCMP_005 | 2-5-13 (42.5) | 6-1-13 (62.5) | 5-1-14 (60.0) |
+| SCMP_009 | 15-5-0 (75.0) | 11-9-0 (55.0) | 9-11-0 (45.0) |
+| SCMP_014 | 12-8-0 (60.0) | 10-9-1 (52.5) | 11-7-2 (60.0) |
+| SCMP_003 | 13-5-2 (70.0) | 9-11-0 (45.0) | 12-8-0 (60.0) |
+| SCMP_004 | 14-3-3 (77.5) | 6-12-2 (35.0) | 5-13-2 (30.0) |
+| SCMP_006 | 9-7-4 (55.0) | 7-9-4 (45.0) | 4-10-6 (35.0) |
+| SCMP_007 | 11-8-1 (57.5) | 12-7-1 (62.5) | 11-7-2 (60.0) |
+| SCMP_010 | 10-10-0 (50.0) | **4-15-1 (22.5)** | 9-11-0 (45.0) |
+| SCMP_012 | 11-8-1 (57.5) | 7-13-0 (35.0) | **5-14-1 (27.5)** |
+| SCMP_013 | 10-10-0 (50.0) | 11-8-1 (57.5) | 7-13-0 (35.0) |
+| SCMP_016 | 8-11-1 (42.5) | 6-14-0 (30.0) | 9-11-0 (45.0) |
+| SCMP_019 | 10-10-0 (50.0) | 10-10-0 (50.0) | 9-10-1 (47.5) |
+| SCMP_023 | 8-11-1 (42.5) | 14-6-0 (70.0) | 12-8-0 (60.0) |
+| uef:uef | 17-20-7 (46.6) | 20-20-4 (50.0) | 14-20-10 (43.2) |
+| cybran:cybran | 26-17-1 (60.2) | 13-24-7 (37.5) | 20-21-3 (48.9) |
+| aeon:aeon | 21-17-6 (54.5) | 27-15-2 (63.6) | 25-15-4 (61.4) |
+| seraphim:seraphim | 22-19-1 (53.6) | 19-22-1 (46.4) | 20-20-2 (50.0) |
+| bloom:bloom | 27-11-4 (69.0) | 15-23-4 (40.5) | **10-27-5 (29.8)** |
+| lattice:lattice | 22-16-4 (57.1) | 26-10-6 (69.0) | 23-12-7 (63.1) |
+| rustborn:rustborn | 19-14-9 (56.0) | 14-21-7 (41.7) | 11-22-9 (36.9) |
 
 - **Against the old hard:** +30 Elo (56.7 %). No map or faction cell collapses; the lowest are
   SCMP_005, SCMP_016 and SCMP_023 at 42.5 %.
-- **Against `hard52`:** 49.8 %, OLD52DELTA. SCMP_010 (Sung Island, an island map) is the one
-  collapsing cell (22.5 %).
+- **Against `hard52`:** 49.8 %. The old hard scores 47.7 % (Elo −22) on the same 300 games, so
+  the change adds about 2 points against the anchor, within noise.
+  - The old hard had two collapsing cells against `hard52`: SCMP_012 (27.5 %) and Bloom
+    (29.8 %). The new hard lifts them to 35.0 % and 40.5 %.
+  - SCMP_010 (Sung Island, an island map) drops from 45.0 % to 22.5 % and is the new hard's one
+    collapsing cell against the anchor. It is unexplained; the same map is 50.0 % against the
+    old hard.
 - **By game length** (a game's own length; endogenous, so only a rough split):
 
   | | < 20 min | 20–40 min | ≥ 40 min or time limit |
   |---|---|---|---|
   | vs old | 21-27-0 (43.8 %, 48 games) | 98-50-0 (66.2 %, 148) | 35-37-32 (49.0 %, 104) |
   | vs `hard52` | 29-31-0 (48.3 %, 60) | 81-64-0 (55.9 %, 145) | 24-40-31 (41.6 %, 95) |
+  | old vs `hard52` (reference) | 31-30-0 (50.8 %, 61) | 59-55-0 (51.8 %, 114) | 33-52-40 (42.4 %, 125) |
 
   - The new hard wins most where its T2 / T3 economy has come on line: games decided between 20
     and 40 min.
@@ -12780,6 +12786,8 @@ base build's `hard` bit for bit (same game hashes).
     8 on SCMP_016, 7 on SCMP_013 and 5 on SCMP_019. On the five small maps (SCMP_012, 013, 016,
     019, 023) the new hard scores 47-50-3 (48.5 %) over all 100 games.
   - Games that reach 40 min or the time limit are even: 49.0 %, 32 of 104 drawn.
+  - Against `hard52`, games past 40 min score 41.6 %, against 42.4 % for the old hard. The
+    deficit in long games against the anchor is unchanged, not caused by this phase.
   - So the brief's "clearly stronger in long games" holds for games decided between 20 and 40
     minutes, **not** for games that run past 40 min. "Not weaker in short games" is unproven
     either way at this sample size.
