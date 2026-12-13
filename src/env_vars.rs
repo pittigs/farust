@@ -164,6 +164,11 @@ pub const ENV_VARS: &[EnvVar] = &[
     ),
     env("FARUST_AEON_POOL", Class::Dev, "=0 turns off the Aeon build mercury pool (Phase 159 before / after shots)"),
     env(
+        "FARUST_BUILD_LOOKS",
+        Class::Dev,
+        "=0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots)",
+    ),
+    env(
         "FARUST_CONSTRUCTION_STYLES",
         Class::Dev,
         "=0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement)",

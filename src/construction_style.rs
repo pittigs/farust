@@ -579,7 +579,12 @@ fn read_rgba(path: &std::path::Path) -> Result<(u32, u32, Vec<u8>), String> {
 
 /// The frames side by side with a 4 px gap and a progress bar under each: each frame's centre
 /// (`crop` of its width and height, clear of the HUD panels).
-fn compose_strip(frames: &[std::path::PathBuf], steps: &[u32], out: &std::path::Path, crop: f32) -> Result<(), String> {
+pub(crate) fn compose_strip(
+    frames: &[std::path::PathBuf],
+    steps: &[u32],
+    out: &std::path::Path,
+    crop: f32,
+) -> Result<(), String> {
     let imgs = frames
         .iter()
         .map(|p| {

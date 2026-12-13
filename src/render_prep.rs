@@ -2037,6 +2037,18 @@ struct LivingFrame {
     link_fx: (Vec<crate::vfx::VfxVertex>, Vec<u32>),
     /// Phase 159: FA's Aeon build pools by build site (they shrink after the job ends).
     pools: crate::aeon_pool::PoolTracker,
+    /// Phase 202: FA's build-effect thread clock per build site (sliders run on time).
+    build_clock: crate::build_looks::SiteClock,
+    /// Phase 202: this frame's Aeon / Seraphim ghost look per build site (slider offset in
+    /// world units, mesh scale), from `begin_frame` for `append_frame_instances`.
+    build_sites: BTreeMap<(i64, i64, String), GhostLook>,
+}
+
+/// Phase 202: where FA's slider and build shader put a construction ghost this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GhostLook {
+    dy: f32,
+    scale: f32,
 }
 
 /// Phase 181: an FA `TrailEmitterBlueprint` multi-station ribbon (`pts[0]` = head .. `pts[count-1]` = tail).
@@ -3561,6 +3573,9 @@ fn update_unit_vis<'a>(
             let fac = crate::effects::Faction::from_unit_id(&u.type_id);
             let dst = match aeon_base {
                 Some(base) if fac == crate::effects::Faction::Aeon => base,
+                // Phase 202: FA's Seraphim beams end at the unit's origin
+                // (`AttachBeamEntityToEntity(builder, bone, unitBeingBuilt, -1, …)`).
+                Some(base) if fac == crate::effects::Faction::Seraphim && crate::build_looks::enabled() => base,
                 _ => dst,
             };
             let factory = fx.is_factory && u.build.is_some() && !is_upgrading;
@@ -4622,7 +4637,11 @@ impl LivingBattlefield {
             let (idle_tx, idle_rx) = std::sync::mpsc::channel::<Arc<FaIdle>>();
             let effects_job = scope.spawn(move || {
                 let idle = Arc::new(FaIdle::load(game_dir, catalog));
-                let paths = idle.emitter_paths(catalog);
+                let mut paths = idle.emitter_paths(catalog);
+                // Phase 202: FA's being-built ambient emitters and the Seraphim builder emitter.
+                if crate::build_looks::enabled() {
+                    paths.extend(crate::build_looks::emitter_paths());
+                }
                 let _ = idle_tx.send(Arc::clone(&idle));
                 (crate::effects::load_effect_library_with(game_dir, &effects_ids, &paths), idle)
             });
@@ -6749,6 +6768,8 @@ impl LivingBattlefield {
         } else {
             6
         };
+        // Phase 202: FA's Aeon / Seraphim build looks (slider, scale, being-built emitters).
+        self.build_look_pass(f, world, alive, interp, scmap, viewer, zb);
         for (bi, b) in builders.iter().enumerate() {
             if b.style != crate::construction_style::ConstructionStyle::Fa {
                 // Phase 191: the content factions' own builder effect instead of FA's beams.
@@ -6802,6 +6823,33 @@ impl LivingBattlefield {
                     max_len_m: 32.0,
                     is_build: true,
                 });
+            }
+            // Phase 202: FA's Seraphim builders glow at their build bones (`seraphim_build_01`)
+            // instead of throwing sparks at the target.
+            if b.faction == crate::effects::Faction::Seraphim
+                && crate::build_looks::enabled()
+                && let Some(em) = self.effects.idle_emitter(crate::build_looks::SERAPHIM_BUILDER)
+            {
+                let pps = crate::build_looks::emit_per_sec(em) * 2.0;
+                let ph = crate::vfx::hash32(b.id.wrapping_mul(131).wrapping_add(bi as u32)) as f32 / u32::MAX as f32;
+                let n = if f.primed {
+                    ((t * pps + ph).floor() - ((t - dt) * pps + ph).floor()).clamp(0.0, 4.0) as usize
+                } else {
+                    3
+                };
+                for _ in 0..n {
+                    f.vfx.spawn_emitter_capped(
+                        em,
+                        b.src,
+                        [0.0, 1.0, 0.0],
+                        zb.sqrt(),
+                        None,
+                        crate::vfx::FxClass::Ambient,
+                        1,
+                        1.5 * zb.sqrt(),
+                    );
+                }
+                continue;
             }
             let bfx = self.effects.build_sparks_fx(b.faction);
             if !bfx.is_empty() {
@@ -6914,6 +6962,219 @@ impl LivingBattlefield {
         f(&WreckView { time: fr.time, dying, wrecks_seen: &fr.wrecks_seen, dead_poses: &fr.dead_poses })
     }
 
+    /// Where the construction ghost of builder `u`'s job stands (the factory's `BuildAttachBone`
+    /// pad, a mobile factory's hull, else the build site on the ground) and its render scale.
+    fn ghost_anchor(
+        &self,
+        f: &LivingFrame,
+        u: &crate::skirmish::Unit,
+        built_is_structure: bool,
+        interp: &crate::interp::RenderInterp,
+        scmap: &crate::scmap::ScMap,
+        zb: f32,
+    ) -> ([f32; 3], f32) {
+        let Some(job) = u.build.as_ref() else {
+            return ([0.0; 3], 1.0);
+        };
+        let scale = crate::sim::SCALE as f32;
+        let (mut wx, mut wz) = (job.x as f32 / scale, job.y as f32 / scale);
+        let mut wy = crate::play::sample_terrain_y(scmap, wx, wz);
+        let rs = if built_is_structure { zb.powf(0.45) } else { zb * 1.15 };
+        // Anchor factory-produced units on the factory's `BuildAttachBone` pad when present
+        // (or the factory's interpolated position for mobile factories).
+        if (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory)
+            && !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)))
+        {
+            if let Some(fst) = f.units.get(&u.id)
+                && let Some(finst) = fst.last_inst
+                && let Some(frig) = fst.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref())
+                && let Some(ab) = frig.controls.build_attach_bone
+            {
+                let ap = transform_inst_point(&finst, frig.bone_norm_pos(ab, crate::sca::AimPose::default()));
+                wx = ap[0];
+                wy = ap[1];
+                wz = ap[2];
+            } else if u.speed > 0 {
+                let fxy = interp.unit_visual(u).xz;
+                wx = fxy[0];
+                wz = fxy[1];
+                wy = crate::play::sample_terrain_y(scmap, wx, wz);
+            }
+        }
+        ([wx, wy, wz], rs)
+    }
+
+    /// Phase 202: FA's Aeon / Seraphim build looks for this frame's build sites: the build
+    /// shader's mesh scale and the thread's slider (read by `append_frame_instances`), the
+    /// being-built ambient emitters, and the Seraphim completion flash. A fresh renderer (a
+    /// snapshot) emits a few generations so the emitters show mid-life.
+    #[allow(clippy::too_many_arguments)]
+    fn build_look_pass(
+        &self,
+        f: &mut LivingFrame,
+        world: &crate::skirmish::Skirmish,
+        alive: &[&crate::skirmish::Unit],
+        interp: &crate::interp::RenderInterp,
+        scmap: &crate::scmap::ScMap,
+        viewer: Option<crate::skirmish::ArmyId>,
+        zb: f32,
+    ) {
+        use crate::build_looks::{Anchor, Look, Scale, Thread};
+        f.build_sites.clear();
+        if !crate::build_looks::enabled() {
+            return;
+        }
+        let (t, dt, frame_no, primed) = (f.time, f.dt, f.frame_no, f.primed);
+        struct Fire<'e> {
+            em: &'e crate::effects::CompiledEmitter,
+            pos: [f32; 3],
+            spread: [f32; 2],
+            scale: f32,
+            max: f32,
+            n: usize,
+        }
+        let mut fires: Vec<Fire<'_>> = Vec::new();
+        for u in alive.iter().filter(|u| u.alive) {
+            let Some(job) = u.build.as_ref() else {
+                continue;
+            };
+            if viewer.is_some_and(|a| world.intel_visibility(a, u) != crate::skirmish::IntelVisibility::Visible) {
+                continue;
+            }
+            let key = (job.x, job.y, job.unit_type.clone());
+            if f.build_sites.contains_key(&key) {
+                continue;
+            }
+            let Some(jt) = world.catalog().get(&job.unit_type) else {
+                continue;
+            };
+            let Some(look) = Look::of(crate::scene::shader_family(&job.unit_type)) else {
+                continue;
+            };
+            if crate::construction_style::style_for(world, u.army, &job.unit_type)
+                != crate::construction_style::ConstructionStyle::Fa
+            {
+                continue;
+            }
+            let raw = job.progress_permille() as f32 / 1000.0;
+            let (anchor, rs) = self.ghost_anchor(f, u, jt.role.is_structure(), interp, scmap, zb);
+            let upgrading = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
+            let fixed_factory = (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory) && u.speed == 0;
+            let mut gl = GhostLook { dy: 0.0, scale: look.mesh_scale(raw.clamp(0.02, 0.98)) };
+            if let Some(thread) = crate::build_looks::thread_of(
+                &u.type_id,
+                fixed_factory,
+                upgrading,
+                &job.unit_type,
+                jt.role.is_structure(),
+            ) {
+                let ext = self.asset(&job.unit_type).map_or([None; 3], |a| a.mesh_extents);
+                let fp = [jt.footprint_cells.0 as f32, jt.footprint_cells.1 as f32];
+                let [sx, sy, sz] = crate::build_looks::extents(thread, ext, fp);
+                let fp_size = fp[0].max(fp[1]);
+                let flash_k = match thread {
+                    Thread::SeraphimStructure => Some(crate::build_looks::FLASH_SIZE),
+                    Thread::SeraphimExperimental => Some(crate::build_looks::FLASH_SIZE_EXPERIMENTAL),
+                    _ => None,
+                };
+                let flash = flash_k.map(|k| (anchor, fp_size * k * rs));
+                let time = f.build_clock.observe(
+                    (job.x, job.y, &job.unit_type),
+                    thread,
+                    raw,
+                    crate::build_looks::estimated_elapsed(&job.project),
+                    t,
+                    frame_no,
+                    flash,
+                );
+                gl.dy = thread.slider(sy, time.elapsed, time.snap) * rs;
+                let since_snap = time.snap.map(|s| time.elapsed - s);
+                if time.elapsed >= thread.delay() && thread.emits_at(raw, since_snap) {
+                    let base_dy = if thread.snap_at().is_some() { -0.05 * rs } else { 0.0 };
+                    let base = [anchor[0], anchor[1] + base_dy, anchor[2]];
+                    let unit_pos = [anchor[0], anchor[1] + gl.dy, anchor[2]];
+                    let bones = self
+                        .asset(&u.type_id)
+                        .and_then(|a| a.rig.as_ref())
+                        .map_or(1, |r| r.controls.build_effect_bones.len());
+                    let copies = thread.copies(bones) as f32;
+                    // Particles stay within the footprint (the library draws FA sizes × 2.4).
+                    let max = (fp_size.max(1.0) * 1.25 * rs).max(1.0);
+                    for (k, a) in thread.ambients().iter().enumerate() {
+                        let Some(em) = self.effects.idle_emitter(a.path).filter(|e| idle_drawable(e)) else {
+                            continue;
+                        };
+                        let pps = (crate::build_looks::emit_per_sec(em) * copies)
+                            .min(crate::build_looks::MAX_EMIT_PER_SEC * 2.0);
+                        let ph =
+                            crate::vfx::hash32((job.x as u32).wrapping_mul(31).wrapping_add(job.y as u32 ^ k as u32))
+                                as f32
+                                / u32::MAX as f32;
+                        let n = if primed {
+                            ((t * pps + ph).floor() - ((t - dt) * pps + ph).floor()).clamp(0.0, 4.0) as usize
+                        } else {
+                            // Seed: about a third of a second's worth per generation (below).
+                            ((pps * 0.35).round() as usize).clamp(1, 4)
+                        };
+                        if n == 0 {
+                            continue;
+                        }
+                        let spread =
+                            if a.scale == Scale::PoolSpread { [sx * 1.5 * rs, sz * 1.5 * rs] } else { [0.0; 2] };
+                        let pos = if a.anchor == Anchor::Base { base } else { unit_pos };
+                        let scale = crate::build_looks::emitter_scale(a, fp_size, sx, sz, raw) * rs;
+                        fires.push(Fire { em, pos, spread, scale, max, n });
+                    }
+                }
+            }
+            f.build_sites.insert(key, gl);
+        }
+        // FA: the Seraphim completion flash (`CreateLightParticle … 'glow_02', 'ramp_blue_22'`).
+        for (pos, size) in f.build_clock.sweep(frame_no) {
+            let c = crate::build_looks::FLASH_RGB;
+            f.vfx.spawn_mote(
+                [pos[0], pos[1] + 0.3, pos[2]],
+                [0.0; 3],
+                0.0,
+                [size, size],
+                [[c[0], c[1], c[2], 0.9], [c[0], c[1], c[2], 0.0]],
+                crate::build_looks::FLASH_SECS,
+            );
+        }
+        if fires.is_empty() {
+            return;
+        }
+        let gens = if primed { 1 } else { 4 };
+        for g in 0..gens {
+            for fire in &fires {
+                for i in 0..fire.n {
+                    let h = crate::vfx::hash32((frame_no as u32).wrapping_mul(7919).wrapping_add((g * 64 + i) as u32))
+                        as f32
+                        / u32::MAX as f32;
+                    let h2 = crate::vfx::hash32(h.to_bits()) as f32 / u32::MAX as f32;
+                    let pos = [
+                        fire.pos[0] + (h * 2.0 - 1.0) * fire.spread[0] * 0.5,
+                        fire.pos[1],
+                        fire.pos[2] + (h2 * 2.0 - 1.0) * fire.spread[1] * 0.5,
+                    ];
+                    f.vfx.spawn_emitter_capped(
+                        fire.em,
+                        pos,
+                        [0.0, 1.0, 0.0],
+                        fire.scale,
+                        None,
+                        crate::vfx::FxClass::Ambient,
+                        1,
+                        fire.max,
+                    );
+                }
+            }
+            if !primed && g + 1 < gens {
+                f.vfx.step(0.35);
+            }
+        }
+    }
+
     /// Appends this frame's extra mesh instances: death-clip poses, construction build-up ghosts
     /// (`extra.w` = progress, `extra.y` = template height) and projectile meshes.
     #[allow(clippy::too_many_arguments)]
@@ -6957,7 +7218,6 @@ impl LivingBattlefield {
             }
 
             // Construction ghosts rising out of the ground (deduplicated per site).
-            let scale = crate::sim::SCALE as f32;
             let zb = zoom_boost.max(1.0);
             let mut sites = BTreeSet::new();
             // `builders` = indices of the live units with a build job, ascending (Phase 74: the
@@ -6976,30 +7236,7 @@ impl LivingBattlefield {
                     continue;
                 }
                 let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.02, 0.98);
-                let (mut wx, mut wz) = (job.x as f32 / scale, job.y as f32 / scale);
-                let mut wy = crate::play::sample_terrain_y(scmap, wx, wz);
-                let rs = if jt.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
-                // Anchor factory-produced units on the factory's `BuildAttachBone` pad when present
-                // (or the factory's interpolated position for mobile factories).
-                if (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory)
-                    && !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)))
-                {
-                    if let Some(fst) = f.units.get(&u.id)
-                        && let Some(finst) = fst.last_inst
-                        && let Some(frig) = fst.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref())
-                        && let Some(ab) = frig.controls.build_attach_bone
-                    {
-                        let ap = transform_inst_point(&finst, frig.bone_norm_pos(ab, crate::sca::AimPose::default()));
-                        wx = ap[0];
-                        wy = ap[1];
-                        wz = ap[2];
-                    } else if u.speed > 0 {
-                        let fxy = interp.unit_visual(u).xz;
-                        wx = fxy[0];
-                        wz = fxy[1];
-                        wy = crate::play::sample_terrain_y(scmap, wx, wz);
-                    }
-                }
+                let ([wx, wy, wz], rs) = self.ghost_anchor(f, u, jt.role.is_structure(), interp, scmap, zb);
                 // Phase 159: FA's Aeon mercury pool under the unit being built (factories: 0.05
                 // below the build bone), at the ghost's zoom boost.
                 let upgrading = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
@@ -7037,24 +7274,31 @@ impl LivingBattlefield {
                 let style = crate::construction_style::style_for(world, u.army, &job.unit_type);
                 let half_w = self.asset(&job.unit_type).map_or(1.0, |a| a.half_ext[0].max(a.half_ext[1]));
                 let ghost_extra = crate::construction_style::ghost_extra(style, fam_code, height, half_w, prog);
-                batches.push_always(
-                    &job.unit_type,
-                    GpuUnitInstance::from_pos_yaw_scale(
-                        [wx, wy, wz],
+                // Phase 202: FA's Aeon / Seraphim build shaders scale the mesh about its origin,
+                // their sliders sink (Aeon) or lift (Seraphim factory) it; the Seraphim ghost is
+                // translucent (its own pass, no shadow).
+                let look = f.build_sites.get(&(job.x, job.y, job.unit_type.clone())).copied();
+                let (dy, gscale) = look.map_or((0.0, 1.0), |l| (l.dy, l.scale));
+                let inst = GpuUnitInstance::from_pos_yaw_scale(
+                    [wx, wy + dy, wz],
+                    0.0,
+                    0.0,
+                    rs * gscale,
+                    crate::play::unit_team_tint(rgb),
+                    [
+                        tex,
+                        crate::play::unit_light_model(world.catalog(), &job.unit_type),
                         0.0,
-                        0.0,
-                        rs,
-                        crate::play::unit_team_tint(rgb),
-                        [
-                            tex,
-                            crate::play::unit_light_model(world.catalog(), &job.unit_type),
-                            0.0,
-                            crate::play::TEAM_MASK_STRENGTH,
-                        ],
-                    )
-                    .with_extra(ghost_extra)
-                    .icon_faded(),
-                );
+                        crate::play::TEAM_MASK_STRENGTH,
+                    ],
+                )
+                .with_extra(ghost_extra)
+                .icon_faded();
+                if look.is_some() && fam_code == 3.0 {
+                    batches.push_translucent(&job.unit_type, inst);
+                } else {
+                    batches.push_always(&job.unit_type, inst);
+                }
             }
             let frame_no = f.frame_no;
             let pools = f.pools.draws(t, frame_no);
@@ -9046,6 +9290,132 @@ mod tests {
     /// Phase 159: an Aeon engineer building a structure and an Aeon factory producing each draw
     /// FA's mercury pool (the procedural one here, no install); another faction's build draws
     /// none, and the pools are gone shortly after the jobs end.
+    #[test]
+    fn phase202_seraphim_and_aeon_builds_follow_fa_build_shaders() {
+        use crate::sim::SCALE;
+        use crate::skirmish::{ArmySetup, Command, Skirmish};
+        if !crate::build_looks::enabled() {
+            return; // FARUST_BUILD_LOOKS=0 in the environment
+        }
+        let mut cat = crate::skirmish::tests::test_catalog();
+        for (src, id) in [
+            ("RENG", "XSL0105"),
+            ("RP", "XSB1101"),
+            ("RF", "XSB0101"),
+            ("RT", "XSL0201"),
+            ("RENG", "UAL0105"),
+            ("RP", "UAB1101"),
+        ] {
+            let mut t = cat.get(src).expect(src).clone();
+            t.id = id.into();
+            cat.types.insert(id.into(), t);
+        }
+        let f0 = &mut cat.factions[0];
+        f0.engineer = "XSL0105".into();
+        f0.generator = "XSB1101".into();
+        f0.factory = "XSB0101".into();
+        f0.land_units = vec!["XSL0201".into()];
+        let f1 = &mut cat.factions[1];
+        f1.engineer = "UAL0105".into();
+        f1.generator = "UAB1101".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(48, 48, 4 * SCALE),
+            (192 * SCALE, 192 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+                ArmySetup { name: "ARMY_2".into(), faction: 1, start: (150 * SCALE, 150 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .expect("skirmish");
+        let ser_eng = w.spawn_unit(0, "XSL0105", (60 * SCALE, 60 * SCALE)).unwrap();
+        let ser_fac = w.spawn_unit(0, "XSB0101", (100 * SCALE, 60 * SCALE)).unwrap();
+        let aeon_eng = w.spawn_unit(1, "UAL0105", (60 * SCALE, 120 * SCALE)).unwrap();
+        let build = |builder, unit_type: &str, x: i64, y: i64| Command::Build {
+            builder,
+            unit_type: unit_type.into(),
+            x: x * SCALE,
+            y: y * SCALE,
+            queue: false,
+        };
+        w.issue(0, build(ser_eng, "XSB1101", 64, 60));
+        w.issue(0, Command::Produce { factory: ser_fac, unit_type: "XSL0201".into(), count: 1 });
+        w.issue(1, build(aeon_eng, "UAB1101", 64, 120));
+
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let living = LivingBattlefield::load(None, w.catalog());
+        let mut interp = crate::interp::RenderInterp::default();
+        let (mut ser_seen, mut aeon_seen, mut aeon_sunk) = (0usize, 0usize, false);
+        let (mut ser_scales, mut ser_alphas) = (Vec::new(), Vec::new());
+        for _ in 0..3000 {
+            for a in [0, 1] {
+                w.bench_set_resources(a, 10_000 * SCALE, 100_000 * SCALE);
+            }
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            living.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+            let builders: Vec<usize> = (0..alive.len()).filter(|&i| alive[i].build.is_some()).collect();
+            let mut batches = crate::gpu_cull::UnitDrawList::default();
+            living.append_frame_instances(
+                &w,
+                &alive,
+                &interp,
+                &builders,
+                &scmap,
+                None,
+                1.0,
+                false,
+                &mut batches,
+                &|_| false,
+            );
+            let scale_of = |i: &GpuUnitInstance| (i.row0[0].powi(2) + i.row1[0].powi(2) + i.row2[0].powi(2)).sqrt();
+            // Seraphim ghosts: only in the translucent list (FA `SeraphimBuild`), growing from
+            // 25 % of their size, never cut.
+            for key in ["XSB1101", "XSL0201"] {
+                if let Some(b) = batches.batch_index(key) {
+                    assert!(batches.records.iter().all(|r| r.lod[0] != b), "{key}: no opaque ghost");
+                }
+            }
+            for (b, inst) in &batches.translucent {
+                let key = &batches.keys[*b as usize];
+                assert!(key.starts_with("XS"), "only Seraphim ghosts are translucent ({key})");
+                assert_eq!(inst.extra[2], -4.0, "Seraphim family code");
+                let p = inst.extra[3];
+                let rs = if key == "XSB1101" { 1.0 } else { 1.15 };
+                let sc = scale_of(inst) / rs;
+                assert!((sc - (0.25 + 0.75 * p)).abs() < 0.03, "{key}: scale {sc} at {p}");
+                ser_scales.push(sc);
+                ser_alphas.push(crate::build_looks::seraphim_alpha(p));
+                ser_seen += 1;
+            }
+            // Aeon ghost: opaque, scaled by max(f, 0.75), sunk into the pool by the slider.
+            if let Some(b) = batches.batch_index("UAB1101") {
+                for r in batches.records.iter().filter(|r| r.lod[0] == b) {
+                    let sc = scale_of(&r.inst);
+                    let p = r.inst.extra[3];
+                    assert!((sc - p.max(0.75)).abs() < 0.03, "Aeon scale {sc} at {p}");
+                    let ground = crate::play::sample_terrain_y(&scmap, r.inst.row0[3], r.inst.row2[3]);
+                    assert!(r.inst.row1[3] <= ground + 1e-4, "the Aeon slider never lifts");
+                    aeon_sunk |= r.inst.row1[3] < ground - 0.05;
+                    aeon_seen += 1;
+                }
+            }
+            if ser_seen > 10 && aeon_seen > 10 && alive.iter().all(|u| u.build.is_none()) {
+                break;
+            }
+        }
+        assert!(ser_seen > 10 && aeon_seen > 10, "{ser_seen} / {aeon_seen}");
+        assert!(aeon_sunk, "the Aeon unit rises out of the pool");
+        let (lo, hi) = ser_scales.iter().fold((f32::MAX, 0.0f32), |(a, b), &s| (a.min(s), b.max(s)));
+        assert!(lo < 0.4 && hi > 0.9, "the Seraphim ghost grows ({lo} .. {hi})");
+        assert!(ser_alphas.iter().all(|&a| (0.25..=1.0).contains(&a)));
+    }
+
     #[test]
     fn phase159_aeon_builds_draw_the_mercury_pool() {
         use crate::sim::SCALE;

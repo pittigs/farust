@@ -129,6 +129,9 @@ pub(crate) struct UnitDrawList {
     pub keys: Vec<String>,
     key_index: HashMap<String, u32>,
     pub records: Vec<CullRecord>,
+    /// Phase 202: translucent construction ghosts `(batch, instance)` (FA's `SeraphimBuild`):
+    /// not culled, cast no shadow, drawn alpha-blended after the opaque units.
+    pub translucent: Vec<(u32, GpuUnitInstance)>,
 }
 
 /// Normalized frustum planes + eye + LOD policy: the cull inputs shared by the CPU and GPU paths.
@@ -305,6 +308,12 @@ impl UnitDrawList {
     pub(crate) fn push_always(&mut self, key: &str, inst: GpuUnitInstance) {
         let b = self.batch(key);
         self.push_always_in(b, inst);
+    }
+
+    /// Phase 202: a translucent construction ghost of template `key` (see [`Self::translucent`]).
+    pub(crate) fn push_translucent(&mut self, key: &str, inst: GpuUnitInstance) {
+        let b = self.batch(key);
+        self.translucent.push((b, inst));
     }
 
     /// [`Self::push_always`] into batch `b` (from [`Self::batch`]).
