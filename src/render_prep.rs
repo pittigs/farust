@@ -9278,6 +9278,60 @@ pub fn cmd_anim_snapshots(
             if shots < 2 {
                 println!("snapshot [seabed]: only {shots} of 2 shots (walkers did not reach the depths)");
             }
+            // `seabed_acu.png`: the submerged ACU close up, selected and damaged (selection ring,
+            // health bar, strategic icon), building a sonar from the bed (build beams).
+            if let Some(&(_, acu)) = ids.iter().find(|(t, _)| *t == "UEL0001") {
+                session.world.set_unit_hp_pct(acu, 60);
+                session.selected = vec![acu];
+                // A sonar (a water structure) a few metres deeper than the ACU: built from the bed.
+                let p = session.world.unit(acu).map(|u| (u.pos.x, u.pos.y)).unwrap_or_default();
+                let site = session.world.snap_build_pos(
+                    "UEB3102",
+                    p.0 + (dir[0] * 7.0 * scale_f) as i64,
+                    p.1 + (dir[1] * 7.0 * scale_f) as i64,
+                );
+                session.world.issue(
+                    0,
+                    Command::Build { builder: acu, unit_type: "UEB3102".into(), x: site.0, y: site.1, queue: false },
+                );
+                let mut taken = false;
+                for _ in 0..600 {
+                    session.interp.borrow_mut().capture_before_step(&session.world);
+                    session.world.step();
+                    let Some((d, p)) = depth_of(&session, "UEL0001") else { break };
+                    let building = session.world.unit(acu).is_some_and(|u| u.build.is_some());
+                    let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, wl, aspect);
+                    cam.target = [p[0], wl - 1.0, p[1]];
+                    cam.distance = 24.0;
+                    cam.yaw = dir[0].atan2(dir[1]) + 1.5;
+                    cam.pitch = 0.5;
+                    let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+                    if !(building && d > 0.8 && session.world.tick() % 5 == 0) {
+                        continue;
+                    }
+                    let out = out_dir.join("seabed_acu.png");
+                    let gpu = crate::play::render_skirmish_snapshot(
+                        Some(game_dir),
+                        &session,
+                        &map,
+                        &m_fresh,
+                        width,
+                        height,
+                        &out,
+                        Some(cam),
+                    )?;
+                    println!(
+                        "snapshot [seabed_acu]: {} ({width}x{height}, {gpu}, tick={}, ACU in {d:.2} m of water)",
+                        out.display(),
+                        session.world.tick()
+                    );
+                    taken = true;
+                    break;
+                }
+                if !taken {
+                    println!("snapshot [seabed_acu]: skipped (the ACU did not build from under water)");
+                }
+            }
         } else {
             println!("snapshot [seabed]: skipped (no deep water near a shore on {map_name})");
         }

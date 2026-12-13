@@ -1433,7 +1433,8 @@ pub fn append_pending_overlays(
                 continue;
             }
             let (wx, wz) = interp.unit_visual_xz(u);
-            let wy = sample_terrain_y(scmap, wx, wz) + 0.35;
+            // Phase 209: from the unit where it is drawn (a seabed walker: on the bed).
+            let wy = crate::play::sample_ground_y(scmap, wx, wz, crate::play::walks_on_seabed(u)) + 0.35;
 
             session.pending.effective_unit_path_visual(world, &interp, u, &mut path_buf);
             let mut prev = [wx, wy, wz];
