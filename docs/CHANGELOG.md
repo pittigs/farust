@@ -8,7 +8,35 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v34 — current (protocol v31, replay header v10, settings schema 19)
+### rules v35 — current (protocol v31, replay header v10, settings schema 19)
+
+- **Phase 193: mobile artillery and missile launchers match FA** (rules 35; rules-34 replays
+  play in the archived build).
+  - **Units.** The T1 and T3 mobile artillery of all four factions and the T2 mobile missile
+    launchers. The owner reported that their attacks and look were wrong; checked against
+    the original game's data.
+  - **Shells.** They now fly FA's ballistic arc (gravity 4.9, high arc, slower muzzle
+    velocity up close). A Lobo shell at 28 m takes 5.2 s and climbs 17 m; before, 2.0 s and
+    7 m.
+  - **Spread and leading.** Shells land inside FA's `FiringRandomness` spread and lead
+    moving targets. Before, they never missed a standing target and never hit a moving one.
+  - **Fragments.** Lobo and Zthuee shells split into their five fragments.
+  - **Dead zone.** No weapon fires inside its `MinRadius`.
+  - **Unpacking.** The Demolisher, Trebuchet and Suthanus stop and unpack (1.0 / 1.6 / 1.0 s)
+    before their first shot. The UEF missile launcher opens its hatch (3.3 s).
+  - **Missiles.** They accelerate from 3 to 12 m/s, follow their target and can be shot down
+    by tactical missile defence. Before, they were slow lobbed shells.
+  - **Medusa stun.** It hits only T1 and T2 units, as in FA.
+  - **Look.** Barrels elevate to the real launch angle (T3 up to 75°), so shells visibly
+    climb and fall.
+  - **New command.** `farust balance-parity --artillery` checks 58 rows against FA
+    (58 / 58; the old sim: 5 / 58).
+  - **Not changed.** Numbers where FAF differs from the original game, such as the 25 m dead
+    zone of FAF's T3 artillery, stay at the original's values.
+  - **Known issue.** The Trebuchet's impact still shows a dark fan of quads. This comes from
+    the particle blend mode and is not new; see `docs/PLAN.md` Phase 193.
+
+### rules v34 (protocol v31, replay header v10, settings schema 19)
 
 - **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
   and sim hashes unchanged).

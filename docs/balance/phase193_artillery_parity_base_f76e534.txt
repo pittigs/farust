@@ -1,0 +1,99 @@
+# base f76e534 (rules 34), harness back-ported for measurement only
+artillery parity (Phase 193; 24 shells per series; target UEL0201, radius 0.45 m)
+unit     dist | flight s ref/eng | apex m ref/eng | miss m ref-mean/eng-mean/eng-max | hits still ref/eng | hits crossing eng | impacts
+UEL0103    10 |  3.15 /  0.70    |   6.1 /   2.5  | 0.28 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UEL0103    20 |  4.45 /  1.40    |  12.1 /   5.0  | 0.55 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UEL0103    28 |  5.27 /  2.00    |  17.0 /   7.1  | 0.79 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+URL0103    10 |  3.15 /  0.70    |   6.1 /   2.5  | 0.83 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+URL0103    20 |  4.45 /  1.40    |  12.1 /   5.0  | 1.65 / 0.00 / 0.00             | 0.98 / 24/24      |  0/24            | 1.0
+URL0103    28 |  5.27 /  2.00    |  17.0 /   7.1  | 2.38 / 0.00 / 0.00             | 0.47 / 24/24      |  0/24            | 1.0
+UAL0103    10 |  3.15 /  0.70    |   6.1 /   2.5  | 0.19 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UAL0103    20 |  4.45 /  1.40    |  12.1 /   5.0  | 0.39 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UAL0103    28 |  5.27 /  2.00    |  17.0 /   7.1  | 0.55 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+XSL0103    10 |  3.15 /  0.70    |   6.1 /   2.5  | 0.55 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+XSL0103    20 |  4.45 /  1.40    |  12.1 /   5.0  | 1.10 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+XSL0103    28 |  5.27 /  2.00    |  17.0 /   7.1  | 1.58 / 0.00 / 0.00             | 0.94 / 24/24      |  0/24            | 1.0
+UEL0304    30 |  4.61 /  1.30    |  13.0 /   7.4  | 2.06 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UEL0304    59 |  6.52 /  2.60    |  26.0 /  14.9  | 4.12 / 0.00 / 0.00             | 0.52 / 24/24      |  0/24            | 1.0
+UEL0304    86 |  7.78 /  3.80    |  37.1 /  18.0  | 5.94 / 0.00 / 0.00             | 0.25 / 24/24      |  0/24            | 1.0
+URL0304    30 |  4.61 /  1.30    |  13.0 /   7.4  | 3.30 / 0.00 / 0.00             | 1.00 / 24/24      | 24/24            | 1.0
+URL0304    59 |  6.52 /  2.60    |  26.0 /  14.9  | 6.60 / 0.00 / 0.00             | 0.57 / 24/24      |  0/24            | 1.0
+URL0304    86 |  7.78 /  3.80    |  37.1 /  18.0  | 9.50 / 0.00 / 0.00             | 0.27 / 24/24      |  0/24            | 1.0
+UAL0304    30 |  4.61 /  1.30    |  13.0 /   7.4  | 1.65 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UAL0304    59 |  6.52 /  2.60    |  26.0 /  14.9  | 3.30 / 0.00 / 0.00             | 0.49 / 24/24      |  0/24            | 1.0
+UAL0304    86 |  7.78 /  3.80    |  37.1 /  18.0  | 4.75 / 0.00 / 0.00             | 0.23 / 24/24      |  0/24            | 1.0
+XSL0304    30 |  4.61 /  1.30    |  13.0 /   7.4  | 2.89 / 0.00 / 0.00             | 1.00 / 24/24      | 24/24            | 1.0
+XSL0304    59 |  6.52 /  2.60    |  26.0 /  14.9  | 5.78 / 0.00 / 0.00             | 0.55 / 24/24      |  0/24            | 1.0
+XSL0304    86 |  7.78 /  3.80    |  37.1 /  18.0  | 8.31 / 0.00 / 0.00             | 0.27 / 24/24      |  0/24            | 1.0
+UEL0111    20 |     - /  3.90    |     - /   5.0  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UEL0111    40 |     - /  7.90    |     - /   9.9  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UEL0111    57 |     - / 11.30    |     - /  14.2  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+URL0111    20 |     - /  3.90    |     - /   5.0  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+URL0111    40 |     - /  7.90    |     - /   9.9  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+URL0111    57 |     - / 11.30    |     - /  14.2  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UAL0111    20 |     - /  3.90    |     - /   5.0  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UAL0111    40 |     - /  7.90    |     - /   9.9  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+UAL0111    57 |     - / 11.30    |     - /  14.2  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+XSL0111    20 |     - /  3.90    |     - /   5.0  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+XSL0111    40 |     - /  7.90    |     - /   9.9  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+XSL0111    57 |     - / 11.30    |     - /  14.2  | 0.00 / 0.00 / 0.00             | 1.00 / 24/24      |  0/24            | 1.0
+
+artillery parity checks: 5 of 58 within
+  UEL0103 shell flight @24 m (s)                       ref    4.90  engine    1.70  BUG?
+  UEL0103 shell apex @24 m (m)                         ref   14.69  engine    6.00  BUG?
+  UEL0103 mean miss @24 m (m)                          ref    0.67  engine    0.00  BUG?
+  UEL0103 hit share still @24 m                        ref    1.00  engine    1.00  ok
+  UEL0103 hit share crossing @24 m                     ref    1.00  engine    0.00  BUG?
+  UEL0103 impacts per shell                            ref    5.00  engine    1.00  BUG?
+  UEL0103 shots inside MinRadius 5 m                   ref    0.00  engine    1.00  BUG?
+  URL0103 shell flight @24 m (s)                       ref    4.90  engine    1.70  BUG?
+  URL0103 shell apex @24 m (m)                         ref   14.69  engine    6.00  BUG?
+  URL0103 mean miss @24 m (m)                          ref    2.00  engine    0.00  BUG?
+  URL0103 hit share still @24 m                        ref    0.67  engine    1.00  BUG?
+  URL0103 hit share crossing @24 m                     ref    0.67  engine    0.00  BUG?
+  URL0103 shots inside MinRadius 5 m                   ref    0.00  engine    2.00  BUG?
+  UAL0103 shell flight @24 m (s)                       ref    4.90  engine    1.70  BUG?
+  UAL0103 shell apex @24 m (m)                         ref   14.69  engine    6.00  BUG?
+  UAL0103 mean miss @24 m (m)                          ref    0.47  engine    0.00  BUG?
+  UAL0103 hit share still @24 m                        ref    1.00  engine    1.00  ok
+  UAL0103 hit share crossing @24 m                     ref    1.00  engine    0.00  BUG?
+  UAL0103 shots inside MinRadius 5 m                   ref    0.00  engine    5.00  BUG?
+  XSL0103 shell flight @24 m (s)                       ref    4.90  engine    1.70  BUG?
+  XSL0103 shell apex @24 m (m)                         ref   14.69  engine    6.00  BUG?
+  XSL0103 mean miss @24 m (m)                          ref    1.33  engine    0.00  BUG?
+  XSL0103 hit share still @24 m                        ref    1.00  engine    1.00  ok
+  XSL0103 hit share crossing @24 m                     ref    1.00  engine    0.00  BUG?
+  XSL0103 impacts per shell                            ref    5.00  engine    1.00  BUG?
+  XSL0103 shots inside MinRadius 6 m                   ref    0.00  engine    4.00  BUG?
+  UEL0304 shell flight @72 m (s)                       ref    7.18  engine    3.20  BUG?
+  UEL0304 shell apex @72 m (m)                         ref   31.57  engine   18.00  BUG?
+  UEL0304 mean miss @72 m (m)                          ref    5.00  engine    0.00  BUG?
+  UEL0304 hit share still @72 m                        ref    0.35  engine    1.00  BUG?
+  UEL0304 hit share crossing @72 m                     ref    0.35  engine    0.00  ok
+  UEL0304 first shot after unpack (s)                  ref    1.00  engine    0.10  BUG?
+  URL0304 shell flight @72 m (s)                       ref    7.18  engine    3.20  BUG?
+  URL0304 shell apex @72 m (m)                         ref   31.57  engine   18.00  BUG?
+  URL0304 mean miss @72 m (m)                          ref    8.00  engine    0.00  BUG?
+  URL0304 hit share still @72 m                        ref    0.39  engine    1.00  BUG?
+  URL0304 hit share crossing @72 m                     ref    0.39  engine    0.00  BUG?
+  URL0304 first shot after unpack (s)                  ref    1.60  engine    0.10  BUG?
+  UAL0304 shell flight @72 m (s)                       ref    7.18  engine    3.20  BUG?
+  UAL0304 shell apex @72 m (m)                         ref   31.57  engine   18.00  BUG?
+  UAL0304 mean miss @72 m (m)                          ref    4.00  engine    0.00  BUG?
+  UAL0304 hit share still @72 m                        ref    0.33  engine    1.00  BUG?
+  UAL0304 hit share crossing @72 m                     ref    0.33  engine    0.00  ok
+  XSL0304 shell flight @72 m (s)                       ref    7.18  engine    3.20  BUG?
+  XSL0304 shell apex @72 m (m)                         ref   31.57  engine   18.00  BUG?
+  XSL0304 mean miss @72 m (m)                          ref    7.00  engine    0.00  BUG?
+  XSL0304 hit share still @72 m                        ref    0.38  engine    1.00  BUG?
+  XSL0304 hit share crossing @72 m                     ref    0.38  engine    0.00  BUG?
+  XSL0304 first shot after unpack (s)                  ref    1.00  engine    0.10  BUG?
+  UEL0111 tracking missile hit share crossing @48 m    ref    1.00  engine    0.00  BUG?
+  UEL0111 shots inside MinRadius 5 m                   ref    0.00  engine    1.00  BUG?
+  UEL0111 first shot after unpack (s)                  ref    3.30  engine    0.10  BUG?
+  URL0111 tracking missile hit share crossing @48 m    ref    1.00  engine    0.00  BUG?
+  URL0111 shots inside MinRadius 4 m                   ref    0.00  engine    4.00  BUG?
+  UAL0111 tracking missile hit share crossing @48 m    ref    1.00  engine    0.00  BUG?
+  UAL0111 shots inside MinRadius 3 m                   ref    0.00  engine    1.00  BUG?
+  XSL0111 tracking missile hit share crossing @48 m    ref    1.00  engine    0.00  BUG?
+  XSL0111 shots inside MinRadius 4 m                   ref    0.00  engine    1.00  BUG?
