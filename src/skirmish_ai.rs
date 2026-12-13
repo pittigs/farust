@@ -6327,6 +6327,9 @@ mod tests {
         )
         .unwrap();
         w.spawn_unit(0, "RF", (60 * U, 50 * U)).unwrap();
+        // Two extractors stand, so the Phase 155 "second extractor first" step is past.
+        w.spawn_unit(0, "RM", (40 * U, 40 * U)).unwrap();
+        w.spawn_unit(0, "RM", (60 * U, 40 * U)).unwrap();
         let t1 = w.spawn_unit(0, "RENG", (50 * U, 62 * U)).unwrap();
         let t2 = w.spawn_unit(0, "RENG2", (54 * U, 62 * U)).unwrap();
         w.rebuild_spatial();
