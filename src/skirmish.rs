@@ -5716,7 +5716,9 @@ impl Skirmish {
         let mut wall_only = vec![false; self.wall_cells.len()];
         let w = self.base_grid.width as usize;
         let mut obstacles: Vec<RectBox> = Vec::new();
-        let mut blockers: Vec<((i64, i64), (i64, i64), (i64, i64), bool, UnitId)> = Vec::new();
+        // (centre, skirt half extents, FA footprint half extents, wall, owner)
+        type Blocker = ((i64, i64), (i64, i64), (i64, i64), bool, UnitId);
+        let mut blockers: Vec<Blocker> = Vec::new();
         for u in self.units.values().filter(|u| u.alive && u.is_immobile_structure() && u.carried_by.is_none()) {
             let fp = self.catalog.get(&u.type_id).map_or(u.half_extents, Self::fa_footprint_half);
             blockers.push(((u.pos.x, u.pos.y), u.half_extents, fp, u.role == Role::Wall, u.id));

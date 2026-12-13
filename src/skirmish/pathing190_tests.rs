@@ -321,9 +321,12 @@ pub(super) struct JitterProbe {
 
 pub(super) const JITTER_WINDOW: usize = 30;
 
+type JitterHist = (VecDeque<(i64, i64)>, i64, Option<UnitOrder>);
+
 #[derive(Default)]
 pub(super) struct JitterTracker {
-    hist: BTreeMap<UnitId, (VecDeque<(i64, i64)>, i64, Option<UnitOrder>)>,
+    /// Per unit: recent positions, last heading, last front order.
+    hist: BTreeMap<UnitId, JitterHist>,
     pub by_type: BTreeMap<String, JitterProbe>,
     /// Shake ticks per unit, and the first and last tick it shook (trace).
     pub per_unit: BTreeMap<UnitId, (u64, u64, u64)>,
@@ -566,6 +569,7 @@ fn scenario(w: &mut Skirmish, watch: UnitId, max: u64, done: impl Fn(&Skirmish) 
 /// 2. the commander builds a queue of four T1 power generators and a land factory on and next
 ///    to the spot it stands on; 3. an engineer builds four generators the same way;
 /// 4. a tank crosses a land factory site an engineer has started.
+///
 /// `cargo test --release -- --ignored --nocapture phase190_probe_scripted`
 #[test]
 #[ignore]
