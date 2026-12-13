@@ -6753,7 +6753,8 @@ impl GpuSceneResources {
             if self.shadow_quality.enabled() {
                 rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
             }
-            for k in [3usize, 2, 1, 0] {
+            // Phase 207: the permanent nuke marks first (under craters, scorches and treads).
+            for k in (crate::decals::NUKE_BASE..crate::decals::KINDS).chain([3usize, 2, 1, 0]) {
                 if let (Some(Some((vb, ib, n))), Some(Some(bg))) =
                     (self.dyn_decal_geo.get(k), self.dyn_decal_bgs.get(k))
                 {

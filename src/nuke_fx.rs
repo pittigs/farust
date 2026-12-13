@@ -1549,8 +1549,12 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     }
     let interp = crate::interp::RenderInterp::default();
     let scmap = &map.scmap;
+    // One decal tracker follows the whole flight (a fresh session's tracker would never see
+    // the missile land, so the frames would miss the permanent marks).
+    let decals = std::cell::RefCell::new(crate::decals::DecalTracker::default());
     let snap = |w: &crate::skirmish::Skirmish, dist: f32, path: &std::path::Path| -> Result<(), String> {
         let mut s = crate::play::PlaySession::new(w.clone(), 0, false, 1);
+        *s.decals.borrow_mut() = decals.borrow().clone();
         s.ais.clear();
         s.selected.clear();
         s.fog_of_war = false;
@@ -1589,6 +1593,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     for _ in 0..1200 {
         w.step();
         tick_living(&w);
+        decals.borrow_mut().observe(&w);
         peak = peak.max(meshes.living.vfx_live());
         let live = |w: &crate::skirmish::Skirmish, id: u32| w.projectiles().any(|p| p.id == id);
         if impact.is_none() {
