@@ -1440,19 +1440,21 @@ impl UnitRig {
     pub fn palette_from_pose_ex_into(&self, pose: &[ScaBonePose], pp: ProceduralPose, out: &mut [[[f32; 4]; 4]]) {
         let aim = pp.aim;
         let yaw = wrap_angle_pi(aim.yaw);
-        // Phase 194: resolve the per-weapon aim of every bone once, not per bone in the loop.
-        let mut bone_yaw = [None::<f32>; 256];
-        let mut bone_pitch = [None::<f32>; 256];
+        // Phase 194: the (few) bones with their own weapon aim, resolved once per pose; the
+        // bone loop below scans this tiny list instead of the unit-wide aim only.
+        let mut bone_aim = [(0u16, 0.0f32, 0.0f32); MAX_WEAPON_AIM * 2];
+        let mut bone_aim_n = 0usize;
         if pp.weapon_aim_mask != 0 {
-            for &(b, w) in &self.controls.yaw_bone_weapon {
-                if pp.weapon_aim_mask & (1u16 << w) != 0 && b < bone_yaw.len() {
-                    bone_yaw[b] = Some(wrap_angle_pi(pp.weapon_aim[usize::from(w)].yaw));
-                    bone_pitch[b] = Some(pp.weapon_aim[usize::from(w)].pitch);
-                }
-            }
-            for &(b, w) in &self.controls.pitch_bone_weapon {
-                if pp.weapon_aim_mask & (1u16 << w) != 0 && b < bone_pitch.len() {
-                    bone_pitch[b] = Some(pp.weapon_aim[usize::from(w)].pitch);
+            for &(b, w) in self.controls.yaw_bone_weapon.iter().chain(&self.controls.pitch_bone_weapon) {
+                if pp.weapon_aim_mask & (1u16 << w) != 0 && bone_aim_n < bone_aim.len() {
+                    let a = pp.weapon_aim[usize::from(w)];
+                    if let Some(e) = bone_aim[..bone_aim_n].iter_mut().find(|e| e.0 as usize == b) {
+                        e.1 = wrap_angle_pi(a.yaw);
+                        e.2 = a.pitch;
+                    } else {
+                        bone_aim[bone_aim_n] = (b as u16, wrap_angle_pi(a.yaw), a.pitch);
+                        bone_aim_n += 1;
+                    }
                 }
             }
         }
@@ -1467,8 +1469,9 @@ impl UnitRig {
                 let mut m = mat4_from_trs_wxyz(p.position, p.rotation_wxyz);
                 // Phase 194: a bone wired to a weapon with its own aim uses that aim, not the
                 // unit-wide one (a battleship's AA must not follow its main guns).
-                let yaw_i = bone_yaw.get(i).copied().flatten().unwrap_or(yaw);
-                let pitch_i = bone_pitch.get(i).copied().flatten().unwrap_or(aim.pitch);
+                let own = bone_aim[..bone_aim_n].iter().find(|e| e.0 as usize == i);
+                let yaw_i = own.map_or(yaw, |e| e.1);
+                let pitch_i = own.map_or(aim.pitch, |e| e.2);
                 if yaw_i.abs() > 1e-4 && self.controls.yaw_bones.contains(&i) {
                     m = mat4_mul(&m, &mat4_rot_y(yaw_i));
                 }
