@@ -996,11 +996,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      the cells whose centre lies within its FA `Footprint` + 0.5 m (1 x 1 / 2 x 2 buildings
 ///      used to block nothing), ground units keep their centre `min(radius, 0.5 m)` outside
 ///      every footprint (pushed to the nearest free face, steered along faces instead of
-///      walking in), builders step off the site they stand on before starting (FA; mobile
-///      builders' eggs excepted), units whose target stands on a blocked cell close the rest
-///      straight, the Phase 28 goal rewrite applies to walls only, and a group move re-issued
-///      to where the block already stands keeps the block's facing (it flipped 180° each
-///      time). Changes every game with structures.
+///      walking in; crowd pushes never shove them in), builders step off the site they stand
+///      on before starting (FA; mobile builders' eggs excepted) and walk the last <= 8 m
+///      straight to a site when that line is clear, units whose target stands on a blocked
+///      cell close the rest straight, the Phase 28 goal rewrite applies to walls only, a group
+///      move re-issued to where the block already stands keeps the block's facing (it flipped
+///      180° each time) and every member on the slot it holds, and slots moved off a building
+///      avoid the other slots' cells. Changes every game with structures.
 pub const RULES_VERSION: u32 = 35;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
