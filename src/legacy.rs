@@ -92,6 +92,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(36, "20c29a5a036584318faf0d5cbd4eb61dd410cab6", "Phase 193 artillery parity (rules 36)"),
     lb(37, "762064c8e2ab78f2042c5093b3671a443a31dc34", "Phase 195 team resource sharing (rules 37)"),
     lb(38, "4ea112453d1e5501be9593da35aec605977d5db0", "Phases 196/197/199/200 (rules 38)"),
+    lb(39, "9a3d38f4509abbc9b950b49fd3982136ad9ec6ea", "Phase 190 construction sites + Phase 228 (rules 39)"),
 ];
 
 /// How a replay of `rules` is played.

@@ -8,7 +8,28 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v39 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v40 — current (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 203: builders build only what their blueprint allows** (rules bump; replays of
+  rules 39 play in the archived build `9a3d38f`).
+  - A construction order is accepted only if the builder's own blueprint lists the structure
+    (FA `Economy.BuildableCategory`, plus the engineering-suite upgrades for commanders). Any
+    engineer used to be able to place any of its faction's main structures, so a T1 engineer
+    could start a T2 shield, a T2 / T3 generator, missile sites or the experimental (owner
+    report). The player's build card already followed the blueprint (except Cybran's T2 / T3
+    engineers, which showed an upgrade-only shield stage) and now uses the same rule as the
+    sim. Engineering drones build nothing. Assisting a build stays open to every engineer.
+  - Every AI level, the campaign base managers and the content factions' AI pick an engineer
+    that may start the job and make one of the needed tier first. The commander no longer
+    orders T2 structures without its engineering upgrade, so the AIs' refused orders fell
+    from 3–38 to 0–0.2 per game. Strength against rules 39 (all levels against each other,
+    960 games): no pooled row moved more than 6 points. T2 power timing in 8-army games is
+    unchanged (median 14.6 min).
+  - Campaign bases whose only builders were engineering drones (X1CA_006 Fletcher) or T2
+    engineers next to a T3 generator (X1CA_001) no longer rebuild those structures.
+  - Details in `docs/PLAN.md`.
+
+### rules v39 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 190: commander pathing and construction sites** (rules bump; replays of rules 38
   play in the archived build `4ea1124`).

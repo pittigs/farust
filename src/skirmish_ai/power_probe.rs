@@ -36,6 +36,8 @@ struct ArmyLog {
     t1_total: u32,
     seen: BTreeSet<u32>,
     rows: Vec<String>,
+    /// Phase 203: `Command::Build` orders the sim refused by the builder rule.
+    build_refused: u64,
 }
 
 fn teams_by_axis(map: &MapContext, n: usize) -> Vec<u8> {
@@ -100,6 +102,9 @@ fn play(
                 log.rows.push(row);
             }
         }
+    }
+    for (a, log) in logs.iter_mut().enumerate() {
+        log.build_refused = w.build_rule_refusals(a as u8);
     }
     let result = match w.result() {
         Some(crate::skirmish::GameResult::Victory(a)) => format!("team of army {a}"),
@@ -282,6 +287,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 log.t1_total,
                 log.t1_after_t2
             );
+            println!("refused\t{map}\t{s}\t{a}\t{key}\t{}", log.build_refused);
         }
     }
     Ok(())
