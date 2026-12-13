@@ -3061,7 +3061,8 @@ pub(crate) fn sync_tarmacs(
     if !crate::tarmacs::enabled() || rules.book.is_empty() {
         return;
     }
-    if resources.tarmac_textures().is_empty() {
+    if !resources.tarmac_preloaded {
+        resources.tarmac_preloaded = true;
         let factions: std::collections::BTreeSet<usize> = world
             .armies()
             .iter()

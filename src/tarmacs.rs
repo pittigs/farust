@@ -275,8 +275,13 @@ impl TarmacRules {
     }
 
     pub fn entries(&self, unit_type: &str) -> &[TarmacBp] {
-        let up = unit_type.to_ascii_uppercase();
-        self.book.get(&up).map_or(&[], |e| e)
+        // Catalog ids are upper case already; only others pay for the copy (every unit, every tick).
+        let hit = match self.book.get(unit_type) {
+            Some(e) => Some(e),
+            None if unit_type.bytes().any(|b| b.is_ascii_lowercase()) => self.book.get(&unit_type.to_ascii_uppercase()),
+            None => None,
+        };
+        hit.map_or(&[], |e| e)
     }
 
     /// `GetTarmacType(faction, GetTerrainType(x, z).Name)` for a unit of `unit_type` on a cell of
@@ -648,13 +653,28 @@ pub fn geometry(
     out
 }
 
-/// Decodes `paths` from the install's `env.scd` (in parallel; `None` = missing).
-pub fn decode_textures(rules: &TarmacRules, paths: &[String]) -> Vec<(String, Option<crate::dds_decode::RgbaImage>)> {
+/// Decodes `paths` from the install's `env.scd` and builds their mip chains (in parallel;
+/// `None` = missing).
+pub(crate) fn decode_textures(
+    rules: &TarmacRules,
+    paths: &[String],
+) -> Vec<(String, Option<crate::viewer::MippedRgba>)> {
     let Some(gamedata) = rules.gamedata.as_deref() else {
         return paths.iter().map(|p| (p.clone(), None)).collect();
     };
+    // One pass over the archive (each `read_scd_file_ci` re-reads its directory), then the
+    // decodes and mip chains in parallel.
+    let wanted: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    let files: BTreeMap<String, Vec<u8>> = crate::scd::read_scd_matching(&gamedata.join("env.scd"), |n| {
+        wanted.contains(crate::effects::norm_asset_path(n).as_str())
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(n, b)| (crate::effects::norm_asset_path(&n), b))
+    .collect();
     let images = crate::jobs::par_map_ordered(paths, crate::jobs::default_thread_count(), |_, p| {
-        crate::scene::decode_first_dds(gamedata, &["env.scd"], std::slice::from_ref(p))
+        let img = crate::dds_decode::decode_dds_rgba8(files.get(p)?).ok()?;
+        Some(crate::viewer::MippedRgba::new(&img))
     });
     paths.iter().cloned().zip(images).collect()
 }

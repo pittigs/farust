@@ -305,13 +305,13 @@ fn spawn_structures(
         return Err("--structures: no structures".into());
     }
     let s0 = w.armies()[0].start;
-    let cols = (n as f64).sqrt().ceil() as i64;
+    let cols = (n as f64 * 1.5).sqrt().ceil() as i64;
     let mut placed = 0;
-    for i in 0..(n as i64 * 4) {
+    for i in 0..(n as i64 * 6) {
         if placed >= n {
             break;
         }
-        let ty = &kinds[placed % kinds.len()];
+        let ty = &kinds[(placed + i as usize) % kinds.len()];
         let (cx, cy) = (i % cols - cols / 2, i / cols - cols / 2);
         let site = w.snap_build_pos(ty, s0.0 + cx * 13 * SCALE, s0.1 + 16 * SCALE + cy * 13 * SCALE);
         let site =

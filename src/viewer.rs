@@ -2000,6 +2000,8 @@ pub(crate) struct GpuSceneResources {
     tarmac_bgs: Vec<Option<wgpu::BindGroup>>,
     tarmac_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
     pub tarmac_key: (u64, u64),
+    /// The map's pad textures were loaded (once per match).
+    pub tarmac_preloaded: bool,
     /// Phase 153: [`crate::tree_fx::TreeFx::revision`] of the uploaded felled trees.
     pub trees_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -2241,21 +2243,36 @@ fn upload_texture_2d(
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// Phase 219: a 2D texture with its full box-filtered mip chain (tarmac pads are 1024² and
-/// seen from up to ~165 m, where a single level aliases and reads the whole image).
+/// Phase 219: an RGBA8 image (capped to the low-end texture size) with its full box-filtered
+/// mip chain, built off the frame thread ([`crate::tarmacs::decode_textures`]).
+pub(crate) struct MippedRgba {
+    pub base: RgbaImage,
+    pub mips: Vec<(Vec<u8>, u32, u32)>,
+}
+
+impl MippedRgba {
+    pub(crate) fn new(img: &RgbaImage) -> Self {
+        let base = capped_rgba(img).into_owned();
+        let (w, h) = (base.width.max(1), base.height.max(1));
+        let mips = rgba_mip_chain(&base.pixels, w, h, mip_level_count(w, h));
+        Self { base, mips }
+    }
+}
+
+/// Phase 219: a 2D texture with its mip chain (tarmac pads are 1024² and seen from up to
+/// ~165 m, where a single level aliases and reads the whole image).
 fn upload_texture_2d_mipped(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    img: &RgbaImage,
+    img: &MippedRgba,
     format: wgpu::TextureFormat,
     label: &str,
 ) -> wgpu::TextureView {
-    let (w, h) = (img.width.max(1), img.height.max(1));
-    let levels = mip_level_count(w, h);
+    let (w, h) = (img.base.width.max(1), img.base.height.max(1));
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        mip_level_count: levels,
+        mip_level_count: 1 + img.mips.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -2275,8 +2292,8 @@ fn upload_texture_2d_mipped(
             wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
         );
     };
-    write(0, &img.pixels, w, h);
-    for (k, (pixels, lw, lh)) in rgba_mip_chain(&img.pixels, w, h, levels).iter().enumerate() {
+    write(0, &img.base.pixels, w, h);
+    for (k, (pixels, lw, lh)) in img.mips.iter().enumerate() {
         write(k as u32 + 1, pixels, *lw, *lh);
     }
     tex.create_view(&wgpu::TextureViewDescriptor::default())
@@ -5098,6 +5115,7 @@ impl GpuSceneResources {
             tarmac_bgs: Vec::new(),
             tarmac_geo: Vec::new(),
             tarmac_key: (u64::MAX, 0),
+            tarmac_preloaded: false,
             dyn_decal_rev: u64::MAX,
             trees_rev: u64::MAX,
             static_overlay,
@@ -5855,13 +5873,12 @@ impl GpuSceneResources {
     }
 
     /// Phase 219: adds tarmac textures (`None`: missing in the install, nothing drawn).
-    pub(crate) fn add_tarmac_textures(&mut self, device: &wgpu::Device, textures: Vec<(String, Option<RgbaImage>)>) {
+    pub(crate) fn add_tarmac_textures(&mut self, device: &wgpu::Device, textures: Vec<(String, Option<MippedRgba>)>) {
         for (path, img) in textures {
             let label = format!("tarmac_{}", self.tarmac_bgs.len());
             let bg = img.as_ref().map(|img| {
-                let img = capped_rgba(img);
                 let view =
-                    upload_texture_2d_mipped(device, &self.queue, &img, wgpu::TextureFormat::Rgba8UnormSrgb, &label);
+                    upload_texture_2d_mipped(device, &self.queue, img, wgpu::TextureFormat::Rgba8UnormSrgb, &label);
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some(&label),
                     layout: &self.bind_group_layout,
