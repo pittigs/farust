@@ -1229,7 +1229,7 @@ impl EnhLayout {
             headers.push(([cx, panel[1] + 24.0 + qh, col_w, 16.0], s.clone()));
             for (k, (idx, r)) in rows.iter().enumerate().filter(|(_, r)| r.slot == *s).take(max_rows).enumerate() {
                 let rect = [cx, panel[1] + head_h + k as f32 * (row_h + 3.0), col_w, row_h];
-                let btn = [rect[0] + rect[2] - 21.0, rect[1] + 3.0, 18.0, 18.0];
+                let btn = [rect[0] + rect[2] - 27.0, rect[1] + 3.0, 24.0, 24.0];
                 if crate::upgrades::removal_for(t, r, &u.enh.installed).is_some() {
                     remove.push((btn, idx));
                 } else if session.ui.enh_queue.position(unit, &r.name).is_some()
@@ -4319,7 +4319,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             let hover = session.ui.hud_hover == Some(HudAction::EnhanceRow(*idx as u16));
             let focus = session.ui.enh_focus == Some(*idx);
             let (bg, txt) = match row.state {
-                EnhState::Installed => ([0.10, 0.30, 0.16, 0.95], [0.70, 1.0, 0.72, 1.0]),
+                EnhState::Installed => ([0.025, 0.10, 0.045, 0.95], [0.70, 1.0, 0.72, 1.0]),
                 EnhState::Available => (if hover { slot_hover } else { slot_bg }, [0.94, 0.97, 1.0, 1.0]),
                 EnhState::Locked => {
                     (if hover { [0.10, 0.12, 0.15, 0.92] } else { [0.07, 0.08, 0.10, 0.90] }, [0.58, 0.62, 0.68, 1.0])
@@ -4328,7 +4328,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             };
             b.bg(*r, bg);
             if let EnhState::InProgress(p) = row.state {
-                b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.035, 0.15, 0.065, 0.95]);
             }
             // Phase 100: queued rows carry their queue position and an amber border.
             let queued = session.ui.enh_queue.position(e.unit, &row.name);
@@ -4360,7 +4360,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 b.fg([ir[0] + isz * 0.3, ir[1] + isz * 0.3, isz * 0.4, isz * 0.4], [k[0], k[1], k[2], alpha]);
             }
             let tx = ir[0] + isz + 6.0;
-            let right = r[0] + r[2] - if has_btn(*idx) { 25.0 } else { 5.0 };
+            let right = r[0] + r[2] - if has_btn(*idx) { 31.0 } else { 5.0 };
             let badge = match (row.state, queued) {
                 (EnhState::Installed, _) => crate::loc::tr("hud.enh.installed", "Installed"),
                 (EnhState::InProgress(p), _) => format!("{}%", p / 10),
@@ -4394,11 +4394,15 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 let hover = session.ui.hud_hover == Some(act);
                 b.bg(*r, if hover { [0.42, 0.14, 0.12, 0.96] } else { [0.16, 0.07, 0.07, 0.94] });
                 b.outline(*r, 1.0, if hover { [1.0, 0.55, 0.45, 1.0] } else { [0.70, 0.32, 0.28, 0.95] });
-                if !b.icon(crate::upgrades::EnhKind::Removal.icon_id(), [r[0] + 2.0, r[1] + 2.0, 14.0, 14.0], 1.0) {
-                    b.fg([r[0] + 4.0, r[1] + 8.0, 10.0, 2.0], [1.0, 0.85, 0.80, 1.0]);
-                    if !is_remove {
-                        b.fg([r[0] + 8.0, r[1] + 4.0, 2.0, 10.0], [1.0, 0.85, 0.80, 1.0]);
-                    }
+                // Remove: the removal pictogram (a minus without the atlas); cancel: a stop square.
+                if !is_remove {
+                    b.fg([r[0] + 7.0, r[1] + 7.0, 10.0, 10.0], [1.0, 0.85, 0.80, 1.0]);
+                } else if !b.icon(
+                    crate::upgrades::EnhKind::Removal.icon_id(),
+                    [r[0] + 3.0, r[1] + 3.0, 18.0, 18.0],
+                    1.0,
+                ) {
+                    b.fg([r[0] + 5.0, r[1] + 11.0, 14.0, 2.0], [1.0, 0.85, 0.80, 1.0]);
                 }
             }
         }
@@ -4423,7 +4427,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 );
                 if running && let Some(j) = unit.and_then(|u| u.build.as_ref()) {
                     let p = j.progress_permille() as f32 / 1000.0;
-                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.035, 0.15, 0.065, 0.95]);
                 }
                 b.outline(*r, 1.0, if hover { slot_brd_active } else { [1.0, 0.74, 0.20, 0.9] });
                 let spec = spec_of(name);

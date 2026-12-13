@@ -945,6 +945,8 @@ fn hud_fixture_data() -> Vec<String> {
         "XenoRig",
         "OpticPod",
         "PulseCore",
+        "XenoRigT3",
+        "SensorMast",
         "20261210-120000-1",
     ]
     .map(str::to_string)
@@ -977,10 +979,22 @@ fn hud_base_fixture() -> (crate::skirmish::MapContext, crate::play::PlaySession,
         let mut xeno = mk_enh("XenoRig", "LCH", None);
         xeno.engineering_tier = 2;
         let mut optic = mk_enh("OpticPod", "Back", None);
-        optic.radar_stealth = true;
+        optic.buffs = vec![crate::skirmish::BuffRef::Inline(std::sync::Arc::new(crate::skirmish::BuffDef {
+            name: "RC.OpticPod".into(),
+            buff_type: "RC.OpticPod".into(),
+            stacks: crate::skirmish::BuffStacks::Replace,
+            duration_ticks: 0,
+            mods: vec![crate::skirmish::BuffMod::add(crate::skirmish::BuffAffect::VisionRadius, 20 * SCALE)],
+        }))];
         let mut pulse = mk_enh("PulseCore", "RCH", None);
         pulse.teleport = true;
-        rc.ext.enhancements = vec![xeno, optic, pulse];
+        let mut xeno3 = mk_enh("XenoRigT3", "LCH", Some("XenoRig"));
+        xeno3.engineering_tier = 3;
+        let mut xeno_rm = mk_enh("XenoRigRemove", "LCH", Some("XenoRig"));
+        xeno_rm.removes = vec!["XenoRig".into()];
+        let mut mast = mk_enh("SensorMast", "Back", None);
+        mast.jammer_radius = 30 * SCALE;
+        rc.ext.enhancements = vec![xeno, xeno3, xeno_rm, optic, mast, pulse];
     }
     let map = crate::coach::suite::synthetic_map("SYN_VALLEY");
     let setups = [
@@ -1030,6 +1044,9 @@ enum HudScenario {
     Hint,
     /// Phase 176: the F1 overlay while watching (observer panel, live graphs, PiP open).
     ObserverHotkeys,
+    /// Phase 198: the upgrades panel with an installed (removable), a running, a chosen and a
+    /// locked enhancement, the pointer on a row (tooltip).
+    Upgrades,
     /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
     PadRadial,
     /// Phase 111: the gamepad controls overlay (opt-in).
@@ -1037,7 +1054,7 @@ enum HudScenario {
 }
 
 impl HudScenario {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -1050,6 +1067,7 @@ impl HudScenario {
         Self::HotkeyOverlay,
         Self::Hint,
         Self::ObserverHotkeys,
+        Self::Upgrades,
     ];
 
     /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
@@ -1064,6 +1082,7 @@ impl HudScenario {
             Self::MultiSelect => "MultiSelect",
             Self::FactoryTooltip => "FactoryTooltip",
             Self::Enhancements => "Enhancements",
+            Self::Upgrades => "Upgrades",
             Self::Overlays => "Overlays",
             Self::TransmissionLog => "TransmissionLog",
             Self::Pause => "Pause",
@@ -1147,6 +1166,20 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
                 s.selected = vec![acu_id];
                 s.ui.enh_open = true;
                 s.queue_enhancement(acu_id, "OpticPod");
+            }
+        }
+        HudScenario::Upgrades => {
+            if let Some(acu_id) = s.world.commander_of(0).map(|u| u.id) {
+                s.selected = vec![acu_id];
+                s.ui.enh_open = true;
+                s.world.script_apply_enhancement(acu_id, "XenoRig");
+                s.world.script_apply_enhancement(acu_id, "OpticPod");
+                s.queue_enhancement(acu_id, "PulseCore");
+                for _ in 0..30 {
+                    s.step_sim();
+                }
+                s.ui.enh_focus =
+                    s.enhancement_panel().and_then(|(_, rows)| rows.iter().position(|r| r.name == "XenoRigT3"));
             }
         }
         HudScenario::Overlays => {
@@ -1256,6 +1289,13 @@ fn configure_hud_viewport(
                 sess.ui.cursor_px = Some(to_phys([btn.x, btn.y, btn.w, btn.h]));
             }
         }
+        HudScenario::Upgrades => {
+            if let Some((r, _, _)) =
+                layout.enh.as_ref().and_then(|e| e.rows.iter().find(|(_, r, _)| r.name == "XenoRigT3"))
+            {
+                sess.ui.cursor_px = Some(to_phys(*r));
+            }
+        }
         HudScenario::Overlays => {
             sess.ui.ping_wheel = Some(crate::ui_parity::PingWheel {
                 center: (layout.width * 0.5, layout.height * 0.5),
@@ -1306,7 +1346,16 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
             out.push(("QueueUpgrade".into(), r4(*r)));
         }
     }
+    if let Some(r) = layout.card.upgrades {
+        out.push(("UpgradesTab".into(), r4(r)));
+    }
     if let Some(e) = &layout.enh {
+        for (r, i) in &e.remove {
+            out.push((format!("EnhRemove({i})"), r4(*r)));
+        }
+        for (r, i) in &e.cancel {
+            out.push((format!("EnhCancel({i})"), r4(*r)));
+        }
         for (r, _, i) in &e.rows {
             out.push((format!("EnhRow({i})"), r4(*r)));
         }
@@ -1881,7 +1930,8 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "fallback");
-        assert_eq!(rep1.states.len(), 24, "12 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 26, "13 scenarios x 2 themes: {:?}", rep1.states);
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Upgrades"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/StallAlerts"));
@@ -1892,7 +1942,7 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
-        assert_eq!(rep1.drawn, 24 * 2 * 4, "24 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.drawn, 26 * 2 * 4, "26 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);

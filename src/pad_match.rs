@@ -503,9 +503,9 @@ impl PlaySession {
                 let holder = self.ui.pad.radial.as_ref().and_then(|r| r.button);
                 if holder == Some(*b) {
                     let on_item = self.ui.pad.radial.as_ref().is_some_and(|r| {
-                        r.hover
-                            .and_then(|i| r.items.get(i))
-                            .is_some_and(|i| !matches!(i, RadialItem::Category(_) | RadialItem::More))
+                        r.hover.and_then(|i| r.items.get(i)).is_some_and(|i| {
+                            !matches!(i, RadialItem::Category(_) | RadialItem::More | RadialItem::Upgrades)
+                        })
                     });
                     if on_item {
                         self.pad_radial_pick();
@@ -977,7 +977,7 @@ impl PadHost {
             st.axes[AXIS_LX] = a.sin();
             st.axes[AXIS_LY] = a.cos();
             self.frame(s, st);
-            let is_leaf = !matches!(r.items[i], RadialItem::Category(_) | RadialItem::More);
+            let is_leaf = !matches!(r.items[i], RadialItem::Category(_) | RadialItem::More | RadialItem::Upgrades);
             if is_leaf {
                 // Release the button on the item (picks it), stick still pointing.
                 let mut up = st;
@@ -1383,5 +1383,30 @@ mod tests {
         }
         assert!(objective(&s, "defend"), "scouts destroyed by pad ({:?})", host.log);
         assert_eq!(s.world.result(), Some(GameResult::Victory(0)), "tutorial won at tick {}", s.world.tick());
+    }
+
+    /// Phase 198: the build radial offers the commander's upgrades; picking one queues it.
+    #[test]
+    fn build_radial_lists_upgrades_and_queues_one() {
+        let (mut s, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        s.selected = vec![acu];
+        assert!(s.pad_open_radial(RadialKind::Build, Some(PadButton::West)));
+        let items = s.ui.pad.radial.as_ref().unwrap().items.clone();
+        let up = items.iter().position(|i| *i == RadialItem::Upgrades).expect("Upgrades entry");
+        s.ui.pad.radial.as_mut().unwrap().hover = Some(up);
+        assert!(!s.pad_radial_pick(), "the upgrades ring stays open");
+        assert!(s.ui.enh_open, "the panel opens with the ring");
+        let r = s.ui.pad.radial.clone().unwrap();
+        assert!(r.upgrades && r.items.iter().all(|i| matches!(i, RadialItem::Enhancement(_))), "{:?}", r.items);
+        let first = r.items.iter().position(|i| *i == RadialItem::Enhancement("AdvancedEngineering".into())).unwrap();
+        assert_eq!(r.label(&s, first), "AdvancedEngineering");
+        // B goes back to the categories, A on the entry again, then pick an enhancement.
+        s.pad_radial_back();
+        assert!(s.ui.pad.radial.as_ref().is_some_and(|r| !r.upgrades && r.items.contains(&RadialItem::Upgrades)));
+        s.ui.pad.radial.as_mut().unwrap().hover = Some(up);
+        s.pad_radial_pick();
+        s.ui.pad.radial.as_mut().unwrap().hover = Some(first);
+        assert!(s.pad_radial_pick(), "an enhancement closes the ring");
+        assert_eq!(s.ui.enh_queue.queued(acu), vec!["AdvancedEngineering".to_string()]);
     }
 }

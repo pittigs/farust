@@ -638,4 +638,97 @@ mod tests {
         assert_eq!(icons.len(), EnhKind::ALL.len() + 1);
         assert!(icons.iter().all(|(_, i)| i.width as usize == crate::command_card::ICON_CELL));
     }
+
+    /// Phase 198: the Upgrades tab is in the command card at every size, scale and theme
+    /// whenever the selection holds a unit with enhancements, and it opens the panel.
+    #[test]
+    fn upgrades_tab_is_visible_clickable_and_opens_the_panel() {
+        use crate::hud::{HudAction, HudLayout};
+        use crate::settings::UiTheme;
+        let (mut s, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        s.selected = vec![acu];
+        for theme in [UiTheme::Modern, UiTheme::Classic] {
+            for (w, h) in [(1280, 720), (1280, 800), (1920, 1080), (2560, 1440), (3840, 2160)] {
+                for scale in [1.0, 1.25, 1.5, 2.0] {
+                    let l = HudLayout::compute_scaled(&s, w, h, theme, scale);
+                    let tab = l.card.upgrades.expect("Upgrades tab");
+                    let p = l.card.panel;
+                    assert!(tab[0] >= p[0] && tab[0] + tab[2] <= p[0] + p[2] + 0.5, "{theme:?} {w}x{h}@{scale}");
+                    assert!(tab[2] >= 24.0 && tab[3] >= 24.0, "touch target");
+                    for (r, _) in &l.card.tabs {
+                        assert!(r[0] + r[2] <= tab[0], "tech tabs stay left of the Upgrades tab");
+                    }
+                    if let Some(pg) = l.card.page {
+                        assert!(pg[1] > tab[1] + tab[3] - 0.5 || pg[0] >= tab[0] + tab[2], "page button clear");
+                    }
+                    let (cx, cy) = ((tab[0] + tab[2] * 0.5) * l.scale, (tab[1] + tab[3] * 0.5) * l.scale);
+                    assert_eq!(l.hit_test_button(cx, cy), Some(HudAction::ToggleUpgrades));
+                    assert!(!crate::hud::hud_tooltip(&s, &l, HudAction::ToggleUpgrades).is_empty());
+                }
+            }
+        }
+        s.trigger_hud_action(HudAction::ToggleUpgrades, false);
+        assert!(s.ui.enh_open);
+        let l = HudLayout::compute(&s, 1920, 1080);
+        let e = l.enh.as_ref().expect("panel open");
+        assert_eq!(e.row_h, 46.0, "full rows fit at 1080p");
+        // Grouped by slot, left arm first.
+        assert_eq!(crate::command_card::slot_order(&e.headers[0].1), 0);
+        s.trigger_hud_action(HudAction::ToggleUpgrades, false);
+        assert!(!s.ui.enh_open && HudLayout::compute(&s, 1920, 1080).enh.is_none());
+        // No unit with enhancements selected: no tab.
+        s.selected.clear();
+        assert!(HudLayout::compute(&s, 1920, 1080).card.upgrades.is_none());
+    }
+
+    /// Phase 198: K opens / closes, Shift+K chooses a row, K installs it; Remove and cancel.
+    #[test]
+    fn keys_choose_and_install_and_buttons_remove_and_cancel() {
+        use crate::hud::{HudAction, HudLayout};
+        let (mut s, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        s.selected = vec![acu];
+        s.trigger_hud_action(HudAction::EnhanceNext, false);
+        assert!(s.ui.enh_open && s.ui.enh_queue.queued(acu).is_empty(), "K only opens");
+        s.trigger_hud_action(HudAction::EnhanceNext, false);
+        assert!(!s.ui.enh_open, "K again closes");
+        s.trigger_hud_action(HudAction::EnhanceNext, true);
+        let rows = s.enhancement_panel().unwrap().1;
+        let f = s.ui.enh_focus.expect("Shift+K chooses");
+        assert!(s.ui.enh_open && rows[f].state == EnhState::Available);
+        s.trigger_hud_action(HudAction::EnhanceNext, true);
+        let f2 = s.ui.enh_focus.unwrap();
+        assert_ne!(f, f2, "Shift+K moves on");
+        let name = rows[f2].name.clone();
+        s.trigger_hud_action(HudAction::EnhanceNext, false);
+        assert_eq!(s.ui.enh_queue.queued(acu).first(), Some(&name), "K installs the chosen row");
+        assert!(s.ui.enh_open && s.ui.enh_focus.is_none());
+        // The queued row offers a cancel button.
+        let l = HudLayout::compute(&s, 1920, 1080);
+        let e = l.enh.as_ref().unwrap();
+        let (_, idx) = *e.cancel.first().expect("cancel button");
+        assert_eq!(rows[idx].name, name);
+        s.trigger_hud_action(HudAction::EnhCancel(idx as u16), false);
+        assert!(s.ui.enh_queue.queued(acu).is_empty(), "cancelled");
+        // An installed enhancement with a removal offers Remove, which queues the removal.
+        s.world.script_apply_enhancement(acu, "AdvancedEngineering");
+        let l = HudLayout::compute(&s, 1920, 1080);
+        let e = l.enh.as_ref().unwrap();
+        let (_, idx) = *e.remove.first().expect("Remove button");
+        let rows = s.enhancement_panel().unwrap().1;
+        assert_eq!(rows[idx].name, "AdvancedEngineering");
+        let tip = crate::hud::hud_tooltip(&s, &l, HudAction::EnhRemove(idx as u16));
+        assert!(tip[0].contains("AdvancedEngineering"), "{tip:?}");
+        s.trigger_hud_action(HudAction::EnhRemove(idx as u16), false);
+        assert_eq!(s.ui.enh_queue.queued(acu), vec!["AdvancedEngineeringRemove".to_string()]);
+        // Locked rows explain themselves: ShieldGeneratorField needs Shield first.
+        let u = s.world.unit(acu).unwrap();
+        let t = s.world.catalog().get(&u.type_id).unwrap().clone();
+        let row = rows.iter().find(|r| r.name == "ShieldGeneratorField").unwrap();
+        assert_eq!(lock_reason(&t, row, &u.enh.installed).as_deref(), Some("Needs Shield first"));
+        let alloc = rows.iter().find(|r| r.name == "ResourceAllocation").unwrap();
+        assert_eq!(
+            lock_reason(&t, alloc, &u.enh.installed).as_deref(),
+            Some("Replaces AdvancedEngineering in this slot")
+        );
+    }
 }
