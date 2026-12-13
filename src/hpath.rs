@@ -84,44 +84,90 @@ fn find(uf: &mut [u32], mut a: u32) -> u32 {
 
 impl NavHierarchy {
     /// Builds the region graph of `grid` (O(cells)).
+    ///
+    /// Each cluster's flood fill runs on a local copy of its passability padded with a blocked
+    /// border, so a step needs no bounds or cluster checks (a step leaving the cluster lands on
+    /// the border; a diagonal's two corner cells lie inside the cluster when its target does).
+    /// Same regions, labels, links and components as the plain grid walk (`build_reference`
+    /// in the tests).
     pub fn build(grid: &PathGrid) -> Self {
         let _p = crate::profiler::scope("hpath.build");
+        const P: usize = CLUSTER as usize + 2;
         let (w, h) = (grid.width, grid.height);
+        let blocked = grid.blocked_cells();
         let mut label = vec![0u32; (w as usize) * (h as usize)];
         let mut regions: Vec<Region> = Vec::new();
         let cw = w.div_ceil(CLUSTER);
         let ch = h.div_ceil(CLUSTER);
-        let mut stack: Vec<(u32, u32)> = Vec::new();
+        let mut stack: Vec<usize> = Vec::new();
+        let mut open = [false; P * P];
+        let steps: [(isize, isize); 8] = DIRS.map(|(dx, dz, _)| (dx as isize, dz as isize));
         for cz in 0..ch {
             for cx in 0..cw {
                 let (x0, z0) = (cx * CLUSTER, cz * CLUSTER);
                 let (x1, z1) = ((x0 + CLUSTER).min(w), (z0 + CLUSTER).min(h));
+                open.fill(false);
+                let mut n_open = 0u32;
+                for z in z0..z1 {
+                    let row = (z * w) as usize;
+                    let lrow = (z - z0 + 1) as usize * P + 1;
+                    for x in x0..x1 {
+                        let o = blocked[row + x as usize] == 0;
+                        open[lrow + (x - x0) as usize] = o;
+                        n_open += u32::from(o);
+                    }
+                }
+                let (lw, lh) = (x1 - x0, z1 - z0);
+                if n_open == lw * lh {
+                    // A fully open cluster is one region (every step inside it is legal): the
+                    // flood fill's result, computed directly.
+                    let id = regions.len() as u32 + 1;
+                    for z in z0..z1 {
+                        label[(z * w + x0) as usize..(z * w + x1) as usize].fill(id);
+                    }
+                    let sx = u64::from(lh) * (u64::from(x0) + u64::from(x1 - 1)) * u64::from(lw) / 2;
+                    let sz = u64::from(lw) * (u64::from(z0) + u64::from(z1 - 1)) * u64::from(lh) / 2;
+                    let n = u64::from(n_open);
+                    let centre = ((sx / n) as u32, (sz / n) as u32);
+                    regions.push(Region { cluster: cz * cw + cx, rep: (x0, z0), centre, cells: n_open, component: 0 });
+                    continue;
+                }
+                // Global cell index of a padded local index inside the cluster.
+                let global = |li: usize| -> usize {
+                    let (lx, lz) = (li % P - 1, li / P - 1);
+                    (z0 as usize + lz) * w as usize + x0 as usize + lx
+                };
                 for z in z0..z1 {
                     for x in x0..x1 {
                         let i = (z * w + x) as usize;
-                        if label[i] != 0 || grid.is_blocked(x, z) {
+                        let li = (z - z0 + 1) as usize * P + (x - x0 + 1) as usize;
+                        if label[i] != 0 || !open[li] {
                             continue;
                         }
                         let id = regions.len() as u32 + 1;
                         label[i] = id;
-                        stack.push((x, z));
+                        stack.push(li);
                         let (mut sx, mut sz, mut n) = (0u64, 0u64, 0u32);
-                        while let Some((px, pz)) = stack.pop() {
-                            sx += px as u64;
-                            sz += pz as u64;
+                        while let Some(pi) = stack.pop() {
+                            sx += (x0 as usize + pi % P - 1) as u64;
+                            sz += (z0 as usize + pi / P - 1) as u64;
                             n += 1;
-                            for &(dx, dz, _) in &DIRS {
-                                if !legal(grid, px as i32, pz as i32, dx, dz) {
+                            for &(dx, dz) in &steps {
+                                let ni = pi.wrapping_add_signed(dz * P as isize + dx);
+                                if !open[ni] {
                                     continue;
                                 }
-                                let (nx, nz) = ((px as i32 + dx) as u32, (pz as i32 + dz) as u32);
-                                if nx < x0 || nx >= x1 || nz < z0 || nz >= z1 {
+                                if dx != 0
+                                    && dz != 0
+                                    && (!open[pi.wrapping_add_signed(dx)]
+                                        || !open[pi.wrapping_add_signed(dz * P as isize)])
+                                {
                                     continue;
                                 }
-                                let j = (nz * w + nx) as usize;
+                                let j = global(ni);
                                 if label[j] == 0 {
                                     label[j] = id;
-                                    stack.push((nx, nz));
+                                    stack.push(ni);
                                 }
                             }
                         }
@@ -136,26 +182,38 @@ impl NavHierarchy {
             }
         }
         // Links across cluster borders (each legal move whose endpoints carry different labels).
+        // A move crosses a border only from the last column of a cluster or the first / last row,
+        // so only those cells are visited (the pairs are sorted below: visiting order is free).
         let mut pairs: Vec<(u32, u32)> = Vec::new();
-        for z in 0..h {
-            for x in 0..w {
-                let a = label[(z * w + x) as usize];
-                if a == 0 {
+        // Last pair pushed per (cluster column, move): runs of border cells between the same two
+        // regions push it once (the sort + dedup below gives the same set either way).
+        let mut last = vec![[(0u32, 0u32); 4]; cw as usize];
+        let mut link = |x: u32, z: u32| {
+            let a = label[(z * w + x) as usize];
+            if a == 0 {
+                return;
+            }
+            let last = &mut last[(x / CLUSTER) as usize];
+            // Only moves towards +x / +z (and the +x-z diagonal) to visit each pair once.
+            for (k, &(dx, dz)) in [(1i32, 0i32), (0, 1), (1, 1), (1, -1)].iter().enumerate() {
+                let (nx, nz) = (x as i32 + dx, z as i32 + dz);
+                let crosses = (nx as u32) / CLUSTER != x / CLUSTER || (nz as u32) / CLUSTER != z / CLUSTER;
+                if !crosses || !legal(grid, x as i32, z as i32, dx, dz) {
                     continue;
                 }
-                // Only moves towards +x / +z (and the +x-z diagonal) to visit each pair once.
-                for &(dx, dz) in &[(1i32, 0i32), (0, 1), (1, 1), (1, -1)] {
-                    let (nx, nz) = (x as i32 + dx, z as i32 + dz);
-                    let crosses = (nx as u32) / CLUSTER != x / CLUSTER || (nz as u32) / CLUSTER != z / CLUSTER;
-                    if !crosses || !legal(grid, x as i32, z as i32, dx, dz) {
-                        continue;
-                    }
-                    let b = label[(nz as u32 * w + nx as u32) as usize];
-                    if b != 0 && b != a {
-                        pairs.push((a - 1, b - 1));
-                        pairs.push((b - 1, a - 1));
-                    }
+                let b = label[(nz as u32 * w + nx as u32) as usize];
+                if b != 0 && b != a && last[k] != (a, b) {
+                    last[k] = (a, b);
+                    pairs.push((a - 1, b - 1));
+                    pairs.push((b - 1, a - 1));
                 }
+            }
+        };
+        for z in 0..h {
+            if z % CLUSTER == 0 || z % CLUSTER == CLUSTER - 1 {
+                (0..w).for_each(|x| link(x, z));
+            } else {
+                (CLUSTER - 1..w).step_by(CLUSTER as usize).for_each(|x| link(x, z));
             }
         }
         pairs.sort_unstable();
@@ -427,6 +485,131 @@ mod tests {
             g.set_blocked(35, z, true);
         }
         g
+    }
+
+    /// The plain grid walk [`NavHierarchy::build`] replaced (equivalence reference).
+    fn build_reference(grid: &PathGrid) -> NavHierarchy {
+        let (w, h) = (grid.width, grid.height);
+        let mut label = vec![0u32; (w as usize) * (h as usize)];
+        let mut regions: Vec<Region> = Vec::new();
+        let cw = w.div_ceil(CLUSTER);
+        let ch = h.div_ceil(CLUSTER);
+        let mut stack: Vec<(u32, u32)> = Vec::new();
+        for cz in 0..ch {
+            for cx in 0..cw {
+                let (x0, z0) = (cx * CLUSTER, cz * CLUSTER);
+                let (x1, z1) = ((x0 + CLUSTER).min(w), (z0 + CLUSTER).min(h));
+                for z in z0..z1 {
+                    for x in x0..x1 {
+                        let i = (z * w + x) as usize;
+                        if label[i] != 0 || grid.is_blocked(x, z) {
+                            continue;
+                        }
+                        let id = regions.len() as u32 + 1;
+                        label[i] = id;
+                        stack.push((x, z));
+                        let (mut sx, mut sz, mut n) = (0u64, 0u64, 0u32);
+                        while let Some((px, pz)) = stack.pop() {
+                            sx += px as u64;
+                            sz += pz as u64;
+                            n += 1;
+                            for &(dx, dz, _) in &DIRS {
+                                if !legal(grid, px as i32, pz as i32, dx, dz) {
+                                    continue;
+                                }
+                                let (nx, nz) = ((px as i32 + dx) as u32, (pz as i32 + dz) as u32);
+                                if nx < x0 || nx >= x1 || nz < z0 || nz >= z1 {
+                                    continue;
+                                }
+                                let j = (nz * w + nx) as usize;
+                                if label[j] == 0 {
+                                    label[j] = id;
+                                    stack.push((nx, nz));
+                                }
+                            }
+                        }
+                        let mut centre = ((sx / n as u64) as u32, (sz / n as u64) as u32);
+                        // A concave region's centroid may lie outside it: use the rep cell then.
+                        if label[(centre.1 * w + centre.0) as usize] != id {
+                            centre = (x, z);
+                        }
+                        regions.push(Region { cluster: cz * cw + cx, rep: (x, z), centre, cells: n, component: 0 });
+                    }
+                }
+            }
+        }
+        // Links across cluster borders (each legal move whose endpoints carry different labels).
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        for z in 0..h {
+            for x in 0..w {
+                let a = label[(z * w + x) as usize];
+                if a == 0 {
+                    continue;
+                }
+                // Only moves towards +x / +z (and the +x-z diagonal) to visit each pair once.
+                for &(dx, dz) in &[(1i32, 0i32), (0, 1), (1, 1), (1, -1)] {
+                    let (nx, nz) = (x as i32 + dx, z as i32 + dz);
+                    let crosses = (nx as u32) / CLUSTER != x / CLUSTER || (nz as u32) / CLUSTER != z / CLUSTER;
+                    if !crosses || !legal(grid, x as i32, z as i32, dx, dz) {
+                        continue;
+                    }
+                    let b = label[(nz as u32 * w + nx as u32) as usize];
+                    if b != 0 && b != a {
+                        pairs.push((a - 1, b - 1));
+                        pairs.push((b - 1, a - 1));
+                    }
+                }
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut adj_start = vec![0u32; regions.len() + 1];
+        let mut adj = Vec::with_capacity(pairs.len());
+        for &(a, b) in &pairs {
+            adj_start[a as usize + 1] += 1;
+            adj.push((b, octile(regions[a as usize].centre, regions[b as usize].centre).max(1)));
+        }
+        for i in 0..regions.len() {
+            adj_start[i + 1] += adj_start[i];
+        }
+        let mut uf: Vec<u32> = (0..regions.len() as u32).collect();
+        for &(a, b) in &pairs {
+            let (ra, rb) = (find(&mut uf, a), find(&mut uf, b));
+            if ra != rb {
+                let (lo, hi) = (ra.min(rb), ra.max(rb));
+                uf[hi as usize] = lo;
+            }
+        }
+        for i in 0..regions.len() as u32 {
+            regions[i as usize].component = find(&mut uf, i) + 1;
+        }
+        NavHierarchy { width: w, height: h, label, regions, adj_start, adj }
+    }
+
+    #[test]
+    fn build_matches_the_plain_grid_walk_on_random_grids() {
+        // Sizes on and off the cluster grid, densities from open to maze-like.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for &(w, h) in &[(1u32, 1u32), (8, 8), (9, 7), (40, 24), (64, 64), (37, 53), (128, 96)] {
+            for density in [0u64, 10, 30, 45, 60, 90] {
+                let mut g = PathGrid::new(w, h, 4 * SCALE);
+                for z in 0..h {
+                    for x in 0..w {
+                        if next() % 100 < density {
+                            g.set_blocked(x, z, true);
+                        }
+                    }
+                }
+                assert_eq!(NavHierarchy::build(&g), build_reference(&g), "{w}x{h} density {density}");
+            }
+        }
+        assert_eq!(NavHierarchy::build(&wall_grid()), build_reference(&wall_grid()));
     }
 
     #[test]
