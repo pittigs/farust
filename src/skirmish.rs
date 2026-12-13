@@ -490,6 +490,12 @@ pub struct UnitTypeExt {
     pub death_outer: (i64, i64),
     /// Phase 152: the death weapon's `DamageType` (ACUs: `Deathnuke`).
     pub death_kind: DamageKind,
+    /// Phase 197: air-crash damage (`DeathImpact` label): dealt only when the unit
+    /// dies airborne and falls to the ground (FA `AirUnit.OnImpact`), never for the
+    /// `DeathWeapon` above and never when a landed aircraft dies.
+    pub crash_damage: i64,
+    pub crash_radius: i64,
+    pub crash_kind: DamageKind,
     /// Phase 152: a strategic missile's outer ring `(NukeOuterRingDamage, NukeOuterRingRadius)`.
     pub missile_outer: (i64, i64),
     /// Phase 152: `Defense.ArmorType` (FA `lua/armordefinition.lua`).
@@ -902,6 +908,10 @@ struct DeathFx {
     outer: (i64, i64),
     kind: DamageKind,
     stun: Option<(u32, i64)>,
+    /// Phase 197: `DeathImpact` crash `(damage, radius, kind)`, applied only when the
+    /// unit died airborne (`altitude` above the splash threshold at death).
+    crash: (i64, i64, DamageKind),
+    airborne: bool,
 }
 
 /// Phase 29: spatial reach (beyond half a shell's per-tick segment) searched for units the
@@ -2160,8 +2170,18 @@ impl UnitTypeExt {
         }
         for w in raw_weapons {
             let label = w.get_str("Label").unwrap_or("");
-            if label == "DeathWeapon"
-                || label == "DeathImpact"
+            // Phase 197: FA runs `DeathImpact` only from `AirUnit.OnImpact` (a falling
+            // aircraft hitting the ground); `DoDeathWeapon` fires only the first
+            // `DeathWeapon`-labelled weapon. The two stay separate here.
+            if label == "DeathImpact" {
+                let d = w.get_f64("Damage").unwrap_or(0.0);
+                let r = w.get_f64("DamageRadius").unwrap_or(0.0);
+                if d > 0.0 && r > 0.0 && q(d) > out.crash_damage {
+                    out.crash_damage = q(d);
+                    out.crash_radius = q(r);
+                    out.crash_kind = DamageKind::from_fa(w.get_str("DamageType").unwrap_or("Normal"));
+                }
+            } else if label == "DeathWeapon"
                 || w.get_str("WeaponCategory") == Some("Death")
                 || w.get_bool("FireOnDeath").unwrap_or(false)
             {
@@ -12759,7 +12779,7 @@ impl Skirmish {
         let track_layers = self.layers.is_some();
         let track_fields = self.fields().is_some();
         for id in &ids {
-            let (army, killer, killer_unit, role, pos, type_id, died, naval, no_wreck) = {
+            let (army, killer, killer_unit, role, pos, type_id, died, naval, no_wreck, airborne) = {
                 let u = self.units.get_mut(id).unwrap();
                 if u.alive && u.hp <= 0 {
                     u.hp = 0;
@@ -12776,9 +12796,12 @@ impl Skirmish {
                         true,
                         naval,
                         u.no_wreck,
+                        // Phase 197: airborne at death (FA: the wreck falls and
+                        // `OnImpact` deals the crash damage).
+                        u.altitude > 4 * SCALE,
                     )
                 } else {
-                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false, false, false)
+                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false, false, false, false)
                 }
             };
             if died && track_layers {
@@ -12817,7 +12840,7 @@ impl Skirmish {
             if died {
                 if let Some(t) = self.catalog.get(&type_id) {
                     let stun = t.ext.stun.filter(|s| s.3).map(|s| (s.0, s.1));
-                    if t.ext.death_damage > 0 || stun.is_some() {
+                    if t.ext.death_damage > 0 || t.ext.crash_damage > 0 || stun.is_some() {
                         death_fx.push(DeathFx {
                             army,
                             pos: (pos.x, pos.y),
@@ -12826,6 +12849,8 @@ impl Skirmish {
                             outer: t.ext.death_outer,
                             kind: t.ext.death_kind,
                             stun,
+                            crash: (t.ext.crash_damage, t.ext.crash_radius, t.ext.crash_kind),
+                            airborne,
                         });
                     }
                 }
@@ -12904,7 +12929,21 @@ impl Skirmish {
         // tick); on-death EMP stuns enemy mobiles.
         if !death_fx.is_empty() {
             let shield_ids = self.shield_candidates();
-            for DeathFx { army, pos: p, damage: dmg, radius, outer, kind, stun } in death_fx {
+            for DeathFx { army, pos: p, damage: dmg, radius, outer, kind, stun, crash, airborne } in death_fx {
+                // Phase 197: crash damage only when the unit died airborne (FA
+                // `AirUnit.OnImpact`); a landed aircraft deals none.
+                if airborne && crash.0 > 0 && crash.1 > 0 {
+                    self.splash_damage_kind(army, p, crash.1, crash.0, None, true, crash.2, &shield_ids);
+                    let layer = if self.is_water_at(p) { ImpactLayer::Water } else { ImpactLayer::Land };
+                    self.emit_event(SimEvent::Explosion {
+                        pos: (p.0, p.1, SCALE),
+                        radius: crash.1.max(2 * SCALE),
+                        is_nuke: crash.1 >= 15 * SCALE,
+                        army,
+                        kind: crash.2,
+                        layer,
+                    });
+                }
                 if dmg > 0 {
                     // Phase 152: inner ring, then the outer ring over both (FA runs two
                     // `DamageArea` calls, so they stack inside the inner radius).
@@ -14404,6 +14443,49 @@ pub(crate) mod tests {
         assert_eq!(w.shots_fired(), shots0, "nobody fires: the emitter is reloading, the tank is stunned");
         w.run(20);
         assert!(w.unit(tank).unwrap().pos.y > p0.y, "moves again once the stun wears off");
+    }
+
+    /// Phase 197: `DeathImpact` crash damage lands only when the aircraft dies
+    /// airborne; the same aircraft killed on the ground deals none. Chain deaths
+    /// (a generator's blast killing its neighbour) resolve on the next tick.
+    #[test]
+    fn phase197_air_crash_only_when_airborne_and_chains_next_tick() {
+        let mut crash_t = ty("RCRASH", Role::Mobile, 100, 12, 0, 0);
+        crash_t.domain = NavDomain::Air;
+        crash_t.elevation = 16 * SCALE;
+        crash_t.ext.crash_damage = 50 * SCALE;
+        crash_t.ext.crash_radius = 6 * SCALE;
+        let mut w = test_world(197);
+        w.catalog.types.insert("RCRASH".into(), crash_t);
+        // Airborne: the unit below takes the crash damage.
+        let plane = w.spawn_unit(0, "RCRASH", (100 * SCALE, 100 * SCALE)).unwrap();
+        let below = w.spawn_unit(1, "BENG", (102 * SCALE, 100 * SCALE)).unwrap();
+        assert!(w.unit(plane).unwrap().altitude > 4 * SCALE);
+        w.units.get_mut(&plane).unwrap().hp = 0;
+        w.step();
+        assert_eq!(w.unit(below).unwrap().max_hp - w.unit(below).unwrap().hp, 50 * SCALE, "crash hits below");
+        // Landed (altitude 0): no crash damage.
+        let plane2 = w.spawn_unit(0, "RCRASH", (150 * SCALE, 100 * SCALE)).unwrap();
+        let below2 = w.spawn_unit(1, "BENG", (152 * SCALE, 100 * SCALE)).unwrap();
+        w.units.get_mut(&plane2).unwrap().altitude = 0;
+        w.units.get_mut(&plane2).unwrap().hp = 0;
+        w.step();
+        assert_eq!(w.unit(below2).unwrap().hp, w.unit(below2).unwrap().max_hp, "landed death deals no crash");
+
+        // Chain: two volatile generators side by side; killing one kills the other
+        // only on the following tick.
+        let mut w = test_world(197);
+        let mut boom_t = ty("RBOOM", Role::Generator, 100, 0, 0, 0);
+        boom_t.ext.death_damage = 500 * SCALE;
+        boom_t.ext.death_radius = 6 * SCALE;
+        w.catalog.types.insert("RBOOM".into(), boom_t);
+        let first = w.spawn_unit(0, "RBOOM", (100 * SCALE, 100 * SCALE)).unwrap();
+        let second = w.spawn_unit(0, "RBOOM", (104 * SCALE, 100 * SCALE)).unwrap();
+        w.units.get_mut(&first).unwrap().hp = 0;
+        w.step();
+        assert!(w.unit(second).is_some(), "neighbour still alive after the first tick");
+        w.step();
+        assert!(w.unit(second).is_none(), "neighbour dies to the chain blast next tick");
     }
 
     #[test]
