@@ -1071,6 +1071,15 @@ struct AimWState {
     pitch: [f32; crate::sca::MAX_WEAPON_AIM],
 }
 
+/// Phase 194: stores `wt` as the unit's per-weapon target, reusing the box so a unit that
+/// keeps its target across frames allocates nothing per frame.
+fn set_weapon_target(st: &mut UnitVis, wt: WeaponTarget) {
+    match &mut st.weapon_target {
+        Some(b) => **b = wt,
+        None => st.weapon_target = Some(Box::new(wt)),
+    }
+}
+
 /// Phase 194: the unit's current aim target as the per-weapon aim sees it.
 #[derive(Debug, Clone, Copy, Default)]
 struct WeaponTarget {
@@ -1621,7 +1630,7 @@ struct UnitVis {
     /// Phase 194: every weapon has slewed back to its rest facing and no target is tracked;
     /// the per-weapon slew is then skipped until a target appears again.
     aim_w_settled: bool,
-    weapon_target: Option<WeaponTarget>,
+    weapon_target: Option<Box<WeaponTarget>>,
     /// Phase 194: this unit is a `SUBMERSIBLE` (drawn submerged, no surface wake).
     is_sub: bool,
     shot_at: f32,
@@ -2883,7 +2892,7 @@ fn update_unit_vis<'a>(
             // that weapon's own turret pose — not from the next muzzle in a unit-wide cycle.
             if let Some(r) = rig
                 && !r.controls.muzzle_bone_weapon.is_empty()
-                && let Some(tg) = st.weapon_target
+                && let Some(tg) = st.weapon_target.as_deref().copied()
             {
                 let slot = fx.weapon_aim.iter().enumerate().find(|(wi, w)| {
                     let matches = if tg.air {
@@ -3131,7 +3140,7 @@ fn update_unit_vis<'a>(
     // the submersible flag (submarines ride submerged and throw no surface wake). Both flags
     // come from the per-type cache in `fx`, never from a catalog lookup in the frame loop.
     st.is_sub = fx.is_sub;
-    st.weapon_target = None;
+    let mut target_set = false;
     // Only an actual target (last shot, Attack or AttackGround order) needs the per-weapon
     // target; `aim_target` alone is also set for every turreted unit by the Phase 151 rule
     // above, and following it here would cost a unit/asset/terrain lookup per turreted
@@ -3148,25 +3157,36 @@ fn update_unit_vis<'a>(
             let tvis = interp.unit_visual(tgt);
             let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
             let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
-            st.weapon_target = Some(WeaponTarget {
-                pos: tp,
-                dist: ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt(),
-                dy: tp[1] - pos[1],
-                air: tgt.domain == NavDomain::Air,
-                naval: tgt.domain == NavDomain::Naval,
-                sub: ctx.asset(&tgt.type_id).is_some_and(|a| a.fx.is_sub),
-            });
+            set_weapon_target(
+                st,
+                WeaponTarget {
+                    pos: tp,
+                    dist: ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt(),
+                    dy: tp[1] - pos[1],
+                    air: tgt.domain == NavDomain::Air,
+                    naval: tgt.domain == NavDomain::Naval,
+                    sub: ctx.asset(&tgt.type_id).is_some_and(|a| a.fx.is_sub),
+                },
+            );
+            target_set = true;
         } else if let Some(crate::skirmish::UnitOrder::AttackGround { x, y }) = u.orders.front() {
             let tp = ctx.ground(*x, *y, 0.35);
-            st.weapon_target = Some(WeaponTarget {
-                pos: tp,
-                dist: ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt(),
-                dy: tp[1] - pos[1],
-                air: false,
-                naval: false,
-                sub: false,
-            });
+            set_weapon_target(
+                st,
+                WeaponTarget {
+                    pos: tp,
+                    dist: ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt(),
+                    dy: tp[1] - pos[1],
+                    air: false,
+                    naval: false,
+                    sub: false,
+                },
+            );
+            target_set = true;
         }
+    }
+    if !target_set {
+        st.weapon_target = None;
     }
     if matches!(
         u.orders.front(),
@@ -7351,7 +7371,7 @@ fn skin_unit(
             if w.yaw_bone.is_none() && w.pitch_bone.is_none() {
                 continue;
             }
-            let active = st.weapon_target.is_some_and(|tg| {
+            let active = st.weapon_target.as_deref().is_some_and(|tg| {
                 if tg.air {
                     w.anti_air
                 } else if !w.anti_surface {
@@ -7365,7 +7385,7 @@ fn skin_unit(
                 }
             });
             let (desired_world, desired_pitch) = if active {
-                let tg = st.weapon_target.unwrap();
+                let tg = *st.weapon_target.as_deref().unwrap();
                 let sim_yaw = w
                     .sim_idx
                     .and_then(|i| u.weapons.get(i))
