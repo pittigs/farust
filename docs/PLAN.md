@@ -15237,3 +15237,29 @@ to every Cybran direct-fire weapon and fix by data, not by eye.
 
 **Exit.** Parity harness rows for all Cybran direct-fire weapons; before / after strips of
 the weapons in the owner's shot; the owner's look check; no sim change.
+
+### Phase 209 — Seabed walkers walk on the seabed (planned; note from the owner's play, 2026-12-13)
+
+**Report.** "cybran is moving above the water withe the monkey": a Monkeylord (URL0402)
+crossing open water on the surface.
+
+**Cause (read, not yet reproduced).** URL0402 is `MotionType = 'RULEUMT_Amphibious'` with
+`LayerChangeOffsetHeight = -3`: in FA it walks on the seabed, under water. farust folds
+`RULEUMT_Amphibious` and `RULEUMT_AmphibiousFloating` into one `MotionKind::Amphibious`
+(`src/skirmish.rs`, motion-type match), so seabed walkers are handled like the floating
+engineers and hover on the surface. The same holds for every other `RULEUMT_Amphibious`
+unit (ACUs, SACUs, the amphibious tanks and experimentals).
+
+**Work.**
+- List every FA and content unit per motion type and how it is drawn in water today.
+- Draw seabed walkers on the seabed (terrain height, not the water plane), with the water
+  surface over them, a wake / bubble trail and FA's `LayerChangeOffsetHeight` on entry and
+  exit; floating units stay on the surface.
+- Decide the rules half with the owner: in FA a unit on the seabed is on the `Seabed`
+  layer (most direct-fire weapons cannot hit it, torpedoes can; many of its own weapons do
+  not fire under water). If the sim treats them as surface units today, changing it is a
+  rules bump with golden re-pin and an AI check (naval maps, Seton's).
+
+**Exit.** A Monkeylord and an ACU crossing a lake are drawn on the bed in a before / after
+pair; the motion-type table is in the phase notes; the layer rules either match FA or are
+waived by the owner.
