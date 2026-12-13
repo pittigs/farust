@@ -165,7 +165,7 @@ pub const ENV_VARS: &[EnvVar] = &[
     env(
         "FARUST_PER_WEAPON_FX",
         Class::Dev,
-        "=0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots)",
+        "=0 draws all weapon fire the old per-unit way; a faction list (`cybran`, `cybran,uef,aeon`, `all`) picks the per-weapon factions (Phases 208 / 214 before / after shots)",
     ),
     env("FARUST_AEON_POOL", Class::Dev, "=0 turns off the Aeon build mercury pool (Phase 159 before / after shots)"),
     env(

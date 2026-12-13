@@ -40,6 +40,34 @@ pub struct FaWeapon {
     pub projectile: Option<String>,
     /// `MuzzleVelocity` (m/s).
     pub muzzle_velocity: f32,
+    /// Phase 214: FA muzzle emitters (`FxMuzzleFlash`, plus the beam's `FxBeamStartPoint`).
+    pub muzzle: Vec<String>,
+    /// Phase 214: FA impact emitters (the projectile's `FxImpact*`, or the beam's
+    /// `FxBeamEndPoint`).
+    pub impact: Vec<String>,
+    /// Phase 214: FA trail emitters of the projectile (`FxTrails`).
+    pub trail: Vec<String>,
+    /// Phase 214: FA beam textures (every `FxBeam` layer).
+    pub beam_tex: Vec<String>,
+    /// Phase 214: FA's `[muzzle, impact, beam layer]` counts before the Phase 181 budget caps
+    /// (the lists above are what the effect library keeps: at most 3 / 4 / 2).
+    pub fa_counts: [usize; 3],
+}
+
+/// Phase 181 per-weapon budget caps the effect library applies: `[muzzle, impact, beam layers]`.
+pub const FX_CAPS: [usize; 3] = [3, 4, 2];
+
+/// Phase 214: a named waiver for a row that is green only up to the Phase 181 emitter budget
+/// (FA lists more muzzle / impact emitters or beam layers than the library keeps).
+pub fn budget_waiver(fa: &FaWeapon) -> Option<String> {
+    // The impact count is the union of the weapon's FA impact types (`FxImpactUnit`,
+    // `FxImpactLand`, `FxImpactWater`, ..); FA plays one type per hit, farust one set for all.
+    let names = ["muzzle", "impact union", "beam layers"];
+    let over: Vec<String> = (0..3)
+        .filter(|&i| fa.fa_counts[i] > FX_CAPS[i])
+        .map(|i| format!("{} {}→{}", names[i], fa.fa_counts[i], FX_CAPS[i]))
+        .collect();
+    (!over.is_empty()).then(|| format!("waiver: Phase 181 budget ({})", over.join(", ")))
 }
 
 /// What farust draws for one shot of the weapon.
@@ -56,6 +84,14 @@ pub struct Drawn {
     pub aa_shot: bool,
     /// Projectile mesh key a shell of this weapon gets.
     pub shell_mesh: Option<String>,
+    /// Phase 214: weapon effects spawned on the frame of the shot (muzzle, beam end).
+    pub shot_fx: Vec<crate::render_prep::FxAuditRecord>,
+    /// Phase 214: FA beam textures drawn.
+    pub beam_tex: Vec<String>,
+    /// Phase 214: trail emitters a shell of this weapon carries.
+    pub shell_trail: Vec<String>,
+    /// Phase 214: impact emitters a shell of this weapon spawns.
+    pub shell_impact: Vec<String>,
 }
 
 /// One parity row.
@@ -92,6 +128,15 @@ pub fn verdict(fa: &FaWeapon, reset_ticks: u32, d: &Drawn) -> Option<String> {
         if d.beam_ticks != want {
             return Some(format!("beam ticks: FA {want} / drawn {}", d.beam_ticks));
         }
+        let mut want_tex = fa.beam_tex.clone();
+        let mut got_tex = d.beam_tex.clone();
+        want_tex.sort();
+        want_tex.dedup();
+        got_tex.sort();
+        got_tex.dedup();
+        if want_tex != got_tex {
+            return Some(format!("beam texture: FA {} / drawn {}", want_tex.join("+"), got_tex.join("+")));
+        }
     } else if let Some(p) = &fa.projectile {
         let name = p.rsplit('/').next().unwrap_or("").trim_end_matches("_proj.bp").to_ascii_lowercase();
         if let Some(k) = &d.shell_mesh
@@ -99,8 +144,49 @@ pub fn verdict(fa: &FaWeapon, reset_ticks: u32, d: &Drawn) -> Option<String> {
         {
             return Some(format!("shell mesh: FA {name} / drawn {k}"));
         }
+        // Phase 214: the shell's trail and impact are its own weapon's (a hitscan AA shot has
+        // no sim shell; its procedural bolt is the Phase 181 waiver).
+        if !d.aa_shot {
+            if d.shell_trail != fa.trail {
+                return Some(format!("shell trail: FA {} / drawn {}", n_fx(&fa.trail), n_fx(&d.shell_trail)));
+            }
+            if d.shell_impact != fa.impact {
+                return Some(format!("shell impact: FA {} / drawn {}", n_fx(&fa.impact), n_fx(&d.shell_impact)));
+            }
+        }
+    }
+    // Phase 214: the effects spawned on the frame of the shot are FA's muzzle emitters (none for
+    // a weapon whose FA class has none) and, for a beam, its end-point emitters; nothing generic.
+    use crate::render_prep::FxAuditRecord as A;
+    for r in &d.shot_fx {
+        match r {
+            A::GenericFlash => return Some("muzzle: generic flash, not FA's".into()),
+            A::GenericExplosion => return Some("beam end: generic explosion, not FA's".into()),
+            A::Emitters(ids) if *ids != fa.muzzle && !(fa.beam && *ids == fa.impact) => {
+                return Some(format!("shot effects: FA muzzle {} / drawn {}", n_fx(&fa.muzzle), n_fx(ids)));
+            }
+            A::Emitters(_) => {}
+        }
+    }
+    let drew = |want: &Vec<String>| d.shot_fx.iter().any(|r| matches!(r, A::Emitters(ids) if ids == want));
+    if !fa.muzzle.is_empty() && !drew(&fa.muzzle) {
+        return Some(format!("muzzle: FA {} / none drawn", n_fx(&fa.muzzle)));
+    }
+    if fa.beam && !fa.impact.is_empty() && !drew(&fa.impact) {
+        return Some(format!("beam end: FA {} / none drawn", n_fx(&fa.impact)));
     }
     None
+}
+
+/// Phase 214: a short label of an emitter list (`n fx: first`).
+fn n_fx(v: &[String]) -> String {
+    match v.first() {
+        None => "none".into(),
+        Some(f) => {
+            let stem = f.rsplit('/').next().unwrap_or(f).trim_end_matches("_emit.bp");
+            format!("{} fx ({stem}{})", v.len(), if v.len() > 1 { ",.." } else { "" })
+        }
+    }
 }
 
 fn kind_fa(fa: &FaWeapon) -> &'static str {
@@ -138,6 +224,9 @@ pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary
             let slot = u8::try_from(i).ok()?;
             let fx = lib.weapon_slot_fx(unit_id, slot);
             let beam = fx.and_then(|f| f.beam.as_ref());
+            let ids = |v: Option<&Vec<crate::effects::CompiledEmitter>>| -> Vec<String> {
+                v.map(|v| v.iter().map(|e| e.bp.id.clone()).collect()).unwrap_or_default()
+            };
             Some(FaWeapon {
                 unit: unit_id.to_string(),
                 slot,
@@ -147,6 +236,13 @@ pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary
                 beam_lifetime: w.get_f64("BeamLifetime").unwrap_or(0.0).max(0.0) as f32,
                 projectile: w.get_str("ProjectileId").map(crate::effects::norm_asset_path).filter(|s| !s.is_empty()),
                 muzzle_velocity: w.get_f64("MuzzleVelocity").unwrap_or(0.0) as f32,
+                muzzle: ids(fx.map(|f| &f.muzzle)),
+                impact: ids(fx.map(|f| &f.impact)),
+                trail: ids(fx.map(|f| &f.trail_emitters)),
+                beam_tex: fx
+                    .map(|f| f.beam.iter().chain(&f.extra_beams).map(|b| b.bp.texture.clone()).collect())
+                    .unwrap_or_default(),
+                fa_counts: lib.weapon_slot_fa_counts(unit_id, slot).unwrap_or_default(),
             })
         })
         .collect()
@@ -257,7 +353,8 @@ fn measure_slot(
         let mut d = Drawn::default();
         let shot_tick = w.tick() + 1;
         let span = reset.max(1) + 4;
-        for k in 0..span.min(60) {
+        // Long enough for the longest FA beam window (Novax `BeamLifetime` 8 s = 80 ticks).
+        for k in 0..span.min(120) {
             interp.capture_before_step(w);
             w.step();
             for &(id, pos) in hold {
@@ -275,8 +372,10 @@ fn measure_slot(
             let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
             let shots_before = living.audit_visual_shot_count();
             living.begin_frame(w, &alive, interp, scmap, None, 1.0);
-            if k == 0 && living.audit_visual_shot_count() > shots_before {
-                d.aa_shot = true;
+            let fx = living.take_fx_audit();
+            if k == 0 {
+                d.aa_shot = living.audit_visual_shot_count() > shots_before;
+                d.shot_fx = fx;
             }
             let beams = living.audit_weapon_beams();
             if !beams.is_empty() {
@@ -285,6 +384,9 @@ fn measure_slot(
                 for b in &beams {
                     d.beam_width = d.beam_width.max(b.width_m);
                     d.procedural |= b.procedural;
+                    if !b.procedural && !d.beam_tex.contains(&b.texture) {
+                        d.beam_tex.push(b.texture.clone());
+                    }
                 }
             }
         }
@@ -320,6 +422,9 @@ fn measure_slot(
             weapon_slot: slot,
         };
         d.shell_mesh = living.projectile_mesh_key(w, &p);
+        if let Some(u) = w.unit(me) {
+            (d.shell_trail, d.shell_impact) = living.shell_fx_ids(&u.type_id, slot);
+        }
         out.insert(slot, (d, reset, aa));
         // Let the beam window run out before the next weapon.
         if let Some(u) = w.bench_unit_mut(me) {
@@ -340,17 +445,17 @@ fn measure_slot(
 
 /// The parity table for every unit of `faction` (FA unit ids) that fires a sim weapon.
 ///
-/// `with_before` also measures the Phase 181 look (per-weapon effects switched off for that pass,
-/// so only for a process that renders nothing else meanwhile, the CLI); otherwise `before` stays
-/// empty.
+/// `with_before` also measures the Phase 181 look (per-weapon effects switched off for this
+/// faction in that pass, so only for a process that renders nothing else meanwhile, the CLI);
+/// otherwise `before` stays empty.
 pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_before: bool) -> Result<Vec<Row>, String> {
     let cat = Catalog::load(game_dir)?;
     let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
-    let prefix = match faction {
-        "cybran" => 'R',
-        "uef" => 'E',
-        "aeon" => 'A',
-        "seraphim" => 'S',
+    let (prefix, fac) = match faction {
+        "cybran" => ('R', crate::effects::Faction::Cybran),
+        "uef" => ('E', crate::effects::Faction::Uef),
+        "aeon" => ('A', crate::effects::Faction::Aeon),
+        "seraphim" => ('S', crate::effects::Faction::Seraphim),
         _ => return Err(format!("weapon-fire parity: FA factions only, not {faction}")),
     };
     let _ = fi;
@@ -389,15 +494,18 @@ pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_bef
     let scmap = crate::ground_audit::synthetic_scmap(0.0);
     let mut measured: [BTreeMap<String, SlotDraws>; 2] = Default::default();
     let mut fa_lib = None;
-    let was_on = crate::effects::per_weapon_fx_enabled();
+    // Phase 214: "before" is the per-unit look of this faction (its bit off, the other factions
+    // as configured); "now" is its per-weapon look (its bit on, also for a faction that is not
+    // yet in [`crate::effects::PER_WEAPON_FX_FACTIONS`], so Phases 215 / 216 can measure first).
+    let was = crate::effects::per_weapon_fx_mask();
+    let bit = crate::effects::per_weapon_fx_bit(fac);
     for (k, on) in [false, true].into_iter().enumerate() {
         if !on && !with_before {
             continue;
         }
-        if with_before {
-            crate::effects::set_per_weapon_fx_enabled(on);
-        }
+        crate::effects::set_per_weapon_fx_factions(if on { was | bit } else { was & !bit });
         let living = crate::render_prep::LivingBattlefield::load(Some(game_dir), &cat);
+        living.set_fx_audit(true);
         for id in &ids {
             measured[k].insert(id.clone(), measure_unit(&cat, &living, &scmap, id));
         }
@@ -405,7 +513,7 @@ pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_bef
             fa_lib = Some(crate::effects::load_effect_library(game_dir, &ids));
         }
     }
-    crate::effects::set_per_weapon_fx_enabled(was_on);
+    crate::effects::set_per_weapon_fx_factions(was);
     let lib = fa_lib.ok_or("effect library")?;
     let mut rows = Vec::new();
     for id in &ids {
@@ -434,7 +542,7 @@ fn fmt_drawn(d: &Drawn) -> String {
 /// The table as text (one row per weapon, then the totals).
 pub fn format_rows(rows: &[Row]) -> String {
     let mut s = String::new();
-    s.push_str("unit     slot label                 FA kind     FA width  FA life   reset | before                      | now                         | verdict\n");
+    s.push_str("unit     slot label                 FA kind     FA width  FA life   reset FA fx (muzzle/impact/trail; beam texture) | before                      | now                         | verdict\n");
     for r in rows {
         let life = if !r.fa.beam {
             "-".to_string()
@@ -444,8 +552,15 @@ pub fn format_rows(rows: &[Row]) -> String {
             "contin.".into()
         };
         let width = if r.fa.beam { format!("{:.3} m", r.fa.beam_width) } else { "-".into() };
+        let tex = r
+            .fa
+            .beam_tex
+            .first()
+            .map(|t| t.rsplit('/').next().unwrap_or(t).trim_end_matches(".dds").to_string())
+            .unwrap_or_default();
+        let fx = format!("m{} i{} t{} {}", r.fa.fa_counts[0], r.fa.fa_counts[1], r.fa.trail.len(), tex);
         s.push_str(&format!(
-            "{:<8} {:>4} {:<21} {:<11} {:<9} {:<9} {:>4}t | {:<27} | {:<27} | {}\n",
+            "{:<8} {:>4} {:<21} {:<11} {:<9} {:<9} {:>4}t {:<41} | {:<27} | {:<27} | {}\n",
             r.fa.unit,
             r.fa.slot,
             r.fa.label.chars().take(21).collect::<String>(),
@@ -453,14 +568,27 @@ pub fn format_rows(rows: &[Row]) -> String {
             width,
             life,
             r.reset_ticks,
+            fx,
             fmt_drawn(&r.before),
             fmt_drawn(&r.now),
-            r.verdict.as_deref().unwrap_or("ok"),
+            {
+                let w = budget_waiver(&r.fa).map(|w| format!("; {w}")).unwrap_or_default();
+                match (&r.verdict, verdict(&r.fa, r.reset_ticks, &r.before)) {
+                    (Some(v), _) => v.clone(),
+                    (None, Some(b)) => format!("ok{w} (before: {b})"),
+                    (None, None) => format!("ok{w}"),
+                }
+            },
         ));
     }
     let green = rows.iter().filter(|r| r.verdict.is_none()).count();
+    let waived = rows.iter().filter(|r| r.verdict.is_none() && budget_waiver(&r.fa).is_some()).count();
     let before_green = rows.iter().filter(|r| verdict(&r.fa, r.reset_ticks, &r.before).is_none()).count();
-    s.push_str(&format!("{green} of {} rows within (before: {before_green} of {})\n", rows.len(), rows.len()));
+    s.push_str(&format!(
+        "{green} of {} rows within, {waived} of them on the Phase 181 emitter budget waiver (before: {before_green} of {})\n",
+        rows.len(),
+        rows.len()
+    ));
     s
 }
 
@@ -657,7 +785,9 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
     let rows = parity(&game_dir, &faction, units.as_deref(), true)?;
     let mut text = format_rows(&rows);
     // Sprite budget: per-weapon sprites only get a texture layer while the array has room.
-    crate::effects::set_per_weapon_fx_enabled(true);
+    crate::effects::set_per_weapon_fx_factions(
+        crate::effects::per_weapon_fx_mask() | crate::effects::parse_per_weapon_fx(Some(&faction)),
+    );
     let ids: Vec<String> = rows.iter().map(|r| r.fa.unit.clone()).collect();
     let lib = crate::effects::load_effect_library(&game_dir, &ids);
     let layers = lib.texture_array.as_ref().map_or(0, |t| t.layers.len());
@@ -713,6 +843,11 @@ mod tests {
             beam_lifetime: life,
             projectile: (!beam).then(|| "projectiles/cdfbolter02/cdfbolter02_proj.bp".into()),
             muzzle_velocity: 30.0,
+            muzzle: Vec::new(),
+            impact: Vec::new(),
+            trail: Vec::new(),
+            beam_tex: Vec::new(),
+            fa_counts: [0; 3],
         }
     }
 

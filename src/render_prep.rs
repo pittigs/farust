@@ -2005,6 +2005,30 @@ struct BeamDraw {
     fa_width: bool,
 }
 
+/// Phase 208 / 214: the effects a shell of weapon `slot` of `tid` carries (trail, impact): that
+/// weapon's own for a [`crate::effects::per_weapon_fx`] unit, else the unit's primary weapon's.
+fn shell_weapon_fx<'a>(
+    effects: &'a crate::effects::EffectLibrary,
+    tid: &str,
+    slot: u8,
+) -> Option<&'a crate::effects::UnitWeaponFx> {
+    (slot != crate::skirmish::NO_BP_SLOT && crate::effects::per_weapon_fx(tid))
+        .then(|| effects.weapon_slot_fx(tid, slot))
+        .flatten()
+        .or_else(|| effects.unit_weapon_fx(tid))
+}
+
+/// Phase 214: one weapon effect the unit pass spawned ([`LivingBattlefield::take_fx_audit`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FxAuditRecord {
+    /// FA emitters (blueprint paths) at a muzzle or a beam end.
+    Emitters(Vec<String>),
+    /// The generic (non-FA) muzzle flash.
+    GenericFlash,
+    /// The generic (non-FA) explosion.
+    GenericExplosion,
+}
+
 /// Phase 208: one weapon beam drawn this frame ([`LivingBattlefield::audit_weapon_beams`]).
 #[derive(Debug, Clone)]
 pub struct WeaponBeamRecord {
@@ -2012,6 +2036,8 @@ pub struct WeaponBeamRecord {
     pub width_m: f32,
     /// A procedural fallback beam (no FA `BeamBlueprint`).
     pub procedural: bool,
+    /// Phase 214: the FA beam texture (empty for a procedural beam).
+    pub texture: String,
 }
 
 /// Phase 181: one procedural tapered tracer / laser bolt / fallback weapon beam ribbon.
@@ -2101,6 +2127,9 @@ type ShieldSphere = (u32, [f32; 3], f32, crate::skirmish::ArmyId, [f32; 3]);
 
 #[derive(Default)]
 struct LivingFrame {
+    /// Phase 214: weapon effects the unit pass spawned since the last
+    /// [`LivingBattlefield::take_fx_audit`] (`None` = not recording; the parity harness only).
+    fx_audit: Option<Vec<FxAuditRecord>>,
     time: f32,
     last_time: Option<f32>,
     dt: f32,
@@ -5765,12 +5794,32 @@ impl LivingBattlefield {
             } else {
                 (b.beam.bp.thickness * 4.8 * b.width_scale).clamp(0.10, 4.0)
             };
-            out.push(WeaponBeamRecord { width_m, procedural: false });
+            out.push(WeaponBeamRecord { width_m, procedural: false, texture: b.beam.bp.texture.clone() });
         }
         for s in f.streaks.iter().filter(|s| s.is_weapon_beam) {
-            out.push(WeaponBeamRecord { width_m: s.width.min(s.max_w), procedural: true });
+            out.push(WeaponBeamRecord { width_m: s.width.min(s.max_w), procedural: true, texture: String::new() });
         }
         out
+    }
+
+    /// Phase 214: starts (or stops) recording the weapon effects the unit pass spawns (the
+    /// `weapon-fire parity` harness; off in play).
+    pub fn set_fx_audit(&self, on: bool) {
+        self.frame.borrow_mut().fx_audit = on.then(Vec::new);
+    }
+
+    /// Phase 214: the weapon effects recorded since the last call ([`Self::set_fx_audit`]).
+    pub fn take_fx_audit(&self) -> Vec<FxAuditRecord> {
+        self.frame.borrow_mut().fx_audit.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Phase 214: the FA emitters (blueprint paths) a shell of weapon `slot` of `type_id` draws:
+    /// `(trail, impact)`, the same choice the projectile pass makes ([`shell_weapon_fx`]).
+    pub fn shell_fx_ids(&self, type_id: &str, slot: u8) -> (Vec<String>, Vec<String>) {
+        let ids = |v: &[crate::effects::CompiledEmitter]| v.iter().map(|e| e.bp.id.clone()).collect();
+        shell_weapon_fx(&self.effects, type_id, slot).map_or((Vec::new(), Vec::new()), |w| {
+            (ids(&w.trail_emitters), ids(&w.impact))
+        })
     }
 
     /// Phase 208: hitscan anti-air visual shots spawned so far and still flying.
@@ -6008,6 +6057,16 @@ impl LivingBattlefield {
         let mut factory_door_pokes: Vec<u32> = Vec::new();
         for (_, _, o) in outs {
             for op in o.vfx {
+                if let Some(a) = f.fx_audit.as_mut() {
+                    match &op {
+                        VfxOp::Emitters(fx, ..) => {
+                            a.push(FxAuditRecord::Emitters(fx.iter().map(|e| e.bp.id.clone()).collect()))
+                        }
+                        VfxOp::MuzzleFlash(..) => a.push(FxAuditRecord::GenericFlash),
+                        VfxOp::Explosion(..) => a.push(FxAuditRecord::GenericExplosion),
+                        _ => {}
+                    }
+                }
                 op.apply(&mut f.vfx);
             }
             f.beams.extend(o.beams);
@@ -6450,12 +6509,7 @@ impl LivingBattlefield {
                 let key = proj_kind.get(&p.id).and_then(Option::as_ref);
                 let shooter_tid = proj_shooter.get(&p.id).map(String::as_str);
                 // Phase 208: a per-weapon unit's shell carries its own weapon's FA effects.
-                let wfx = shooter_tid.and_then(|tid| {
-                    (p.weapon_slot != crate::skirmish::NO_BP_SLOT && crate::effects::per_weapon_fx(tid))
-                        .then(|| effects.weapon_slot_fx(tid, p.weapon_slot))
-                        .flatten()
-                        .or_else(|| effects.unit_weapon_fx(tid))
-                });
+                let wfx = shooter_tid.and_then(|tid| shell_weapon_fx(effects, tid, p.weapon_slot));
                 let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
                 // Phase 181: draw projectile meshes at exact blueprint scale (`UniformScale`),
                 // lifting ONLY at zoom-out to meet the Phase 140 screen-pixel floor.
