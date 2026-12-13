@@ -1298,28 +1298,225 @@ fn phase190_probe_pockets() {
                 ai.think(&mut w);
             }
             w.step();
-            if !w.tick().is_multiple_of(3000) {
+            let every: u64 = std::env::var("PHASE190_EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(3000);
+            if !w.tick().is_multiple_of(every) {
                 continue;
             }
             let hier = w.hierarchy(NavLayer::Land);
             let grid = std::sync::Arc::clone(w.layer_grid(NavLayer::Land));
+            let mut size: BTreeMap<u32, u64> = BTreeMap::new();
+            for r in &hier.regions {
+                *size.entry(r.component).or_default() += u64::from(r.cells);
+            }
+            let main = size.iter().max_by_key(|&(c, n)| (*n, std::cmp::Reverse(*c))).map_or(0, |(c, _)| *c);
             let mut n = [0usize; 2];
             for u in
                 w.units().filter(|u| u.alive && u.speed > 0 && u.domain == NavDomain::Land && (u.army as usize) < 2)
             {
-                let e = w.armies()[1 - u.army as usize].start;
-                let main = hier.nearest_open(grid.world_to_cell(e.0, e.1), 6).map_or(0, |c| hier.component_at(c));
                 let c = grid.world_to_cell(u.pos.x, u.pos.y);
                 if !grid.is_blocked(c.0, c.1) && hier.component_at(c) != main {
                     n[u.army as usize] += 1;
+                    if std::env::var("PHASE190_LIST").is_ok() {
+                        println!(
+                            "  pocketed t{} a{} {} {} at ({}, {}) order {:?} build {}",
+                            w.tick(),
+                            u.army,
+                            u.id,
+                            u.type_id,
+                            u.pos.x,
+                            u.pos.y,
+                            u.orders.front(),
+                            u.build.is_some()
+                        );
+                    }
                 }
             }
             peak = [peak[0].max(n[0]), peak[1].max(n[1])];
             total[0] += n[0] as u64;
             total[1] += n[1] as u64;
-            line += &format!(" {}:{}/{}", w.tick() / 600, n[0], n[1]);
+            let ub = |a: usize| w.armies()[a].units_built;
+            let st = |a: u8| w.units().filter(|u| u.alive && u.army == a && u.speed == 0).count();
+            line += &format!(" {}:{}/{} b{}/{} s{}/{}", w.tick() / 600, n[0], n[1], ub(0), ub(1), st(0), st(1));
         }
         println!("POCKET {g}: result {:?} at {} | peak {peak:?} | per minute a0/a1:{line}", w.result(), w.tick());
     }
     println!("POCKET total pocketed unit-samples {total:?}");
+}
+
+/// Builder activity per army: Build-order ticks working / walking / standing, and how many
+/// distinct build orders ever started.
+#[test]
+#[ignore]
+fn phase190_probe_builders() {
+    let Some(game_dir) = fa_dir() else { return };
+    let cat = Catalog::load(&game_dir).unwrap();
+    let spec = std::env::var("PHASE190_GAMES").unwrap_or_else(|_| "SCMP_016:aeon:uef:1".into());
+    let stop: u64 = std::env::var("PHASE190_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(3_000);
+    for g in spec.split(';') {
+        let v: Vec<&str> = g.split(':').collect();
+        let map = MapContext::load(&game_dir, v[0]).unwrap();
+        let (f0, f1) = (cat.faction_index(v[1]).unwrap(), cat.faction_index(v[2]).unwrap());
+        let seed: u64 = v[3].parse().unwrap();
+        let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, f0), (1, f1)], seed).unwrap();
+        let mut ais = [
+            crate::skirmish_ai::ScriptedAi::with_difficulty(0, crate::skirmish_ai::Difficulty::Hard),
+            crate::skirmish_ai::ScriptedAi::with_difficulty(1, crate::skirmish_ai::Difficulty::Hard),
+        ];
+        // [army] = (working, walking, standing, orders seen, orders started)
+        let mut st = [[0u64; 5]; 2];
+        let mut seen: BTreeMap<(UnitId, i64, i64), bool> = BTreeMap::new();
+        let mut last: BTreeMap<UnitId, (i64, i64)> = BTreeMap::new();
+        let mut stand: BTreeMap<(UnitId, i64, i64), u64> = BTreeMap::new();
+        let mut walkoff: BTreeMap<String, u64> = BTreeMap::new();
+        while w.tick() < stop && w.result().is_none() {
+            for ai in &mut ais {
+                ai.think(&mut w);
+            }
+            w.step();
+            if std::env::var("PHASE190_ECO").is_ok() && w.tick().is_multiple_of(300) {
+                let ar = &w.armies()[1];
+                println!(
+                    "   ECO t{} a1 m{} e{} inc m{} e{} req m{} e{} eff {} {}",
+                    w.tick(),
+                    ar.mass,
+                    ar.energy,
+                    ar.income_mass,
+                    ar.income_energy,
+                    ar.req_mass,
+                    ar.req_energy,
+                    ar.eff_mass_ppm,
+                    ar.eff_energy_ppm
+                );
+            }
+            for u in w.units().filter(|u| u.alive && u.speed > 0 && (u.army as usize) < 2) {
+                let a = u.army as usize;
+                let p = (u.pos.x, u.pos.y);
+                let moved = last.insert(u.id, p).is_some_and(|q| q != p);
+                if std::env::var("PHASE190_FOLLOW").ok().and_then(|s| s.parse::<UnitId>().ok()) == Some(u.id)
+                    && w.tick().is_multiple_of(10)
+                {
+                    println!(
+                        "   FOLLOW t{} {} at ({}, {}) orders {:?} build {:?} moving {} path {}",
+                        w.tick(),
+                        u.id,
+                        p.0,
+                        p.1,
+                        u.orders.iter().take(2).collect::<Vec<_>>(),
+                        u.build.as_ref().map(|b| (b.unit_type.clone(), b.progress_permille())),
+                        u.moving,
+                        u.path.len()
+                    );
+                }
+                if std::env::var("PHASE190_LIST").is_ok()
+                    && u.army == 1
+                    && u.speed == 0
+                    && u.hp * 2 < u.max_hp
+                    && w.tick().is_multiple_of(50)
+                {
+                    println!("   HURT t{} {} {} hp {}/{}", w.tick(), u.id, u.type_id, u.hp, u.max_hp);
+                }
+                if let Some(UnitOrder::Build { x, y, unit_type }) = u.orders.front() {
+                    let k = (u.id, *x, *y);
+                    let started = u.build.is_some();
+                    if std::env::var("PHASE190_LIST").is_ok() && u.army == 1 {
+                        if !seen.contains_key(&k) {
+                            println!(
+                                "   ORD t{} a{} {} {} {unit_type} at ({}, {}) from ({}, {})",
+                                w.tick(),
+                                u.army,
+                                u.id,
+                                u.type_id,
+                                x / 1000,
+                                y / 1000,
+                                p.0 / 1000,
+                                p.1 / 1000
+                            );
+                        }
+                        if started && seen.get(&k) == Some(&false) {
+                            println!(
+                                "   GO  t{} a{} {} {unit_type} at ({}, {})",
+                                w.tick(),
+                                u.army,
+                                u.id,
+                                x / 1000,
+                                y / 1000
+                            );
+                        }
+                    }
+                    let e = seen.entry(k).or_insert(false);
+                    *e |= started;
+                    let reach = {
+                        let c = w.catalog();
+                        c.get(unit_type).map_or(0, |t| t.radius)
+                            + c.get(&u.type_id).map_or(0, |t| t.build_range)
+                            + u.radius
+                    };
+                    if !started && dist_sq(p, (*x, *y)) <= (reach as i128).pow(2) {
+                        *walkoff.entry(u.type_id.clone()).or_default() += 1;
+                    }
+                    if started {
+                        st[a][0] += 1;
+                    } else if moved {
+                        st[a][1] += 1;
+                    } else {
+                        st[a][2] += 1;
+                        *stand.entry(k).or_default() += 1;
+                    }
+                }
+            }
+        }
+        for (k, s) in &seen {
+            let a = w.unit(k.0).map_or(2, |u| u.army as usize);
+            if a < 2 {
+                st[a][3] += 1;
+                st[a][4] += u64::from(*s);
+            }
+        }
+        println!("   WALKOFF in reach, not started: {walkoff:?}");
+        let mut worst: Vec<_> = stand.iter().filter(|(_, n)| **n >= 50).collect();
+        worst.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        println!(
+            "BUILDERS {g}: {} ticks | a0 work/walk/stand {}/{}/{} orders {}/{} | a1 {}/{}/{} orders {}/{} | built {}/{}",
+            w.tick(),
+            st[0][0],
+            st[0][1],
+            st[0][2],
+            st[0][4],
+            st[0][3],
+            st[1][0],
+            st[1][1],
+            st[1][2],
+            st[1][4],
+            st[1][3],
+            w.armies()[0].units_built,
+            w.armies()[1].units_built
+        );
+        for a in 0..2u8 {
+            let mut h: BTreeMap<String, u32> = BTreeMap::new();
+            for u in w.units().filter(|u| u.alive && u.army == a) {
+                *h.entry(u.type_id.clone()).or_default() += 1;
+            }
+            let ar = &w.armies()[a as usize];
+            println!(
+                "   a{a} lost {} income m{} e{} stored m{} e{} fromInc {} reclaim {} | {:?}",
+                ar.units_lost,
+                ar.income_mass,
+                ar.income_energy,
+                ar.mass,
+                ar.energy,
+                ar.mass_from_income,
+                ar.mass_from_reclaim,
+                h
+            );
+        }
+        for ((id, x, y), n) in worst.iter().take(8) {
+            let u = w.unit(*id);
+            println!(
+                "   stood {n} ticks: unit {id} {} a{} order at ({x}, {y}) now at {:?}",
+                u.map_or("-".into(), |u| u.type_id.clone()),
+                u.map_or(9, |u| u.army),
+                u.map(|u| (u.pos.x, u.pos.y))
+            );
+        }
+    }
 }
