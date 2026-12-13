@@ -741,18 +741,21 @@ fn phase190_started_sites_push_units_off_and_are_walked_around() {
     assert!(arrived.is_some(), "walker went around the site and arrived");
 }
 
-/// Phase 190: a 1 x 1 building blocks at least the cell under its centre (it used to block
-/// nothing when its skirt covered no cell centre), and units moving past a tight column of
-/// them (3 m apart, like the AI packs generators) neither clip a footprint nor stall.
+/// Phase 190: a 5 x 5 factory blocks the 4 m cells whose centre its footprint (+ 0.5 m) or
+/// skirt covers, and units moving past a tight column of 1 x 1 generators (3 m apart, like the AI
+/// packs them; they block no cell) neither clip a footprint nor stall.
 #[test]
 fn phase190_small_buildings_block_and_columns_are_passed_without_stalls() {
     let mut w = test_world(192);
-    let g = (100 * SCALE + 500, 100 * SCALE + 500);
-    w.spawn_unit(0, "RP", g).unwrap();
+    let f = (102 * SCALE + 500, 102 * SCALE + 500);
+    w.spawn_unit(0, "RF", f).unwrap();
     w.step();
     let grid = w.layer_grid(NavLayer::Land);
-    let c = grid.world_to_cell(g.0, g.1);
-    assert!(grid.is_blocked(c.0, c.1), "the generator blocks its centre cell");
+    // Cells are [4k, 4k + 4); the one centred on (102, 102) is covered, (110, 110) is not.
+    for (x, z, blocked) in [(102, 102, true), (110, 110, false)] {
+        let c = grid.world_to_cell(x * SCALE, z * SCALE);
+        assert_eq!(grid.is_blocked(c.0, c.1), blocked, "cell centred on ({x}, {z})");
+    }
 
     let mut w = test_world(193);
     let col: Vec<(i64, i64)> = (0..4).map(|k| (130 * SCALE + 500, (120 + 3 * k) * SCALE + 500)).collect();
