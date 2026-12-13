@@ -2019,3 +2019,4 @@ tt.share.field="Kliknij, wpisz procent i naciśnij Enter (Lewo / Prawo: -/+ 5, S
 hud.score.col_share_m="MASA -/+"
 hud.score.col_share_e="ENERG -/+"
 coach.sum.sharing="Dzielenie w drużynie: oddano masę {gm}, energię {ge} · otrzymano masę {rm}, energię {re}"
+hud.net.turn="TURA"

@@ -2015,3 +2015,4 @@ tt.share.field="Click, type a percentage and press Enter (Left / Right: -/+ 5, S
 hud.score.col_share_m="MASS -/+"
 hud.score.col_share_e="ENGY -/+"
 coach.sum.sharing="Team sharing: gave mass {gm}, energy {ge} · received mass {rm}, energy {re}"
+hud.net.turn="TURN"

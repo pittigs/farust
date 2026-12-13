@@ -2019,3 +2019,4 @@ tt.share.field="Fai clic, digita una percentuale e premi Invio (Sinistra / Destr
 hud.score.col_share_m="MASSA -/+"
 hud.score.col_share_e="ENERG -/+"
 coach.sum.sharing="Condivisione di squadra: dato massa {gm}, energia {ge} · ricevuto massa {rm}, energia {re}"
+hud.net.turn="TURNO"
