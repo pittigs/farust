@@ -1900,6 +1900,9 @@ pub(crate) struct GpuSceneResources {
     uniform_only_bg: wgpu::BindGroup,
     vfx_bgl: wgpu::BindGroupLayout,
     vfx_bind_group: wgpu::BindGroup,
+    /// Phase 191: the FA effect texture array was uploaded into these resources (a renderer
+    /// sharing a unit cache with an earlier one still needs its own upload).
+    vfx_array_set: bool,
 
     post_single_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
@@ -4915,6 +4918,7 @@ impl GpuSceneResources {
             uniform_only_bg,
             vfx_bgl,
             vfx_bind_group,
+            vfx_array_set: false,
             post_single_bgl,
             tonemap_bgl,
             post_uniform_buf,
@@ -5897,6 +5901,11 @@ impl GpuSceneResources {
             height,
             layers,
         );
+        self.vfx_array_set = true;
+    }
+
+    pub(crate) fn has_vfx_texture_array(&self) -> bool {
+        self.vfx_array_set
     }
 
     #[allow(dead_code)] // the living battlefield uploads segments

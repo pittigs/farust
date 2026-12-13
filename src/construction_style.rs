@@ -475,16 +475,18 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
                         ap.x + (a.cos() * r * SCALE as f32) as i64,
                         ap.y + (a.sin() * r * SCALE as f32) as i64,
                     );
-                    if w.apply_command_direct(
-                        0,
-                        crate::skirmish::Command::Build {
-                            builder: acu_id,
-                            unit_type: target.clone(),
-                            x: p.0,
-                            y: p.1,
-                            queue: false,
-                        },
-                    ) {
+                    if w.site_is_free(&target, p.0, p.1)
+                        && w.apply_command_direct(
+                            0,
+                            crate::skirmish::Command::Build {
+                                builder: acu_id,
+                                unit_type: target.clone(),
+                                x: p.0,
+                                y: p.1,
+                                queue: false,
+                            },
+                        )
+                    {
                         site = Some(p);
                         break 'search;
                     }
