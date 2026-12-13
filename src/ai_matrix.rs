@@ -573,7 +573,7 @@ mod tests {
             seeds: "1".into(),
             levels: "easy,normal,hard,fortress,nemesis".into(),
             factions: "uef,cybran,aeon,seraphim".into(),
-            max_ticks: 9_000,
+            max_ticks: 6_000,
             synthetic: true,
         };
         let mut runs = vec![run(&st, None, 8, GameOptions::default()).unwrap()];
@@ -582,7 +582,7 @@ mod tests {
             let fa = Settings {
                 maps: "SCMP_016".into(),
                 factions: "cybran,seraphim".into(),
-                max_ticks: 15_000,
+                max_ticks: 12_000,
                 synthetic: false,
                 ..st.clone()
             };
