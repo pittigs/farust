@@ -649,6 +649,24 @@ mod tests {
         }
     }
 
+    /// Phase 189: every committed content unit (all three rosters, 151 art units) re-imports
+    /// from its sources to the committed files — the block-compressed textures byte for byte —
+    /// with the class and name its blueprint records (what `farust asset reimport` uses).
+    #[test]
+    fn phase189_every_committed_unit_matches_a_fresh_import() {
+        let pkg = repo_package();
+        let ids = crate::art_audit::content_art_ids(&pkg).unwrap();
+        assert!(ids.len() >= 151, "{}", ids.len());
+        for id in &ids {
+            let bp = crate::asset_import::find_unit_blueprint(&pkg, id).unwrap();
+            let bp = crate::blueprint::parse_blueprint(&std::fs::read_to_string(bp).unwrap()).unwrap();
+            let class =
+                crate::asset_import::UnitClass::parse(bp.get("Import").unwrap().get_str("Class").unwrap()).unwrap();
+            let (fac, name) = (bp.get_str("Faction").unwrap(), bp.get_str("Description").unwrap());
+            assert_committed_unit_matches_fresh_import(&pkg, id, fac, class, name);
+        }
+    }
+
     /// Phase 123 exit: the Blender-convention sample goes through the pipeline, installs from a
     /// hash-verified bundle (a tampered file is refused), and renders through the unit path with
     /// LOD switches, two armies' team colours, an animated pose and the strategic icon.

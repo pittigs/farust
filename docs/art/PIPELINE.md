@@ -145,12 +145,48 @@ live next to the `.glb` in `src/<faction>/<unit_id>/`.
 <unit_id>_cutout_albedo.png RGBA8   only for the cut-out material: A = opacity (threshold 0.35)
 <faction>_trim_<name>_{albedo_team,normal,rme}.png   shared trim sheets
 ```
-Shipping encodings (done by the importer, full mip chain): `textures/<unit_id>_Albedo.dds`
-(RGB), `textures/<unit_id>_SpecTeam.dds` (R metallic, G legacy specular
-`(1 − rough) × (0.35 + 0.65 × metal)`, B emissive, A team mask: the layout the unit shader
-already reads for FA units) and `textures/<unit_id>_normalsTS.dds`, all uncompressed BGRA8 for
-now; BC7 / BC5 KTX2 shipping copies are a later step. `_rme` must have the size of
-`_albedo_team`; the normal map may be smaller.
+Shipping encodings (done by the importer, full mip chain, block-compressed since Phase 189):
+
+| File | Format | Channels | Why this format |
+|---|---|---|---|
+| `textures/<unit_id>_Albedo.dds` | DXT1 (BC1) | RGB; alpha is always opaque | The team mask lives in SpecTeam A, so the albedo needs no alpha: 0.5 byte/texel |
+| `textures/<unit_id>_SpecTeam.dds` | DXT5 (BC3) | R metallic, G legacy specular `(1 − rough) × (0.35 + 0.65 × metal)`, B emissive, A team mask | Four live channels, as in FA's own SpecTeam maps; the team mask gets BC3's 8-bit interpolated alpha block |
+| `textures/<unit_id>_normalsTS.dds` | DXT5nm (BC3) | A = tangent X, G = tangent Y, R = B = 0 | FA's normal-map layout. X gets the alpha block, Y the 6-bit green endpoints, and Z is rebuilt. The unit shader draws no normal map; `art-audit` reads it |
+
+- **The encoder** is `src/bc_encode.rs`, integer maths only, so a source gives the same bytes
+  on every platform (the manifest pins them). Per colour block it does:
+  1. a principal-axis range fit;
+  2. a least-squares refinement;
+  3. a cluster fit over all 969 ordered splits;
+  4. a greedy 5:6:5 endpoint search.
+
+  Alpha blocks search both BC3 modes, so 0 / 255 team-mask texels stay exact. On the roster it
+  matches ImageMagick's cluster-fit DXT1 (Hopper albedo R / G / B 36.3 / 38.2 / 37.2 dB, against
+  ImageMagick's 36.5 / 38.1 / 37.1).
+- **Quality gate.** The importer compares every encoded level of at least 16 px with the same
+  level of the uncompressed chain. A channel below its floor is an import warning, so `--strict`
+  fails. `farust art-audit --textures [--check]` re-runs the check on the committed package
+  against `src/`. Floors (PSNR, worst level):
+  - **31 dB for colour channels** (albedo RGB, metallic, specular, emissive): RMS error about
+    7 of 255 levels. The worst committed channel is 32.9 dB (Rustborn albedo blue); typical
+    values are 35–39 dB. The floor sits about 1.5 dB under the roster. Ordinary paint passes;
+    a broken encoder, or paint BC1 cannot hold (per-texel noise, 1-px colour checkers, which
+    land in the high 20s), is flagged.
+  - **40 dB for the team mask**: RMS 2.6 levels, a 1 % army-colour blend. The mask drives the
+    army colour directly, so it gets a stricter floor. The roster's worst is 45.0 dB.
+  - **30 dB for the normal map**: drawn by no shader, read only by `art-audit`'s high-pass. The
+    roster's worst is 32.3 dB.
+- **Exceptions.** `src/uncompressed_albedo.txt` lists units whose albedo ships as BGRA8, one id
+  per line with the reason. Use it only when DXT1 moves an `art-audit` or Phase 140
+  readability verdict across its bar. Phase 189 lists three units: the Generator, Shard and
+  Hopper were within 0.2–4 % of a bar, and ImageMagick's encoder flips the Generator and Shard
+  too. Remove a line once the art has margin again.
+- **Regenerating.** `farust asset reimport <pkg> [--faction F] [--units ..] [--check]` re-runs
+  the import for every committed unit. It takes the class and name from the committed
+  blueprint. Then run `farust asset pack <pkg>`. `--check` proves that the committed files are
+  a fresh import (151 units, about 4 s).
+
+`_rme` must have the size of `_albedo_team`; the normal map may be smaller.
 
 ### 3.2 Painting rules (summary of ART_STYLE §1.3–1.6)
 - **Albedo** between `#282A2E` and `#D2D5DC`; chassis saturation ≤ 45 % HSV; no lighting

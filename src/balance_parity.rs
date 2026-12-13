@@ -198,6 +198,15 @@ impl RefWeapon {
             }
             damage * pulses + w.get_f64("InitialDamage").unwrap_or(0.0)
         };
+        // Phase 193: shells that split into fragments deal the damage once per fragment (FA
+        // projectile scripts; FAF's unit view multiplies by `Physics.Fragments` likewise).
+        let shot_damage = match w.get_str("ProjectileId").and_then(crate::skirmish::fragmenting_shell) {
+            Some((n, _, _)) if beam_life <= 0.0 => {
+                notes.push("fragments");
+                shot_damage * f64::from(n)
+            }
+            _ => shot_damage,
+        };
         if w.get_f64("EnergyRequired").unwrap_or(0.0) > 0.0 {
             notes.push("energy-charged");
         }
@@ -541,6 +550,8 @@ fn engine_cycle(cat: &Catalog, id: &str) -> u32 {
 /// `None` when the unit never hits within 60 s.
 pub fn measure_dps(cat: &Catalog, id: &str, b: Bucket, d: f64, ref_cycle: u32) -> Option<f64> {
     let mut w = bench_world(cat).ok()?;
+    // Phase 193: cycle × damage only; artillery accuracy has its own rows.
+    w.bench_exact_aim(true);
     let s_pos = (150 * SCALE, 256 * SCALE);
     let t_pos = (s_pos.0 + milli(d), s_pos.1);
     let shooter = w.spawn_unit(0, id, s_pos)?;
@@ -583,6 +594,8 @@ pub fn measure_dps(cat: &Catalog, id: &str, b: Bucket, d: f64, ref_cycle: u32) -
 /// `victim` at distance `d`; `None` when it never kills within the cap.
 pub fn measure_ttk(cat: &Catalog, id: &str, victim: &str, d: f64, cap_secs: f64) -> Option<f64> {
     let mut w = bench_world(cat).ok()?;
+    // Phase 193: cycle × damage only; artillery accuracy has its own rows.
+    w.bench_exact_aim(true);
     let s_pos = (150 * SCALE, 256 * SCALE);
     let t_pos = (s_pos.0 + milli(d), s_pos.1);
     let shooter = w.spawn_unit(0, id, s_pos)?;
@@ -905,6 +918,8 @@ pub struct Report {
     pub adjacency: Vec<AdjParityRow>,
     /// Phase 152: gameplay parity rows ([`crate::gameplay_parity`]).
     pub gameplay: Vec<AdjParityRow>,
+    /// Phase 197: death-weapon / air-crash parity rows ([`measure_death_parity`]).
+    pub death: Vec<AdjParityRow>,
 }
 
 impl Report {
@@ -1062,6 +1077,9 @@ pub fn run(game_dir: &Path, opts: &Options) -> Result<Report, String> {
         // Phase 152: the armour reference comes from the install's `lua.scd`.
         let armor = crate::gameplay_parity::read_armor_table(game_dir);
         rep.gameplay = crate::gameplay_parity::measure_gameplay_parity(&roots, &cat, &armor);
+        // Phase 193: artillery flight, spread, lead, MinRadius and unpack rows.
+        let phys = crate::artillery_parity::projectile_physics(game_dir);
+        rep.gameplay.extend(crate::artillery_parity::parity_rows(&roots, &cat, &phys));
     }
     Ok(rep)
 }
@@ -1108,7 +1126,11 @@ pub fn run_on(roots: &BTreeMap<String, Value>, cat: &Catalog, opts: &Options) ->
         gameplay =
             crate::gameplay_parity::measure_gameplay_parity(roots, cat, &crate::gameplay_parity::fa_armor_fallback());
     }
-    Ok(Report { units, duels, adjacency, gameplay })
+    let mut death = Vec::new();
+    if opts.filter.is_empty() {
+        death = measure_death_parity(roots, cat);
+    }
+    Ok(Report { units, duels, adjacency, gameplay, death })
 }
 
 /// The duels of `pairs` (A attacks B at 95 % of A's range) whose units both exist in `roots`
@@ -1433,6 +1455,122 @@ pub fn measure_adjacency_parity(roots: &BTreeMap<String, Value>, cat: &Catalog) 
 }
 
 /// Bucket a unit is hit in as a target.
+/// Phase 197: reference death / crash values of one blueprint, parsed from the raw
+/// `Weapon` table (never from the sim's `UnitType`): `((death dmg, radius),
+/// (outer dmg, radius), (crash dmg, radius))`. FA runs `DeathWeapon` on death and
+/// `DeathImpact` only when a falling aircraft impacts (`AirUnit.OnImpact`).
+fn ref_death(root: &Value) -> ((f64, f64), (f64, f64), (f64, f64)) {
+    let (mut death, mut outer, mut crash) = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0));
+    for w in root.get("Weapon").map(Value::table_list).unwrap_or_default() {
+        let label = w.get_str("Label").unwrap_or("");
+        let f = |k: &str| w.get_f64(k).unwrap_or(0.0);
+        if label == "DeathImpact" {
+            if f("Damage") > crash.0 {
+                crash = (f("Damage"), f("DamageRadius"));
+            }
+        } else if label == "DeathWeapon"
+            || w.get_str("WeaponCategory") == Some("Death")
+            || w.get_bool("FireOnDeath").unwrap_or(false)
+        {
+            let d = f("Damage").max(f("NukeInnerRingDamage"));
+            let r = f("DamageRadius").max(f("NukeInnerRingRadius"));
+            if d > death.0 {
+                death = (d, r);
+                outer = (f("NukeOuterRingDamage"), f("NukeOuterRingRadius"));
+            }
+        }
+    }
+    (death, outer, crash)
+}
+
+/// Phase 197: death-weapon and air-crash parity. One field row per FA unit whose
+/// blueprint carries a death or crash entry (reference vs the catalog the sim
+/// loaded), plus bench rows that kill real units: a T3 generator's blast on a
+/// bystander, a storage chain reaction, and an air crash airborne vs landed.
+pub fn measure_death_parity(roots: &BTreeMap<String, Value>, cat: &Catalog) -> Vec<AdjParityRow> {
+    use crate::sim::SCALE;
+    let mut rows = Vec::new();
+    for (id, root) in roots {
+        let Some(t) = cat.get(id) else { continue };
+        let (death, outer, crash) = ref_death(root);
+        let eng = (t.ext.death_damage, t.ext.death_radius, t.ext.death_outer, t.ext.crash_damage, t.ext.crash_radius);
+        let fields: [(&str, f64, i64); 6] = [
+            ("death dmg", death.0, eng.0),
+            ("death radius", death.1, eng.1),
+            ("death outer dmg", outer.0, eng.2.0),
+            ("death outer radius", outer.1, eng.2.1),
+            ("crash dmg", crash.0, eng.3),
+            ("crash radius", crash.1, eng.4),
+        ];
+        for (name, reference, engine) in fields {
+            if reference > 0.0 || engine > 0 {
+                rows.push(AdjParityRow {
+                    label: format!("death {id} {name}"),
+                    metric: Metric::new(name, reference, Some(engine as f64 / SCALE as f64), 0.49, &[]),
+                });
+            }
+        }
+    }
+    // Behavioural rows on a bench world (UEF ids; skipped without an FA catalog).
+    if cat.get("UEB1301").is_some() && cat.get("UEL0401").is_some() {
+        let dmg_on =
+            |setup: &dyn Fn(&mut Skirmish) -> (crate::skirmish::UnitId, crate::skirmish::UnitId)| -> Option<f64> {
+                let mut w = bench_world_for(cat, 0, 1).ok()?;
+                let (dead, victim) = setup(&mut w);
+                let max_hp = w.unit(victim)?.max_hp;
+                w.script_unit_mut(dead)?.hp = 0;
+                w.step();
+                match w.unit(victim) {
+                    Some(u) => Some((max_hp - u.hp) as f64 / SCALE as f64),
+                    None => Some(max_hp as f64 / SCALE as f64),
+                }
+            };
+        // T3 power generator (8000 / r10) dying next to another T3 generator
+        // (9720 hp, unshielded, so the full blast lands on health).
+        if let Some(e) = dmg_on(&|w: &mut Skirmish| {
+            let b = w.spawn_unit(0, "UEB1301", (100 * SCALE, 100 * SCALE)).unwrap();
+            let v = w.spawn_unit(1, "UEB1301", (103 * SCALE, 100 * SCALE)).unwrap();
+            (b, v)
+        }) {
+            rows.push(AdjParityRow {
+                label: "death UEB1301 blast on UEB1301".into(),
+                metric: Metric::new("death blast", 8000.0, Some(e), 0.49, &[]),
+            });
+        }
+        // Chain: one energy storage (2000 / r5, 500 hp) takes its neighbour with it.
+        if let Ok(mut w) = bench_world_for(cat, 0, 1) {
+            let a = w.spawn_unit(0, "UEB1105", (100 * SCALE, 100 * SCALE)).unwrap();
+            let b = w.spawn_unit(0, "UEB1105", (103 * SCALE, 100 * SCALE)).unwrap();
+            w.script_unit_mut(a).unwrap().hp = 0;
+            w.step();
+            w.step();
+            let chained = if w.unit(b).is_none() { 1.0 } else { 0.0 };
+            rows.push(AdjParityRow {
+                label: "death UEB1105 chain kills neighbour".into(),
+                metric: Metric::new("death chain", 1.0, Some(chained), 0.0, &[]),
+            });
+        }
+        // Air crash: a T3 gunship (DeathImpact 500 / r1) dying airborne vs landed,
+        // measured on an unshielded T3 generator underneath.
+        for (name, airborne, reference) in [("airborne", true, 500.0), ("landed", false, 0.0)] {
+            if let Some(e) = dmg_on(&|w: &mut Skirmish| {
+                let p = w.spawn_unit(0, "UEA0304", (100 * SCALE, 100 * SCALE)).unwrap();
+                let v = w.spawn_unit(1, "UEB1301", (100 * SCALE, 100 * SCALE)).unwrap();
+                if !airborne {
+                    w.script_unit_mut(p).unwrap().altitude = 0;
+                }
+                (p, v)
+            }) {
+                rows.push(AdjParityRow {
+                    label: format!("crash UEA0304 {name} on UEB1301"),
+                    metric: Metric::new("crash", reference, Some(e), 0.49, &[]),
+                });
+            }
+        }
+    }
+    rows
+}
+
 fn victim_bucket(r: &RefUnit) -> Bucket {
     match r.class {
         UnitClass::Air => Bucket::Air,
@@ -1534,6 +1672,20 @@ pub fn render_text(rep: &Report) -> String {
             let _ = writeln!(
                 s,
                 "  {:<36} ref {:>9.2}  engine {:>9}  {:>7}  {}",
+                a.label,
+                a.metric.reference,
+                fmt_opt(a.metric.engine),
+                fmt_dev(&a.metric),
+                a.metric.verdict.label()
+            );
+        }
+    }
+    if !rep.death.is_empty() {
+        let _ = writeln!(s, "\ndeath & crash parity ({} checks; Phase 197, ref from .bp weapons):", rep.death.len());
+        for a in &rep.death {
+            let _ = writeln!(
+                s,
+                "  {:<44} ref {:>9.2}  engine {:>9}  {:>7}  {}",
                 a.label,
                 a.metric.reference,
                 fmt_opt(a.metric.engine),
@@ -1674,6 +1826,13 @@ pub fn render_json(rep: &Report) -> String {
         }
         let _ = write!(s, "{{\"label\":{},\"metric\":{}}}", json_str(&a.label), json_metric(&a.metric));
     }
+    s.push_str("],\"death\":[");
+    for (i, a) in rep.death.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "{{\"label\":{},\"metric\":{}}}", json_str(&a.label), json_metric(&a.metric));
+    }
     s.push_str("],\"gameplay\":[");
     for (i, a) in rep.gameplay.iter().enumerate() {
         if i > 0 {
@@ -1701,6 +1860,10 @@ pub fn cmd_balance_parity(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(crate::scd::default_game_dir);
     if args.iter().any(|a| a == "--cross-faction" || a == "--arty-dps") {
         return crate::faction_ttk::cmd(args, &game_dir);
+    }
+    if args.iter().any(|a| a == "--artillery") {
+        // Phase 193: the artillery table and its parity checks.
+        return crate::artillery_parity::cmd(&game_dir);
     }
     if args.iter().any(|a| a == "--gameplay") {
         // Phase 152: only the gameplay parity rows.

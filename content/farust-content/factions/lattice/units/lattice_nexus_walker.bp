@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_nexus_walker_select.wav',
     },
-    SizeX = 1.886, SizeY = 1.677, SizeZ = 1.886,
+    SizeX = 1.356, SizeY = 1.661, SizeZ = 1.337,
     Import = {
         Source = 'lattice_nexus_walker.glb',
-        SourceSha256 = '4d46bc1ec7769f5f67d934e8bd30597fc89720a0f7201ff7d7570c08c927b0a0',
+        SourceSha256 = '59f021d1655a30cf1b1478b9f17471af4197065b2c0e342f17bc9b2e99ba2fbd',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

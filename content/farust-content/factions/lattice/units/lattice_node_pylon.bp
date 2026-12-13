@@ -45,10 +45,10 @@ UnitBlueprint {
         ambient = 'factions/lattice/audio/ambience/lattice_node_pylon_ambient.wav',
         select = 'factions/lattice/audio/voice/lattice_node_pylon_select.wav',
     },
-    SizeX = 0.916, SizeY = 1.402, SizeZ = 0.875,
+    SizeX = 0.935, SizeY = 1.19, SizeZ = 0.829,
     Import = {
         Source = 'lattice_node_pylon.glb',
-        SourceSha256 = '683d54fa8a75dabf07e5429f3295e641bed8c6d2520dc0f33f3ef580d1cbf36a',
+        SourceSha256 = 'c363a5cbfa75a7a469486aa769009b3b40f3d8d28607a8594d8d3957f17da241',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -337,9 +337,15 @@ fn handshake_and_lobby_state_carry_options_and_mode() {
     assert_eq!(hs.setups.last().unwrap().name, "Wave Forces");
     assert!(hs.setups[..hs.setups.len() - 1].iter().all(|s| s.team == 0));
     let back = crate::net::decode_handshake(&crate::net::encode_handshake(&hs)).unwrap();
+    // Phase 197: the lobby defaults economy ranks on, and the handshake carries it.
     assert_eq!(
         back.options,
-        GameOptions { victory: VictoryCondition::Assassination, unit_cap: 500, share: ShareCondition::FullShare }
+        GameOptions {
+            victory: VictoryCondition::Assassination,
+            unit_cap: 500,
+            share: ShareCondition::FullShare,
+            eco_ranks: true
+        }
     );
     assert_eq!(back.game_mode.as_deref(), Some(mode.source.as_str()));
     let w = crate::net::world_from_handshake(cat, &map, &back).unwrap();

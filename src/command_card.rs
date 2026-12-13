@@ -1429,20 +1429,20 @@ pub fn order_icon_id_str(kind: OrderKind) -> &'static str {
 
 // --- Phase 142b original pictograms (no-install fallback for order icons) ---
 
-struct Pic {
+pub(crate) struct Pic {
     px: [u8; 48 * 48 * 4],
 }
 impl Pic {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { px: [0; 48 * 48 * 4] }
     }
-    fn set(&mut self, x: i32, y: i32, c: [u8; 4]) {
+    pub(crate) fn set(&mut self, x: i32, y: i32, c: [u8; 4]) {
         if (0..48).contains(&x) && (0..48).contains(&y) {
             let i = ((y * 48 + x) * 4) as usize;
             self.px[i..i + 4].copy_from_slice(&c);
         }
     }
-    fn line(&mut self, mut a: (i32, i32), b: (i32, i32), c: [u8; 4], thick: i32) {
+    pub(crate) fn line(&mut self, mut a: (i32, i32), b: (i32, i32), c: [u8; 4], thick: i32) {
         let (dx, dy) = ((b.0 - a.0).abs(), -(b.1 - a.1).abs());
         let (sx, sy) = (if a.0 < b.0 { 1 } else { -1 }, if a.1 < b.1 { 1 } else { -1 });
         let mut err = dx + dy;
@@ -1468,7 +1468,7 @@ impl Pic {
             }
         }
     }
-    fn circle(&mut self, cx: i32, cy: i32, r: i32, c: [u8; 4], thick: i32) {
+    pub(crate) fn circle(&mut self, cx: i32, cy: i32, r: i32, c: [u8; 4], thick: i32) {
         for a in 0..360i32 {
             let (s, co) = ((a as f32).to_radians().sin(), (a as f32).to_radians().cos());
             for rr in (r - thick)..=(r + thick) {
@@ -1476,7 +1476,7 @@ impl Pic {
             }
         }
     }
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 4], fill: bool) {
+    pub(crate) fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 4], fill: bool) {
         for yy in y..y + h {
             for xx in x..x + w {
                 if fill || xx == x || xx == x + w - 1 || yy == y || yy == y + h - 1 {
@@ -1485,7 +1485,7 @@ impl Pic {
             }
         }
     }
-    fn tri(&mut self, a: (i32, i32), b: (i32, i32), c: (i32, i32), col: [u8; 4]) {
+    pub(crate) fn tri(&mut self, a: (i32, i32), b: (i32, i32), c: (i32, i32), col: [u8; 4]) {
         let edge = |p: (i32, i32), q: (i32, i32), r: (i32, i32)| (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0);
         let (x0, x1) = (a.0.min(b.0).min(c.0), a.0.max(b.0).max(c.0));
         let (y0, y1) = (a.1.min(b.1).min(c.1), a.1.max(b.1).max(c.1));
@@ -1499,7 +1499,7 @@ impl Pic {
             }
         }
     }
-    fn arrow(&mut self, from: (i32, i32), to: (i32, i32), c: [u8; 4]) {
+    pub(crate) fn arrow(&mut self, from: (i32, i32), to: (i32, i32), c: [u8; 4]) {
         self.line(from, to, c, 1);
         let ang = (to.1 - from.1) as f32;
         let angx = (to.0 - from.0) as f32;
@@ -1509,7 +1509,7 @@ impl Pic {
             self.line(to, (to.0 + (a.cos() * 9.0) as i32, to.1 + (a.sin() * 9.0) as i32), c, 1);
         }
     }
-    fn img(self) -> RgbaImage {
+    pub(crate) fn img(self) -> RgbaImage {
         RgbaImage { width: 48, height: 48, pixels: self.px.to_vec() }
     }
 }

@@ -355,6 +355,20 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 d.text(cx, y, 11.0, false, line, cw, econ_col);
                 y += 12.0;
             }
+            // Phase 197: economy rank pips (teal, under the veterancy pips) + line.
+            if let Some((rank, _pct, frac)) = v.eco_rank {
+                let ry = star_y + 30.0;
+                for k in 0..5u8 {
+                    let r = [pr[0] + k as f32 * 13.0, ry, 11.0, 7.0];
+                    let on = k < rank;
+                    d.fg(r, if on { [0.35, 0.95, 0.75, 1.0] } else { [0.14, 0.20, 0.20, 0.95] });
+                }
+                d.bar([pr[0], ry + 9.0, pr[2], 4.0], frac, [0.35, 0.95, 0.75, 0.85], "");
+                if y + 11.0 <= y0 + ph - 4.0 {
+                    d.text(cx, y, 11.0, false, &v.eco_rank_line(), cw, [0.62, 0.97, 0.82, 1.0]);
+                    y += 12.0;
+                }
+            }
             let mut eco = String::new();
             if let Some(m) = v.missiles {
                 let msl_lbl = crate::loc::tr("hud.uv.missiles", "MISSILES");

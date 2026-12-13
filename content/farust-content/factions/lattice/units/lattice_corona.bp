@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_corona_select.wav',
     },
-    SizeX = 1.65, SizeY = 0.348, SizeZ = 1.755,
+    SizeX = 1.375, SizeY = 0.237, SizeZ = 1.67,
     Import = {
         Source = 'lattice_corona.glb',
-        SourceSha256 = 'a913e0f0b16c012a83dd541aa837834ac463278b5239954f32131cffa33d7367',
+        SourceSha256 = 'e78394dc03ec275e9b14e594f5797f886ba58a0271a29d253e2dbc5a39d358b4',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

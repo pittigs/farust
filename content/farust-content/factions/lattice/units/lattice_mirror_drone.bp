@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_mirror_drone_select.wav',
     },
-    SizeX = 0.902, SizeY = 0.432, SizeZ = 1.058,
+    SizeX = 0.68, SizeY = 0.37, SizeZ = 0.9,
     Import = {
         Source = 'lattice_mirror_drone.glb',
-        SourceSha256 = 'dd00f16dbc0c67fbf97fb4b4d65700b11e677ace670ffb9eb0ece1ef726b5dd5',
+        SourceSha256 = '4523ff68de0cfe6fe1a8fea417efac08551ad6a5a71aac9000974cabc0874178',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

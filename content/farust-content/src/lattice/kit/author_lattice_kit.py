@@ -943,11 +943,24 @@ def write_kit_icons(out_dir, unit_id, frame_key, role, tier, comment):
 # Phase 184: units rebuilt on the art standard by their own script (src/lattice/<id>/); the kit
 # no longer writes them (their UNITS entry stays as the record of the kit version).
 REBUILT_184 = {"lattice_land_matrix": "lattice_land_matrix/author_lattice_land_matrix.py"}
+# Phase 187: the rest of the roster, rebuilt the same way on the `lattice187` archetypes.
+REBUILT_187 = [
+    "lattice_spark", "lattice_ping", "lattice_flak_drone", "lattice_focus_drone", "lattice_lancet", "lattice_arc_drone",
+    "lattice_bastion_drone", "lattice_mirror_drone", "lattice_relay_drone", "lattice_seed", "lattice_assembler",
+    "lattice_hub_crawler", "lattice_air_matrix", "lattice_naval_matrix", "lattice_siphon", "lattice_capacitor",
+    "lattice_mass_vault", "lattice_spike_tower", "lattice_flak_spire", "lattice_node_hub", "lattice_node_nexus",
+    "lattice_listening_array", "lattice_firewall_pylon", "lattice_overwatch", "lattice_injector", "lattice_null_spire",
+    "lattice_cascade_silo", "lattice_glint", "lattice_pulse_bomber", "lattice_lift_drone", "lattice_halo", "lattice_sky_node",
+    "lattice_corona", "lattice_eclipse_bomber", "lattice_choir", "lattice_skimmer", "lattice_shard", "lattice_sonar_drone",
+    "lattice_tide_node", "lattice_bastion_hull", "lattice_architect", "lattice_monolith_drone", "lattice_pylon_lance",
+    "lattice_swarm_mother", "lattice_nexus_walker", "lattice_conduit",
+]
+REBUILT_184.update({uid: f"{uid}/author_{uid}.py" for uid in REBUILT_187})
 
 
 def author(uid):
     if uid in REBUILT_184:
-        print(f"{uid}: rebuilt in Phase 184, run src/lattice/{REBUILT_184[uid]}")
+        print(f"{uid}: rebuilt in Phase 184/187, run src/lattice/{REBUILT_184[uid]}")
         return None
     arch, cls, frame, glyph, tier, params = UNITS[uid]
     out_dir = os.path.join(os.path.dirname(HERE), uid)

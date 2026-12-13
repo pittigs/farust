@@ -2,7 +2,7 @@
   "format": "farust-perf-budget-baseline-1",
   "rules_version": 34,
   "recorded_at": "2026-12-12",
-  "baseline_commit": "2ab7168",
+  "baseline_commit": "b79737c+dirty",
   "machine": "linux/x86_64",
   "rounds": 5,
   "limits": {
@@ -17,49 +17,49 @@
       "scene": "sim_battle",
       "hash": "0c735e66004962e3",
       "workload": "ticks=600 units_alive=283 shots=6122 kills=540",
-      "frame_ms": 1.1359,
+      "frame_ms": 1.1396,
       "render_ms": 0.0000,
-      "sim_ms": 1.1359,
-      "load_ms": 0.560,
+      "sim_ms": 1.1396,
+      "load_ms": 0.557,
       "peak_heap_bytes": 9632887,
       "retained_heap_bytes": 4932924,
-      "peak_rss_kib": 493404
+      "peak_rss_kib": 395028
     },
     {
       "scene": "render_crowd",
       "hash": "fd79af4e0fb3d384",
       "workload": "units=2018 selected=200 inst=2018 dyn_verts=6 hud_verts=14980",
-      "frame_ms": 1.2511,
-      "render_ms": 1.2511,
-      "sim_ms": 2.4379,
-      "load_ms": 14.983,
+      "frame_ms": 1.2391,
+      "render_ms": 1.2391,
+      "sim_ms": 2.4425,
+      "load_ms": 15.028,
       "peak_heap_bytes": 17401533,
       "retained_heap_bytes": 15058420,
-      "peak_rss_kib": 493404
+      "peak_rss_kib": 395028
     },
     {
       "scene": "content_factions",
       "hash": "b6adf9dc035913e8",
       "workload": "units_alive=200 rigs=194 inst=209 shots=25 kills=3",
-      "frame_ms": 1.0187,
-      "render_ms": 0.4745,
-      "sim_ms": 0.5436,
-      "load_ms": 294.866,
-      "peak_heap_bytes": 450937430,
-      "retained_heap_bytes": 254982360,
-      "peak_rss_kib": 494244
+      "frame_ms": 0.9932,
+      "render_ms": 0.4446,
+      "sim_ms": 0.5486,
+      "load_ms": 334.393,
+      "peak_heap_bytes": 352303507,
+      "retained_heap_bytes": 47414997,
+      "peak_rss_kib": 395512
     },
     {
       "scene": "menu_shell",
       "hash": "ef3f9b3c2b9a3260",
-      "workload": "screens=5 verts=131268 draw=2.05ms raster=320x180(2.60ms,230400B)",
-      "frame_ms": 4.6560,
-      "render_ms": 4.6560,
+      "workload": "screens=5 verts=131268 draw=2.05ms raster=320x180(2.57ms,230400B)",
+      "frame_ms": 4.6258,
+      "render_ms": 4.6258,
       "sim_ms": 0.0000,
-      "load_ms": 28.004,
+      "load_ms": 27.904,
       "peak_heap_bytes": 17783221,
       "retained_heap_bytes": 12500455,
-      "peak_rss_kib": 494244
+      "peak_rss_kib": 395512
     }
   ]
 }

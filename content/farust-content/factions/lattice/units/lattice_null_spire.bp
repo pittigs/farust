@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/lattice/anims/lattice_null_spire_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_null_spire_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_null_spire_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_null_spire_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/lattice/icons/lattice_null_spire_rest.png', Selected = 'factions/lattice/icons/lattice_null_spire_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_null_spire_select.wav',
     },
-    SizeX = 1.711, SizeY = 2.276, SizeZ = 1.711,
+    SizeX = 1.75, SizeY = 2.358, SizeZ = 1.68,
     Import = {
         Source = 'lattice_null_spire.glb',
-        SourceSha256 = '14c7d66ab9059bd5eea5d2df66c8a379d4e54b39db31476c3ff97e1d35cd56c1',
+        SourceSha256 = 'a487acc66e18b32da5f7ff006bf7a7fc10336b5db2feb5f8231c3d4177bb9f03',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

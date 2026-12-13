@@ -63,6 +63,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_CULL` | =cpu forces CPU frustum culling |
 | `FARUST_IDLE_LIFE` | =0 turns off structure idle motion and ambient effects (Phase 179 before / after timings) |
 | `FARUST_AEON_POOL` | =0 turns off the Aeon build mercury pool (Phase 159 before / after shots) |
+| `FARUST_CONSTRUCTION_STYLES` | =0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement) |
 | `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
 | `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
 | `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |
@@ -99,6 +100,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_HELP` | snapshot hook: `overlay` (F1 hotkeys) or `hint:<id>` (first-time hint card) |
 | `FARUST_SNAPSHOT_PAD` | snapshot hook: the pad as the last input — menu `hints`, `gamepad` (Keys > Gamepad), `osk` (on-screen keyboard); match `radial`, `orders`, `overlay`; add `,shapes` for shape glyphs |
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
+| `FARUST_ENH_AUDIT` | enhancement audit tests: append the Phase 198 table to this file |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
 | `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
 | `FARUST_SWEEP135` | Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated |
@@ -199,6 +201,7 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 17 | 110 | chat_filter | |
 | 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay) |
 | 19 | 117 | telemetry, telemetry_url | |
+| 20 | 191 | — | `last_skirmish` and `skirmish_presets` entries `v1` (`kind:INDEX:…`) → `v2` (`kind:KEY:…`): factions by key, through the pre-191 lobby order |
 
 ## Steam App ID (Phase 86)
 

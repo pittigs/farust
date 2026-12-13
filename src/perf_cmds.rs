@@ -218,6 +218,60 @@ fn spawn_showcase(catalog: &Catalog, map: &MapContext, types: &[String]) -> Resu
     Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32)))
 }
 
+/// Phase 191 (`bench-render --construction FACTION[:N]`): `n` engineers of `faction` (army 0,
+/// rows near its start) each building that faction's first real structure (factory, else
+/// generator) next to it, resources topped up so the jobs are running.
+fn spawn_construction(
+    catalog: &Catalog,
+    map: &MapContext,
+    key: &str,
+    n: usize,
+) -> Result<(Skirmish, (f32, f32)), String> {
+    let fi = catalog.faction_index(key).ok_or_else(|| format!("--construction: no faction {key}"))?;
+    let mut w = Skirmish::on_map(catalog.clone(), map, &[(0, fi), (1, fi)], sim::DEFAULT_SEED)?;
+    let f = w.faction(0).cloned().ok_or("faction")?;
+    let target = [f.factory.clone(), f.generator.clone()]
+        .into_iter()
+        .find(|t| catalog.get(t).is_some_and(|u| u.role.is_structure()))
+        .ok_or("--construction: no structure")?;
+    let s0 = w.armies()[0].start;
+    let cols = (n as f64).sqrt().ceil() as i64;
+    let mut placed = 0;
+    for i in 0..(n as i64 * 3) {
+        if placed >= n {
+            break;
+        }
+        let (cx, cy) = (i % cols - cols / 2, i / cols - cols / 2);
+        let site = w.snap_build_pos(&target, s0.0 + cx * 16 * SCALE, s0.1 + 12 * SCALE + cy * 16 * SCALE);
+        let site =
+            (site.0.clamp(30 * SCALE, map.size.0 - 30 * SCALE), site.1.clamp(30 * SCALE, map.size.1 - 30 * SCALE));
+        if !w.site_is_free(&target, site.0, site.1) {
+            continue;
+        }
+        let Some(eng) = w.spawn_unit(0, &f.engineer, (site.0 - 5 * SCALE, site.1)) else {
+            continue;
+        };
+        let cmd = crate::skirmish::Command::Build {
+            builder: eng,
+            unit_type: target.clone(),
+            x: site.0,
+            y: site.1,
+            queue: false,
+        };
+        if w.apply_command_direct(0, cmd) {
+            placed += 1;
+        }
+    }
+    // Start every job (the engineers walk a few metres) with resources topped up.
+    for _ in 0..sim::TICK_HZ * 4 {
+        let (m, e) = w.army(0).map_or((0, 0), |a| (a.mass_cap, a.energy_cap));
+        w.bench_set_resources(0, m, e);
+        w.step();
+    }
+    w.rebuild_spatial();
+    Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32 + 12.0)))
+}
+
 /// Phase 76 (`bench-render --naval N`): `n` ships per army in the deep water closest to the map
 /// centre, both groups ordered across it on parallel lanes so they pass each other (wakes).
 /// Returns the fleet centre for the camera, `None` when the map has no open water.
@@ -488,7 +542,19 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
 
     let t_load = Instant::now();
     crate::low_end::reset_texture_bytes();
-    let catalog = Catalog::load(&game_dir)?;
+    // Phase 191: `--construction FACTION[:N]` = N engineers of FACTION each building a
+    // factory (the bundled content package is loaded for the content factions).
+    let construction = crate::flag_str(args, "--construction").map(|v| {
+        let (k, n) = v.split_once(':').unwrap_or((v, "16"));
+        (k.trim().to_ascii_lowercase(), n.trim().parse::<usize>().unwrap_or(16).clamp(1, 200))
+    });
+    let catalog = match &construction {
+        Some(_) => {
+            let content = crate::faction::default_content_dir().ok_or("no content package found")?;
+            Catalog::load_with_mods(&game_dir, &[crate::mods::Mod::load_dir(&content)?])?
+        }
+        None => Catalog::load(&game_dir)?,
+    };
     let map = MapContext::load(&game_dir, &map_name)?;
     let meshes = UnitMeshCache::load(Some(&game_dir), &catalog);
     let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
@@ -549,7 +615,10 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
     profiler::set_enabled(true);
     let mut rows = Vec::new();
     for (ci, &n) in counts.iter().enumerate() {
-        let (mut world, show_at) = if teams {
+        let (mut world, show_at) = if let Some((key, n)) = &construction {
+            let (w, at) = spawn_construction(&catalog, &map, key, *n)?;
+            (w, Some(at))
+        } else if teams {
             (spawn_team_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
         } else if showcase.is_empty() {
             (spawn_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
@@ -1058,8 +1127,9 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 27] = [
+    const VALUED: [&str; 28] = [
         "--sim-every",
+        "--construction",
         "--profile",
         "--render-scale",
         "--emulate",
@@ -1311,6 +1381,7 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
                 energy_required: 0,
                 energy_drain_per_tick: 0,
                 energy_charge_first: false,
+                fire: crate::skirmish::FireModel::default(),
             }]
         } else {
             Vec::new()

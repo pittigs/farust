@@ -8,7 +8,245 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v34 — current (protocol v31, replay header v10, settings schema 19)
+### rules v38 — current (protocol v33, replay header v11, save v3, settings schema 20)
+
+- **Phase 197: economy ranks + death-explosion audit.**
+  - **New lobby option "ECO RANKS" (on by default in the lobby; headless tools and
+    tests keep it off).** Economy buildings that produce — power generators of every
+    tier, hydrocarbon plants, mass extractors and mass fabricators of all seven
+    factions — earn up to 5 ranks by producing (4/9/15/22/30 minutes of full-rate
+    production of their own blueprint rate). Each rank adds +5 % output (at most
+    +25 %), shown as teal pips in the selection panel and in the end-of-match
+    statistics. Upgrades restart at rank 0; captured buildings keep their rank.
+    With the option off the game plays exactly by the original rules (hashes and
+    replays of older versions are unaffected; the option is in the replay and the
+    multiplayer handshake).
+  - **Death explosions audited against the original.** Every FA death weapon,
+    experimental death blast and air-crash value now matches the install, and
+    `balance-parity` checks all 206 death/crash values. One fix: aircraft that die
+    while landed no longer deal crash damage; only aircraft killed in the air do
+    (as in the original). Hydrocarbon plants and mass storage correctly do not
+    explode; energy storage does.
+
+### rules v37 (protocol v32, replay header v10, settings schema 20)
+
+- **Phase 196: the hard AI techs up its power** (AI only; rules, replays and sim hashes
+  unchanged).
+  - **Problem.** The hard AI answered every energy shortfall with the tier of whichever
+    builder went idle. Its T1 engineers filled the engineer cap, so an 8-army game ended with
+    80+ T1 generators per army and often no T2 or T3 generator.
+  - **New rules** (profile knob `power_tech`, on for `hard` and so for Nemesis and the strategy
+    plans; `normal`, `easy` and the benchmarks are unchanged):
+    - power is built at the army's highest affordable generator tier, by a builder of that
+      tier;
+    - lower-tier engineers assist it instead of adding T1;
+    - T1 is built only in the opening or in a real energy emergency;
+    - the frontier land factory goes T2 at 10 T1 generators;
+    - each new factory tier first makes its own engineers;
+    - stale generator orders are re-tasked;
+    - T1 generators are reclaimed near the unit cap.
+  - **SCMP_009, 8 armies.**
+    - T1 generators per army at 40 min: 84 → 23.
+    - T1 share of energy at 30 min: 87 % → 31 %.
+    - First T2 engineer: 21.6 → 8.9 min (median). First T2 generator: 32.2 → 14.9 min.
+  - **Strength.** Held-out seeds 301–310, 300 mirror games:
+    - 56.7 % (+30 Elo) against the previous hard, no map or faction below 42 %;
+    - 49.8 % against `hard52`.
+  - **Lattice Wells.** With `power_tech`, Wells still under construction count against the
+    energy income. Without that, the hard Lattice AI on rules 37 ordered Wells until they took
+    all stored energy every tick and nothing could be built again.
+  - **Coach suite.** `farust coach suite` and the Phase 105 exit tests now play a frozen
+    profile, `data/ai/coach-suite.profile` (the hard AI before this phase), so tuning the
+    hard AI no longer moves the coach's detection test.
+  - **Network.** The AI digest changes, so online peers on older builds are refused.
+  - **New command.** `farust ai-tune power` measures any AI's power build-up per army over
+    time.
+
+- **Phase 195: team resource sharing.**
+  - **What it does.** In a team game you can give each ally a share of your income: per ally,
+    separately for mass and energy, a whole percentage of what you produce. It keeps flowing
+    every tick until you change it. Your shares of one resource add up to at most 100 %.
+  - **The rule.** The share is taken from your own gross production only (extractors,
+    generators, fabricators and the like, not reclaim or what allies send you), after your
+    structures' upkeep and before storage fills. You never go into debt to pay a share, and
+    an ally whose storage is full leaves the rest with you. Shares to a defeated army, or to
+    an army that is no longer your ally, end by themselves. The maths is integer-only and
+    conserves every unit, so lockstep games and replays stay in sync.
+  - **Panel.** `Ctrl+Shift+T`, or click the **SHARE** badge on the economy bar, opens the
+    team-share panel: per ally a mass and an energy slider, a typed value, quick buttons
+    0 / 10 / 25 / 50 and −/+ 5, and the flow per second. A summary shows gross income, what
+    goes out (and to whom), what comes in (and from whom), and net. Keyboard: Up / Down pick
+    a slider, Left / Right step 5 (Shift: 1), digits + Enter type a value, Esc closes.
+    Gamepads reach it through the pad key menu.
+  - **Badge.** The economy bar shows what you give and receive per second. The tooltip names
+    every ally and percentage. Observers and replays see every army's shares, read-only.
+  - **AI.** Normal, hard and Nemesis AIs share part of a sustained surplus with a stalling
+    teammate, and stop before they would starve themselves. In AI team matches this changes
+    who wins within the noise. 1v1 games are bit-identical.
+  - **Stats.** The score screen adds MASS −/+ and ENGY −/+ columns (given / received) when
+    anyone shared. The coach report and the Analysis summary show the same totals. Share
+    changes appear as SHARE bookmarks on the replay timeline.
+  - **Versions.** Rules 34 → 35, protocol 31 → 32 (new command `SetShare`). Replays from
+    rules 34 play in the archived build (`farust legacy`). Saves carry the shares without a
+    format change.
+
+### rules v36 (protocol v31, replay header v10, settings schema 20)
+
+- **Phase 199: Fortress AI** (no rules, protocol or settings change; the existing AI
+  levels play exactly as before). A new AI level for every faction that builds layered
+  defences and attacks well. Pick **Fortress** for an AI slot in the skirmish lobby, or use
+  `--ai fortress`.
+  - **Defence rings.** It plans rings on the paths the enemy actually walks to its base and
+    strengthens the side it is attacked from.
+  - **Defences by tech.** Point defence, anti-air and walls; then flak, shields, missile
+    defence and artillery; T3 defences later. Each extractor cluster gets a small outpost.
+  - **Building crew.** A crew of engineers rebuilds lost defences first and repairs damaged
+    ones.
+  - **Siege.** From T2 it pushes forward artillery firebases toward your base.
+  - **Attacks.** It attacks as hard does, but only with a clearer edge and a bigger army.
+    It also counter-attacks right after beating off your attack, and pushes when T3 or an
+    experimental arrives.
+  - **Commander.** It upgrades its commander.
+  - **Fair play.** No resource or vision bonus.
+  - **Strength against hard.** Against hard on Varga Pass, Open Palms and Winter Duel, with
+    the four FA factions mirrored, it wins 58 % of 36 games, loses 36 % and reaches the
+    time limit in 6 %. Hard wins 67 % on the same seeds and starts; the gap is within
+    sampling noise.
+  - **Defences in place.** It has 14 defences standing at 20 minutes, against hard's 6. It
+    spends 2.5 times hard's share of mass on defences. Its defences score 9 times as many
+    kills.
+  - **Other opponents.** It beats normal in 79 % of 24 games and Nemesis in 62 % of 24.
+    Hard's figures are 92 % and 58 %.
+  - **Known gaps.** It reaches T3 about 2 minutes later than hard, and its artillery
+    firebases mostly pay off only for Cybran (`docs/PLAN.md`, Phase 199).
+  - **New command.** `farust fortress-report` measures it: win rates, defences standing,
+    waves, a base report, `--team` 2v2 and `--trace`.
+
+- **Phase 193: mobile artillery and missile launchers match FA** (rules 36; rules-35 replays
+  play in the archived build).
+  - **Units.** The T1 and T3 mobile artillery of all four factions and the T2 mobile missile
+    launchers. The owner reported that their attacks and look were wrong; checked against
+    the original game's data.
+  - **Shells.** They now fly FA's ballistic arc (gravity 4.9, high arc, slower muzzle
+    velocity up close). A Lobo shell at 28 m takes 5.2 s and climbs 17 m; before, 2.0 s and
+    7 m.
+  - **Spread and leading.** Shells land inside FA's `FiringRandomness` spread and lead
+    moving targets. Before, they never missed a standing target and never hit a moving one.
+  - **Fragments.** Lobo and Zthuee shells split into their five fragments.
+  - **Dead zone.** No weapon fires inside its `MinRadius`.
+  - **Unpacking.** The Demolisher, Trebuchet and Suthanus stop and unpack (1.0 / 1.6 / 1.0 s)
+    before their first shot. The UEF missile launcher opens its hatch (3.3 s).
+  - **Missiles.** They accelerate from 3 to 12 m/s, follow their target and can be shot down
+    by tactical missile defence. Before, they were slow lobbed shells.
+  - **Medusa stun.** It hits only T1 and T2 units, as in FA.
+  - **Look.** Barrels elevate to the real launch angle (T3 up to 75°), so shells visibly
+    climb and fall.
+  - **New command.** `farust balance-parity --artillery` checks 58 rows against FA
+    (58 / 58; the old sim: 5 / 58).
+  - **AI win rates move.** Lobo and Zthuee now do their full five-fragment damage, so
+    UEF and Seraphim gain. Hard AI FA vs FA, 200 games each:
+    - UEF beats Aeon 12.5 → 55.5 %;
+    - Aeon beats Seraphim 86 → 41.5 %;
+    - Cybran beats Seraphim 100 → 69 %;
+    - UEF beats Cybran 0.5 → 17 %.
+
+    No faction data was changed to compensate.
+  - **Not changed.** Numbers where FAF differs from the original game, such as the 25 m dead
+    zone of FAF's T3 artillery, stay at the original's values.
+  - **Known issue.** The Trebuchet's impact still shows a dark fan of quads. This comes from
+    the particle blend mode and is not new; see `docs/PLAN.md` Phase 193.
+
+### rules v35 (protocol v31, replay header v10, settings schema 20)
+
+- **Phase 191: faction symbols, unique build looks, lobby faction fallback** (presentation and
+  UI only; rules, replays and sim hashes unchanged).
+  - **Symbols.** The original factions' commanders draw a figure instead of an octagon, which
+    read as FA's experimental symbol. Only real experimentals keep that symbol. Mobile
+    factories, network nodes, haulers and the Spore Bearer get their role glyph instead of the
+    generic one. A test and a `farust presentation --coverage` line guard it.
+  - **Construction looks.** Each original faction builds its own way:
+    - Bloom: roots grip the ground, a stalk grows and the plates unfold; builders graft with
+      sap tendrils.
+    - Rustborn: a girder cage goes up, then plates are welded on; builders use a welding arc
+      with sparks.
+    - Lattice: crystal fills a violet wireframe from the core outwards; builders spin light
+      threads.
+
+    The style is selected by `ConstructionStyle` in the faction definition. There is no
+    measurable frame-time cost. New tools: `farust construction snapshot` and
+    `bench-render --construction`.
+  - **Fix.** Aeon and Seraphim build beams no longer turn into white planks when a second
+    renderer shares the unit cache.
+  - **Lobby.** Saved setups and presets keep factions by key (settings schema 20, with
+    migration). A setup naming an unavailable faction marks the slot "(missing)", names the
+    package and disables START; it never silently becomes UEF. SELECT FOR SKIRMISH on Faction
+    Select saves the content package as enabled. A stale absolute content path falls back to
+    the bundled package.
+
+- **Phase 198: visible commander upgrades.**
+  - **Upgrades tab.** Selecting a commander or support commander shows an **Upgrades** tab
+    beside the T1–T4 tech tabs, in the Modern and Classic HUD.
+  - **Controls.** K toggles the panel. Shift+K picks the next installable upgrade and K
+    installs it; Esc closes the panel. The gamepad build radial has an Upgrades ring.
+  - **Panel.** Grouped by slot. Each row shows:
+    - icon, name, mass, energy and build time at the commander's own build rate;
+    - a one-line effect, or why the row is locked;
+    - remove and cancel buttons.
+
+    Tooltips carry FA's full description.
+  - **Hint.** A first-time hint points at the tab after 3 minutes of play.
+  - **Audit.** A scripted audit runs every enhancement of every commander: cost, time,
+    effect, prerequisites, slots and replay. Results and open gaps are in `docs/PLAN.md`.
+  - **Sim fixes (rules 35).** Rustborn Overclock now costs the documented 5 hp/s of
+    regeneration. The Aeon support commander's Stability Suppressant now widens its gun's
+    blast radius. Games without these two upgrades are unchanged.
+
+### rules v34 (protocol v31, replay header v10, settings schema 19)
+
+- **Phase 192: FA factories no longer swing invented door parts** (presentation only; rules,
+  replays and sim hashes unchanged). A name-based "procedural door" guess left over from
+  Phase 61 rotated factory rings, pads, pods and build arms on every production cycle —
+  producing Cybran and Aeon factories showed pale, displaced sub-parts (the owner's
+  screenshots). FA factories now move only through their blueprint clips (Cybran build-arm
+  loops, the Cybran/UEF air-factory platform), as in the original game; the new factions'
+  factories are unchanged.
+
+- **Phase 194: naval units and moving water** (presentation only; rules, replays and sim
+  hashes unchanged — `sim-run` hash stays `35db8f2bd7a6faf2`).
+  - **Water moves again.** The shader clock sat in a camera uniform that was only rewritten
+    when the camera moved, so waves, shore surf, reflections and wakes froze between
+    scrolls. The clock now advances every frame (also while paused or at speed 0, unless
+    reduced-motion is set), with a regression test that renders a fixed-camera water view
+    one second apart at every water quality.
+  - **Every turret aims on its own.** A ship's weapons each slew at their blueprint speed,
+    elevate within their FA pitch arc, stay inside their yaw arc about the turret's bind
+    facing (stern turrets face aft), and rest when their weapon cannot hit the current
+    target — a battleship's AA no longer follows its main guns. Muzzle flashes come from
+    the firing weapon's own muzzle bones.
+  - **Submarines ride submerged** (FA `SUBMERSIBLE` units and the Bloom Eel / Rustborn
+    Diver): hull under the waterline, no bow wake and no wake ribbon.
+  - Two sim faults are documented in `docs/PLAN.md` and left open for a rules-35 change:
+    turrets can still fire outside their yaw arc, and surface guns can still hit submerged
+    submarines.
+
+- **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
+  and sim hashes unchanged).
+  - **Formats.** Original-faction textures ship block-compressed:
+    - albedo DXT1;
+    - SpecTeam DXT5 (team mask in the alpha block);
+    - normals DXT5nm, FA's own layouts.
+  - **Sizes.** Package 541.9 → 180.5 MiB. The shareable bundle is 180.7 MiB, back under its
+    512 MiB cap.
+  - **Encoder.** Original and deterministic (integer maths, same bytes on every platform). A
+    PSNR gate is checked at import and by `farust art-audit --textures`.
+  - **Exceptions.** Three albedos (Generator, Shard, Hopper) stay uncompressed: DXT1 moved
+    their audit results just across a bar.
+  - **New command.** `farust asset reimport` regenerates the whole roster from its sources in
+    about 4 s.
+  - **Loading.** The content scene loads in 334 ms instead of 396 ms. Peak heap is 336 MiB
+    instead of 605 MiB: each content art is now decoded once, not cached next to its per-type
+    copies. Close-up renders show no visible block artefacts at 1:1.
+  - The Phase 140 readability count is unchanged (20 colour-blind misses, the same renders).
 
 - **Phase 186: Rustborn roster on the art standard** (presentation only; rules, replays and
   sim hashes unchanged).
@@ -45,6 +283,22 @@ of every phase are in `docs/PLAN.md`.
   - Contact sheets per batch are in `docs/art/phase185/`.
   - `art-audit` now treats `COMMANDER` / `SUBCOMMANDER` units as the commander tier.
   - The perf baseline was refreshed: the content scene holds 50 more 512² unit textures.
+- **Phase 187: the Lattice roster on the art standard** (presentation only; rules, replays and
+  sim hashes unchanged).
+  - All 56 Lattice art ids, covering the 71 units, are rebuilt to the Phase 184 standard.
+    `art-audit --faction lattice` goes from 5 / 71 to 71 / 71 passing.
+  - Every unit has new meshes, 512² textures and clips: move or hover, fire with turret
+    aim, recoil and muzzles, build, idle life, deploy and death.
+  - Silhouettes follow the tier grammar: drones go dart → split shells → tri-hull, and nodes
+    go one → two → three rings.
+  - New archetype module `src/lattice/lattice187.py`, with one author script per unit.
+  - Contact sheets are in `docs/art/phase187/`.
+  - The perf baseline was refreshed: the content scene's memory and load time roughly
+    double with the 512² textures.
+  - Known gaps:
+    - T2 / T3 buildings still reuse the T1 mesh at a larger scale.
+    - 10 more readability misses, all in colour-blind modes on the darkest grounds, are
+      left for the unit rim light.
 - **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
   replays and sim hashes unchanged).
   - New `farust art-audit` scores units against FA's own units of the same role: triangles,

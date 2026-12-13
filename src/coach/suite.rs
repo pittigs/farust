@@ -18,7 +18,7 @@ use crate::replay::{Replay, ReplayRecorder, SessionKind};
 use crate::scmap::{ScMap, WaterInfo};
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{ArmyId, ArmySetup, Catalog, Command, MapContext, UnitId};
-use crate::skirmish_ai::{Difficulty, ScriptedAi};
+use crate::skirmish_ai::{Profile, ScriptedAi};
 
 /// Allowed timestamp error (start and end independently) in ticks (50 ticks = 5.0 s).
 pub const TIMING_TOLERANCE_TICKS: u64 = 50;
@@ -698,6 +698,7 @@ pub fn synthetic_catalog() -> Catalog {
                 energy_required: 0,
                 energy_drain_per_tick: 0,
                 energy_charge_first: false,
+                fire: crate::skirmish::FireModel::default(),
             }]
         } else {
             vec![]
@@ -832,7 +833,7 @@ pub fn record_game(
     }
 
     let mut ais: Vec<ScriptedAi> =
-        world.armies().iter().map(|a| ScriptedAi::with_difficulty(a.id, Difficulty::Hard)).collect();
+        world.armies().iter().map(|a| ScriptedAi::with_profile(a.id, *suite_profile())).collect();
 
     let mut idle_facs: Vec<ActiveIdleFac> = injections
         .iter()
@@ -1065,6 +1066,15 @@ fn match_finding(report: &CoachReport, target: ArmyId, inj: &ExecutedInjection) 
             passed: false,
         },
     }
+}
+
+/// Phase 196: the suite's frozen opponent profile. It is not the shipped `hard`, so that
+/// tuning the hard AI does not move a detection test.
+pub const SUITE_PROFILE: &str = include_str!("../../data/ai/coach-suite.profile");
+
+fn suite_profile() -> &'static Profile {
+    static P: std::sync::OnceLock<Profile> = std::sync::OnceLock::new();
+    P.get_or_init(|| Profile::parse_text(SUITE_PROFILE).unwrap_or_else(|e| panic!("data/ai/coach-suite.profile: {e}")))
 }
 
 /// Runs the 20-game exit suite on either real FA maps or synthetic maps.

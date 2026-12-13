@@ -45,10 +45,10 @@ UnitBlueprint {
         ambient = 'factions/lattice/audio/ambience/lattice_phase_gate_ambient.wav',
         select = 'factions/lattice/audio/voice/lattice_phase_gate_select.wav',
     },
-    SizeX = 2.346, SizeY = 2.108, SizeZ = 0.996,
+    SizeX = 2.36, SizeY = 2.038, SizeZ = 0.9,
     Import = {
         Source = 'lattice_phase_gate.glb',
-        SourceSha256 = '6bf396fc10248fc479427e374779e294f718356e4a057341d25bbe1013bd1b53',
+        SourceSha256 = 'd50201e2f77a28afb7c6cbf97d4ece81a43a85c99c7f1c011b4453cb06571baa',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

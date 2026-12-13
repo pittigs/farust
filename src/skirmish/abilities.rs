@@ -495,7 +495,9 @@ pub fn fa_enhancement_buffs(name: &str, e: &Value, ctx: &EnhCtx) -> (Vec<BuffMod
     if let Some(v) = f("NewHealth").filter(|v| *v > 0.0) {
         mods.push(BuffMod::add(BuffAffect::MaxHealth, q(v)));
     }
-    if let Some(v) = f("NewRegenRate").filter(|v| *v > 0.0) {
+    // Rules 35 (Phase 198): a negative `NewRegenRate` is a drawback (Rustborn Overclock costs
+    // regeneration) and applies too; the unit's total regen stays clamped at 0.
+    if let Some(v) = f("NewRegenRate").filter(|v| *v != 0.0) {
         mods.push(BuffMod::add(BuffAffect::Regen, q(v)));
     }
     if let Some(v) = f("NewVisionRadius").filter(|v| *v > 0.0) {
@@ -536,8 +538,11 @@ pub fn fa_enhancement_buffs(name: &str, e: &Value, ctx: &EnhCtx) -> (Vec<BuffMod
         if dmg != 0.0 {
             mods.push(BuffMod::add(BuffAffect::Damage, q(dmg)).on_weapons(only));
         }
-        if let Some(v) = f("NewDamageRadius").filter(|v| *v > 0.0) {
-            mods.push(BuffMod::add(BuffAffect::DamageRadius, q(v)).on_weapons(only));
+        // Rules 35 (Phase 198): FA's `NewDamageRadiusMod` (Aeon SCU Stability Suppressant,
+        // `AddDamageRadiusMod`) widens the primary weapon's blast like `NewDamageRadius`.
+        let radius = f("NewDamageRadius").unwrap_or(0.0).max(0.0) + f("NewDamageRadiusMod").unwrap_or(0.0).max(0.0);
+        if radius > 0.0 {
+            mods.push(BuffMod::add(BuffAffect::DamageRadius, q(radius)).on_weapons(only));
         }
     }
     let mut auras = Vec::new();

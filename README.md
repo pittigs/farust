@@ -29,7 +29,8 @@ not affiliated with or endorsed by the owners of Supreme Commander.
 
 - **Skirmish** against AI on every stock and user map, all four FA factions plus the three
   content factions; AI levels from `easy` to a self-play tuned `hard`, an `adaptive` level
-  that follows your strength, and a portfolio of 32 strategies.
+  that follows your strength, a **Fortress** level that turtles behind layered defences
+  and then pushes hard, and a portfolio of 32 strategies.
 - **Campaign**: the six Forged Alliance operations (X1CA_001–006) with briefings,
   objectives, voice lines and debriefs, plus **Convergence**, an original three-operation
   mini-campaign for the content factions; two- to four-player **co-op**.
@@ -138,8 +139,9 @@ Left-click / drag selects, right-click orders (Shift queues), right-drag draws a
 line, mouse wheel zooms out to the strategic view. `F` selects the commander, `H` the
 factories, `.` an idle engineer, `Ctrl+1..9` / `1..9` control groups, `Space` pauses,
 `+` / `-` change speed, `Esc` opens the pause menu (save, load, options), `Shift+Tab` the
-score screen, `Enter` chat, `F9` files a playtest report. Every key can be remapped in
-Options → Keys.
+score screen, `Ctrl+Shift+T` the team-share panel (how much of your mass and energy income
+goes to each ally; also the SHARE badge on the economy bar), `Enter` chat, `F9` files a
+playtest report. Every key can be remapped in Options → Keys.
 
 ## Features by area
 

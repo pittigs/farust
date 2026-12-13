@@ -1240,6 +1240,24 @@ impl VfxSystem {
         }
     }
 
+    /// Phase 191: one particle of a content faction's builder effect (sap mote, weld spark,
+    /// facet glint; `crate::construction_style::builder_motes`).
+    pub fn spawn_mote(
+        &mut self,
+        pos: [f32; 3],
+        vel: [f32; 3],
+        gravity: f32,
+        size: [f32; 2],
+        rgba: [[f32; 4]; 2],
+        life: f32,
+    ) {
+        self.class = FxClass::Ambient;
+        self.push_particle(
+            Particle::from_two_colors(pos, vel, gravity, size[0], size[1], rgba[0], rgba[1], life, 0.0),
+            false,
+        );
+    }
+
     /// Phase 153: one tick of a burning tree: a flame lick (additive) and a smoke puff,
     /// weaker as the fire dies down (`strength` 1 → 0).
     pub fn spawn_tree_fire(&mut self, pos: [f32; 3], strength: f32) {

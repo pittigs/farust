@@ -1,26 +1,20 @@
 #!/usr/bin/env python3
 """Authoring script for `lattice_builder_swarm` — Builder Swarm (The Lattice T1 engineer drone).
 
-Original design from docs/ART_STYLE.md §4.6 & §1.4:
-  "five tiny tetrahedra orbiting a central marker prism; build beams from each"
-  Budget class: `swarm` (LOD0 <= 700, LOD1 <= 300, LOD2 <= 120, bones <= 8).
+Phase 187 rebuild on the art standard (`lattice187` archetypes over `artkit` and the Phase 184
+section of lattice_common). Original design from docs/ART_STYLE.md §4.6: "five tiny tetrahedra
+orbiting a central marker prism; build beams from each". Budget class `swarm` (LOD0 <= 700,
+LOD1 <= 300, LOD2 <= 120, bones <= 8).
 
-Uses exactly 8 bones (`root`, `body`, `slit`, `build_01`..`build_05`) so each
-orbiting tetrahedral drone IS a build-beam emitter bone! Rest pose touches y = 0.0
-for origin compliance; powered clips elevate the swarm to hover at +0.18 m.
+- Central marker prism (`slit`): a split hexagonal crystal (dark lower pyramid, team-paned
+  upper pyramid) with a glowing waist and a violet apex lens, inside a segmented palladium
+  guide halo (`body`).
+- Five faceted tetrahedral builder shards (`build_01`..`build_05`, the build-beam origins):
+  team dorsal facet, dark belly, a lens nose and two small vanes each.
 
-Outputs (next to this script):
-  lattice_builder_swarm.glb                    mesh, rig (8 bones), idle/move/build/death
-  lattice_builder_swarm_albedo_team.png        256x256 sRGB albedo + linear team mask
-  lattice_builder_swarm_rme.png                256x256 roughness / metallic / emissive / AO
-  lattice_builder_swarm_normal.png             128x128 tangent-space normal map
-  lattice_builder_swarm_icon_rest.{svg,png}    32x32 strategic icon (split-waist rhombus + caliper + T1 pip)
-  lattice_builder_swarm_icon_sel.{svg,png}     32x32 selected icon
-  lattice_builder_swarm_build.wav              crystalline phase-build hum loop
-  lattice_builder_swarm_move.wav               swarm electromagnetic flutter loop
-  lattice_builder_swarm_select.ogg             five-voice harmonic ping
-
-Licence: CC-BY-SA-4.0 (see ../../../CREDITS.toml).
+Rest pose touches y = 0; powered clips hover the swarm at +0.18 m. Clips: idle (the shards
+weave round the marker), move (V formation), build (the shards fan forward in a welding
+arc), death. Licence: CC-BY-SA-4.0 (see ../../../CREDITS.toml).
 """
 
 import math
@@ -30,169 +24,153 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(HERE))
-import lattice_common as lc
+import lattice187 as L  # noqa: E402
 
+lc = L.lc
+ak = L.ak
 ID = "lattice_builder_swarm"
-A = lc.ATLAS
-
-HOVER_Y = 0.18
-
-# 5 orbiting tetrahedra positions around the central marker prism (radius ~0.25 m)
-DRONE_SPECS = [
-    ("build_01", math.radians(0.0),   0.25, 0.14),
-    ("build_02", math.radians(72.0),  0.24, 0.21),
-    ("build_03", math.radians(144.0), 0.26, 0.12),
-    ("build_04", math.radians(216.0), 0.26, 0.12),
-    ("build_05", math.radians(288.0), 0.24, 0.21),
+SEED = 7105
+HOVER = 0.18
+CY = 0.15
+DRONES = [  # bone, azimuth (0 = forward, +90° = left), radius, height
+    ("build_01", math.radians(0.0), 0.25, 0.15),
+    ("build_02", math.radians(72.0), 0.24, 0.22),
+    ("build_03", math.radians(144.0), 0.25, 0.12),
+    ("build_04", math.radians(216.0), 0.25, 0.12),
+    ("build_05", math.radians(288.0), 0.24, 0.22),
 ]
 
-_bones = [
-    ("root", None, [0.0, 0.0, 0.0]),
-    ("body", "root", [0.0, 0.14, 0.0]),
-    ("slit", "body", [0.0, 0.14, 0.0]),
-]
-for _b, _ang, _r, _y in DRONE_SPECS:
-    _bones.append((_b, "body", lc.radial(_ang, _r, _y)))
 
-RIG = lc.Rig(_bones)
+def radial(a, r, y):
+    return [math.sin(a) * r, y, math.cos(a) * r]
 
 
-def build_mesh():
-    m = lc.Mesh(RIG)
+def build_rig():
+    rig = ak.Rig()
+    rig.add("root", None, [0.0, 0.0, 0.0])
+    rig.add("body", "root", [0.0, CY, 0.0])
+    rig.add("slit", "body", [0.0, CY, 0.0])
+    for b, a, r, y in DRONES:
+        rig.add(b, "body", radial(a, r, y))
+    return rig
 
-    # --- Central marker prism (`slit`, lowest vertex touches y = 0.0 in rest pose) ---
-    # Sleek faceted ceramic/basalt central beacon octahedron (8 sharp tris!)
-    lc.octahedron(
-        m, [0.0, 0.14, 0.0], (0.095, 0.14, 0.095),
-        A["ceramic"], "slit",
-        face_uvs=[
-            A["ceramic"], A["slate"], A["ceramic"], A["slate"],
-            A["basalt"], A["slate"], A["basalt"], A["slate"],
-        ],
-    )
-    # Smooth palladium orbital guide halo around the central marker (`body`, LOD-friendly!)
-    lc.torus_ring(
-        m, [0.0, 0.14, 0.0], major_r=0.145, minor_rx=0.015, minor_ry=0.012,
-        uv_rect=A["palladium"], bone="body", major_segs=16, minor_segs=5,
-    )
-    # Glowing violet optical marker core peeking at top apex
-    lc.octahedron(m, [0.0, 0.27, 0.0], (0.032, 0.042, 0.032), A["glow_violet"], "slit")
 
-    # --- Five orbiting faceted tetrahedron builder drones (`build_01`..`build_05`) ---
-    # Each shard is a sharp aerodynamic tetrahedron (4 tris!) + framed dorsal team facet + violet tip
-    for i, (bone, ang, r, y) in enumerate(DRONE_SPECS):
-        pos = lc.radial(ang, r, y)
-        rot = lc.quat_axis([0, 1, 0], ang * 0.35)
-        # Clean balance: one dorsal facet framed team-colour, opposite dorsal facet pale ceramic
-        # so top-projected team coverage hits ~24% with crisp basalt framing on every shard!
-        lc.tetrahedron(
-            m, pos, (0.088, 0.068, 0.125),
-            A["ceramic"], bone, rot=rot,
-            face_uvs=[A["basalt"], A["team_framed"] if i in (0, 1, 2, 4) else A["ceramic"], A["ceramic"], A["slate"]],
-        )
-        # Tiny smooth violet build emitter nose (LOD-friendly lens_shard that collapses cleanly!)
-        tip = lc.add(pos, lc.rot_vec(rot, [0.0, 0.0, 0.155]))
-        lc.lens_shard(m, tip, (0.022, 0.020, 0.036), A["glow_violet"], bone, rings=4, segs=4, rot=rot)
+def shard_drone(m, rig, bone, a, lod):
+    p = rig.gpos[bone]
+    fr = ak.Frame.at(p, yaw=a * 0.35)
+    # Tetrahedral body: a flat-bottomed three-sided pyramid pointing forward.
+    nose = fr.p(0.0, 0.0, 0.14)
+    tail_l, tail_r = fr.p(0.095, -0.035, -0.1), fr.p(-0.095, -0.035, -0.1)
+    top = fr.p(0.0, 0.085, -0.07)
+    for tri, mat in (((nose, top, tail_l), L.TEAM_B), ((nose, tail_r, top), L.CER_A),
+                     ((tail_l, top, tail_r), L.BASALT), ((nose, tail_l, tail_r), L.CER_MID)):
+        c = [sum(q[k] for q in (nose, top, tail_l, tail_r)) / 4.0 for k in range(3)]
+        uv = [ak.ruv(mat, 0.0, 1.0), ak.ruv(mat, 0.5, 0.0), ak.ruv(mat, 1.0, 1.0)]
+        a0, b0, c0 = tri
+        n = ak.cross(ak.sub(b0, a0), ak.sub(c0, a0))
+        if ak.dot(n, ak.sub(a0, c)) < 0.0:
+            b0, c0 = c0, b0
+            uv = [uv[0], uv[2], uv[1]]
+        m.tri(a0, b0, c0, uv[0], uv[1], uv[2], bone, L.HARD)
+    if lod < 3:
+        ak.cylinder(m, fr.p(0.0, -0.004, 0.085), fr.p(0.0, -0.004, 0.15), 0.024, 0.006, L.LENS, bone, sides=L.lv(lod, 5, 4, 3),
+                    smooth=L.HARD, caps=False)
+    if lod < 2:
+        # Dorsal crystal spine.
+        ak.crystal(m, ak.Frame.at(fr.p(0.0, 0.02, -0.02), yaw=a * 0.35, pitch=-1.1), 0.014, 0.0, 0.07, 0.03, L.CER_A, bone,
+                   sides=4, mats=[L.CER_A, L.CER_B])
+    if lod < 2:
+        for sx in (1.0, -1.0):
+            ak.plate(m, ak.Frame.at(fr.p(sx * 0.07, -0.02, -0.07), yaw=a * 0.35, roll=sx * 0.6),
+                     [(0.0, 0.04), (0.0, -0.04), (sx * 0.07, -0.07)][::(1 if sx > 0 else -1)], 0.008, L.CER_B, bone, rim=L.TRIM)
+    if lod == 0:
+        ak.box(m, ak.Frame(fr.p(0.0, -0.034, -0.01), fr.r, fr.u, fr.f), 0.012, 0.004, 0.05, L.GLOW, bone)
+        ak.box(m, ak.Frame(fr.p(0.0, -0.045, -0.03), fr.r, fr.u, fr.f), 0.035, 0.01, 0.06, L.BASALT, bone, taper=(0.6, 0.8))
 
+
+def build_mesh(rig, lod=0):
+    m = ak.HMesh(rig)
+    c = [0.0, CY, 0.0]
+    sides = L.lv(lod, 6, 5, 4, 4)
+    # Marker prism: dark lower pyramid, team-paned upper pyramid, glow waist, apex lens.
+    ak.crystal(m, ak.Frame([0.0, CY + 0.012, 0.0]), 0.095, 0.0, 0.03, 0.12, L.CER_A, "slit", sides=sides, top_scale=0.9,
+               mats=[L.TEAM_B, L.CER_A, L.DARK, L.TEAM_B, L.CER_A, L.DARK])
+    if lod < 2:
+        lc.ring184(m, ak.Frame([0.0, CY + 0.03, 0.0]), 0.07, 0.105, 0.02, "slit", sides=6, mat=L.PALL_B, inner=L.SEAM)
+    ak.crystal(m, ak.Frame([0.0, CY - 0.012, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]), 0.08, 0.0, 0.02, 0.11,
+               L.CER_MID, "slit", sides=sides, top_scale=0.9, mats=[L.BASALT, L.DARK, L.BASALT])
+    ak.cylinder(m, [0.0, CY - 0.013, 0.0], [0.0, CY + 0.013, 0.0], 0.07, 0.07, L.GLOW, "slit", sides=sides, smooth=L.HARD,
+                caps=False)
+    if lod < 2:
+        ak.crystal(m, ak.Frame([0.0, CY + 0.15, 0.0]), 0.02, 0.0, 0.01, 0.035, L.LENS, "slit", sides=4, mats=[L.LENS, L.CORE])
+    if lod == 0:
+        lc.ring184(m, ak.Frame([0.0, CY - 0.12, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]), 0.03, 0.06, 0.015,
+                   "slit", sides=6, mat=L.PALL, inner=L.GLOW)
+    # Guide halo.
+    if lod < 3:
+        L.segment_ring(m, "body", c, 0.16, 0.06, 0.022, lod + 1, n=12, gap=0.1, mats=(L.PALL_B, L.BASALT, L.TEAM_B, L.BASALT))
+    for b, a, r, y in DRONES:
+        shard_drone(m, rig, b, a, lod)
     return m
 
 
-# ---------------------------------------------------------------------------
-# Animations (30 fps, in place; hover height +0.18 m in powered clips)
-# ---------------------------------------------------------------------------
+def make_clips(rig):
+    def body(dy=0.0, q=None):
+        return rig.pose("body", [0.0, HOVER + dy, 0.0], q)
 
-def idle_pose(t, dur=3.0):
-    """3.0 s seamless swarm orbit: five tetrahedra weave gently around the bobbing marker prism."""
-    w = 2.0 * math.pi * t / dur
-    lr = RIG.local_rest
-    pose = {
-        "body": (lc.add(lr("body"), [0.0, HOVER_Y + 0.014 * math.sin(w), 0.0]), lc.IDENT),
-        "slit": (lr("slit"), lc.quat_axis([0, 1, 0], w)),
-    }
-    for i, (bone, ang, r, y) in enumerate(DRONE_SPECS):
-        # Smooth circular orbit offset around rest position so frames[0] == frames[-1] cleanly!
-        ph = w + 2.0 * math.pi * i / 5.0
-        dy = 0.035 * math.sin(ph)
-        dr = 0.025 * math.cos(ph)
-        offset = [math.sin(ang) * dr, dy, math.cos(ang) * dr]
-        rot = lc.quat_mul(lc.quat_axis([0, 1, 0], math.radians(18.0) * math.sin(ph)),
-                          lc.quat_axis([0, 0, 1], math.radians(12.0) * math.cos(ph)))
-        pose[bone] = (lc.add(lr(bone), offset), rot)
-    return pose
+    def idle_pose(t, dur=3.0):
+        w = 2.0 * math.pi * t / dur
+        p = {"body": body(0.012 * math.sin(w)), "slit": rig.pose("slit", q=ak.quat_axis([0.0, 1.0, 0.0], w))}
+        for i, (b, a, r, y) in enumerate(DRONES):
+            ph = w + 2.0 * math.pi * i / 5.0
+            off = [math.sin(a) * 0.025 * math.cos(ph), 0.035 * math.sin(ph), math.cos(a) * 0.025 * math.cos(ph)]
+            p[b] = rig.pose(b, off, ak.qeuler(yaw=math.radians(18.0) * math.sin(ph), roll=math.radians(12.0) * math.cos(ph)))
+        return p
 
+    def move_pose(t, dur=0.8):
+        w = 2.0 * math.pi * t / dur
+        p = {"body": body(0.02, ak.qeuler(pitch=-math.radians(8.0), roll=math.radians(8.0) * math.sin(w))),
+             "slit": rig.pose("slit", q=ak.quat_axis([0.0, 1.0, 0.0], w))}
+        for i, (b, a, r, y) in enumerate(DRONES):
+            p[b] = rig.pose(b, [0.0, 0.015 * math.sin(w + i * 1.25), -0.05], ak.qeuler(pitch=-math.radians(8.0)))
+        return p
 
-def move_pose(t, dur=0.8):
-    """0.8 s aerodynamic chevron formation flight, banking cleanly."""
-    w = 2.0 * math.pi * t / dur
-    lr = RIG.local_rest
-    pose = {
-        "body": (lc.add(lr("body"), [0.0, HOVER_Y + 0.02, 0.0]),
-                 lc.quat_mul(lc.quat_axis([1, 0, 0], math.radians(10.0)),
-                             lc.quat_axis([0, 0, 1], math.radians(8.0) * math.sin(w)))),
-        "slit": (lr("slit"), lc.quat_axis([0, 1, 0], w)),
-    }
-    for i, (bone, ang, _r, _y) in enumerate(DRONE_SPECS):
-        ph = w + i * 1.25
-        # Tight aerodynamic V-formation trailing slightly behind the marker prism
-        offset = [0.0, 0.015 * math.sin(ph), -0.05]
-        pose[bone] = (lc.add(lr(bone), offset), lc.quat_axis([1, 0, 0], math.radians(8.0)))
-    return pose
+    def build_pose(t, dur=2.0):
+        # The five shards fan forward into a welding arc in front of the marker.
+        w = 2.0 * math.pi * t / dur
+        arc_x = (0.0, 0.14, 0.24, -0.24, -0.14)
+        arc_y = (0.12, 0.05, -0.02, -0.02, 0.05)
+        p = {"body": body(0.01 * math.sin(2.0 * w)), "slit": rig.pose("slit", q=ak.quat_axis([0.0, 1.0, 0.0], 2.0 * w))}
+        for i, (b, a, r, y) in enumerate(DRONES):
+            ph = w + 2.0 * math.pi * i / 5.0
+            tgt = [arc_x[i] + 0.02 * math.cos(ph), arc_y[i] + 0.025 * math.sin(ph), 0.24]
+            p[b] = (tgt, ak.qeuler(yaw=-arc_x[i] * 1.1 - a * 0.35, pitch=-math.radians(12.0)))
+        return p
 
+    def death_pose(t, dur=1.2):
+        e = ak.smoothstep(min(1.0, t / dur))
+        p = {"body": rig.pose("body", [0.0, HOVER * (1.0 - e) - 0.06 * e, 0.0], ak.quat_axis(ak.norm([1.0, 0.0, 0.4]),
+                                                                                               math.radians(38.0) * e)),
+             "slit": rig.pose("slit", [0.0, -0.02 * e, 0.0], ak.quat_axis([0.0, 0.0, 1.0], math.radians(45.0) * e))}
+        for i, (b, a, r, y) in enumerate(DRONES):
+            p[b] = rig.pose(b, [math.sin(a) * 0.10 * e, -(y - 0.04) * e, math.cos(a) * 0.10 * e],
+                            ak.quat_axis(ak.norm([math.cos(a), 0.3, math.sin(a)]), math.radians(50.0 + 18.0 * i) * e))
+        return p
 
-def build_pose(t, dur=2.0):
-    """2.0 s seamless build loop: all 5 tetrahedra fan forward in a welding arc toward target."""
-    w = 2.0 * math.pi * t / dur
-    lr = RIG.local_rest
-    pose = {
-        "body": (lc.add(lr("body"), [0.0, HOVER_Y + 0.01 * math.sin(2.0 * w), 0.0]), lc.IDENT),
-        "slit": (lr("slit"), lc.quat_axis([0, 1, 0], 2.0 * w)),
-    }
-    arc_x = (0.0, 0.14, 0.24, -0.24, -0.14)
-    arc_y = (0.12, 0.05, -0.02, -0.02, 0.05)
-    for i, (bone, ang, _r, _y) in enumerate(DRONE_SPECS):
-        ph = w + 2.0 * math.pi * i / 5.0
-        target_local = [arc_x[i] + 0.02 * math.cos(ph), arc_y[i] + 0.025 * math.sin(ph), 0.24]
-        yaw = -arc_x[i] * 1.1
-        pose[bone] = (target_local, lc.quat_mul(lc.quat_axis([0, 1, 0], yaw), lc.quat_axis([1, 0, 0], math.radians(12.0))))
-    return pose
+    return [("idle", 3.0, idle_pose), ("move", 0.8, move_pose), ("build", 2.0, build_pose), ("death", 1.2, death_pose)]
 
 
-def death_pose(t, dur=1.2):
-    """1.2 s field drop: central marker topples to ground, 5 shards scatter & settle on y=0."""
-    u = min(1.0, t / dur)
-    e = u * u * (3.0 - 2.0 * u)
-    lr = RIG.local_rest
-    pose = {
-        "body": (lc.add(lr("body"), [0.0, HOVER_Y * (1.0 - e) - 0.06 * e, 0.0]),
-                 lc.quat_axis([1, 0, 0.4], math.radians(38.0) * e)),
-        "slit": (lc.add(lr("slit"), [0.0, -0.02 * e, 0.0]),
-                 lc.quat_axis([0, 0, 1], math.radians(45.0) * e)),
-    }
-    for i, (bone, ang, _r, y) in enumerate(DRONE_SPECS):
-        out = [math.sin(ang) * 0.10 * e, -(y - 0.04) * e, math.cos(ang) * 0.10 * e]
-        pose[bone] = (lc.add(lr(bone), out),
-                      lc.quat_axis([math.cos(ang), 0.3, math.sin(ang)], math.radians(50.0 + 18.0 * i) * e))
-    return pose
-
-
-CLIPS = [
-    ("idle", 3.0, idle_pose),
-    ("move", 0.8, move_pose),
-    ("build", 2.0, build_pose),
-    ("death", 1.2, death_pose),
-]
+def extras(here):
+    lc.write_icons(here, ID, "land", "engineer", 1, "Lattice T1 Builder Swarm: split-waist rhombus + engineer caliper + T1 pip")
+    lc.write_wav(here, f"{ID}_build.wav", lc.synth_build_crystallise(base_hz=620.0, dur=1.2))
+    lc.write_wav(here, f"{ID}_move.wav", lc.synth_hover_hum(base_hz=260.0, dur=0.8, shimmer_hz=5.0))
+    lc.write_ogg(here, f"{ID}_select.ogg", lc.synth_select_chime(base_hz=880.0, dur=0.34, interval_ratio=1.25))
 
 
 def main():
-    m = build_mesh()
-    tris, verts = lc.write_glb(HERE, ID, m, CLIPS, os.path.basename(__file__))
-    lc.write_textures(HERE, ID, size=256, normal_size=128)
-    lc.write_icons(HERE, ID, "land", "engineer", 1,
-                   "Lattice T1 Builder Swarm: split-waist rhombus + engineer caliper + T1 pip")
-    lc.write_wav(HERE, f"{ID}_build.wav", lc.synth_build_crystallise(base_hz=620.0, dur=1.2))
-    lc.write_wav(HERE, f"{ID}_move.wav", lc.synth_hover_hum(base_hz=260.0, dur=0.8, shimmer_hz=5.0))
-    lc.write_ogg(HERE, f"{ID}_select.ogg", lc.synth_select_chime(base_hz=880.0, dur=0.34, interval_ratio=1.25))
-    print(f"{ID}: {tris} triangles, {verts} vertices, {len(RIG.bones)} bones, clips {[c[0] for c in CLIPS]}")
+    rig = build_rig()
+    L.finish(HERE, ID, rig, build_mesh, make_clips(rig), SEED, extras=extras, levels=[2, 3],
+             grade={L.CER_A: (0.68, 1.75), L.SLATE: (0.55, 1.5), L.PALL_B: (0.55, 1.5)})
 
 
 if __name__ == "__main__":

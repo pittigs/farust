@@ -148,6 +148,12 @@ The AI is a stack of layers, all inside the deterministic boundary:
   it, so older profiles keep their hashes.
 - **Adaptive difficulty** — `skirmish_ai/adaptive.rs`: measures both sides every 30 s and
   moves a level that interpolates every profile knob between a soft floor and tuned `hard`.
+- **Fortress** — `skirmish_ai/fortress.rs` (Phase 199): the `fortress` level, the tuned
+  `hard` brain plus `data/ai/fortress.profile` (`fortress.*` knobs). It plans defence rings
+  on the enemy approach paths and re-weights them by where attacks come from. A dedicated
+  engineer crew builds, rebuilds and repairs them within an income-share budget. It also
+  builds forward artillery firebases and banks its army for triggered pushes. Only a
+  `Fortress` brain carries this state.
 - **Strategy portfolio** — in `skirmish_ai.rs` (Phase 131): 32 data-defined strategy
   templates (`data/ai/strategies.txt`) a game can force (`--ai-plan`) or pick.
 - **Nemesis** — `nemesis.rs` builds an opt-in, local player model from a player's

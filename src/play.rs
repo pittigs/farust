@@ -304,25 +304,28 @@ impl UnitMeshCache {
 
             let mut by_type = by_type;
             // Phase 124: content-package units (Verdant Bloom) load their art from the package.
-            let mut art_cache: BTreeMap<String, Option<NormalizedMesh>> = BTreeMap::new();
+            // Phase 189: grouped by art and span first, so each art loads once and its last user
+            // takes the mesh by move (a cache of every decoded texture next to the per-type
+            // copies doubled the load's peak heap).
+            let mut users: BTreeMap<String, (&str, f32, Vec<&String>)> = BTreeMap::new();
             for (id, utype) in &catalog.types {
                 let Some(art) = utype.ext.content_art.as_deref() else { continue };
                 let span = (utype.size[0].max(utype.size[2]) as f32 / SCALE as f32).max(1.6);
-                let key = format!("{art}@{span}");
-                let mesh = art_cache
-                    .entry(key)
-                    .or_insert_with(|| {
-                        catalog.content_dirs.iter().find_map(|dir| {
-                            let cu = crate::asset_import::load_content_unit(dir, art).ok()?;
-                            let mut norm = normalize_scm(&cu.lods.first()?.0, span)?;
-                            norm.albedo = Some(cu.albedo_team.clone());
-                            norm.spec_glow = Some(cu.spec_glow.clone());
-                            Some(norm)
-                        })
-                    })
-                    .clone();
-                if let Some(m) = mesh {
-                    by_type.insert(id.clone(), m);
+                users.entry(format!("{art}@{span}")).or_insert((art, span, Vec::new())).2.push(id);
+            }
+            for (art, span, ids) in users.into_values() {
+                let mesh = catalog.content_dirs.iter().find_map(|dir| {
+                    let cu = crate::asset_import::load_content_unit(dir, art).ok()?;
+                    let mut norm = normalize_scm(&cu.lods.first()?.0, span)?;
+                    norm.albedo = Some(cu.albedo_team);
+                    norm.spec_glow = Some(cu.spec_glow);
+                    Some(norm)
+                });
+                if let (Some(m), Some((last, rest))) = (mesh, ids.split_last()) {
+                    for id in rest {
+                        by_type.insert((*id).clone(), m.clone());
+                    }
+                    by_type.insert((*last).clone(), m);
                 }
             }
             let living =
@@ -1448,6 +1451,37 @@ impl PlaySession {
         }
     }
 
+    /// Phase 195: opens the team-share panel (closes it when open).
+    pub fn toggle_share_panel(&mut self) {
+        let open = matches!(self.menu, hud::MatchMenu::TeamShare(_));
+        self.menu = if open { hud::MatchMenu::None } else { hud::MatchMenu::TeamShare(Default::default()) };
+        self.ui_sound(if open { crate::ui_parity::UiSound::MenuClose } else { crate::ui_parity::UiSound::MenuOpen });
+    }
+
+    /// Phase 195: sets the player's share to `to` (players only; observers / replays read).
+    pub fn set_share(&mut self, to: ArmyId, resource: u8, pct: u8) {
+        if hud::share_viewer(self).is_none() {
+            return;
+        }
+        let cur = self.world.team_shares().pct_of(self.human_army, to, resource);
+        if cur != pct {
+            self.issue_local(Command::SetShare { to, resource, pct });
+            self.ui_sound(crate::ui_parity::UiSound::Economy);
+        }
+    }
+
+    /// Phase 195: a key while the share panel is open; `true` when the panel used it.
+    pub fn share_panel_key(&mut self, key: crate::team_share_ui::ShareKey) -> bool {
+        let view = crate::team_share_ui::ShareView::compute(&self.world, hud::share_viewer(self));
+        let hud::MatchMenu::TeamShare(panel) = &mut self.menu else {
+            return false;
+        };
+        if let Some(Command::SetShare { to, resource, pct }) = crate::team_share_ui::on_key(panel, &view, key) {
+            self.set_share(to, resource, pct);
+        }
+        true
+    }
+
     pub fn trigger_hud_action(&mut self, action: HudAction, shift: bool) {
         let count = crate::interaction173::modifier_count(shift, self.ui.ctrl_held);
         match action {
@@ -1488,17 +1522,18 @@ impl PlaySession {
                 self.ui.hints.turn_off();
                 self.persist_hints();
             }
+            HudAction::TeamShare => self.toggle_share_panel(),
             HudAction::IdleEngineer => {
                 self.cycle_idle_engineer();
             }
             HudAction::UnloadTransport => self.trigger_unload_mode(),
             HudAction::ToggleRepeat => self.trigger_toggle_repeat(),
-            HudAction::EnhanceNext => {
-                // Phase 142 (H-09): the Enhance action opens the panel;
-                // cycling the choice only happens while it is open.
-                self.ui.enh_open = true;
-                self.trigger_enhance_selected(shift);
-            }
+            // Phase 198: K opens / closes the panel (or installs the row chosen with
+            // Shift+K); it no longer starts an enhancement on its own.
+            HudAction::EnhanceNext => self.upgrades_key(shift),
+            HudAction::ToggleUpgrades => self.toggle_upgrades(),
+            HudAction::EnhRemove(idx) => self.remove_enhancement_row(idx as usize),
+            HudAction::EnhCancel(idx) => self.cancel_enhance_row(idx as usize),
             HudAction::ToggleShield => self.trigger_toggle_shield(),
             HudAction::Order(kind) => self.trigger_order(kind),
             HudAction::CardItem(idx) => self.trigger_card_item(idx as usize, shift, false),
@@ -2253,6 +2288,9 @@ pub(crate) fn build_skirmish_render_frame_ex(
         if let Some(ref job) = u.build
             && (u.role.is_builder() || u.role.is_factory())
             && !view.has_effect_library()
+            // Phase 191: content builders draw their faction's own effect (render_prep).
+            && crate::construction_style::style_for(world, u.army, &u.type_id)
+                == crate::construction_style::ConstructionStyle::Fa
         {
             let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
                 (wx, wz)
@@ -2988,6 +3026,10 @@ pub(crate) fn upload_unit_templates(
     templates
 }
 
+/// Phase 194: frame interval (ms) of the wall-clock surface animation while nothing else
+/// asks for frames (paused game, speed 0, idle camera).
+const AMBIENT_FRAME_MS: u64 = 33;
+
 #[allow(clippy::too_many_arguments)] // established render entry point: device, resources and per-frame inputs
 pub(crate) fn upload_frame_resources(
     device: &wgpu::Device,
@@ -3197,6 +3239,8 @@ pub(crate) fn upload_hud_icons(
     crate::hud_alerts::load_fa_top_bar_metrics(game_dir);
     let mut extra = crate::command_card::order_icons(game_dir);
     extra.extend(crate::command_card::hud_top_icons(game_dir));
+    // Phase 198: enhancement pictograms (and FA's enhancement buttons when installed).
+    extra.extend(crate::upgrades::enhancement_icons(game_dir));
     // Phase 149: symbol tiles for content factions (and for every faction
     // with the panel-symbols option); the pale mesh silhouettes are gone.
     // FA unit pictures stay for FA factions by default, even where the
@@ -3632,6 +3676,8 @@ struct PlayGpuState {
     sim_clock: crate::interp::SimClock,
     net_pause_accum: f64,
     dirty_dynamic: bool,
+    /// Phase 194: last frame asked for only because water / sky animate on the wall clock.
+    last_ambient_frame: Instant,
     /// Phase 23: window focus (edge scrolling) and the OS cursor currently shown.
     focused: bool,
     cursor_icon: winit::window::CursorIcon,
@@ -4032,6 +4078,7 @@ impl PlayApp {
             sim_clock: crate::interp::SimClock::new(),
             net_pause_accum: 0.0,
             dirty_dynamic: false,
+            last_ambient_frame: Instant::now(),
             focused: true,
             cursor_icon: winit::window::CursorIcon::Default,
             props_hidden: 0,
@@ -4313,6 +4360,13 @@ impl PlayApp {
                 self.session.end_shown = true;
                 self.session.menu = hud::MatchMenu::None;
             }
+            hud::MatchMenuAction::SetShare { to, resource, pct } => self.session.set_share(to, resource, pct),
+            hud::MatchMenuAction::FocusShare(k) => {
+                if let hud::MatchMenu::TeamShare(p) = &mut self.session.menu {
+                    p.focus = k;
+                    p.typed = Some(String::new());
+                }
+            }
             hud::MatchMenuAction::QuitToMenu => self.leave_match(event_loop, PlayExit::ToMenu),
             hud::MatchMenuAction::QuitGame => self.leave_match(event_loop, PlayExit::Quit),
         }
@@ -4334,6 +4388,11 @@ impl PlayApp {
             // Phase 174: Esc closes the hotkey overlay first.
             KA::CancelOrMenu if self.session.ui.hotkey_overlay.is_some() => {
                 self.session.ui.hotkey_overlay = None;
+                ui_changed = true;
+            }
+            // Phase 198: Esc closes the upgrades panel first.
+            KA::CancelOrMenu if self.session.ui.enh_open && self.session.upgrades_unit().is_some() => {
+                self.session.toggle_upgrades();
                 ui_changed = true;
             }
             // Phase 101: Esc closes the transmission log first.
@@ -4366,6 +4425,11 @@ impl PlayApp {
                             hud::MatchMenu::None
                         }
                         hud::MatchMenu::Pause => hud::MatchMenu::None,
+                        // Phase 195: Esc ends typed entry first, then closes the panel.
+                        hud::MatchMenu::TeamShare(p) if p.typed.is_some() => {
+                            hud::MatchMenu::TeamShare(hud::MatchMenu::share_without_typing(p))
+                        }
+                        hud::MatchMenu::TeamShare(_) => hud::MatchMenu::None,
                     };
                     self.session.ui_sound(if self.session.menu.is_open() {
                         crate::ui_parity::UiSound::MenuOpen
@@ -4732,6 +4796,10 @@ impl PlayApp {
             }
             KA::GiveToAlly => {
                 self.session.trigger_give_to_ally();
+                ui_changed = true;
+            }
+            KA::TeamShare => {
+                self.session.toggle_share_panel();
                 ui_changed = true;
             }
             KA::Pause => {
@@ -5149,6 +5217,19 @@ impl ApplicationHandler for PlayApp {
             st.window.request_redraw();
         }
 
+        // Phase 194: water, wakes, shore surf and sky cirrus run on the wall clock, so a paused
+        // game (or speed 0) still asks for frames while they are on screen, at 30 Hz. Reduced
+        // motion keeps a still screen instead.
+        if !animating_sim
+            && !st.occluded
+            && !st.minimized
+            && !crate::settings::reduced_motion()
+            && st.resources.surface_animating()
+            && now.duration_since(st.last_ambient_frame) >= Duration::from_millis(AMBIENT_FRAME_MS)
+        {
+            st.last_ambient_frame = now;
+            st.window.request_redraw();
+        }
         let wake_ms = if animating_sim || cam_anim || markers_active || nis_anim { 4 } else { 16 };
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(wake_ms)));
     }
@@ -6001,6 +6082,32 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                     return;
                 }
+                // Phase 195: the open team-share panel takes arrows, digits, Backspace and Enter.
+                if matches!(self.session.menu, hud::MatchMenu::TeamShare(_)) {
+                    use crate::team_share_ui::ShareKey as SK;
+                    let key = match event.physical_key {
+                        PhysicalKey::Code(KeyCode::ArrowUp) => Some(SK::Up),
+                        PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::Tab) => Some(SK::Down),
+                        PhysicalKey::Code(KeyCode::ArrowLeft) => Some(SK::Step { up: false, fine: shift }),
+                        PhysicalKey::Code(KeyCode::ArrowRight) => Some(SK::Step { up: true, fine: shift }),
+                        PhysicalKey::Code(KeyCode::Backspace) => Some(SK::Backspace),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => Some(SK::Enter),
+                        _ if ctrl || st.modifiers.alt_key() => None,
+                        _ => event
+                            .text
+                            .as_ref()
+                            .and_then(|t| t.chars().next())
+                            .and_then(|c| c.to_digit(10))
+                            .map(|d| SK::Digit(d as u8)),
+                    };
+                    if let Some(k) = key
+                        && self.session.share_panel_key(k)
+                    {
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                        return;
+                    }
+                }
                 // Phase 23: every binding goes through the (remappable) key map.
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -6167,6 +6274,9 @@ impl ApplicationHandler for PlayApp {
                     prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
                     st.cached_hud = None;
                     st.dirty_dynamic = false;
+                } else if st.resources.water2_active() {
+                    // Phase 194: shore surf keeps rolling on frames without new unit data.
+                    st.resources.update_shore_waves(&st.device, &st.camera);
                 }
                 let frame = match st.surface.get_current_texture() {
                     Ok(f) => f,
