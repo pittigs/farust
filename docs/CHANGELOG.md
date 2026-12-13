@@ -31,6 +31,14 @@ of every phase are in `docs/PLAN.md`.
     climb and fall.
   - **New command.** `farust balance-parity --artillery` checks 58 rows against FA
     (58 / 58; the old sim: 5 / 58).
+  - **AI win rates move.** Lobo and Zthuee now do their full five-fragment damage, so
+    UEF and Seraphim gain. Hard AI FA vs FA, 200 games each:
+    - UEF beats Aeon 12.5 → 55.5 %;
+    - Aeon beats Seraphim 86 → 41.5 %;
+    - Cybran beats Seraphim 100 → 69 %;
+    - UEF beats Cybran 0.5 → 17 %.
+
+    No faction data was changed to compensate.
   - **Not changed.** Numbers where FAF differs from the original game, such as the 25 m dead
     zone of FAF's T3 artillery, stay at the original's values.
   - **Known issue.** The Trebuchet's impact still shows a dark fan of quads. This comes from
