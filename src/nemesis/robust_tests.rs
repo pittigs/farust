@@ -35,6 +35,12 @@ struct Style {
     /// Every Nth produced batch is artillery (0 = never).
     arty_every: usize,
     aim: Aim,
+    /// Phase 228: no wave leaves before this tick; the first wave is everything idle then
+    /// (a timed push). 0 = waves as soon as they are full.
+    hold_until: u64,
+    /// Phase 228: tick the first factory is upgraded to T2 (`RF2`); T2 factories then
+    /// produce `RT2`. `u64::MAX` = never.
+    t2_at: u64,
 }
 
 /// The Phase 134 fixed-opening stand-in's style (base pushes behind a forward PD).
@@ -46,7 +52,26 @@ const PUSH: Style = Style {
     mex_extra: 0,
     arty_every: 0,
     aim: Aim::Base,
+    hold_until: 0,
+    t2_at: u64::MAX,
 };
+
+/// Phase 228: the stand-in habit the Phase 134 / 135 climb tests learn against since
+/// rules 39 — the timed push. Same opening and macro as [`PUSH`], but every fourth factory
+/// batch is artillery, the whole army stays home until 05:00 (tick 3 000) and then leaves
+/// at once, and later waves are ten strong. The exploitable pattern is the fixed attack
+/// time after a passive five minutes: a model of a few games predicts when and where the
+/// push lands, and a plan that strikes first or waits for it at home wins. Plain `hard`
+/// does not learn that and wins about half: 44 / 90 over six 15-game runs on the Phase
+/// 134 seeds (rules 39, `robust135_probe` with `FARUST_PROBE135=fixed`). Search and the
+/// configs that missed: docs/PLAN.md, Phase 228.
+const TIMED_PUSH: Style = Style { name: "timed-push", wave: 10, arty_every: 4, hold_until: 3_000, ..PUSH };
+
+/// One game of the timed-push stand-in (army 0) against `opponent` (army 1) on the
+/// synthetic valley; the Phase 134 exit test's game.
+pub(crate) fn play_timed_push(seed: u64, opponent: ScriptedAi, nemesis: Vec<NemesisEntry>) -> (Replay, Option<ArmyId>) {
+    play135(seed, Standin::Script(TIMED_PUSH), opponent, nemesis)
+}
 
 /// A stand-in army: a scripted style, or an AI (the mirror stand-in).
 enum Standin {
@@ -102,6 +127,7 @@ fn play135(seed: u64, standin: Standin, opponent: ScriptedAi, nemesis: Vec<Nemes
     let mut expanded = false;
     let mut produced = 0usize;
     let mut waves_sent = 0usize;
+    let mut t2_issued = false;
     while world.tick() < 18000 && world.result().is_none() {
         let tick = world.tick();
         if let Some(ai) = stand_ai.as_mut() {
@@ -154,25 +180,57 @@ fn play135(seed: u64, standin: Standin, opponent: ScriptedAi, nemesis: Vec<Nemes
             }
             let opening_done =
                 world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= st.opening.len();
+            // Phase 228 tech-up: the first T1 factory upgrades once, at a fixed time.
+            if !t2_issued && tick >= st.t2_at && tick.is_multiple_of(30) {
+                if let Some(fid) =
+                    world.units().filter(|u| u.alive && u.army == 0 && u.type_id == "RF").map(|u| u.id).min()
+                {
+                    t2_issued = true;
+                    send(&mut world, Command::Upgrade { unit: fid, target_type: "RF2".into() });
+                }
+            }
             if opening_done && tick > 0 && tick.is_multiple_of(30) {
-                for fid in world
+                for (fid, t2) in world
                     .units()
-                    .filter(|u| u.alive && u.army == 0 && u.role.is_factory() && u.production.len() < 4)
-                    .map(|u| u.id)
+                    .filter(|u| {
+                        u.alive
+                            && u.army == 0
+                            && u.role.is_factory()
+                            && u.production.len() < 4
+                            && (st.t2_at == u64::MAX || u.orders.is_empty())
+                    })
+                    .map(|u| (u.id, u.type_id == "RF2"))
                     .collect::<Vec<_>>()
                 {
                     produced += 1;
-                    let ty = if st.arty_every > 0 && produced.is_multiple_of(st.arty_every) { "RA" } else { "RT" };
+                    let ty = if t2 {
+                        "RT2"
+                    } else if st.arty_every > 0 && produced.is_multiple_of(st.arty_every) {
+                        "RA"
+                    } else {
+                        "RT"
+                    };
                     send(&mut world, Command::Produce { factory: fid, unit_type: ty.into(), count: 4 });
                 }
                 let tanks: Vec<UnitId> = world
                     .units()
                     .filter(|u| {
-                        u.alive && u.army == 0 && (u.type_id == "RT" || u.type_id == "RA") && u.orders.is_empty()
+                        u.alive
+                            && u.army == 0
+                            && (u.type_id == "RT" || u.type_id == "RA" || u.type_id == "RT2")
+                            && u.orders.is_empty()
                     })
                     .map(|u| u.id)
                     .collect();
-                if tanks.len() >= if waves_sent == 0 { st.wave + 1 } else { st.wave } {
+                let full = tanks.len() >= if waves_sent == 0 { st.wave + 1 } else { st.wave };
+                let ready = if st.hold_until == 0 {
+                    full
+                } else if waves_sent == 0 {
+                    tick >= st.hold_until && !tanks.is_empty()
+                } else {
+                    full
+                };
+                if ready {
                     waves_sent += 1;
                     let far_mid = (144 * SCALE, 144 * SCALE);
                     let near_mid = (112 * SCALE, 112 * SCALE);
@@ -209,6 +267,7 @@ fn play135(seed: u64, standin: Standin, opponent: ScriptedAi, nemesis: Vec<Nemes
 fn style_by_name(name: &str) -> Option<Style> {
     let s = match name {
         "push" => PUSH,
+        "timed-push" => TIMED_PUSH,
         "push-exp" => Style { name: "push-exp", aim: Aim::ExpFirst, ..PUSH },
         "push-mid" => Style { name: "push-mid", aim: Aim::Expansions, ..PUSH },
         "push-field" => Style { name: "push-field", aim: Aim::FieldFirst, ..PUSH },
@@ -220,6 +279,8 @@ fn style_by_name(name: &str) -> Option<Style> {
             mex_extra: 0,
             arty_every: 0,
             aim: Aim::Base,
+            hold_until: 0,
+            t2_at: u64::MAX,
         },
         "eco-exp" => Style { name: "eco-exp", aim: Aim::ExpFirst, ..style_by_name("eco")? },
         "arty" => Style {
@@ -230,6 +291,8 @@ fn style_by_name(name: &str) -> Option<Style> {
             mex_extra: 0,
             arty_every: 3,
             aim: Aim::Base,
+            hold_until: 0,
+            t2_at: u64::MAX,
         },
         "arty-exp" => Style { name: "arty-exp", aim: Aim::ExpFirst, ..style_by_name("arty")? },
         "rush" => Style {
@@ -240,6 +303,8 @@ fn style_by_name(name: &str) -> Option<Style> {
             mex_extra: 0,
             arty_every: 0,
             aim: Aim::Base,
+            hold_until: 0,
+            t2_at: u64::MAX,
         },
         _ => {
             // `base~w6~pd1~a5~mex1~exp`: a named style with knobs changed.
@@ -255,6 +320,10 @@ fn style_by_name(name: &str) -> Option<Style> {
                     st.mex_extra = v;
                 } else if let Some(v) = num("a") {
                     st.arty_every = v;
+                } else if let Some(v) = num("h") {
+                    st.hold_until = v as u64;
+                } else if let Some(v) = num("t") {
+                    st.t2_at = v as u64;
                 } else {
                     st.aim = match p {
                         "base" => Aim::Base,
@@ -904,12 +973,12 @@ fn phase135_exit_switching_and_baiting_stand_ins() {
     }
 }
 
-/// The guard keeps Phase 134's climb: the Phase 134 fixed-opening stand-in (`PUSH`, same
-/// seeds as its exit test), six cold-start 15-game runs with the guarded learner.
+/// The guard keeps Phase 134's climb: the Phase 134 stand-in (since Phase 228 the timed
+/// push, [`TIMED_PUSH`]; same seeds as its exit test), six cold-start 15-game runs with the
+/// guarded learner. Strength band: the bars are pinned in `tests/ai-bands.txt`.
 #[test]
-#[ignore = "red since Phase 190 (rules 39): depends on the Phase 134 stand-in that Hard now beats; needs a new stand-in habit (docs/PLAN.md, Phase 190). Ignored 2026-12-13 at the owner's request to ship Phase 190."]
 fn phase135_guard_keeps_the_phase134_climb() {
-    let fixed = Policy::Switching { styles: vec![PUSH], patience: usize::MAX };
+    let fixed = Policy::Switching { styles: vec![TIMED_PUSH], patience: usize::MAX };
     let runs = measure(41_000, &fixed, &[Learner::Robust], 6, 15);
     let runs = &runs[0].1;
     let early: usize = runs.iter().map(|r| r.iter().take(3).filter(|g| g.winner == Some(1)).count()).sum();
@@ -917,4 +986,79 @@ fn phase135_guard_keeps_the_phase134_climb() {
     eprintln!("phase135 guard on the phase134 stand-in: early {early}/18, late {late}/18");
     assert!(early * 2 <= 18, "starts at <= 50 % ({early}/18)");
     assert!(late * 10 >= 18 * 8, "climbs to >= 80 % ({late}/18)");
+}
+
+/// Phase 228 search aid for a new Phase 134 stand-in habit (`cargo test --release
+/// habit228_probe -- --ignored --nocapture`, styles from `FARUST_HABIT228`, comma-separated
+/// `style_by_name` names). Per style: a model from `FARUST_HABIT228_TRAIN` (6) games of
+/// plain `hard` against it, then 15 games on the Phase 134 control seeds for plain `hard`,
+/// `hard` with the model and no plan (the counters alone), and every portfolio plan with
+/// the model. A learnable habit has `hard` near 50 % and most rows with the model high.
+#[test]
+#[ignore]
+fn habit228_probe() {
+    let spec = std::env::var("FARUST_HABIT228").unwrap_or_else(|_| "push~a4".into());
+    let train: u64 = std::env::var("FARUST_HABIT228_TRAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let base: u64 = std::env::var("FARUST_HABIT228_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(41_000);
+    let map = synthetic_map("SYN_VALLEY");
+    for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let st = style_by_name(name).unwrap_or_else(|| panic!("unknown style {name}"));
+        let hs: Vec<_> = (0..train)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    let (rep, w) = play135(
+                        228_000 + i * 17,
+                        Standin::Script(st),
+                        ScriptedAi::with_difficulty(1, Difficulty::Hard),
+                        Vec::new(),
+                    );
+                    (rep, w)
+                })
+            })
+            .collect();
+        let mut facts = Vec::new();
+        let mut train_wins = 0;
+        for h in hs {
+            let (rep, w) = h.join().unwrap();
+            train_wins += usize::from(w == Some(1));
+            facts.push(extract_game_facts(&rep, crate::skirmish::tests::test_catalog(), &map, 0).expect("facts"));
+        }
+        let model = build_model("StandIn", &facts);
+        let mut rows: Vec<Option<String>> = vec![None, Some(String::new())];
+        rows.extend(crate::skirmish_ai::strategy_names().iter().map(|s| Some(s.to_string())));
+        let hs: Vec<_> = rows
+            .into_iter()
+            .map(|row| {
+                let model = model.clone();
+                std::thread::spawn(move || {
+                    let wins = (0..15u64)
+                        .filter(|g| {
+                            let seed = base + g * 17;
+                            let ai = match &row {
+                                None => ScriptedAi::with_difficulty(1, Difficulty::Hard),
+                                Some(p) => ScriptedAi::with_difficulty(1, Difficulty::Hard)
+                                    .with_nemesis(model.clone(), (!p.is_empty()).then(|| p.clone()), seed ^ 0x228)
+                                    .unwrap(),
+                            };
+                            play135(seed, Standin::Script(st), ai, Vec::new()).1 == Some(1)
+                        })
+                        .count();
+                    let label = match row {
+                        None => "hard".to_string(),
+                        Some(p) if p.is_empty() => "hard+model".to_string(),
+                        Some(p) => p,
+                    };
+                    (label, wins)
+                })
+            })
+            .collect();
+        let cells: Vec<(String, usize)> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        let plan_sum: usize = cells.iter().skip(2).map(|c| c.1).sum();
+        let plan_n = 15 * (cells.len() - 2);
+        eprintln!(
+            "habit228 {name} (train hard {train_wins}/{train}): plans {plan_sum}/{plan_n} = {} % | {}",
+            plan_sum * 100 / plan_n.max(1),
+            cells.iter().map(|(l, w)| format!("{l} {w}")).collect::<Vec<_>>().join(" | ")
+        );
+    }
 }

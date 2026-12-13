@@ -701,281 +701,18 @@ fn phase133_exit_heldout_beats_population_baseline() {
 use crate::nemesis::bandit::{BanditState, Outcome};
 use crate::replay::NemesisEntry;
 
-/// The Phase 134 fixed-opening stand-in: a scripted "human" that always plays
-/// the same opening (RP RF RM RP RM RPD) and the same macro (second factory,
-/// generator, radar, extra point defences; endless T1 tank waves at the enemy
-/// base — seven for the first wave, then six — with a forward point defence in
-/// its opening). Tuned (stand-in script only — the AI is never tuned for it) so
-/// plain `hard` sits near 50 % against it, halves flat (see the exit test).
-/// Phase 152 (rules 31, FA's proportional stall): the rules-30 macro (two
-/// expansion extractors, six extra point defences) beat `hard` 14 of 15; re-tuned
-/// with `standin134_sweep` to no expansion extractors and three extra point
-/// defences: `hard` 7/15 (first 7: 2, last 8: 5), Nemesis 9/18 early → 17/18 late.
-#[derive(Clone, Copy)]
-struct Standin134 {
-    wave: usize,
-    mex_extra: usize,
-    extra_pd: usize,
-    /// Tick the third factory is queued (fixed schedule); u64::MAX = never.
-    fac3_at: u64,
-    /// Tick the fifth extractor (third expansion) is queued; u64::MAX = never.
-    mex3_at: u64,
-    /// Every Nth produced unit is artillery instead of a tank (0 = never).
-    arty_every: usize,
-    /// Wave target mode: 0 = enemy base, 1 = expansion first, then alternate
-    /// expansion/base, 2 = alternate base/mid (split).
-    wave_mode: u8,
-    /// Opening includes its point defence (false = five builds, earlier wave).
-    opening_pd: bool,
-    /// Synthetic map the game plays on.
-    map: &'static str,
-}
-
+/// The Phase 134 stand-in game. Phase 134 to 190 played a fixed-opening rush (the
+/// `push` style of the Phase 135 tests); since rules 39 plain `hard` beats that rush by
+/// itself (15 / 15), so Phase 228 replaced it with the timed push
+/// (`TIMED_PUSH` in `nemesis/robust_tests.rs`): same opening and macro, artillery in
+/// every fourth batch, the army held home until 05:00. Tuned on the stand-in script only
+/// (the AI is never tuned for it) so plain `hard` sits near 50 % against it.
 fn play134_game(
     seed: u64,
     opponent: ScriptedAi,
     nemesis: Vec<NemesisEntry>,
 ) -> (Replay, Option<crate::skirmish::ArmyId>) {
-    play134_cfg(
-        seed,
-        opponent,
-        nemesis,
-        Standin134 {
-            wave: 6,
-            mex_extra: 0,
-            extra_pd: 3,
-            fac3_at: u64::MAX,
-            mex3_at: u64::MAX,
-            arty_every: 0,
-            wave_mode: 0,
-            opening_pd: true,
-            map: "SYN_VALLEY",
-        },
-    )
-}
-
-/// Re-tuning aid for the Phase 134 stand-in (`cargo test --release standin134_sweep --
-/// --ignored --nocapture`, configs from `FARUST_SWEEP134` as `wave,mex,pd,opening_pd` lines
-/// separated by `;`): plain `hard` wins against each config over the control seeds.
-#[test]
-#[ignore]
-fn standin134_sweep() {
-    let spec = std::env::var("FARUST_SWEEP134").unwrap_or_else(|_| "6,2,6,1".into());
-    let cfgs: Vec<Standin134> = spec
-        .split(';')
-        .filter_map(|c| {
-            let v: Vec<u64> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            (v.len() == 4).then(|| Standin134 {
-                wave: v[0] as usize,
-                mex_extra: v[1] as usize,
-                extra_pd: v[2] as usize,
-                fac3_at: u64::MAX,
-                mex3_at: u64::MAX,
-                arty_every: 0,
-                wave_mode: 0,
-                opening_pd: v[3] != 0,
-                map: "SYN_VALLEY",
-            })
-        })
-        .collect();
-    let hs: Vec<_> = cfgs
-        .into_iter()
-        .map(|cfg| {
-            std::thread::spawn(move || {
-                let r: Vec<_> = (0..15u64)
-                    .map(|g| {
-                        let (rep, w) = play134_cfg(
-                            41_000 + g * 17,
-                            ScriptedAi::with_difficulty(1, Difficulty::Hard),
-                            Vec::new(),
-                            cfg,
-                        );
-                        (w, rep.final_tick)
-                    })
-                    .collect();
-                (cfg, r)
-            })
-        })
-        .collect();
-    for h in hs {
-        let (c, r) = h.join().unwrap();
-        let wins = r.iter().filter(|(w, _)| *w == Some(1)).count();
-        let first7 = r.iter().take(7).filter(|(w, _)| *w == Some(1)).count();
-        let mean = r.iter().map(|(_, t)| *t).sum::<u64>() / r.len() as u64;
-        eprintln!(
-            "sweep134 wave {} mex {} pd {} opd {}: hard {wins}/15 (first7 {first7}) mean ticks {mean}",
-            c.wave, c.mex_extra, c.extra_pd, c.opening_pd
-        );
-    }
-}
-
-fn play134_cfg(
-    seed: u64,
-    opponent: ScriptedAi,
-    nemesis: Vec<NemesisEntry>,
-    cfg: Standin134,
-) -> (Replay, Option<crate::skirmish::ArmyId>) {
-    let cat = crate::skirmish::tests::test_catalog();
-    let map = synthetic_map(cfg.map);
-    let setups = vec![
-        ArmySetup { name: "StandIn".into(), faction: 0, start: map.starts[0].1, team: 0 },
-        ArmySetup { name: "Opponent".into(), faction: 1, start: map.starts[1].1, team: 1 },
-    ];
-    let header = crate::replay::ReplayHeader {
-        map_id: map.map_id.clone(),
-        seed,
-        setups: setups.clone(),
-        options: GameOptions::default(),
-        mods: vec![],
-        rules: crate::skirmish::RULES_VERSION,
-        mission: None,
-        build: crate::crash::build_id(),
-        mode: None,
-        session: SessionKind::Skirmish,
-        perspective: Some(0),
-        nemesis,
-    };
-    let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
-    rec.set_session(SessionKind::Skirmish, Some(0));
-    let mut world = header.build_world(cat, &map, "phase134 stand-in").unwrap();
-    let mut opponent = opponent;
-    let acu = world.commander_of(0).unwrap().id;
-    let start = map.starts[0].1;
-    let enemy_start = map.starts[1].1;
-    let mut mass_points: Vec<(i64, i64)> = map.mass_points.clone();
-    mass_points.sort_by_key(|p| (p.0 - start.0).pow(2) + (p.1 - start.1).pow(2));
-    let offsets = [(40, 0), (-40, 0), (0, 40), (0, -40), (40, 28), (-40, -28), (28, 40), (-28, -40)];
-    let opening: &[&str] =
-        if cfg.opening_pd { &["RP", "RF", "RM", "RP", "RM", "RPD"] } else { &["RP", "RF", "RM", "RP", "RM"] };
-    let mut issued = false;
-    let mut expanded = false;
-    let mut fac3_done = cfg.fac3_at == u64::MAX;
-    let mut mex3_done = cfg.mex3_at == u64::MAX;
-    let mut produced = 0usize;
-    let mut waves_sent = 0usize;
-    while world.tick() < 18000 && world.result().is_none() {
-        let tick = world.tick();
-        if !issued {
-            issued = true;
-            let mut mass_i = 0usize;
-            let mut off_i = 0usize;
-            for (i, ty) in opening.iter().enumerate() {
-                let (x, y) = if *ty == "RM" {
-                    let p = mass_points[mass_i % mass_points.len()];
-                    mass_i += 1;
-                    p
-                } else if *ty == "RPD" {
-                    // Forward point defence, toward the enemy approach.
-                    (start.0 + 28 * SCALE, start.1 + 28 * SCALE)
-                } else {
-                    let o = offsets[off_i % offsets.len()];
-                    off_i += 1;
-                    (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)
-                };
-                let cmd = Command::Build { builder: acu, unit_type: ty.to_string(), x, y, queue: i > 0 };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-        }
-        if !expanded && tick > 30 && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none()) {
-            expanded = true;
-            let mut queue: Vec<(String, (i64, i64))> =
-                vec![("RF".into(), (start.0 + 40 * SCALE, start.1 + 28 * SCALE))];
-            for p in mass_points.iter().skip(2).take(cfg.mex_extra) {
-                queue.push(("RM".into(), *p));
-            }
-            queue.push(("RP".into(), (start.0 - 40 * SCALE, start.1 - 28 * SCALE)));
-            queue.push(("RRAD".into(), (start.0 + 28 * SCALE, start.1 + 40 * SCALE)));
-            for i in 0..cfg.extra_pd {
-                let o = offsets[(2 + i) % offsets.len()];
-                queue.push(("RPD".into(), (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)));
-            }
-            let _ = &queue;
-            for (ty, (x, y)) in queue {
-                let cmd = Command::Build { builder: acu, unit_type: ty, x, y, queue: true };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-        }
-        if !mex3_done
-            && tick >= cfg.mex3_at
-            && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none())
-        {
-            mex3_done = true;
-            let p = mass_points[4 % mass_points.len()];
-            let cmd = Command::Build { builder: acu, unit_type: "RM".into(), x: p.0, y: p.1, queue: false };
-            rec.record(tick, 0, &cmd);
-            world.issue(0, cmd);
-        }
-        if !fac3_done
-            && tick >= cfg.fac3_at
-            && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none())
-        {
-            fac3_done = true;
-            let cmd = Command::Build {
-                builder: acu,
-                unit_type: "RF".into(),
-                x: start.0 - 40 * SCALE,
-                y: start.1 + 28 * SCALE,
-                queue: false,
-            };
-            rec.record(tick, 0, &cmd);
-            world.issue(0, cmd);
-        }
-        let opening_done = world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= 6;
-        if opening_done && tick > 0 && tick.is_multiple_of(30) {
-            for fid in world
-                .units()
-                .filter(|u| u.alive && u.army == 0 && u.role.is_factory() && u.production.len() < 4)
-                .map(|u| u.id)
-                .collect::<Vec<_>>()
-            {
-                produced += 1;
-                let ty = if cfg.arty_every > 0 && produced.is_multiple_of(cfg.arty_every) { "RA" } else { "RT" };
-                let cmd = Command::Produce { factory: fid, unit_type: ty.into(), count: 4 };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-            let tanks: Vec<UnitId> = world
-                .units()
-                .filter(|u| u.alive && u.army == 0 && (u.type_id == "RT" || u.type_id == "RA") && u.orders.is_empty())
-                .map(|u| u.id)
-                .collect();
-            if tanks.len() >= if waves_sent == 0 { cfg.wave + 1 } else { cfg.wave } {
-                waves_sent += 1;
-                let (x, y) = match cfg.wave_mode {
-                    // Expansion first: odd waves raid the far mid mass point,
-                    // even waves push the base.
-                    1 if !waves_sent.is_multiple_of(2) => (144 * SCALE, 144 * SCALE),
-                    // Split: even waves to the mid mass points.
-                    2 if waves_sent.is_multiple_of(2) => {
-                        if waves_sent.is_multiple_of(4) {
-                            (112 * SCALE, 112 * SCALE)
-                        } else {
-                            (144 * SCALE, 144 * SCALE)
-                        }
-                    }
-                    _ => enemy_start,
-                };
-                let cmd = Command::AttackMove { units: tanks, x, y, queue: false };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-        }
-        for cmd in opponent.decide(&world) {
-            rec.record(tick, 1, &cmd);
-            world.issue(1, cmd);
-        }
-        world.step();
-        rec.maybe_checkpoint(world.tick(), world.state_hash());
-    }
-    let winner = match world.result() {
-        Some(crate::skirmish::GameResult::Victory(a)) => Some(a),
-        _ => None,
-    };
-    let mut rep = rec.finish(world.tick(), world.state_hash());
-    rep.header = header;
-    (rep, winner)
+    crate::nemesis::robust::tests::play_timed_push(seed, opponent, nemesis)
 }
 
 #[test]
@@ -995,8 +732,11 @@ fn nemesis_ai_plays_the_bandit_plan_on_a_portfolio_less_faction() {
     assert!(ai.prediction().is_some(), "predictor thinks from the first think");
 }
 
+/// Phase 134 exit. Rules gates (hard fail): every game replays to its final hash, also
+/// re-played live from the header's model snapshot alone. Strength bands (pinned in
+/// `tests/ai-bands.txt`): plain `hard` near 50 % and flat, Nemesis starting at <= 50 %
+/// and climbing to >= 80 % within 15 games.
 #[test]
-#[ignore = "red since Phase 190 (rules 39): Hard now survives the stand-in rush, so the fixed-opening stand-in is no benchmark any more; needs a new stand-in habit (docs/PLAN.md, Phase 190). Ignored 2026-12-13 at the owner's request to ship Phase 190."]
 fn phase134_exit_nemesis_climbs_and_every_game_replays() {
     let cat = crate::skirmish::tests::test_catalog();
     let map = synthetic_map("SYN_VALLEY");

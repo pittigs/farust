@@ -102,13 +102,15 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
 | `FARUST_ENH_AUDIT` | enhancement audit tests: append the Phase 198 table to this file |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
-| `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
 | `FARUST_SWEEP135` | Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated |
 | `FARUST_PROBE135` | Phase 135 learner probe (`robust135_probe`, ignored test): `switch`, `bait`, `mirror` or `fixed` |
 | `FARUST_PROBE135_STYLES` | Phase 135 probe: stand-in style names, comma-separated |
 | `FARUST_PROBE135_RUNS` | Phase 135 probe: cold-start learning runs per learner |
 | `FARUST_PROBE135_GAMES` | Phase 135 probe: games per learning run |
 | `FARUST_PROBE135_SEED` | Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds) |
+| `FARUST_HABIT228` | Phase 228 stand-in habit probe (`habit228_probe`, ignored test): style names, comma-separated |
+| `FARUST_HABIT228_TRAIN` | Phase 228 habit probe: games the model is built from (6) |
+| `FARUST_HABIT228_SEED` | Phase 228 habit probe: base match seed (41000 = the Phase 134 seeds) |
 | `FARUST_P138_FACTIONS` | Phase 138 probe (`faction138_probe`, ignored test): AI factions, comma-separated (default all seven) |
 | `FARUST_P138_RUNS` | Phase 138 probe: cold-start learning runs per faction (6) |
 | `FARUST_P138_GAMES` | Phase 138 probe: games per learning run (15) |
