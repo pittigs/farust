@@ -12541,3 +12541,165 @@ briefed, no art was changed to chase them.
   on x86-64 Linux only.
 - The look in a live skirmish.
 - A GPU path for BC textures (not built, see above).
+
+### Phase 191 — Faction symbols, unique build animations, lobby faction fallback (done 2026-12-13; presentation and UI only; awaiting the owner's look check)
+
+Rules stay 34; `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`; `tests/golden-hashes.txt`
+unchanged; no blueprint gameplay value changed. The same deterministic skirmish (Seton's Clutch,
+Bloom / Lattice / Rustborn AI, seed 7) has the same sim hash before and after (`5895c2db6afbed2c`).
+
+**1. The new factions' symbol.** The owner: "the new fractions symbol wrong, it is the
+experimental logo".
+- **What it was (inferred, not confirmed by the owner).** The procedural *commander* shape was
+  a large grey octagon. FA's own experimental icon is a grey octagon / disc and FA's commander
+  icon is a figure. So the three content commanders (Gardener, Foreman, Kernel) read as
+  experimentals next to FA's ACUs: in the far-zoom view, in the selected-unit panel, and on
+  their build cards. The before render shows exactly that (big green octagon on the selected
+  Gardener).
+- **No faction emblems exist** in the lobby, HUD, score panel or loading screen, for any faction,
+  FA included. Only the menu backdrop draws sigils, procedural ones for all seven factions. So
+  there was no emblem to fix. The minimap draws dots, not symbols.
+- **Fix.**
+  - The commander shape is now a standing figure (`strategic_icons::commander_mask`). Its
+    silhouette overlaps the experimental octagon by 57 % (fill pixels only; a test caps it
+    at 65 %).
+  - The 3 real experimentals (Wandering Grove, Conduit, Scrap Leviathan) keep the experimental
+    symbol. Nothing else may use it.
+  - 20 further units had a generic or wrong glyph. They now get the glyph for their role (table
+    below).
+- **Guards.**
+  - Test `strategic_icons::phase191_tests` fails on two cases:
+    - a non-experimental content unit that resolves (atlas or panel) to the experimental shape;
+    - a unit other than a commander or experimental that resolves to the generic glyph.
+  - Audit line in `farust presentation --coverage` (needs FA data): `symbols: 194 content
+    units, experimental symbol on 3 (experimentals only), commander figure on 3, wrong 0,
+    commander vs experimental silhouette overlap 57 %`. The command fails while `wrong` is not 0.
+  - `icon-audit` still shows 570 / 570 proper. The classifier's agreement with FA's own icons
+    is unchanged (shape 96.3 %, glyph 92.6 %, tier 98.7 %).
+
+| content unit | before | after |
+| --- | --- | --- |
+| BLOOM_GARDENER, RUSTBORN_FOREMAN, LATTICE_KERNEL | `farust_commander_generic` drawn as an octagon (reads as FA's experimental) | same name, drawn as a figure |
+| BLOOM_WANDERING_GROVE, LATTICE_CONDUIT, RUSTBORN_SCRAP_LEVIATHAN | `farust_experimental_generic` | unchanged (real experimentals) |
+| RUSTBORN_LAND_CRAWLER_T1 / T2 / T3 | `land1_generic` / `land2_transport` / `land3_generic` | `factory1_land` / `factory2_land` / `factory3_land` (mobile factories) |
+| RUSTBORN_SKYHOOK_T1 / T2 / (T3) | `fighter1/2/3_generic` | `factory1/2/3_air` |
+| RUSTBORN_BARGE_T1 / (T2) / T3 | `ship1/2/3_generic` | `factory1/2/3_naval` |
+| RUSTBORN_HAULER, RUSTBORN_BIG_HAULER | `land1_generic`, `land3_generic` | `land1_transport`, `land3_transport` |
+| BLOOM_ROOT_NODE, LATTICE_NODE_PYLON / HUB / NEXUS, LATTICE_PHASE_GATE | `structureN_generic` | `structureN_node` (new glyph) |
+| LATTICE_HUB_CRAWLER, LATTICE_RELAY_DRONE, LATTICE_SKY_NODE | `land2_generic` ×2, `fighter2_generic` | `land2_node` ×2, `fighter2_node` |
+| BLOOM_SPORE_BEARER | `land2_generic` | `land2_counterintel` |
+
+Evidence (content units only), rendered with the base build f76e534 against this branch:
+- `docs/art/phase191/symbols_before_after_zoom260.png`: far zoom, selected-unit panel, build
+  cards and minimap;
+- `docs/art/phase191/symbols_before_after_icons130.png`: icon zoom, all three factions.
+
+**2. Unique construction looks.** A faction definition now names a `ConstructionStyle`
+(`Sprout` / `Scrap` / `Facet`; default `Fa`). It is display only: not in the sim state or its
+hash.
+- **How it works.**
+  - Every structure of the faction, and every unit leaving its factories, uses the style. No
+    per-unit authoring.
+  - `construction_style::construction_variant` patches the scene instanced shader after the
+    dither and rim variants. The FA build-up branch stays verbatim behind an `else`, and FA
+    ghosts keep `extra = [0, h, -1 - family, p]`, so FA scenes do not change. The pinned
+    shadows-off base shader is untouched.
+  - Content ghosts carry `extra.z = -5 / -6 / -7` and the template half width in `extra.x`.
+- **The three styles.**
+  - **Sprout (Bloom).** A ring of root strands grips the ground first (0–30 %). Then a stalk
+    grows from the centre outwards and upwards behind a sap-lime front, with teal veins on bark.
+    The outer plates stay folded in, a closed bud bent slightly to one side; they open from 62 %
+    to 97 %. Builders graft with two twisting sap tendrils and drifting spore motes, not a beam.
+  - **Scrap (Rustborn).** A see-through girder cage of the whole shape goes up first, in
+    gunmetal with caution-ochre stripes and a hot top chord. Plates are then welded on cell by
+    cell, bottom-up with scatter; each fresh plate glows furnace-orange at its seams and flickers.
+    Builders throw a jagged two-layer welding arc that re-strikes 12 times a second, with
+    falling sparks.
+  - **Facet (Lattice).** A violet triangulated wireframe of the whole shape appears at once.
+    Solid crystal then fills it from the core outwards in 8 discrete faceted shells; the newest
+    shell is core-white and the layers shimmer plane by plane. Builders spin a turning cone of
+    five thin violet light threads with a white core thread.
+- **Evidence.** `farust construction snapshot` renders 10 / 40 / 70 / 100 % with the commander
+  building: `docs/art/phase191/construction_{bloom,rustborn,lattice}.png`. The three are
+  clearly different from one another and from FA's looks at the play camera:
+  - UEF: cyan seam;
+  - Cybran: red scanlines;
+  - Aeon: mercury pool and gold dissolve;
+  - Seraphim: white-gold glow.
+- **Frame-time cost.** Measured with `bench-render --construction FACTION:24` (24 builds in
+  progress, 1080p, RTX 5080, 400 frames), A/B against `FARUST_CONSTRUCTION_STYLES=0` (the
+  previous look), runs interleaved, GPU p50:
+  - Lattice at camera distance 28: 1.27–1.42 ms with styles, 1.26–2.04 ms without;
+  - Bloom at camera distance 28: 1.46–1.68 ms with, 1.84–2.31 ms without (fewer fragments:
+    unbuilt parts are discarded);
+  - camera distance 80: within noise for all three.
+  - No measurable cost. The CPU side is one faction lookup per ghost and per builder.
+  - `perf-budget --check` passes.
+- **Also fixed.** In a content-only match without the FA effect library, content builders no
+  longer draw the yellow fallback slab beam.
+
+**FA factions against the original.** Renders at 10 / 40 / 70 % with the commander building a
+land factory were compared with the owner's two Aeon photos and with FA's
+`EffectTemplates.lua`, `EffectUtilities.lua` and the beam blueprints. These renders stayed
+local and are not in git.
+- **Aeon.**
+  - Matches in character: the mercury pool shows (Phase 159), with a wide soft beam from
+    `AeonBuildBeams01`.
+  - Gap fixed here: a second renderer sharing a unit cache (any second snapshot in one process;
+    potentially a renderer re-created in a session) sampled a blank effect texture array. The
+    Aeon and Seraphim build beams then drew as hard-edged white planks. The array and the
+    strategic icon atlas are now uploaded whenever the battlefield *or* the GPU resources lack
+    them.
+  - FA's `debris_alpha_03` material strands are almost fully transparent (alpha mean 1.9 / 255);
+    the photo's "dark fragments" are those strands. Our draw matches.
+- **UEF.** Matches: thin blue `build_beam_01` and the cyan build-up.
+- **Cybran.** Matches: thin red `build_beam_02` and the red scanline build-up.
+- **Seraphim.** Matches in character: thin `ser_plasma04` beams and the white-gold glow.
+- **Larger gaps, not done here.**
+  1. FA slides an Aeon structure under construction down into the pool and raises it slowly
+     (`CreateSlider`, goal −sy, speed 0.05). Ours cuts it with a dissolving plane.
+  2. Our pool reads as a darker, rounder dome than the flat bright liquid-silver pool in the
+     photo. It is scaled from FA's MeshExtents, but its lighting and material differ.
+  3. FA's UEF commander sweeps two slice beams across the structure
+     (`CreateUEFCommanderBuildSliceBeams`). Ours aims one beam at the centre.
+  4. Our FA glow beams take 35 % of the army colour. FA's take only the blueprint colour (the
+     photo's beam is white). This is a pre-Phase-191 design choice; it was not changed.
+- **What changed for FA scenes.** Only the texture-upload fix above, which matters only when a
+  second renderer shares a cache. Single-renderer FA scenes are unchanged.
+
+**3. Lobby faction fallback.**
+- **Faction Select.** SELECT FOR SKIRMISH on a content faction now enables the package the way
+  the mod manager does (`mods::enable_in_settings`, by uid `farust-content`). It is saved to the
+  settings file and applied at runtime.
+- **Saved setups and presets.** Factions are stored by key:
+  - `last_skirmish` and `skirmish_presets` use the format `v2|map|seed|kind:KEY:team:ai:color`;
+  - settings schema 19 → 20; the migration rewrites v1 index entries through the legacy lobby
+    order;
+  - new fixture `tests/fixtures/settings/v19_phase117.ini`.
+- **Unavailable faction: chosen behaviour.**
+  - A setup, preset or rematch naming a faction that is not available keeps the slot. It is
+    marked "(missing)" in red.
+  - A one-line notice names the faction and the package that provides it
+    (`ui.lobby.missing_faction`, 11 languages).
+  - START is disabled while a playing slot is missing.
+  - Cycling the faction or Randomize clears the mark. Nothing is substituted silently. The old
+    `FACTIONS[0]` (UEF) fallback is gone; an out-of-range index is an error.
+  - Tests: `lobby::phase191_*`.
+- **Stale content path.** A settings `mods=` entry that is an absolute path that no longer
+  exists falls back to the bundled package when its folder name is the bundled uid. Test:
+  `mods::stale_content_path_falls_back_to_the_bundled_package`.
+- **Not changed.**
+  - Whether the bundled factions are enabled by default. Enabling them by default would change
+    the mod set a multiplayer peer must have loaded: the lobby's mod-identity sync would refuse
+    peers on builds without the package or with it disabled, and replays would record it.
+    Doing it needs a protocol / replay decision.
+  - The net lobby still sends faction wire indices (it already syncs mod identity).
+
+**Not verified.**
+- Which symbol the owner meant. The commander octagon is the most likely reading but was not
+  confirmed.
+- The look in a live skirmish by the owner.
+- The construction looks on other GPUs.
+- The owner's own settings still point `mods=` at the `merge-overnight` checkout's content
+  folder. That copy has no `ConstructionStyle` until this branch is merged there, so a game
+  started from it shows the old look.

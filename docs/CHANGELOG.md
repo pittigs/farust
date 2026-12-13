@@ -8,8 +8,32 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v34 — current (protocol v31, replay header v10, settings schema 19)
+### rules v34 — current (protocol v31, replay header v10, settings schema 20)
 
+- **Phase 191: faction symbols, unique build looks, lobby faction fallback** (presentation and
+  UI only; rules, replays and sim hashes unchanged).
+  - **Symbols.** The original factions' commanders draw a figure instead of an octagon, which
+    read as FA's experimental symbol. Only real experimentals keep that symbol. Mobile
+    factories, network nodes, haulers and the Spore Bearer get their role glyph instead of the
+    generic one. A test and a `farust presentation --coverage` line guard it.
+  - **Construction looks.** Each original faction builds its own way:
+    - Bloom: roots grip the ground, a stalk grows and the plates unfold; builders graft with
+      sap tendrils.
+    - Rustborn: a girder cage goes up, then plates are welded on; builders use a welding arc
+      with sparks.
+    - Lattice: crystal fills a violet wireframe from the core outwards; builders spin light
+      threads.
+
+    The style is selected by `ConstructionStyle` in the faction definition. There is no
+    measurable frame-time cost. New tools: `farust construction snapshot` and
+    `bench-render --construction`.
+  - **Fix.** Aeon and Seraphim build beams no longer turn into white planks when a second
+    renderer shares the unit cache.
+  - **Lobby.** Saved setups and presets keep factions by key (settings schema 20, with
+    migration). A setup naming an unavailable faction marks the slot "(missing)", names the
+    package and disables START; it never silently becomes UEF. SELECT FOR SKIRMISH on Faction
+    Select saves the content package as enabled. A stale absolute content path falls back to
+    the bundled package.
 - **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
   and sim hashes unchanged).
   - **Formats.** Original-faction textures ship block-compressed:
