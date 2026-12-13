@@ -2024,6 +2024,10 @@ pub(crate) struct GpuSceneResources {
     map_size: [f32; 2],
     water_levels: [f32; 3],
     last_view_proj: [[f32; 4]; 4],
+    /// Phase 194: the scene uniforms of the last [`GpuSceneResources::update_camera`]; every
+    /// [`GpuSceneResources::encode_draw`] rewrites them with the current shader clock
+    /// (`eye_pos.w`), so water, wakes, sky cirrus and shields animate with a fixed camera.
+    last_uniforms: Uniforms,
     start_time: Instant,
     /// Pinned shader clock (tests; `FARUST_FIXED_TIME` does the same from the environment).
     fixed_time: Option<f32>,
@@ -5000,6 +5004,7 @@ impl GpuSceneResources {
             map_size,
             water_levels,
             last_view_proj: uniforms.view_proj,
+            last_uniforms: uniforms,
             start_time,
             fixed_time: None,
             queue: queue.clone(),
@@ -6044,6 +6049,12 @@ impl GpuSceneResources {
     }
 
     /// Whether the Phase 76 water path runs for this map (quality on and the map has water).
+    /// Phase 194: water animated by the shader clock is on screen (Water II in the view, or the
+    /// pre-Phase-76 water, which is drawn whenever the map has water).
+    pub(crate) fn surface_animating(&self) -> bool {
+        self.water_draw.is_some() && (self.water2.is_none() || self.water_visible)
+    }
+
     pub(crate) fn water2_active(&self) -> bool {
         self.water2.is_some() && self.water_draw.is_some()
     }
@@ -6114,7 +6125,7 @@ impl GpuSceneResources {
         let Some(shore) = self.water2.as_ref().and_then(|w| w.shore.as_ref()) else {
             return;
         };
-        let t = self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
+        let t = self.shader_time();
         let budget = crate::shore_waves::BUDGET[usize::from(self.water_quality == WaterQuality::High)];
         let cap = (budget as f32 * crate::low_end::fx_scale().min(1.0)) as usize;
         let focus = [camera.target[0], camera.target[2]];
@@ -6251,9 +6262,44 @@ impl GpuSceneResources {
         }
     }
 
+    /// Shader clock (seconds): the pinned time (tests, clip renders, `FARUST_FIXED_TIME`) or
+    /// wall-clock seconds since the renderer was built. It never depends on the camera or on
+    /// the sim, so water keeps moving while the game is paused or at speed 0.
+    pub(crate) fn shader_time(&self) -> f32 {
+        self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32())
+    }
+
+    /// Phase 194: rewrites the scene uniforms (and the mirrored ones of the water reflection)
+    /// with the current shader clock. Before this the clock was only written by
+    /// [`Self::update_camera`], which the play loop calls when the camera moves: the water,
+    /// wakes, shore foam, sky cirrus and shield bands stood still unless the player scrolled.
+    pub(crate) fn refresh_shader_time(&mut self, queue: &wgpu::Queue) {
+        let t = self.shader_time();
+        if self.last_uniforms.eye_pos[3].to_bits() == t.to_bits() {
+            return;
+        }
+        self.last_uniforms.eye_pos[3] = t;
+        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.last_uniforms));
+        if self.water_visible
+            && let Some(w) = self.water2.as_ref()
+        {
+            let mut ru = self.last_uniforms;
+            ru.view_proj = crate::water::reflection_view_proj(&ru.view_proj, w.elevation);
+            ru.eye_pos[1] = 2.0 * w.elevation - ru.eye_pos[1];
+            queue.write_buffer(&w.refl_uniform_buf, 0, bytemuck::bytes_of(&ru));
+        }
+    }
+
+    /// Phase 194: the shader clock the last encoded frame used (tests).
+    #[allow(dead_code)]
+    pub(crate) fn frame_shader_time(&self) -> f32 {
+        self.last_uniforms.eye_pos[3]
+    }
+
     pub(crate) fn update_camera(&mut self, queue: &wgpu::Queue, camera: &OrbitCamera) {
-        let t = self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
+        let t = self.shader_time();
         let uniforms = make_uniforms(camera, &self.lighting, self.map_size, self.water_levels, t, self.shadow_params);
+        self.last_uniforms = uniforms;
         self.last_view_proj = uniforms.view_proj;
         self.last_eye = crate::mesh_lod::lod_eye(camera);
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
@@ -6467,10 +6513,12 @@ impl GpuSceneResources {
         target_view: &wgpu::TextureView,
         clear_color: [f64; 4],
     ) {
+        // Phase 194: the shader clock advances every frame, not only on camera moves.
+        let queue = self.queue.clone();
+        self.refresh_shader_time(&queue);
         // Phase 94: half-rate shadow / reflection passes.
         let (shadow_due, refl_due) = self.half_rate_due();
         if shadow_due && let Some(c) = self.pending_cascades.take() {
-            let queue = self.queue.clone();
             self.apply_cascades(&queue, c);
         }
         self.frame_no += 1;
@@ -8108,6 +8156,109 @@ mod tests {
         // Both levels are on screen (the band dithers between them): not a plain LOD0 image.
         scene.prop_batches.iter_mut().for_each(|b| b.lods = Default::default());
         assert!(render(&scene, false) != cpu, "the LOD band did not change the image");
+    }
+
+    /// Phase 194 regression: the water moved only while the camera scrolled, because the shader
+    /// clock (`eye_pos.w`) was written by `update_camera` alone. Two frames one second apart
+    /// with a fixed camera (uploaded once) must differ on the water, at every water quality.
+    #[test]
+    fn water_moves_with_a_fixed_camera() {
+        let instance = crate::gpu_ctx::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping water clock test: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping water clock test: no device");
+            return;
+        };
+        let (w, h) = (320u32, 200u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let msaa4 = hdr_msaa4_supported(&adapter);
+        let (scene, camera) = synthetic_water_scene();
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "water_clock_test",
+        );
+        let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let render = |r: &mut GpuSceneResources| -> Vec<u8> {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for row in 0..h as usize {
+                px.extend_from_slice(&data[row * padded as usize..row * padded as usize + (w * 4) as usize]);
+            }
+            px
+        };
+        for q in [WaterQuality::Off, WaterQuality::Low, WaterQuality::High] {
+            let mut r = GpuSceneResources::new_with_shadows(
+                &device,
+                &queue,
+                &scene,
+                format,
+                w,
+                h,
+                msaa4,
+                &camera,
+                ShadowQuality::High,
+            );
+            r.set_water_quality(&device, q);
+            r.set_fixed_time(Some(3.0));
+            // The camera is uploaded once; nothing else touches it between the frames.
+            r.update_camera(&queue, &camera);
+            let a = render(&mut r);
+            let a_again = render(&mut r);
+            assert!(a == a_again, "{q:?}: same clock, same camera, different frames");
+            r.set_fixed_time(Some(4.0));
+            let b = render(&mut r);
+            let changed = (0..(w * h) as usize).filter(|i| a[i * 4..i * 4 + 3] != b[i * 4..i * 4 + 3]).count();
+            eprintln!("{q:?}: {changed} px changed between t=3 s and t=4 s");
+            // The synthetic wave texture is almost flat: the old water moves a few hundred
+            // pixels, Water II thousands; a frozen clock moves none.
+            assert!(
+                changed > 100,
+                "{q:?}: water frames one second apart with a fixed camera are (nearly) identical ({changed} px)"
+            );
+            assert_eq!(r.frame_shader_time(), 4.0, "{q:?}: the frame did not pick up the clock");
+        }
     }
 
     #[test]
