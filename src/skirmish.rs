@@ -50,6 +50,8 @@ pub mod adjacency;
 #[cfg(test)]
 mod adjacency_tests;
 #[cfg(test)]
+mod enhancement_audit_tests;
+#[cfg(test)]
 mod field_tests;
 pub mod fields;
 #[cfg(test)]
