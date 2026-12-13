@@ -12757,3 +12757,13 @@ is out of scope here; it is listed for the AI / Nemesis phases.
 - The FA enhancement icons in the panel. They load from `textures.scd` in the atlas; no render
   with FA art was committed (no FA assets in git), and the snapshot suite uses pictograms.
 - The FA audit rows on another machine (the FA install is needed).
+- **`perf-budget --check` timing.** It failed on 2026-12-13 with load average 30–55: other
+  agents' test runs and the owner's game were running.
+  - menu_shell load: about 72 ms against the baseline's 27.9 ms, in every run.
+  - render_crowd frame: +9 to +46 %, swinging between runs.
+  - Base `f76e534` built and run under the same conditions fails the same way, with no head–base
+    difference (interleaved runs).
+  - Scene hashes and workloads match the baseline, except menu_shell: +284 vertices from the
+    longer K / Shift+K key descriptions.
+
+  Re-check on an idle machine.
