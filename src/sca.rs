@@ -704,6 +704,9 @@ pub struct ProceduralPose {
     pub idle_open: [f32; 2],
     /// Phase 188: tread scroll phase (in pattern periods, `0..1`) of the −X and +X tracks.
     pub tread_phase: [f32; 2],
+    /// The army's stored `[mass, energy]` as a fraction of its storage, for
+    /// [`IdleMotion::Storage`] bones (`None`: drawn full).
+    pub storage: Option<[f32; 2]>,
 }
 
 impl ProceduralPose {
@@ -717,6 +720,7 @@ impl ProceduralPose {
             && self.nacelle_tilt.abs() < 1e-3
             && self.idle_clock.iter().chain(&self.idle_open).all(|v| v.abs() < 1e-4)
             && self.tread_phase.iter().all(|v| v.abs() < 1e-5)
+            && self.storage.is_none()
     }
 }
 
@@ -729,6 +733,9 @@ pub enum IdleMotion {
     Turn { axis: u8, rad_per_sec: f32, goal_rad: f32 },
     /// Swings between rest and `amp_rad` and back, once every `period` seconds.
     Sweep { axis: u8, amp_rad: f32, period: f32 },
+    /// Sits between `empty` and `full` (raw mesh units, bone-local) by the army's stored
+    /// mass (`energy = false`) or energy.
+    Storage { energy: bool, empty: [f32; 3], full: [f32; 3] },
     /// Slides to `goal` (raw mesh units, bone-local) at `speed` units/s and holds.
     Hold { goal: [f32; 3], speed: f32 },
     /// Glides between rest and `goal` at `speed` units/s.
@@ -746,7 +753,7 @@ pub struct IdleBone {
 
 impl IdleBone {
     /// Local transform this bone adds at clocks `clock` / `open` (`None`: rest).
-    pub fn local_mat(&self, clock: [f32; 2], open: [f32; 2]) -> Option<[[f32; 4]; 4]> {
+    pub fn local_mat(&self, clock: [f32; 2], open: [f32; 2], storage: Option<[f32; 2]>) -> Option<[[f32; 4]; 4]> {
         let g = usize::from(self.gate.min(1));
         let rot = |axis: u8, a: f32| match axis {
             0 => mat4_rot_x(a),
@@ -764,6 +771,11 @@ impl IdleBone {
             IdleMotion::Spin { axis, rad_per_sec } => {
                 let a = (clock[g] * rad_per_sec).rem_euclid(std::f32::consts::TAU);
                 (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
+            }
+            IdleMotion::Storage { energy, empty, full } => {
+                let k = storage.map_or(1.0, |s| s[usize::from(energy)]).clamp(0.0, 1.0);
+                let o = [0, 1, 2].map(|i| empty[i] + (full[i] - empty[i]) * k);
+                (o.iter().any(|v| v.abs() > 1e-6) && o.iter().all(|v| v.is_finite())).then(|| slide(o, 1.0))
             }
             IdleMotion::Sweep { axis, amp_rad, period } => {
                 let a = amp_rad * 0.5 * (1.0 - (clock[g] * std::f32::consts::TAU / period.max(1e-3)).cos());
@@ -1278,7 +1290,7 @@ impl UnitRig {
     /// Phase 179: resolves idle rotators / sliders onto rig bones (case-insensitive names,
     /// `""` = the root bone). Bones the idle bones take over stop spinning as procedural
     /// `Spinner*` / `Radar*` bones. Returns how many items resolved.
-    pub fn set_idle_bones(&mut self, life: &crate::structure_idle::IdleLife) -> usize {
+    pub fn set_idle_bones(&mut self, life: &crate::structure_idle::IdleLife, mesh_per_m: f32) -> usize {
         use crate::structure_idle::{Axis, SlideMode};
         let find = |n: &str| {
             if n.is_empty() {
@@ -1318,6 +1330,15 @@ impl UnitRig {
                 SlideMode::PingPong => IdleMotion::PingPong { goal: sl.goal, speed: sl.speed },
             };
             out.push(IdleBone { bone, motion, gate: sl.gate.index() as u8 });
+        }
+        // FA gives storage offsets in metres: the rig poses raw mesh units.
+        let k = if mesh_per_m.is_finite() && mesh_per_m > 0.0 { mesh_per_m } else { 1.0 };
+        for st in &life.storage {
+            let Some(bone) = find(&st.bone) else { continue };
+            resolved += 1;
+            let motion =
+                IdleMotion::Storage { energy: st.energy, empty: st.empty.map(|v| v * k), full: st.full.map(|v| v * k) };
+            out.push(IdleBone { bone, motion, gate: 0 });
         }
         self.controls.spinner_bones.retain(|b| !out.iter().any(|i| i.bone == *b));
         self.controls.idle_bones = out;
@@ -1534,7 +1555,7 @@ impl UnitRig {
                 // Phase 179: idle rotators / sliders (several may drive one bone: UAB1301's
                 // sphere spins on three axes).
                 for ib in self.controls.idle_bones.iter().filter(|ib| ib.bone == i) {
-                    if let Some(l) = ib.local_mat(pp.idle_clock, pp.idle_open) {
+                    if let Some(l) = ib.local_mat(pp.idle_clock, pp.idle_open, pp.storage) {
                         m = mat4_mul(&m, &l);
                     }
                 }
@@ -1628,26 +1649,36 @@ mod tests {
     fn idle_bones_spin_turn_and_slide_on_their_own_clocks() {
         let spin = IdleBone { bone: 0, motion: IdleMotion::Spin { axis: 2, rad_per_sec: 1.0 }, gate: 1 };
         // Gate 1 reads the active clock only: a paused unit (active clock 0) rests.
-        assert!(spin.local_mat([5.0, 0.0], [0.0; 2]).is_none());
-        let m = spin.local_mat([0.0, std::f32::consts::FRAC_PI_2], [0.0; 2]).unwrap();
+        assert!(spin.local_mat([5.0, 0.0], [0.0; 2], None).is_none());
+        let m = spin.local_mat([0.0, std::f32::consts::FRAC_PI_2], [0.0; 2], None).unwrap();
         assert!((m[0][1].abs() - 1.0).abs() < 1e-5, "{m:?}");
         let sweep = IdleBone { bone: 0, motion: IdleMotion::Sweep { axis: 0, amp_rad: -0.8, period: 12.0 }, gate: 0 };
         // Rest at the start and after a full swing, the far end half way.
-        assert!(sweep.local_mat([0.0; 2], [0.0; 2]).is_none());
-        assert!(sweep.local_mat([12.0, 0.0], [0.0; 2]).is_none());
-        let far = sweep.local_mat([6.0, 0.0], [0.0; 2]).unwrap();
+        assert!(sweep.local_mat([0.0; 2], [0.0; 2], None).is_none());
+        assert!(sweep.local_mat([12.0, 0.0], [0.0; 2], None).is_none());
+        let far = sweep.local_mat([6.0, 0.0], [0.0; 2], None).unwrap();
         assert!((far[1][1] - (0.8f32).cos()).abs() < 1e-5, "{far:?}");
+        let tank = IdleBone {
+            bone: 0,
+            motion: IdleMotion::Storage { energy: true, empty: [0.0, 0.0, -4.0], full: [0.0; 3] },
+            gate: 0,
+        };
+        // Full stores (or no reading) rest; 25 % energy sits three quarters of the way down.
+        assert!(tank.local_mat([0.0; 2], [0.0; 2], None).is_none());
+        assert!(tank.local_mat([0.0; 2], [0.0; 2], Some([0.0, 1.0])).is_none());
+        let low = tank.local_mat([0.0; 2], [0.0; 2], Some([1.0, 0.25])).unwrap();
+        assert!((low[3][2] + 3.0).abs() < 1e-5, "{low:?}");
         let turn =
             IdleBone { bone: 0, motion: IdleMotion::Turn { axis: 1, rad_per_sec: 1.0, goal_rad: -0.5 }, gate: 0 };
-        let a = turn.local_mat([0.0; 2], [9.0, 0.0]).unwrap();
-        let b = turn.local_mat([0.0; 2], [0.5, 0.0]).unwrap();
+        let a = turn.local_mat([0.0; 2], [9.0, 0.0], None).unwrap();
+        let b = turn.local_mat([0.0; 2], [0.5, 0.0], None).unwrap();
         assert_eq!(a, b, "turns hold at the goal");
         let hold = IdleBone { bone: 0, motion: IdleMotion::Hold { goal: [0.0, 2.0, 0.0], speed: 1.0 }, gate: 0 };
-        assert!((hold.local_mat([0.0; 2], [1.0, 0.0]).unwrap()[3][1] - 1.0).abs() < 1e-5);
-        assert!((hold.local_mat([0.0; 2], [30.0, 0.0]).unwrap()[3][1] - 2.0).abs() < 1e-5);
+        assert!((hold.local_mat([0.0; 2], [1.0, 0.0], None).unwrap()[3][1] - 1.0).abs() < 1e-5);
+        assert!((hold.local_mat([0.0; 2], [30.0, 0.0], None).unwrap()[3][1] - 2.0).abs() < 1e-5);
         let pp = IdleBone { bone: 0, motion: IdleMotion::PingPong { goal: [0.0, 0.0, 1.0], speed: 1.0 }, gate: 0 };
-        assert!((pp.local_mat([1.0, 0.0], [0.0; 2]).unwrap()[3][2] - 1.0).abs() < 1e-5);
-        assert!(pp.local_mat([2.0, 0.0], [0.0; 2]).is_none(), "back at rest after a full cycle");
+        assert!((pp.local_mat([1.0, 0.0], [0.0; 2], None).unwrap()[3][2] - 1.0).abs() < 1e-5);
+        assert!(pp.local_mat([2.0, 0.0], [0.0; 2], None).is_none(), "back at rest after a full cycle");
     }
 
     fn build_synthetic_sca() -> Vec<u8> {

@@ -15049,6 +15049,26 @@ of a selected unit ended with the match-pause tile, drawn with the stop icon, so
 "pause construction" tile is unchanged. No dedicated test added (the 115 command-card / HUD /
 ui-audit tests pass).
 
+**Third item, same report: "if storage is low the storage system is tinyer".** FA's nine
+T1 mass and energy storages call `CreateStorageManip(self, bone, 'MASS' | 'ENERGY', min, max)`:
+the tank part sits at `min` with empty stores and at `max` with full ones (UEB1105 `B01`
+0.6 m down when empty, URB1105 `Lift` 0.8 m up when full, …). It was not drawn: the tanks
+always stood full. Now `structure_idle::storage_manips` reads the calls, `IdleLife.storage`
+/ `Display.IdleLife.Storage` carries them (metres, bone-local; documented for mods), and
+`sca::IdleMotion::Storage` poses the bone by the owning army's stored fraction, eased over
+about a second. Render only. Tests: `storage_manips_are_read_and_round_trip`, the storage
+case in `idle_bones_spin_turn_and_slide_on_their_own_clocks`. Not verified: the look in a
+match, and that FA's offsets are metres along the bone's own axes (taken from the sizes: 0.6
+against a 2.2 m tall UEB1105; a wrong axis would show as tanks sliding sideways).
+
+**Open from the same report: "spinning error again there by one unit"** (screenshot of a
+teal vehicle with a long dark part swung across it). The unit is not identified yet; the
+owner is asked for its name. Eleven FA mobile units still get the name-based spin (UAL0208,
+UAL0309, UEL0307, UES0103, UES0201, UES0202, UES0203, UES0302, URL0101, URS0103, XRS0205);
+their scripts differ from it (UAL0208, UAL0309, UES0203 and XRS0205 never turn the bone;
+UES0201 / UES0202 swing one about x; speeds 45–360°/s). Follow-up: run the Phase 179
+extractor over mobile units too and drop the name rule.
+
 ### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (planned; presentation only)
 
 **Report (owner, 2026-12-13).** "the seraphin have the building animation of uef", and on a
@@ -15185,3 +15205,35 @@ to 205 change its ground (tiered builders, power, air), so re-measure after them
 
 **Exit.** The owner plays one match against it and calls it a fortress; it holds its
 Phase 199 result against `hard` and does not lose to `normal` more often than `hard` does.
+
+### Phase 207 — Nuke that looks like one (planned; presentation only)
+
+**Report (owner, 2026-12-13).** "nukes are also underwhellming", with a screenshot: a pale
+ring and a dark patch, a few units wide.
+
+**Work.** Compare with FA's nuke (`lua/sim/defaultprojectiles.lua` `NukeProjectile`,
+`effects/entities/*Nuke*`, the `NukeEffectController` scripts per faction): flash, fireball,
+rising column and cap, ground ring shockwave, lasting scorch decal, camera shake, sound.
+List what is drawn today against that, then build the missing stages from FA's emitters;
+check the drawn radius against the damage rings (inner / outer `NukeInnerRingRadius`,
+`NukeOuterRingRadius`). Content factions get a look in their own style.
+
+**Exit.** A frame strip (`farust effects strip NUKE`) at 0 / 1 / 3 / 6 / 12 s next to the
+FA stages; the owner's look check in a match; render and audio only; performance gates
+pass with two nukes on screen.
+
+### Phase 208 — Cybran weapon fire against FA (planned; presentation only)
+
+**Report (owner, 2026-12-13).** "cybran have still the wrong gun fire animation", with a
+screenshot of Cybran units firing two thick, pink-white beams across half the screen that
+end in a purple burst.
+
+**Work.** Name the units and weapons in the shot first (ask the owner or reproduce: Cybran
+T2 / T3 land in a fight), then per weapon compare FA's blueprint (`BeamType`, `ProjectileId`,
+`BeamCollisionDelay`, `BeamLifetime`, beam emitter `Thickness` / texture, muzzle and impact
+emitters) with what farust draws: beam or bolt, width, lifetime, colour, impact. Phase 181
+(projectiles) and Phase 193 (artillery / missiles) set the method; extend the parity harness
+to every Cybran direct-fire weapon and fix by data, not by eye.
+
+**Exit.** Parity harness rows for all Cybran direct-fire weapons; before / after strips of
+the weapons in the owner's shot; the owner's look check; no sim change.

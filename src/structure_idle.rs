@@ -131,6 +131,18 @@ pub struct Slider {
     pub gate: Gate,
 }
 
+/// A bone that follows the army's stored mass or energy (FA `CreateStorageManip`): the
+/// storage tanks sink when the stores run low.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageSlide {
+    pub bone: String,
+    /// `true`: follows stored energy; `false`: stored mass.
+    pub energy: bool,
+    /// Bone-local offset in metres with empty / full stores.
+    pub empty: [f32; 3],
+    pub full: [f32; 3],
+}
+
 /// Procedural particle looks (no FA data needed; content factions and fallbacks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ProcKind {
@@ -260,6 +272,7 @@ pub struct IdleLife {
     pub loop_gate: Gate,
     pub rotators: Vec<Rotator>,
     pub sliders: Vec<Slider>,
+    pub storage: Vec<StorageSlide>,
     pub effects: Vec<IdleEffect>,
 }
 
@@ -273,6 +286,7 @@ impl IdleLife {
             && self.loop_clip.is_none()
             && self.rotators.is_empty()
             && self.sliders.is_empty()
+            && self.storage.is_empty()
             && self.effects.is_empty()
     }
 
@@ -353,8 +367,9 @@ pub fn lint_blueprint(root: &Value) -> Vec<String> {
     }
 }
 
-const TOP_KEYS: [&str; 8] =
-    ["IdleClip", "OpenClip", "OpenWhen", "LoopClip", "LoopWhen", "Rotators", "Sliders", "Effects"];
+const TOP_KEYS: [&str; 9] =
+    ["IdleClip", "OpenClip", "OpenWhen", "LoopClip", "LoopWhen", "Rotators", "Sliders", "Storage", "Effects"];
+const STORE_KEYS: [&str; 4] = ["Bone", "Resource", "Empty", "Full"];
 const ROT_KEYS: [&str; 7] = ["Bone", "Axis", "Speed", "Accel", "Goal", "Sweep", "When"];
 const SLIDE_KEYS: [&str; 5] = ["Bone", "Goal", "Speed", "Mode", "When"];
 const FX_KEYS: [&str; 12] =
@@ -454,6 +469,29 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
         let speed = fin(s.get_f64("Speed").unwrap_or(1.0), 1.0).abs().clamp(1e-3, 1000.0);
         life.sliders.push(Slider { bone: bone.to_string(), goal, speed, mode, gate: gate_of(s, &what, &mut errs) });
     }
+    for (i, s) in t.get("Storage").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
+        let what = format!("IdleLife.Storage[{}]", i + 1);
+        unknown_keys(s, &STORE_KEYS, &what, &mut errs);
+        let Some(bone) = s.get_str("Bone") else {
+            errs.push(format!("{what}: Bone is missing"));
+            continue;
+        };
+        let energy = match s.get_str("Resource").map(str::to_ascii_lowercase).as_deref() {
+            Some("energy") => true,
+            Some("mass") => false,
+            other => {
+                errs.push(format!("{what}: Resource = '{}' is not 'Mass' or 'Energy'", other.unwrap_or("")));
+                continue;
+            }
+        };
+        let lim = |v: [f32; 3]| v.map(|x| fin(f64::from(x), 0.0).clamp(-100.0, 100.0));
+        let (empty, full) = (lim(vec3(s.get("Empty"), [0.0; 3])), lim(vec3(s.get("Full"), [0.0; 3])));
+        if empty == full {
+            errs.push(format!("{what}: Empty and Full are the same offset"));
+            continue;
+        }
+        life.storage.push(StorageSlide { bone: bone.to_string(), energy, empty, full });
+    }
     for (i, f) in t.get("Effects").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
         let what = format!("IdleLife.Effects[{}]", i + 1);
         unknown_keys(f, &FX_KEYS, &what, &mut errs);
@@ -548,6 +586,21 @@ pub fn to_lua(life: &IdleLife) -> String {
                 v3(sl.goal),
                 f(sl.speed),
                 sl.gate.name()
+            );
+        }
+        s.push_str("    },\n");
+    }
+    if !life.storage.is_empty() {
+        s.push_str("    Storage = {\n");
+        for st in &life.storage {
+            let v = |g: [f32; 3]| format!("{{ {}, {}, {} }}", f(g[0]), f(g[1]), f(g[2]));
+            let _ = writeln!(
+                s,
+                "        {{ Bone = '{}', Resource = '{}', Empty = {}, Full = {} }},",
+                st.bone,
+                if st.energy { "Energy" } else { "Mass" },
+                v(st.empty),
+                v(st.full)
             );
         }
         s.push_str("    },\n");
@@ -2224,7 +2277,47 @@ pub fn extract_sources(
             ex.notes.retain(|n| !n.text.contains("TimedIdleSonarEffects"));
             ex.life.effects.extend(pings);
         }
+        // Storage tanks: `CreateStorageManip` literals in the unit's own script.
+        if let Some(src) = scripts.get(&id) {
+            let slides = storage_manips(src);
+            if !slides.is_empty() {
+                ex.notes.retain(|n| !n.text.contains("StorageManip"));
+                ex.life.storage = slides;
+            }
+        }
         out.insert(id, ex);
+    }
+    out
+}
+
+/// `CreateStorageManip(self, 'Bone', 'MASS' | 'ENERGY', minX, minY, minZ, maxX, maxY, maxZ)`
+/// calls of a unit script: the bone sits at min with empty stores and at max with full ones.
+pub fn storage_manips(src: &str) -> Vec<StorageSlide> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let code = line.split("--").next().unwrap_or("");
+        let code = code.split('#').next().unwrap_or("");
+        let Some(at) = code.find("CreateStorageManip(") else { continue };
+        let rest = &code[at + "CreateStorageManip(".len()..];
+        let Some(end) = rest.find(')') else { continue };
+        let args: Vec<&str> = rest[..end].split(',').map(|a| a.trim().trim_matches(['\'', '"'])).collect();
+        if args.len() < 9 {
+            continue;
+        }
+        let energy = match args[2].to_ascii_uppercase().as_str() {
+            "ENERGY" => true,
+            "MASS" => false,
+            _ => continue,
+        };
+        let nums: Vec<f32> =
+            args[3..9].iter().filter_map(|a| a.parse::<f32>().ok().filter(|v| v.is_finite())).collect();
+        if nums.len() != 6 || args[1].is_empty() {
+            continue;
+        }
+        let (empty, full) = ([nums[0], nums[1], nums[2]], [nums[3], nums[4], nums[5]]);
+        if empty != full {
+            out.push(StorageSlide { bone: args[1].to_string(), energy, empty, full });
+        }
     }
     out
 }
@@ -2481,6 +2574,34 @@ EnergyCreationUnit = Class(StructureUnit) {
     }
 
     #[test]
+    fn storage_manips_are_read_and_round_trip() {
+        let ex = extract(
+            "XEB5",
+            r#"
+local S = import('/lua/defaultunits.lua').StructureUnit
+XEB5 = Class(S) {
+    OnStopBeingBuilt = function(self, builder, layer)
+        S.OnStopBeingBuilt(self, builder, layer)
+        self.Trash:Add(CreateStorageManip(self, 'B01', 'ENERGY', 0, 0, -0.6, 0, 0, 0))
+        local m = CreateStorageManip(self, 'Lift', 'MASS', 0, 0, 0, 0, .8, 0)
+    end,
+}
+TypeClass = XEB5
+"#,
+            None,
+        );
+        assert_eq!(
+            ex.life.storage,
+            vec![
+                StorageSlide { bone: "B01".into(), energy: true, empty: [0.0, 0.0, -0.6], full: [0.0; 3] },
+                StorageSlide { bone: "Lift".into(), energy: false, empty: [0.0; 3], full: [0.0, 0.8, 0.0] },
+            ]
+        );
+        let back = from_blueprint(&bp(&to_lua(&ex.life))).expect("life");
+        assert_eq!(back.storage, ex.life.storage);
+    }
+
+    #[test]
     fn alternating_target_speeds_become_a_swing_not_a_spin() {
         // The Cybran radar dishes (URB3101 / URB3201 / URB3104).
         let ex = extract(
@@ -2553,6 +2674,7 @@ TypeClass = XRB3
                 mode: SlideMode::PingPong,
                 gate: Gate::Always,
             }],
+            storage: vec![StorageSlide { bone: "Tank".into(), energy: false, empty: [0.0, -0.5, 0.0], full: [0.0; 3] }],
             effects: vec![IdleEffect {
                 bones: vec!["Stack".into()],
                 kind: Some(ProcKind::Smoke),
