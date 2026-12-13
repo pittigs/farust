@@ -129,6 +129,7 @@ mod motion_audit;
 mod nemesis;
 mod net;
 mod net_lobby;
+mod nuke_fx;
 mod pack_lint;
 mod pad_input;
 mod pad_match;
@@ -325,6 +326,7 @@ pub const USAGE: &[&str] = &[
     "  farust balance-patch validate PATCH_DIR [GAME_DIR] [--synthetic] | new ID [--dir DIR] | season SEASON.toml [RESULTS ..] [--arm-of MATCH_ID]",
     "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
     "  farust aeon-pool snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M] [--tag NAME]   (Phase 159: Aeon build mercury pool before / after shots; FARUST_AEON_POOL=0 = before)",
+    "  farust nuke-fx snapshot [GAME_DIR] [--faction F] [--two] [--distances 80,700] [--out DIR]   (Phase 207: staged FA nukes, frames at 0/1/3/6/12 s with pixel coverage; FARUST_NUKE_FX=0 = before)",
     "  farust weapon-fire parity|snapshot [GAME_DIR] [--faction F] [--units A,B] [--out FILE|DIR] [--check]   (Phase 208: per-weapon fire looks against FA; FARUST_PER_WEAPON_FX=0 = before)",
     "  farust build-looks snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--scenes pgen,landfactory,factory_tank] [--progress 10,50,90] [--zoom 8,play] [--tag NAME] [--content]   (Phase 202: FA Seraphim / Aeon build looks before / after; FARUST_BUILD_LOOKS=0 = before)",
     "  farust construction snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--progress 10,40,70,100] [--map M] [--size WxH] [--distance M] [--structure factory|generator|radar] [--content DIR] [--crop F] [--frames]   (Phase 191: per-faction construction look, the commander building one structure, frames side by side)",
@@ -480,6 +482,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "aeon-pool" => aeon_pool::cmd(args),
         "weapon-fire" => weapon_fire::cmd(args),
         "build-looks" => build_looks::cmd(args),
+        "nuke-fx" => nuke_fx::cmd(args),
         "construction" => construction_style::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "ai-report" => ai_report::cmd(args, parse_game_options(args)?),

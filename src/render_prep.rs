@@ -1726,6 +1726,8 @@ struct FxUnit {
     pos: [f32; 3],
     radius: f32,
     acu: bool,
+    /// Phase 207: the unit's army (a commander's death nuke takes its faction's look).
+    army: crate::skirmish::ArmyId,
 }
 
 /// Visual flight phase of an air unit (derived purely from read-only sim state & frame diffs).
@@ -2063,6 +2065,9 @@ type GlowDraw = ([f32; 3], f32, f32, f32, [f32; 4]);
 /// Phase 181: per-projectile state tracked across frames for trails & real hit-point impacts.
 #[derive(Clone, Copy, Debug)]
 struct PrevProj {
+    /// Phase 207: the firing army (its nuke look) and whether this is a strategic missile.
+    army: crate::skirmish::ArmyId,
+    nuke: bool,
     last_pos: [f32; 3],
     last_dir: [f32; 3],
     target_pos: [f32; 3],
@@ -2177,6 +2182,10 @@ struct LivingFrame {
     /// Phase 202: this frame's Aeon / Seraphim ghost look per build site (slider offset in
     /// world units, mesh scale), from `begin_frame` for `append_frame_instances`.
     build_sites: BTreeMap<(i64, i64, String), GhostLook>,
+    /// Phase 207: strategic nukes / commander death nukes / interceptions playing their stages.
+    nukes: Vec<crate::nuke_fx::NukeSequence>,
+    /// Phase 207: camera shakes of those nukes not yet taken by the live view.
+    nuke_shakes: Vec<crate::nuke_fx::Shake>,
 }
 
 /// Phase 202: where FA's slider and build shader put a construction ghost this frame.
@@ -3067,7 +3076,7 @@ fn update_unit_vis<'a>(
     };
     let pos = [xy[0], terrain_y + 0.9 * zb + lift, xy[1]];
     if vis {
-        st.vis_fx = Some(FxUnit { pos, radius, acu: u.role == Role::Commander });
+        st.vis_fx = Some(FxUnit { pos, radius, acu: u.role == Role::Commander, army: u.army });
     } else if let Some(d) = st.vis_fx.take()
         && primed
     {
@@ -5842,6 +5851,23 @@ impl LivingBattlefield {
         }
     }
 
+    /// Phase 207: camera shakes of staged nukes since the last call (the live view applies the
+    /// ones whose radius reaches the camera).
+    pub fn take_nuke_shakes(&self) -> Vec<crate::nuke_fx::Shake> {
+        std::mem::take(&mut self.frame.borrow_mut().nuke_shakes)
+    }
+
+    /// Phase 207: live particles of the effect pool (the nuke snapshot's budget report).
+    pub fn vfx_live(&self) -> usize {
+        self.frame.borrow().vfx.active_count()
+    }
+
+    /// Phase 207: nukes still playing their stages (tests, the strip report).
+    #[allow(dead_code)]
+    pub fn live_nukes(&self) -> usize {
+        self.frame.borrow().nukes.len()
+    }
+
     /// Phase 76: see `ribbon_wakes` (set by the renderer before each frame).
     pub fn set_ribbon_wakes(&self, on: bool) {
         self.ribbon_wakes.set(on);
@@ -5966,6 +5992,8 @@ impl LivingBattlefield {
             f.units = UnitVisTable::default();
             f.dying.clear();
             f.wrecks_seen.clear();
+            f.nukes.clear();
+            f.nuke_shakes.clear();
             f.dead_poses.clear();
             f.prev_proj.clear();
             f.proj_hidden.clear();
@@ -6388,7 +6416,17 @@ impl LivingBattlefield {
             for (_, d) in vanished_fx {
                 // Phase 144: every death flashes light onto the terrain around it.
                 f.vfx.spawn_ground_flash(d.pos, if d.acu { 34.0 } else { (d.radius * zb * 2.2).clamp(2.0, 26.0) });
-                if d.acu {
+                if d.acu && crate::nuke_fx::enabled() {
+                    // Phase 207: FA's ACU death weapons spawn their faction's strategic-nuke
+                    // controller (UEL0001 TIFMissileNukeCDR → UEFNukeEffectController01, UAL0001
+                    // AIFQuantumWarhead02, URL0001 CIFEMPFluxWarhead02, XSL0001
+                    // InainoEffectController01): the same staged look.
+                    let ground = [d.pos[0], crate::play::sample_terrain_y(scmap, d.pos[0], d.pos[2]), d.pos[2]];
+                    f.nukes.push(crate::nuke_fx::NukeSequence::impact(
+                        ground,
+                        crate::nuke_fx::NukeLook::of_army(world, d.army),
+                    ));
+                } else if d.acu {
                     if !self.effects.nuke.is_empty() {
                         f.vfx.spawn_emitters(
                             &self.effects.nuke,
@@ -6672,6 +6710,8 @@ impl LivingBattlefield {
                 f.prev_proj.insert(
                     id,
                     PrevProj {
+                        army: p.army,
+                        nuke: p.is_nuke,
                         last_pos: pos,
                         last_dir: dir,
                         target_pos,
@@ -6956,6 +6996,8 @@ impl LivingBattlefield {
             f.prev_proj.insert(
                 id,
                 PrevProj {
+                    army: p.army,
+                    nuke: p.is_nuke,
                     last_pos: pos,
                     last_dir: dir,
                     target_pos,
@@ -7003,7 +7045,19 @@ impl LivingBattlefield {
                         cand
                     };
                     let r = pp.r;
-                    if r >= 18.0 {
+                    let reached = pp.t_frac >= 0.80 || dist3(pp.last_pos, pp.target_pos) <= pp.speed_per_tick * 1.6;
+                    if pp.nuke && crate::nuke_fx::enabled() {
+                        // Phase 207: FA's staged nuke (the launcher's faction look) where it
+                        // lands; shot down, the defender's interceptor burst in mid-air instead
+                        // (FA spawns no nuke controller when the missile hits a projectile).
+                        if reached {
+                            let look = crate::nuke_fx::NukeLook::of_army(world, pp.army);
+                            f.nukes.push(crate::nuke_fx::NukeSequence::impact(pp.target_pos, look));
+                        } else {
+                            let def = nearest_anti_nuke_look(world, pp.army, pp.last_pos);
+                            f.nukes.push(crate::nuke_fx::NukeSequence::intercept(pp.last_pos, def));
+                        }
+                    } else if r >= 18.0 {
                         if !self.effects.nuke.is_empty() {
                             f.vfx.spawn_emitters(
                                 &self.effects.nuke,
@@ -7305,6 +7359,17 @@ impl LivingBattlefield {
 
         drop(_sec);
         let _sec = crate::profiler::scope("render.begin.vfx");
+        // Phase 207: staged nukes fire their due stages (sim-time paced, like the particles).
+        if !f.nukes.is_empty() {
+            let step_dt = if f.primed { dt } else { 0.05 };
+            let mut nukes = std::mem::take(&mut f.nukes);
+            for n in &mut nukes {
+                n.advance(step_dt, &mut f.vfx, &self.effects);
+                f.nuke_shakes.extend(n.take_shakes());
+            }
+            nukes.retain(crate::nuke_fx::NukeSequence::alive);
+            f.nukes = nukes;
+        }
         // A fresh renderer (snapshot) advances newly seeded particles into mid-life.
         f.vfx.step(if f.primed { dt } else { 0.05 });
         f.primed = true;
@@ -10372,6 +10437,43 @@ mod tests {
         assert!(shown_seen > 0, "some shells reached the target's vision");
     }
 
+    /// Phase 207: a strategic missile landing in the viewer's fog plays no nuke for that viewer
+    /// (FA hands the army to every emitter; the Phase 159 rule: a shot hidden in the fog
+    /// draws no impact). One landing in sight plays, and without fog both play.
+    #[test]
+    fn phase207_nuke_in_the_fog_plays_nothing_for_that_viewer() {
+        if !crate::nuke_fx::enabled() {
+            return;
+        }
+        let s = crate::sim::SCALE;
+        let mut w = crate::skirmish::tests::test_world(5);
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        // 70 m from army 0's commander (50, 50): its death nuke stays out of the count.
+        w.spawn_unit(0, "RT", (60 * s, 120 * s)).unwrap();
+        let seen = w.bench_spawn_nuke(1, (200 * s, 120 * s), (60 * s, 120 * s));
+        let fogged = w.bench_spawn_nuke(1, (200 * s, 120 * s), (160 * s, 40 * s));
+        let (fog, clear) = (LivingBattlefield::default(), LivingBattlefield::default());
+        let mut interp = crate::interp::RenderInterp::default();
+        let (mut fog_max, mut clear_max) = (0, 0);
+        for _ in 0..600 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            fog.begin_frame(&w, &alive, &interp, &scmap, Some(0), 1.0);
+            clear.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+            fog_max = fog_max.max(fog.live_nukes());
+            clear_max = clear_max.max(clear.live_nukes());
+            if !w.projectiles().any(|p| p.id == seen || p.id == fogged) {
+                break;
+            }
+        }
+        assert!(!w.projectiles().any(|p| p.id == seen || p.id == fogged), "both missiles landed");
+        assert_eq!(clear_max, 2, "no fog: both nukes play");
+        assert_eq!(fog_max, 1, "the one landing in the viewer's fog plays nothing");
+    }
+
     #[test]
     fn living_normalization_matches_template_space() {
         let (off, s) = normalization_for_bounds([-2.0, 1.0, -4.0], [2.0, 5.0, 4.0], 4.0);
@@ -11065,4 +11167,22 @@ mod tests {
             assert_eq!(still, open, "{id}: door_open must not deform an FA factory without a door clip");
         }
     }
+}
+
+/// Phase 207: the faction look of the anti-nuke that most likely shot down `army`'s missile at
+/// `at` (the nearest enemy strategic-defence structure; the sim's intercept event names none).
+fn nearest_anti_nuke_look(
+    world: &crate::skirmish::Skirmish,
+    army: crate::skirmish::ArmyId,
+    at: [f32; 3],
+) -> crate::nuke_fx::NukeLook {
+    let s = crate::sim::SCALE as f32;
+    world
+        .units()
+        .filter(|u| u.role == crate::skirmish::Role::MissileDefense && !world.are_allies(army, u.army))
+        .min_by(|a, b| {
+            let d = |u: &crate::skirmish::Unit| (u.pos.x as f32 / s - at[0]).hypot(u.pos.y as f32 / s - at[2]);
+            d(a).total_cmp(&d(b))
+        })
+        .map_or(crate::nuke_fx::NukeLook::Uef, |u| crate::nuke_fx::NukeLook::of_army(world, u.army))
 }

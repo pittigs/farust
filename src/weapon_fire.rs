@@ -532,7 +532,7 @@ fn fire_line(
 }
 
 /// Frames side by side with a 4 px gap.
-fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
+pub(crate) fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
     let read = |p: &PathBuf| -> Result<(u32, u32, Vec<u8>), String> {
         let f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
         let mut dec = png::Decoder::new(std::io::BufReader::new(f));

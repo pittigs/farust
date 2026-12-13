@@ -37,7 +37,18 @@ pub const TARMAC_PATHS: [&str; 12] = [
     "env/Common/decals/Tarmacs/Tar12x_cybran_01_albedo.dds",
     "env/Common/decals/Tarmacs/Tar12x_seraphim_01_albedo.dds",
 ];
-pub const KINDS: usize = TARMAC_BASE + TARMAC_PATHS.len();
+/// Phase 207: FA's permanent strategic-nuke marks (`CreateDecal(.., duration 0, ..)` in the
+/// nuke controllers), one kind per texture; from `NUKE_BASE`.
+pub const NUKE_BASE: usize = TARMAC_BASE + TARMAC_PATHS.len();
+pub const NUKE_PATHS: [&str; 4] = [
+    "env/Common/decals/crater01_albedo.dds",
+    "env/Common/decals/nuke_scorch_003_albedo.dds",
+    "env/Common/decals/nuke_scorch_001_albedo.dds",
+    "env/Common/decals/Scorch_012_albedo.dds",
+];
+/// The FA texture names in [`crate::nuke_fx::decals`], in [`NUKE_PATHS`] order.
+const NUKE_NAMES: [&str; 4] = ["crater01", "nuke_scorch_003", "nuke_scorch_001", "scorch_012"];
+pub const KINDS: usize = NUKE_BASE + NUKE_PATHS.len();
 
 /// Max live marks per kind.
 pub const BUDGET: [usize; KINDS] = {
@@ -66,6 +77,11 @@ pub const TEXTURES: [&str; KINDS] = {
     let mut i = 0;
     while i < TARMAC_PATHS.len() {
         t[TARMAC_BASE + i] = TARMAC_PATHS[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < NUKE_PATHS.len() {
+        t[NUKE_BASE + i] = NUKE_PATHS[i];
         i += 1;
     }
     t
@@ -109,6 +125,9 @@ pub fn tarmac_spec(unit_type: &str) -> Option<&'static TarmacSpec> {
         })
         .get(&unit_type.to_ascii_uppercase())
 }
+/// Phase 207: a strategic missile that vanishes after this fraction of its flight landed (the
+/// renderer's rule in `render_prep`); earlier it was shot down.
+pub const NUKE_REACHED_FRAC: f32 = 0.8;
 /// Distance (map units) a land unit travels between two tread marks.
 const TREAD_SPACING: f32 = 2.5;
 
@@ -137,6 +156,10 @@ pub struct DecalTracker {
     /// Splash shells in flight: id → (target x, z, splash radius).
     shells: BTreeMap<u32, (f32, f32, f32)>,
     tread_last: BTreeMap<UnitId, (f32, f32)>,
+    /// Phase 207: strategic missiles in flight: id → (target x, z, army, flight fraction).
+    nukes: BTreeMap<u32, (f32, f32, crate::skirmish::ArmyId, f32)>,
+    /// Phase 207: nuke marks waiting for their FA delay: (due tick, kind, mark).
+    nuke_due: Vec<(u64, usize, Mark)>,
     /// Phase 159: structures that already have their tarmac mark.
     tarmac_seen: BTreeSet<UnitId>,
     /// Bumped whenever the visible decal set changes (adds / expiry / fade step).
@@ -144,6 +167,19 @@ pub struct DecalTracker {
 }
 
 impl DecalTracker {
+    /// Phase 207: queues FA's permanent decals of `look`'s nuke at `(x, z)`, each after its
+    /// delay (`size` is FA's full width).
+    fn queue_nuke(&mut self, look: crate::nuke_fx::NukeLook, x: f32, z: f32, tick: u64, seed: u32) {
+        for d in crate::nuke_fx::decals(look) {
+            let Some(i) = NUKE_NAMES.iter().position(|n| n.eq_ignore_ascii_case(d.texture)) else {
+                continue;
+            };
+            let due = tick + (d.at * 10.0).round() as u64;
+            let yaw = (seed % 628) as f32 / 100.0;
+            self.nuke_due.push((due, NUKE_BASE + i, Mark { x, z, radius: d.size * 0.5, yaw, born: due }));
+        }
+    }
+
     fn push(&mut self, kind: usize, m: Mark) {
         let cap = budget(kind);
         let q = &mut self.marks[kind];
@@ -221,9 +257,15 @@ impl DecalTracker {
             if let Some((x, z)) = self.cmdr_last.remove(&a)
                 && !first
             {
-                self.push(SCORCH, Mark { x, z, radius: 30.0, yaw: 0.4, born: tick });
-                self.push(CRATER, Mark { x, z, radius: 22.0, yaw: 0.4, born: tick });
-                changed = true;
+                if crate::nuke_fx::enabled() {
+                    // Phase 207: FA's ACU death weapons run the faction's nuke controller, so
+                    // the commander leaves that controller's permanent decals.
+                    self.queue_nuke(crate::nuke_fx::NukeLook::of_army(w, a), x, z, tick, u32::from(a) + 40);
+                } else {
+                    self.push(SCORCH, Mark { x, z, radius: 30.0, yaw: 0.4, born: tick });
+                    self.push(CRATER, Mark { x, z, radius: 22.0, yaw: 0.4, born: tick });
+                    changed = true;
+                }
             }
         }
         if self.wrecks_seen.len() > 4 * BUDGET[CRATER] {
@@ -231,10 +273,47 @@ impl DecalTracker {
             self.wrecks_seen.retain(|id| live.contains(id));
         }
 
+        // Phase 207: a strategic missile that landed leaves its controller's permanent decals;
+        // one shot down mid-air (vanished before 80 % of its flight, the renderer's rule) none.
+        let staged = crate::nuke_fx::enabled();
+        if staged {
+            let now: BTreeMap<u32, (f32, f32, crate::skirmish::ArmyId, f32)> = w
+                .projectiles()
+                .filter(|p| p.is_nuke)
+                .map(|p| {
+                    let frac = p.ticks_lived as f32 / p.total_ticks.max(1) as f32;
+                    (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.army, frac))
+                })
+                .collect();
+            let landed: Vec<(u32, (f32, f32, crate::skirmish::ArmyId, f32))> =
+                self.nukes.iter().filter(|(id, _)| !now.contains_key(id)).map(|(id, v)| (*id, *v)).collect();
+            for (id, (x, z, army, frac)) in landed {
+                if frac >= NUKE_REACHED_FRAC {
+                    self.queue_nuke(crate::nuke_fx::NukeLook::of_army(w, army), x, z, tick, id);
+                }
+            }
+            self.nukes = now;
+        }
+        // A finished game stops the sim tick (the deciding ACU death): stamp what is pending.
+        let over = w.result().is_some();
+        let due: Vec<(u64, usize, Mark)> = self
+            .nuke_due
+            .iter()
+            .filter(|d| d.0 <= tick || over)
+            .map(|&(t, k, m)| (t, k, Mark { born: t.min(tick), ..m }))
+            .collect();
+        if !due.is_empty() {
+            self.nuke_due.retain(|d| d.0 > tick && !over);
+            for (_, kind, m) in due {
+                self.push(kind, m);
+            }
+            changed = true;
+        }
+
         // Scorch where splash shells vanished.
         let now: BTreeMap<u32, (f32, f32, f32)> = w
             .projectiles()
-            .filter(|p| p.splash_radius > 0)
+            .filter(|p| p.splash_radius > 0 && !(staged && p.is_nuke))
             .map(|p| (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.splash_radius as f32 / s)))
             .collect();
         let landed: Vec<(u32, (f32, f32, f32))> =
@@ -303,6 +382,7 @@ impl DecalTracker {
         let mut idx = Vec::with_capacity(marks.len() * 24);
         for m in marks {
             let alpha = match LIFE_TICKS[kind] {
+                0 if kind >= NUKE_BASE => 0.95,
                 0 if kind >= TARMAC_BASE => 0.92,
                 0 => 0.55,
                 life => {
@@ -363,7 +443,7 @@ mod tests {
         }
         assert!(rows >= 200, "tarmac table too small: {rows}");
         assert_eq!(kinds.len(), TARMAC_PATHS.len(), "every base texture is used");
-        assert_eq!(KINDS, 16);
+        assert_eq!(KINDS, 20);
         assert_eq!(TEXTURES[TARMAC_BASE], TARMAC_PATHS[0]);
         assert!(tarmac_spec("ueb0101").is_some(), "UEF factory has a tarmac");
         assert!(tarmac_spec("UEL0001").is_none(), "units have none");
@@ -377,6 +457,41 @@ mod tests {
         }
         assert_eq!(t.marks[SCORCH].len(), BUDGET[SCORCH], "oldest marks are recycled");
         assert_eq!(t.marks[SCORCH][0].x, 50.0);
+    }
+
+    #[test]
+    fn phase207_landed_nuke_leaves_fa_decals_and_intercepted_none() {
+        let mut w = crate::skirmish::tests::test_world(5);
+        let mut t = DecalTracker::default();
+        t.observe(&w);
+        w.step();
+        t.observe(&w);
+        let id = w.bench_spawn_nuke(0, (40_000, 60_000), (100_000, 60_000));
+        // A second missile "vanishes" at 30 % of its flight: shot down, no mark.
+        t.nukes.insert(id + 1_000, (10.0, 10.0, 0, 0.3));
+        let mut landed_at = None;
+        for _ in 0..600 {
+            w.step();
+            t.observe(&w);
+            if landed_at.is_none() && !w.projectiles().any(|p| p.id == id) {
+                landed_at = Some(w.tick());
+            }
+            if landed_at.is_some_and(|l| w.tick() >= l + 12) {
+                break;
+            }
+        }
+        assert!(landed_at.is_some(), "the missile lands");
+        // Test armies have no FA faction key: the UEF look (crater01 50 m + nuke_scorch_003 60 m).
+        let crater = &t.marks[NUKE_BASE];
+        let scorch = &t.marks[NUKE_BASE + 1];
+        assert_eq!((crater.len(), scorch.len()), (1, 1), "one crater and one scorch");
+        assert_eq!((crater[0].radius, scorch[0].radius), (25.0, 30.0));
+        assert!((crater[0].x - 100.0).abs() < 0.01 && (crater[0].z - 60.0).abs() < 0.01);
+        assert_eq!(crater[0].born, landed_at.unwrap() + 8, "FA stamps them 0.8 s after impact");
+        assert_eq!(LIFE_TICKS[NUKE_BASE], 0, "permanent");
+        assert!(!t.marks[SCORCH].iter().any(|m| m.radius >= 30.0), "no old splash scorch for the nuke");
+        assert!(t.marks[NUKE_BASE + 2].is_empty() && t.marks[NUKE_BASE + 3].is_empty());
+        assert!(t.marks[NUKE_BASE..].iter().all(|q| q.iter().all(|m| m.x > 50.0)), "intercepted: no mark");
     }
 
     #[test]

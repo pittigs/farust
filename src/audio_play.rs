@@ -225,6 +225,18 @@ impl Fac {
         }
     }
 
+    /// Phase 207: the strategic missile's impact cues per FA data: the projectile's
+    /// `OnImpact` sound plus, for UEF, its effect controller's blueprint `Audio` (FA plays
+    /// `Cybran_Nuke_Impact` there). Aeon, Cybran and Seraphim play one cue.
+    fn strategic_impact(self) -> &'static [&'static str] {
+        match self {
+            Fac::Uef => &["UEF_Nuke_Impact", "Cybran_Nuke_Impact"],
+            Fac::Aeon => &["Aeon_Nuke_Impact"],
+            Fac::Cybran => &["Cybran_Nuke_Impact"],
+            Fac::Seraphim => &["XSB2305_Impact"],
+        }
+    }
+
     fn destroy(self, structure: bool, tier: u8) -> &'static str {
         match (self, structure, tier) {
             (Fac::Uef, true, _) => "UEB_Destroy_Med_Land",
@@ -2670,7 +2682,22 @@ impl GameAudio {
                 let p = Some(wpos);
                 let fac = Self::impact_fac(world, *army);
                 if *is_nuke {
-                    self.play("UEF_Nuke_Impact", SPEC_NUKE, p, 1.0);
+                    // Phase 207: the launcher's faction cues (was UEF's for every faction);
+                    // content factions their own bank's nuke cue, else UEF's.
+                    match Self::voice_bank(world, *army) {
+                        VoiceBank::Fa(f) if crate::nuke_fx::enabled() => {
+                            for cue in f.strategic_impact() {
+                                self.play_first(&[*cue, "UEF_Nuke_Impact"], SPEC_NUKE, p, 1.0);
+                            }
+                        }
+                        VoiceBank::Original(_) if crate::nuke_fx::enabled() => {
+                            let own = Self::voice_bank(world, *army).nuke_impact();
+                            self.play_first(&[own.as_str(), "UEF_Nuke_Impact"], SPEC_NUKE, p, 1.0);
+                        }
+                        _ => {
+                            self.play("UEF_Nuke_Impact", SPEC_NUKE, p, 1.0);
+                        }
+                    }
                     self.music_dir.add_combat(6.0);
                 } else if *radius <= 5 * SCALE / 2 {
                     // Phase 152: the sim reports the impact layer, the dealing army and the FA
@@ -3502,6 +3529,9 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
             add(&format!("{fs} {slot} (fallback)"), f.weapon(heavy, aa));
         }
         add(&format!("{fs} ACU death"), f.nuke_impact());
+        for cue in f.strategic_impact() {
+            add(&format!("{fs} strategic missile impact"), cue);
+        }
         for (st, tier, slot) in [(false, 1, "T1"), (false, 2, "T2/T3"), (false, 4, "T4"), (true, 1, "structure")] {
             add(&format!("{fs} {slot} destroyed"), f.destroy(st, tier));
         }

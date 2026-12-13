@@ -172,6 +172,7 @@ pub const ENV_VARS: &[EnvVar] = &[
         Class::Dev,
         "=0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots)",
     ),
+    env("FARUST_NUKE_FX", Class::Dev, "=0 draws nukes as the Phase 144 burst (Phase 207 before / after shots)"),
     env("FARUST_AEON_POOL", Class::Dev, "=0 turns off the Aeon build mercury pool (Phase 159 before / after shots)"),
     env(
         "FARUST_BUILD_LOOKS",

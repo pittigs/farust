@@ -1276,6 +1276,17 @@ fn vs_particle(in: ParticleIn) -> VsOut {
 // - Additive particles return vec4(rgb * a, 0.0)
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Phase 207: mode 10 = additive sprite masked by its alpha (FA's `SrcAlpha, One` blend;
+    // sprites whose shape is only in alpha, e.g. white RGB + ring alpha).
+    if (in.mode >= 9.5) {
+        let tex = textureSampleLevel(t_vfx, s_vfx_clamp, in.uv, i32(in.tex_layer), 0.0);
+        let a = tex.a * in.color.a;
+        let out_rgb = tex.rgb * in.color.rgb * a * 1.85;
+        if (max(out_rgb.r, max(out_rgb.g, out_rgb.b)) < 0.004) {
+            discard;
+        }
+        return vec4<f32>(out_rgb, 0.0);
+    }
     // Phase 181: procedural soft-profile ribbons (mode 8 = additive tracer/laser/beam,
     // mode 9 = alpha smoke/contrail ribbon). U is across width [0..1], V is along length [0..1].
     if (in.mode >= 7.5) {
@@ -6834,7 +6845,8 @@ impl GpuSceneResources {
             if self.shadow_quality.enabled() {
                 rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
             }
-            for k in [3usize, 2, 1, 0] {
+            // Phase 207: the permanent nuke marks first (under craters, scorches and treads).
+            for k in (crate::decals::NUKE_BASE..crate::decals::KINDS).chain([3usize, 2, 1, 0]) {
                 if let (Some(Some((vb, ib, n))), Some(Some(bg))) =
                     (self.dyn_decal_geo.get(k), self.dyn_decal_bgs.get(k))
                 {
