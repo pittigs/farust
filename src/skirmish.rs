@@ -67,6 +67,9 @@ pub mod salvage;
 #[cfg(test)]
 mod salvage_tests;
 mod state_dump;
+pub mod team_share;
+#[cfg(test)]
+mod team_share_tests;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
     TeleportSpec, buff_calc,
@@ -1148,7 +1151,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      profile, track their target and can be intercepted by tactical missile defence; stun
 ///      buffs respect `TargetAllow` (Medusa: `TECH1,TECH2`). Changes games with artillery,
 ///      mobile missile launchers, minimum-range weapons or EMP stun weapons.
-pub const RULES_VERSION: u32 = 36;
+/// 37 = Phase 195 team resource sharing: `Command::SetShare` sets, per allied army and
+///      resource, a percentage of the army's gross production that flows to that ally every
+///      economy tick (integer, order independent, never destroying resources; see
+///      [`team_share`]); the hard / normal AI shares a sustained surplus with a stalling
+///      teammate (profile knob `team_share`). Games without shares (every 1v1, every team
+///      game where nobody shares) simulate exactly as rules 36.
+pub const RULES_VERSION: u32 = 37;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -3693,6 +3702,14 @@ pub enum Command {
         unit_type: String,
         count: u32,
     },
+    /// Phase 195: share `pct` percent (0–100) of this army's gross income of `resource`
+    /// ([`team_share::SHARE_MASS`] / [`team_share::SHARE_ENERGY`]) with ally `to` until
+    /// changed; the sum over all allies per resource is clamped to 100.
+    SetShare {
+        to: ArmyId,
+        resource: u8,
+        pct: u8,
+    },
 }
 
 /// Largest coordinate (and formation spacing) a command may carry, in sim units. About three
@@ -4623,6 +4640,8 @@ pub struct Skirmish {
     mission_eco: Vec<[i64; 5]>,
     /// Phase 53: recent map pings `(tick, army, kind, position)`, oldest first (≤ 32).
     pings: VecDeque<(u64, ArmyId, u8, (i64, i64))>,
+    /// Phase 195: team resource shares (percent of gross income per ally), flows and totals.
+    team_shares: team_share::TeamShares,
     flow_cache: FlowFieldCache,
     /// Phase 98: corridor flow fields of formations `(formation, layer)` (derived, unhashed).
     group_fields: BTreeMap<(u32, NavLayer), Arc<flowfield::FlowField>>,
@@ -4797,6 +4816,7 @@ impl Skirmish {
             scripting: false,
             mission_eco: Vec::new(),
             pings: VecDeque::new(),
+            team_shares: team_share::TeamShares::default(),
             flow_cache: FlowFieldCache::new(),
             group_fields: BTreeMap::new(),
             spatial,
@@ -7391,6 +7411,7 @@ impl Skirmish {
                 true
             }
             Command::GiveUnits { units, to } => self.give_units(army, &units, to) > 0,
+            Command::SetShare { to, resource, pct } => self.apply_set_share(army, to, resource, pct),
             Command::MoveWaypoint { units, index, x, y } => {
                 let p = self.clamp_cmd(x, y);
                 let mut any = false;
@@ -8132,6 +8153,8 @@ impl Skirmish {
             income[a].0 += eco[0];
             income[a].1 += eco[1];
         }
+        // Phase 195: gross production (before upkeep) — what team shares are a percentage of.
+        let mut gross = income.clone();
         // Credit gross energy and unconditional mass income before deducting maintenance upkeep,
         // so full storage does not clip incoming energy before paying structure upkeep.
         for (i, a) in self.armies.iter_mut().enumerate() {
@@ -8179,6 +8202,7 @@ impl Skirmish {
                 let full_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
                 let prod_m = ((full_m as i128 * f as i128) / EFF_FULL as i128) as i64;
                 income[army as usize].0 += prod_m;
+                gross[army as usize].0 += prod_m;
                 a.mass += prod_m;
             }
             if let Some(u) = self.units.get_mut(&id) {
@@ -8194,6 +8218,8 @@ impl Skirmish {
                 }
             }
         }
+        // Phase 195: team shares move after production and upkeep, before the storage clamp.
+        self.transfer_team_shares(&gross, &mut income);
         let mut overflow = vec![(0i64, 0i64); n_armies];
         for (i, (a, (m, e))) in self.armies.iter_mut().zip(income).enumerate() {
             a.income_mass = m;
@@ -13550,6 +13576,8 @@ impl Skirmish {
                 m(&mut h, &v.to_le_bytes());
             }
         }
+        // Phase 195: share settings (only when any is set).
+        self.mix_team_shares(&mut h);
         for c in &self.mass_claims {
             m(&mut h, &c.unwrap_or(0).to_le_bytes());
         }

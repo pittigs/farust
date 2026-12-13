@@ -178,6 +178,8 @@ mod steam_client;
 mod steam_net;
 mod strategic_icons;
 mod structure_idle;
+mod team_share_bench;
+mod team_share_ui;
 mod telemetry;
 mod telemetry_server;
 mod templates;
@@ -307,6 +309,7 @@ pub const USAGE: &[&str] = &[
     "  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]",
     "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]",
     "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
+    "  farust team-share-bench [GAME_DIR] --teams 1-4 --share off|on|team0 [--maps M1,M2] [--seeds 1-100] [--max-ticks N] [--threads K] [--out FILE.json]  (Phase 195)",
     "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]",
     "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick] [--gameplay] [--artillery]   (Phase 193: --artillery = shell flight, spread, lead, MinRadius, unpack table)",
     "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
@@ -455,6 +458,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "server-info" => selfhost::cmd_server_info(args),
         "relay-bench" => relay_bench::cmd_relay_bench(args),
         "ai-arena" => cmd_ai_arena(args),
+        "team-share-bench" => team_share_bench::cmd(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
         "balance-patch" => balance_patch::cmd(args, parse_game_options(args)?),
         "adjacency" => adjacency_view::cmd(args),

@@ -8,7 +8,37 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v36 — current (protocol v31, replay header v10, settings schema 20)
+### rules v37 — current (protocol v32, replay header v10, settings schema 20)
+
+- **Phase 195: team resource sharing.**
+  - **What it does.** In a team game you can give each ally a share of your income: per ally,
+    separately for mass and energy, a whole percentage of what you produce. It keeps flowing
+    every tick until you change it. Your shares of one resource add up to at most 100 %.
+  - **The rule.** The share is taken from your own gross production only (extractors,
+    generators, fabricators and the like, not reclaim or what allies send you), after your
+    structures' upkeep and before storage fills. You never go into debt to pay a share, and
+    an ally whose storage is full leaves the rest with you. Shares to a defeated army, or to
+    an army that is no longer your ally, end by themselves. The maths is integer-only and
+    conserves every unit, so lockstep games and replays stay in sync.
+  - **Panel.** `Ctrl+Shift+T`, or click the **SHARE** badge on the economy bar, opens the
+    team-share panel: per ally a mass and an energy slider, a typed value, quick buttons
+    0 / 10 / 25 / 50 and −/+ 5, and the flow per second. A summary shows gross income, what
+    goes out (and to whom), what comes in (and from whom), and net. Keyboard: Up / Down pick
+    a slider, Left / Right step 5 (Shift: 1), digits + Enter type a value, Esc closes.
+    Gamepads reach it through the pad key menu.
+  - **Badge.** The economy bar shows what you give and receive per second. The tooltip names
+    every ally and percentage. Observers and replays see every army's shares, read-only.
+  - **AI.** Normal, hard and Nemesis AIs share part of a sustained surplus with a stalling
+    teammate, and stop before they would starve themselves. In AI team matches this changes
+    who wins within the noise. 1v1 games are bit-identical.
+  - **Stats.** The score screen adds MASS −/+ and ENGY −/+ columns (given / received) when
+    anyone shared. The coach report and the Analysis summary show the same totals. Share
+    changes appear as SHARE bookmarks on the replay timeline.
+  - **Versions.** Rules 34 → 35, protocol 31 → 32 (new command `SetShare`). Replays from
+    rules 34 play in the archived build (`farust legacy`). Saves carry the shares without a
+    format change.
+
+### rules v36 (protocol v31, replay header v10, settings schema 20)
 
 - **Phase 193: mobile artillery and missile launchers match FA** (rules 36; rules-35 replays
   play in the archived build).

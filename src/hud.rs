@@ -646,6 +646,8 @@ pub enum HudAction {
     EnhRemove(u16),
     /// Phase 198: cancel button of a queued / running enhancement row.
     EnhCancel(u16),
+    /// Phase 195: the team-share badge next to the economy panel (opens the share panel).
+    TeamShare,
 }
 
 /// Phase 21 modal match overlay.
@@ -661,11 +663,18 @@ pub enum MatchMenu {
     Score {
         series: Series,
     },
+    /// Phase 195: team resource sharing panel (does not pause the match).
+    TeamShare(crate::team_share_ui::SharePanel),
 }
 
 impl MatchMenu {
     pub fn is_open(&self) -> bool {
         !matches!(self, MatchMenu::None)
+    }
+
+    /// Phase 195: the share panel `p` with its typed entry cancelled.
+    pub fn share_without_typing(p: &crate::team_share_ui::SharePanel) -> crate::team_share_ui::SharePanel {
+        crate::team_share_ui::SharePanel { focus: p.focus, typed: None }
     }
 
     pub fn blocks_sim(&self) -> bool {
@@ -685,6 +694,14 @@ pub enum MatchMenuAction {
     WatchReplay,
     /// Phase 105: open the post-game AI coach analysis screen for this match.
     OpenAnalysis,
+    /// Phase 195: set the player's share of `resource` to ally `to` (team-share panel).
+    SetShare {
+        to: crate::skirmish::ArmyId,
+        resource: u8,
+        pct: u8,
+    },
+    /// Phase 195: focus a share value box for typed entry (cell `row * 2 + resource`).
+    FocusShare(usize),
     ContinueWatching,
     QuitToMenu,
     QuitGame,
@@ -708,6 +725,8 @@ pub struct MatchMenuLayout {
     pub buttons: Vec<MatchMenuButton>,
     pub load_rows: Vec<([f32; 4], usize)>,
     pub graph: Option<[f32; 4]>,
+    /// Phase 195: team-share cells (slider, value box, buttons) in panel order.
+    pub share: Vec<crate::team_share_ui::ShareCellLayout>,
 }
 
 impl MatchMenuLayout {
@@ -778,7 +797,14 @@ impl MatchMenuLayout {
                     buttons.push(MatchMenuButton { rect: [bx, by, bw, bh], label, action, active, disabled });
                     by += bh + gap;
                 }
-                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph: None })
+                Some(Self {
+                    scale: 1.0,
+                    panel: [px, py, pw, ph],
+                    buttons,
+                    load_rows: Vec::new(),
+                    graph: None,
+                    share: Vec::new(),
+                })
             }
             MatchMenu::LoadList { entries, selected } => {
                 let pw = (w - 80.0).min(600.0);
@@ -818,7 +844,7 @@ impl MatchMenuLayout {
                         disabled: true,
                     });
                 }
-                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None })
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None, share: Vec::new() })
             }
             MatchMenu::Score { series } => {
                 // Phase 142 (H-08/H-30): during normal play the score is the
@@ -885,7 +911,46 @@ impl MatchMenuLayout {
                         disabled,
                     });
                 }
-                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph })
+                Some(Self {
+                    scale: 1.0,
+                    panel: [px, py, pw, ph],
+                    buttons,
+                    load_rows: Vec::new(),
+                    graph,
+                    share: Vec::new(),
+                })
+            }
+            MatchMenu::TeamShare(_) => {
+                // Phase 195: sliders, value boxes, quick / step buttons and CLOSE.
+                let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+                let (panel, share) = crate::team_share_ui::layout(&view, w, h);
+                let [px, py, pw, ph] = panel;
+                let mut buttons = Vec::new();
+                for (k, c) in share.iter().enumerate() {
+                    let cur = view.rows[k / 2].pct[c.resource as usize];
+                    for (n, &(r, pct)) in c.buttons.iter().enumerate() {
+                        let label = match n {
+                            4 => "-".to_string(),
+                            5 => "+".to_string(),
+                            _ => pct.to_string(),
+                        };
+                        buttons.push(MatchMenuButton {
+                            rect: r,
+                            label,
+                            action: MatchMenuAction::SetShare { to: c.to, resource: c.resource, pct: pct.min(c.max) },
+                            active: n < 4 && pct == cur,
+                            disabled: pct > c.max && n != 4,
+                        });
+                    }
+                }
+                buttons.push(MatchMenuButton {
+                    rect: [px + pw - 158.0, py + ph - 46.0, 140.0, 32.0],
+                    label: crate::loc::tr("share.close", "CLOSE"),
+                    action: MatchMenuAction::Resume,
+                    active: true,
+                    disabled: false,
+                });
+                Some(Self { scale: 1.0, panel, buttons, load_rows: Vec::new(), graph: None, share })
             }
         }
     }
@@ -896,6 +961,17 @@ impl MatchMenuLayout {
         for &(r, idx) in &self.load_rows {
             if rect_hit(r, px, py) {
                 return Some(MatchMenuAction::SelectLoad(idx));
+            }
+        }
+        for (k, c) in self.share.iter().enumerate() {
+            // Phase 195: the track is thin; its hit box is the whole row height.
+            let track = c.slider_hit();
+            if rect_hit(track, px, py) {
+                let pct = crate::team_share_ui::slider_pct(c.slider, px).min(c.max);
+                return Some(MatchMenuAction::SetShare { to: c.to, resource: c.resource, pct });
+            }
+            if rect_hit(c.field, px, py) {
+                return Some(MatchMenuAction::FocusShare(k));
             }
         }
         for b in &self.buttons {
@@ -1288,6 +1364,8 @@ pub struct HudLayout {
     /// Phase 172: compact idle engineer & idle factory counter buttons next to economy.
     pub idle_eng: Option<[f32; 4]>,
     pub idle_fac: Option<[f32; 4]>,
+    /// Phase 195: team-share badge right of the idle counters (team games / shares active).
+    pub share_badge: Option<[f32; 4]>,
     /// Phase 172: visible notification feed cards `(rect, visible_index)` under economy.
     pub alerts: Vec<([f32; 4], usize)>,
     /// Phase 174: first-time hint card `(card, "Got it", "Turn off hints")` while one shows.
@@ -1380,6 +1458,18 @@ impl HudLayout {
         } else {
             (None, None)
         };
+        // Phase 195: share badge — players with an ally, observers / replays once a share is set.
+        let share_badge = {
+            let w0 = &session.world;
+            let show = if share_viewer(session).is_some() {
+                w0.armies().iter().any(|a| w0.may_share_with(session.human_army, a.id))
+            } else {
+                !w0.team_shares().pct.is_empty()
+            };
+            let bx = idle_fac.map_or(econ[0] + econ[2] + 6.0, |r| r[0] + r[2] + 6.0);
+            let bw = 96.0;
+            (show && !session.menu.is_open() && bx + bw + 8.0 <= clock[0]).then_some([bx, econ[1], bw, econ[3]])
+        };
 
         let card_y = h - MARGIN - CARD_H;
         let card = CardLayout::compute(session.card_model(), card_x, card_y, session.upgrades_unit().is_some());
@@ -1432,7 +1522,7 @@ impl HudLayout {
         // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
         let observer_w =
             (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
-        let idle_right = idle_eng.map(|r| r[0] + r[2]);
+        let idle_right = share_badge.or(idle_eng).map(|r| r[0] + r[2]);
         let transmission =
             crate::hud_parity::transmission_rect(session, w, classic, &top_panels, idle_right, observer_w);
         let mut alerts = Vec::new();
@@ -1494,6 +1584,7 @@ impl HudLayout {
             score_toggle,
             idle_eng,
             idle_fac,
+            share_badge,
             alerts,
             hint: (session.ui.hints.current.is_some() && !session.menu.is_open())
                 .then(|| crate::hints::card_rects(w, h)),
@@ -1534,7 +1625,7 @@ impl HudLayout {
         [Some(self.card.panel), Some(self.orders_panel)]
             .into_iter()
             .chain([self.queue.as_ref().map(|q| q.panel), self.enh.as_ref().map(|e| e.panel)])
-            .chain([self.unit_view.as_ref().map(|u| u.panel), self.idle_eng, self.idle_fac])
+            .chain([self.unit_view.as_ref().map(|u| u.panel), self.idle_eng, self.idle_fac, self.share_badge])
             .flatten()
             .chain(self.top_panels.iter().copied())
             .chain(self.alerts.iter().map(|(r, _)| *r))
@@ -1653,6 +1744,9 @@ impl HudLayout {
         }
         if self.idle_fac.is_some_and(|r| rect_hit(r, px, py)) {
             return Some(HudAction::IdleFactoriesClick);
+        }
+        if self.share_badge.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::TeamShare);
         }
         if rect_hit(self.econ_rows[0], px, py) {
             return Some(HudAction::ToggleEconMass);
@@ -1920,6 +2014,7 @@ fn build_hud_geometry_layers(
         };
         draw_economy_panel(session, &layout, &mut hb);
         draw_idle_indicators(session, &layout, &mut hb);
+        draw_share_badge(session, &layout, &mut hb);
         draw_top_right_pod(session, &layout, &mut hb);
         draw_alert_feed(session, &layout, &mut hb);
     }
@@ -2770,6 +2865,7 @@ fn build_hud_geometry_layers(
                 Some(GameResult::Draw) => crate::loc::tr("hud.score.draw", "DRAW - SCORE & STATS"),
                 None => crate::loc::tr("hud.score.title", "MATCH STATISTICS"),
             },
+            MatchMenu::TeamShare(_) => crate::loc::tr("share.title", "TEAM RESOURCE SHARING"),
             MatchMenu::None => String::new(),
         };
         hud_audit_set_bounds(Some(Rect::new(px + 16.0, py, (pw - 32.0).max(4.0), 34.0)));
@@ -2825,7 +2921,7 @@ fn build_hud_geometry_layers(
         if let MatchMenu::Score { series } = &session.menu {
             let rows = session.stats.rows(&session.world);
             let ty = py + 48.0;
-            let hdr = format!(
+            let mut hdr = format!(
                 "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
                 crate::loc::tr("hud.score.col_army", "ARMY"),
                 crate::loc::tr("hud.score.col_built", "BUILT"),
@@ -2836,6 +2932,15 @@ fn build_hud_geometry_layers(
                 crate::loc::tr("hud.score.col_energy", "ENGY+"),
                 "APM"
             );
+            // Phase 195: given / received through team sharing, only when anyone shared.
+            let shared = rows.iter().any(|r| r.shared_any());
+            if shared {
+                hdr.push_str(&format!(
+                    " {:>13} {:>13}",
+                    crate::loc::tr("hud.score.col_share_m", "MASS -/+"),
+                    crate::loc::tr("hud.score.col_share_e", "ENGY -/+")
+                ));
+            }
             hud_audit_set_bounds(Some(Rect::new(px + 18.0, ty, (pw - 36.0).max(4.0), 20.0)));
             draw_label(
                 &mut fg_v,
@@ -2856,10 +2961,14 @@ fn build_hud_geometry_layers(
                 let rgb = army_rgb(&session.world, r.army);
                 push_rect(&mut fg_v, &mut fg_i, px + 18.0, ry + 2.0, 8.0, 12.0, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
                 let nm: String = r.name.chars().take(9).collect();
-                let line = format!(
+                let mut line = format!(
                     "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4.0}",
                     nm, r.built, r.lost, r.kills, r.damage, r.mass_collected, r.energy_collected, r.apm
                 );
+                if shared {
+                    let gr = |k: usize| format!("-{}/+{}", r.shared_given[k], r.shared_received[k]);
+                    line.push_str(&format!(" {:>13} {:>13}", gr(0), gr(1)));
+                }
                 let col = if r.defeated { [0.62, 0.66, 0.72, 1.0] } else { [0.92, 0.96, 1.0, 1.0] };
                 hud_audit_set_bounds(Some(Rect::new(px + 30.0, ry, (pw - 48.0).max(4.0), 22.0)));
                 draw_label(
@@ -2921,6 +3030,24 @@ fn build_hud_geometry_layers(
             }
         }
 
+        if let MatchMenu::TeamShare(panel) = &session.menu {
+            let mut hb = HudBufs {
+                v: &mut v,
+                i: &mut i,
+                ic_v: &mut ic_v,
+                ic_i: &mut ic_i,
+                fg_v: &mut fg_v,
+                fg_i: &mut fg_i,
+                ttf_v: &mut ttf_v,
+                ttf_i: &mut ttf_i,
+                fonts: ttf_fonts.as_deref(),
+                w,
+                h,
+                pal: tint,
+                classic: layout.classic,
+            };
+            draw_share_panel(session, &ml, panel, &mut hb);
+        }
         for b in &ml.buttons {
             let bg = if b.disabled {
                 [0.08, 0.10, 0.12, 0.85]
@@ -3005,6 +3132,8 @@ fn build_hud_geometry_layers(
             match_menu_tooltip(&b.action)
         } else if ml.load_rows.iter().any(|(r, _)| rect_hit(*r, cur.0, cur.1)) {
             match_menu_tooltip(&MatchMenuAction::SelectLoad(0))
+        } else if let Some(a) = ml.hit(cur.0 * ml.scale, cur.1 * ml.scale) {
+            match_menu_tooltip(&a)
         } else {
             Vec::new()
         };
@@ -3678,6 +3807,220 @@ impl HudBufs<'_> {
             hud_audit_set_disabled(true);
         }
         self.text(r[0] + ((r[2] - tw) * 0.5).max(3.0), r[1] + (r[3] - 6.75) * 0.5, 1.35, label, col);
+    }
+}
+
+/// Phase 195: whose shares the panel edits (`None`: observers and replays see all, read-only).
+pub(crate) fn share_viewer(session: &PlaySession) -> Option<crate::skirmish::ArmyId> {
+    (!session.spectate && !session.is_replay()).then_some(session.human_army)
+}
+
+/// Phase 195: the team-share panel body (summary, ally rows with sliders and flows, or the
+/// observer table); the buttons are drawn by the match-menu loop.
+fn draw_share_panel(
+    session: &PlaySession,
+    ml: &MatchMenuLayout,
+    panel: &crate::team_share_ui::SharePanel,
+    b: &mut HudBufs,
+) {
+    use crate::team_share_ui::{ROW_H, SUMMARY_H, ShareView, fmt_rate};
+    let tr = crate::loc::tr;
+    let view = ShareView::compute(&session.world, share_viewer(session));
+    let [px, py, pw, _] = ml.panel;
+    let pal = crate::colorblind::hud_palette();
+    let res_col = [crate::colorblind::rgba(pal.mass, 1.0), crate::colorblind::rgba(pal.energy, 1.0)];
+    let res_name = [tr("hud.econ.mass", "Mass"), tr("hud.econ.energy", "Energy")];
+    let dim = [0.62, 0.70, 0.80, 1.0];
+    let text = [0.92, 0.96, 1.0, 1.0];
+    let out_col = [1.0, 0.70, 0.36, 1.0];
+    let in_col = [0.56, 0.96, 0.52, 1.0];
+    let label = |b: &mut HudBufs, x: f32, y: f32, px_size: f32, strong: bool, s: &str, mw: f32, c: [f32; 4]| {
+        hud_audit_set_bounds(Some(Rect::new(x, y - 1.0, mw.max(4.0), px_size + 6.0)));
+        b.draw_px(x, y, px_size, strong, s, mw, c);
+    };
+    // Summary: gross, out, in, net per resource (players), or the hint for observers.
+    let sy = py + 46.0;
+    b.fg([px + 14.0, sy, pw - 28.0, SUMMARY_H - 8.0], [0.03, 0.05, 0.08, 0.9]);
+    if view.editable() {
+        let cols = [tr("share.gross", "GROSS"), tr("share.out", "OUT"), tr("share.in", "IN"), tr("share.net", "NET")];
+        let cw = ((pw - 28.0 - 90.0) / 4.0).max(60.0);
+        for (k, c) in cols.iter().enumerate() {
+            label(b, px + 104.0 + k as f32 * cw, sy + 4.0, 10.5, true, c, cw - 6.0, dim);
+        }
+        for r in 0..2 {
+            let y = sy + 20.0 + r as f32 * 18.0;
+            label(b, px + 22.0, y, 12.0, true, &res_name[r], 76.0, res_col[r]);
+            let vals = [
+                (format!("+{}/s", fmt_rate(view.gross_s[r])), text),
+                (format!("-{}/s", fmt_rate(view.out_s[r])), out_col),
+                (format!("+{}/s", fmt_rate(view.in_s[r])), in_col),
+                (format!("{}/s", crate::hud_alerts::fmt_signed_rate(view.net_s[r])), text),
+            ];
+            for (k, (v, c)) in vals.iter().enumerate() {
+                label(b, px + 104.0 + k as f32 * cw, y, 12.0, false, v, cw - 6.0, *c);
+            }
+        }
+    } else {
+        label(
+            b,
+            px + 22.0,
+            sy + 8.0,
+            12.0,
+            false,
+            &tr("share.observer", "Every army's shares (read-only)"),
+            pw - 44.0,
+            dim,
+        );
+        let n = view.pairs.len().to_string();
+        label(
+            b,
+            px + 22.0,
+            sy + 28.0,
+            12.0,
+            true,
+            &tr("share.active_n", "{n} active").replace("{n}", &n),
+            pw - 44.0,
+            text,
+        );
+    }
+    let y0 = py + 52.0 + SUMMARY_H;
+    if view.rows.is_empty() {
+        label(b, px + 22.0, y0 + 8.0, 12.0, false, &tr("share.no_allies", "No allies to share with"), pw - 44.0, dim);
+        return;
+    }
+    if !view.editable() {
+        // Observer table: army, out / in per resource (per second).
+        let cols = [tr("share.out", "OUT"), tr("share.in", "IN")];
+        let cw = ((pw - 220.0) / 4.0).max(60.0);
+        for (k, rn) in [&res_name[0], &res_name[0], &res_name[1], &res_name[1]].iter().enumerate() {
+            let hdr = format!("{} {}", rn, cols[k % 2]);
+            label(b, px + 200.0 + k as f32 * cw, y0 + 4.0, 10.5, true, &hdr, cw - 6.0, dim);
+        }
+        for (ri, row) in view.rows.iter().enumerate() {
+            let y = y0 + 26.0 + ri as f32 * 22.0;
+            b.fg([px + 20.0, y + 2.0, 10.0, 12.0], [row.rgb[0], row.rgb[1], row.rgb[2], 1.0]);
+            label(b, px + 36.0, y, 12.0, false, &format!("{} ({})", row.name, row.faction), 160.0, text);
+            let vals = [
+                (row.pct[0], row.out_s[0], out_col),
+                (0, row.in_s[0], in_col),
+                (row.pct[1], row.out_s[1], out_col),
+                (0, row.in_s[1], in_col),
+            ];
+            for (k, (pct, v, c)) in vals.iter().enumerate() {
+                let s = if k % 2 == 0 { format!("{pct}% {}/s", fmt_rate(*v)) } else { format!("{}/s", fmt_rate(*v)) };
+                label(b, px + 200.0 + k as f32 * cw, y, 12.0, false, &s, cw - 6.0, *c);
+            }
+        }
+        return;
+    }
+    // The typed-entry caret blinks only where HUD motion is on (steady under reduced motion and in audits).
+    let blink = !crate::hud_motion::enabled() || stall_blink_on();
+    for (k, row) in view.rows.iter().enumerate() {
+        let ry = y0 + k as f32 * ROW_H;
+        b.fg([px + 14.0, ry + 2.0, pw - 28.0, ROW_H - 4.0], [0.05, 0.07, 0.10, 0.85]);
+        b.fg([px + 20.0, ry + 7.0, 12.0, 12.0], [row.rgb[0], row.rgb[1], row.rgb[2], 1.0]);
+        label(b, px + 38.0, ry + 5.0, 13.0, true, &format!("{} ({})", row.name, row.faction), pw * 0.42, text);
+        // What this ally gives me.
+        if row.in_s.iter().any(|v| *v > 0.0) {
+            let g = tr("share.gives_you", "gives you {m} M / {e} E per s")
+                .replace("{m}", &fmt_rate(row.in_s[0]))
+                .replace("{e}", &fmt_rate(row.in_s[1]));
+            b.draw_px_right(px + pw - 22.0, ry + 6.0, 11.0, false, &g, pw * 0.46, in_col);
+        }
+        for (ci, c) in ml.share.iter().enumerate().skip(k * 2).take(2) {
+            let r = c.resource as usize;
+            let y = c.field[1];
+            label(b, px + 24.0, y + 4.0, 11.5, true, &res_name[r], 52.0, res_col[r]);
+            // Slider: track, fill to the value, headroom limit mark.
+            let t = c.slider;
+            b.fg(t, [0.10, 0.13, 0.18, 1.0]);
+            b.fg([t[0], t[1], t[2] * row.pct[r] as f32 / 100.0, t[3]], res_col[r]);
+            if c.max < 100 {
+                let mx = t[0] + t[2] * c.max as f32 / 100.0;
+                b.fg([mx, t[1] - 3.0, 2.0, t[3] + 6.0], [1.0, 0.40, 0.30, 0.9]);
+            }
+            b.outline(t, 1.0, [0.30, 0.40, 0.52, 0.95]);
+            let knob = t[0] + t[2] * row.pct[r] as f32 / 100.0;
+            b.fg([knob - 3.0, t[1] - 4.0, 6.0, t[3] + 8.0], [0.94, 0.97, 1.0, 1.0]);
+            // Value box (typed entry when focused).
+            let focused = panel.focus == ci;
+            let fr = c.field;
+            b.fg(fr, if focused { [0.06, 0.19, 0.32, 0.96] } else { [0.08, 0.10, 0.14, 0.95] });
+            b.outline(
+                fr,
+                if focused { 1.6 } else { 1.0 },
+                if focused { [0.48, 0.90, 1.0, 1.0] } else { [0.30, 0.40, 0.52, 0.95] },
+            );
+            let val = match (&panel.typed, focused) {
+                (Some(t), true) => format!("{t}{}", if blink { "_" } else { " " }),
+                _ => format!("{}%", row.pct[r]),
+            };
+            label(b, fr[0] + 6.0, fr[1] + 4.0, 12.0, true, &val, fr[2] - 10.0, text);
+            // Flow out to this ally.
+            let fx = c.flow_x;
+            let fw = (px + pw - 18.0 - fx).max(40.0);
+            let flow = format!("-{}/s", fmt_rate(row.out_s[r]));
+            label(b, fx, y + 4.0, 11.5, false, &flow, fw, if row.out_s[r] > 0.0 { out_col } else { dim });
+        }
+    }
+    // Footer: keyboard hint.
+    let fy = ml.panel[1] + ml.panel[3] - 40.0;
+    label(
+        b,
+        px + 18.0,
+        fy,
+        10.5,
+        false,
+        &tr("share.keys", "Up / Down: choose, Left / Right: -/+ 5, digits + Enter: type, Esc: close"),
+        pw - 200.0,
+        dim,
+    );
+}
+
+/// Phase 195: the share badge next to the economy panel — out / in per second while any
+/// share is active, a plain SHARE button otherwise; observers see the number of shares.
+fn draw_share_badge(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    let Some(r) = layout.share_badge else {
+        return;
+    };
+    let tr = crate::loc::tr;
+    let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+    let active = view.active();
+    let hover = session.ui.hud_hover == Some(HudAction::TeamShare);
+    let accent = [0.50, 0.84, 1.0, 1.0];
+    b.panel(r);
+    // Hover shows as the outline only: a lighter fill drops the small text under 4.5:1.
+    if active {
+        b.bg(r, [accent[0], accent[1], accent[2], 0.08]);
+    }
+    if active || hover {
+        b.outline(r, if hover { 2.0 } else { 1.4 }, accent);
+    }
+    let title_col = if active { accent } else { [0.62, 0.70, 0.80, 1.0] };
+    let iw = r[2] - 12.0;
+    hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, r[1] + 3.0, iw, 16.0)));
+    b.draw_px(r[0] + 6.0, r[1] + 4.0, 11.0, true, &tr("share.badge", "SHARE"), iw, title_col);
+    let pal = crate::colorblind::hud_palette();
+    let (mc, ec) = (crate::colorblind::rgba(pal.mass, 1.0), crate::colorblind::rgba(pal.energy, 1.0));
+    if view.viewer.is_none() {
+        let n = tr("share.active_n", "{n} active").replace("{n}", &view.pairs.len().to_string());
+        hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, r[1] + 26.0, iw, 16.0)));
+        b.draw_px(r[0] + 6.0, r[1] + 26.0, 11.0, false, &n, iw, [0.92, 0.96, 1.0, 1.0]);
+        return;
+    }
+    if !active {
+        hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, r[1] + 26.0, iw, 16.0)));
+        b.draw_px(r[0] + 6.0, r[1] + 26.0, 10.5, false, &tr("share.off", "off"), iw, [0.46, 0.52, 0.60, 0.9]);
+        return;
+    }
+    // Rows are language-free (`-` out, `+` in, mass left, energy right); the tooltip names them.
+    let fmt = crate::team_share_ui::fmt_rate;
+    for (k, (sign, vals)) in [("-", view.out_s), ("+", view.in_s)].iter().enumerate() {
+        let y = r[1] + 22.0 + k as f32 * 22.0;
+        let colw = (r[2] - 12.0) * 0.5;
+        hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, y - 1.0, colw * 2.0, 16.0)));
+        b.draw_px(r[0] + 6.0, y, 10.5, false, &format!("{sign}{}", fmt(vals[0])), colw - 2.0, mc);
+        b.draw_px_right(r[0] + r[2] - 6.0, y, 10.5, false, &format!("{sign}{}", fmt(vals[1])), colw - 2.0, ec);
     }
 }
 
@@ -4757,6 +5100,28 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             v.push(crate::loc::tr("hud.idle.eng_hint", "Click: select all idle engineers (RMB: cycle)"));
             v
         }
+        HudAction::TeamShare => {
+            let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+            let mut v = vec![crate::loc::tr("share.title_tt", "Team resource sharing")];
+            if view.viewer.is_some() {
+                // The badge's two rows: total out and in per second (mass, energy).
+                let f = crate::team_share_ui::fmt_rate;
+                let (m, e) = (crate::loc::tr("hud.econ.mass", "Mass"), crate::loc::tr("hud.econ.energy", "Energy"));
+                for (key, def, sign, s) in [("share.out", "OUT", "-", view.out_s), ("share.in", "IN", "+", view.in_s)] {
+                    v.push(format!("{}: {m} {sign}{}/s  {e} {sign}{}/s", crate::loc::tr(key, def), f(s[0]), f(s[1])));
+                }
+            }
+            let lines = view.flow_lines(&session.world);
+            if lines.is_empty() {
+                v.push(crate::loc::tr("share.none", "No shares active"));
+            }
+            v.extend(lines);
+            if let Some(k) = keymap.label(crate::keymap::Action::TeamShare) {
+                v.push(format!("{}: {k}", crate::loc::tr("tt.key", "Key")));
+            }
+            v.push(crate::loc::tr("share.click_open", "Click: open the share panel"));
+            v
+        }
         HudAction::IdleFactoriesClick => {
             let n = session.hud_cache.borrow_mut().idle_factories(session);
             vec![
@@ -4818,6 +5183,12 @@ pub fn match_menu_tooltip(a: &MatchMenuAction) -> Vec<String> {
         MatchMenuAction::WatchReplay => (tr("tt.mm.replay", "Watch the replay of this match"), None),
         MatchMenuAction::OpenAnalysis => (tr("tt.mm.analysis", "Open the AI coach analysis of this match"), None),
         MatchMenuAction::ContinueWatching => (tr("tt.mm.continue", "Keep watching the battlefield"), None),
+        MatchMenuAction::SetShare { .. } => {
+            (tr("tt.share.set", "Share this percentage of your gross income of this resource with this ally"), None)
+        }
+        MatchMenuAction::FocusShare(_) => {
+            (tr("tt.share.field", "Click, type a percentage and press Enter (Left / Right: -/+ 5, Shift: 1)"), None)
+        }
         MatchMenuAction::QuitToMenu => (tr("tt.mm.quit_menu", "Leave the match and return to the main menu"), None),
         MatchMenuAction::QuitGame => (tr("tt.mm.quit_game", "Leave the match and close the game"), None),
     };
@@ -4876,6 +5247,9 @@ pub fn tooltip_at(
         }
         if ml.load_rows.iter().any(|(r, _)| rect_hit(*r, cur.0, cur.1)) {
             return match_menu_tooltip(&MatchMenuAction::SelectLoad(0));
+        }
+        if let Some(a) = ml.hit(cur.0 * ml.scale, cur.1 * ml.scale) {
+            return match_menu_tooltip(&a);
         }
         return Vec::new();
     }

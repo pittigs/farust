@@ -121,6 +121,8 @@ pub enum BookmarkKind {
     Experimental,
     NukeLaunch,
     KillBurst,
+    /// Phase 195: an army started, changed or stopped sharing resources with an ally.
+    ShareChange,
 }
 
 impl BookmarkKind {
@@ -130,6 +132,7 @@ impl BookmarkKind {
             Self::Experimental => 1,
             Self::NukeLaunch => 2,
             Self::KillBurst => 3,
+            Self::ShareChange => 4,
         }
     }
 
@@ -139,6 +142,7 @@ impl BookmarkKind {
             1 => Some(Self::Experimental),
             2 => Some(Self::NukeLaunch),
             3 => Some(Self::KillBurst),
+            4 => Some(Self::ShareChange),
             _ => None,
         }
     }
@@ -149,6 +153,7 @@ impl BookmarkKind {
             Self::Experimental => "EXP",
             Self::NukeLaunch => "NUKE",
             Self::KillBurst => "CLASH",
+            Self::ShareChange => "SHARE",
         }
     }
 
@@ -158,6 +163,7 @@ impl BookmarkKind {
             Self::Experimental => [0.84, 0.42, 1.0, 1.0],
             Self::NukeLaunch => [1.0, 0.62, 0.14, 1.0],
             Self::KillBurst => [0.98, 0.86, 0.28, 1.0],
+            Self::ShareChange => [0.46, 0.94, 0.72, 1.0],
         }
     }
 
@@ -167,6 +173,7 @@ impl BookmarkKind {
             Self::NukeLaunch => 1,
             Self::Experimental => 2,
             Self::KillBurst => 3,
+            Self::ShareChange => 4,
         }
     }
 }
@@ -460,6 +467,8 @@ pub fn collect_replay_analysis(replay: &Replay, catalog: Catalog, map: &MapConte
     let mut recent_kills: VecDeque<(u64, u32, (i64, i64))> = VecDeque::new();
     let mut last_burst_tick: Option<u64> = None;
 
+    let mut share_log_seen = 0usize;
+
     let mut cmd_idx = 0usize;
     while world.tick() < replay.final_tick && world.result().is_none() {
         let cur_tick = world.tick();
@@ -503,6 +512,29 @@ pub fn collect_replay_analysis(replay: &Replay, catalog: Catalog, map: &MapConte
                 _ => {}
             }
         }
+
+        // Phase 195: share setting changes (one bookmark per giver -> receiver and tick).
+        let log = &world.team_shares().log;
+        let mut k = share_log_seen;
+        while k < log.len() {
+            let c = log[k];
+            let mut parts = Vec::new();
+            while k < log.len() && (log[k].tick, log[k].from, log[k].to) == (c.tick, c.from, c.to) {
+                let res = if log[k].resource == crate::skirmish::team_share::SHARE_MASS { "mass" } else { "energy" };
+                parts.push(format!("{res} {}%", log[k].pct));
+                k += 1;
+            }
+            let name = |a: ArmyId| army_info.get(a as usize).map_or_else(|| format!("Army {a}"), |(n, _, _)| n.clone());
+            let why = if c.kind == crate::skirmish::team_share::ShareChangeKind::Cleared { " (cleared)" } else { "" };
+            bookmarks.push(Bookmark {
+                tick: c.tick,
+                kind: BookmarkKind::ShareChange,
+                army: Some(c.from),
+                pos: world.army(c.from).map_or((map.size.0 / 2, map.size.1 / 2), |a| a.start),
+                label: format!("{} shares {} with {}{why}", name(c.from), parts.join(", "), name(c.to)),
+            });
+        }
+        share_log_seen = log.len();
 
         // Detect newly completed experimental units.
         for u in world.units() {
@@ -1649,5 +1681,58 @@ mod tests {
             "expected ACU death bookmark, got {:?}",
             analysis.bookmarks
         );
+    }
+
+    /// Phase 195: share setting changes show on the replay timeline as SHARE bookmarks.
+    #[test]
+    fn share_changes_become_timeline_bookmarks() {
+        let cat = test_catalog();
+        let map = dummy_map("SYNTH_02");
+        let setups = vec![
+            ArmySetup { name: "Red".into(), faction: 0, start: (100 * SCALE, 100 * SCALE), team: 0 },
+            ArmySetup { name: "Gold".into(), faction: 1, start: (140 * SCALE, 100 * SCALE), team: 0 },
+            ArmySetup { name: "Blue".into(), faction: 0, start: (400 * SCALE, 400 * SCALE), team: 1 },
+        ];
+        let mut world =
+            Skirmish::new(cat.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, 9).unwrap();
+        world.attach_map(&map);
+        let mut rec = ReplayRecorder::new("SYNTH_02", 9, setups);
+        let plan = [
+            (5u64, 0u8, Command::SetShare { to: 1, resource: 0, pct: 25 }),
+            (5, 0, Command::SetShare { to: 1, resource: 1, pct: 10 }),
+            (20, 1, Command::SetShare { to: 0, resource: 1, pct: 40 }),
+            (30, 0, Command::SetShare { to: 1, resource: 0, pct: 0 }),
+            // Rejected (enemy): no bookmark.
+            (31, 0, Command::SetShare { to: 2, resource: 0, pct: 50 }),
+        ];
+        for _ in 0..40 {
+            for (t, a, c) in &plan {
+                if *t == world.tick() {
+                    rec.record(world.tick(), *a, c);
+                    world.issue(*a, c.clone());
+                }
+            }
+            world.step();
+            rec.maybe_checkpoint(world.tick(), world.state_hash());
+        }
+        let replay = rec.finish(world.tick(), world.state_hash());
+        let analysis = collect_replay_analysis(&replay, cat, &map).unwrap();
+        assert_eq!(analysis.verified_hash, replay.final_hash);
+        let shares: Vec<&Bookmark> =
+            analysis.bookmarks.iter().filter(|b| b.kind == BookmarkKind::ShareChange).collect();
+        let labels: Vec<&str> = shares.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Red shares mass 25%, energy 10% with Gold",
+                "Gold shares energy 40% with Red",
+                "Red shares mass 0% with Gold"
+            ],
+            "{:?}",
+            analysis.bookmarks
+        );
+        assert_eq!(shares[0].army, Some(0));
+        assert_eq!(shares[0].pos, (100 * SCALE, 100 * SCALE));
+        assert_eq!(BookmarkKind::from_code(BookmarkKind::ShareChange.code()), Some(BookmarkKind::ShareChange));
     }
 }

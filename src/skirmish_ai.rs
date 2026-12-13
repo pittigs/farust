@@ -29,6 +29,7 @@ mod fields;
 mod navy;
 mod salvage;
 mod strategic;
+mod team_share;
 pub use navy::sea_report;
 
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
@@ -436,6 +437,13 @@ pub struct Profile {
     /// expansion while mass is not stalled. Off in every built-in profile except the
     /// tuned `hard` (`data/ai/hard.profile`), so `normal` and the benchmarks are unchanged.
     pub stall_expand: bool,
+    /// Phase 195: share a sustained surplus with a stalling teammate
+    /// ([`team_share`](self::team_share): start at 90 % storage, stop below 50 % or on an own
+    /// stall, hysteresis and cooldown) — `team_share_pct` percent of gross income of that
+    /// resource while it helps. On in `normal` and the tuned `hard` (so `adaptive` and
+    /// Nemesis); off in `easy` and the frozen benchmarks. No effect without teammates.
+    pub team_share: bool,
+    pub team_share_pct: i64,
 }
 
 impl Profile {
@@ -513,6 +521,8 @@ impl Profile {
             react: true,
             tech_afford: true,
             stall_expand: false,
+            team_share: true,
+            team_share_pct: 25,
         };
         match d {
             Difficulty::Easy => Self {
@@ -546,6 +556,7 @@ impl Profile {
                 naval: false,
                 react: false,
                 tech_afford: false,
+                team_share: false,
                 ..normal
             },
             // Phase 79: hard is data — the self-play tuned profile checked in as
@@ -595,6 +606,8 @@ impl Profile {
                 // Phase 155: frozen benchmark — none of the reactive opponent play.
                 react: false,
                 tech_afford: false,
+                // Phase 195: nor team sharing.
+                team_share: false,
                 ..normal
             },
             Difficulty::Normal | Difficulty::Adaptive | Difficulty::Legacy => normal,
@@ -769,6 +782,8 @@ profile_knobs!(
     react,
     tech_afford,
     stall_expand,
+    team_share,
+    team_share_pct,
 );
 
 impl Profile {
@@ -1108,6 +1123,23 @@ impl ScriptedAi {
     /// changes; below it the plan template (or, without a plan, the difficulty profile)
     /// is interpolated toward `normal` knob by knob, like the adaptive AI's levels.
     /// Ignored by the legacy AI.
+    /// Phase 195: forces the profile's `team_share` knob on or off (benchmarks); the rest
+    /// of the difficulty stays as it is. Ignored by the legacy AI.
+    pub fn with_team_share(mut self, on: bool) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.team_share = Some(on);
+        }
+        self
+    }
+
+    /// Phase 195: team shares this AI started and stopped.
+    pub fn share_counts(&self) -> (u32, u32) {
+        match &self.brain {
+            Brain::Smart(s) => (s.share.started, s.share.stopped),
+            Brain::Legacy(_) => (0, 0),
+        }
+    }
+
     pub fn with_strength(mut self, permille: i64) -> Self {
         if let Brain::Smart(s) = &mut self.brain {
             let permille = permille.clamp(0, 1_000);
@@ -1834,6 +1866,8 @@ struct Smart {
     lent: BTreeMap<UnitId, u64>,
     /// Phase 79: explicit profile overriding the difficulty's (tuner candidates).
     custom: Option<Profile>,
+    /// Phase 195: forces the `team_share` knob (`team-share-bench`); `None` = the profile's.
+    team_share: Option<bool>,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
@@ -1874,6 +1908,8 @@ struct Smart {
     fields: fields::FieldAi,
     /// Phase 155: decision counters for `farust ai-report` (write-only).
     behaviour: Behaviour,
+    /// Phase 195: team resource sharing decisions.
+    share: team_share::ShareBrain,
 }
 
 impl Smart {
@@ -1920,6 +1956,7 @@ impl Smart {
             ping_seen: (0, 0),
             lent: BTreeMap::new(),
             custom: None,
+            team_share: None,
             plan: None,
             plan_resolved: None,
             predictor: None,
@@ -1939,6 +1976,7 @@ impl Smart {
             strat: strategic::Strategic::default(),
             fields: fields::FieldAi::default(),
             behaviour: Behaviour::default(),
+            share: team_share::ShareBrain::default(),
         }
     }
 
@@ -2139,6 +2177,11 @@ impl Smart {
         }
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
+        // Phase 195: team shares first (rare, one command per change).
+        if let Some(on) = self.team_share {
+            p.team_share = on;
+        }
+        self.share.plan(w, self.army, &p, &mut out);
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
         self.plan_salvage(&v, &mut out);
@@ -5823,7 +5866,9 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 72); // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand)
+        // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
+        // (team_share, team_share_pct).
+        assert_eq!(Profile::KNOBS.len(), 74);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -5868,6 +5913,10 @@ mod tests {
             let p = Profile::of(d);
             assert!(!p.react && !p.tech_afford, "{d} must play exactly as under rules 26");
             assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
+            assert!(!p.team_share, "{d}: Phase 195 team sharing is off in the benchmarks");
+        }
+        for d in [Difficulty::Normal, Difficulty::Hard, Difficulty::Nemesis, Difficulty::Adaptive] {
+            assert!(Profile::of(d).team_share && Profile::of(d).team_share_pct == 25, "{d} shares with teammates");
         }
         let normal = Profile::of(Difficulty::Normal);
         assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
