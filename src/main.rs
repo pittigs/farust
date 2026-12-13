@@ -3829,6 +3829,7 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         } else {
             None
         },
+        hermetic: false,
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
     if opts.snapshot.is_none() && opts.startup_probe != Some(menu::StartupProbe::Headless) {
