@@ -1681,11 +1681,8 @@ fn map_weapon(
             // Phase 214: per-weapon units also read `FxBeam = EffectTemplate.X` (the UEF
             // Battlecruiser's Hiro cannon); other units keep the Phase 181 mapping, which
             // reads only quoted paths.
-            let from_template = if template_beams {
-                resolve_bp_list(&bfx.fx_beam_et, &[], templates, valid_bps)
-            } else {
-                Vec::new()
-            };
+            let from_template =
+                if template_beams { resolve_bp_list(&bfx.fx_beam_et, &[], templates, valid_bps) } else { Vec::new() };
             let quoted: &[String] = if from_template.is_empty() { &bfx.fx_beam } else { &from_template };
             for bp in quoted {
                 let n = norm_asset_path(bp);

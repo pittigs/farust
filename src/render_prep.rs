@@ -5817,9 +5817,8 @@ impl LivingBattlefield {
     /// `(trail, impact)`, the same choice the projectile pass makes ([`shell_weapon_fx`]).
     pub fn shell_fx_ids(&self, type_id: &str, slot: u8) -> (Vec<String>, Vec<String>) {
         let ids = |v: &[crate::effects::CompiledEmitter]| v.iter().map(|e| e.bp.id.clone()).collect();
-        shell_weapon_fx(&self.effects, type_id, slot).map_or((Vec::new(), Vec::new()), |w| {
-            (ids(&w.trail_emitters), ids(&w.impact))
-        })
+        shell_weapon_fx(&self.effects, type_id, slot)
+            .map_or((Vec::new(), Vec::new()), |w| (ids(&w.trail_emitters), ids(&w.impact)))
     }
 
     /// Phase 208: hitscan anti-air visual shots spawned so far and still flying.

@@ -552,12 +552,11 @@ pub fn format_rows(rows: &[Row]) -> String {
             "contin.".into()
         };
         let width = if r.fa.beam { format!("{:.3} m", r.fa.beam_width) } else { "-".into() };
-        let tex = r
-            .fa
-            .beam_tex
-            .first()
-            .map(|t| t.rsplit('/').next().unwrap_or(t).trim_end_matches(".dds").to_string())
-            .unwrap_or_default();
+        let tex =
+            r.fa.beam_tex
+                .first()
+                .map(|t| t.rsplit('/').next().unwrap_or(t).trim_end_matches(".dds").to_string())
+                .unwrap_or_default();
         let fx = format!("m{} i{} t{} {}", r.fa.fa_counts[0], r.fa.fa_counts[1], r.fa.trail.len(), tex);
         s.push_str(&format!(
             "{:<8} {:>4} {:<21} {:<11} {:<9} {:<9} {:>4}t {:<41} | {:<27} | {:<27} | {}\n",
@@ -615,20 +614,21 @@ fn default_units(faction: &str) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
-/// Builds the firing line: each shooter (army 0) with a held, non-firing UEF T1 tank (army 1)
+/// Builds the firing line: each shooter (army 0) with a held, non-firing UEF T1 tank (army 1; a UEF frigate for ships)
 /// in front of it at 70 % of its shortest surface weapon reach (so every gun fires).
 fn fire_line(
     cat: &Catalog,
     map: &crate::skirmish::MapContext,
     faction: &str,
     units: &[String],
+    centre: Option<(i64, i64)>,
 ) -> Result<(Skirmish, Holds, (i64, i64)), String> {
     let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
     let fe = cat.faction_index("uef").unwrap_or(0);
     let mut w = Skirmish::on_map(cat.clone(), map, &[(0, fi), (1, fe)], 7)?;
     w.remove_initial_commander(0);
     w.remove_initial_commander(1);
-    let centre = (map.size.0 / 2, map.size.1 / 2);
+    let centre = centre.unwrap_or((map.size.0 / 2, map.size.1 / 2));
     let mut hold = Vec::new();
     let n = units.len() as i64;
     for (i, ty) in units.iter().enumerate() {
@@ -645,7 +645,9 @@ fn fire_line(
         let a = (x, centre.1 - d / 2);
         let b = (x, centre.1 + d / 2);
         let me = w.spawn_unit(0, ty, a).ok_or_else(|| format!("cannot place {ty}"))?;
-        let tgt = w.spawn_unit(1, "UEL0201", b).ok_or("cannot place target")?;
+        // Phase 214: ships fire at a held UEF frigate (a tank cannot stand in open water).
+        let tgt_ty = if t.domain == crate::flowfield::NavDomain::Naval { "UES0103" } else { "UEL0201" };
+        let tgt = w.spawn_unit(1, tgt_ty, b).ok_or("cannot place target")?;
         if let Some(u) = w.bench_unit_mut(tgt) {
             // A target no gun kills inside one tick (the hold refills it every tick).
             u.fire_state = FireState::HoldFire;
@@ -698,6 +700,40 @@ fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
     wr.write_image_data(&px).map_err(|e| format!("png write: {e}"))
 }
 
+/// Phase 214: the open-water point nearest the map centre where a firing line of `n` units
+/// fits (terrain at least 4 m under the water over ±25 m along the line and ±7 m per unit
+/// across it), for ships (`weapon-fire snapshot --water`).
+fn water_centre(map: &crate::skirmish::MapContext, n: usize) -> Option<(i64, i64)> {
+    let w = &map.scmap.water;
+    if !w.has_water {
+        return None;
+    }
+    let (sx, sz) = (map.size.0 as f32 / SCALE as f32, map.size.1 as f32 / SCALE as f32);
+    let half = 7.0 * n as f32 + 10.0;
+    let deep = |x: f32, z: f32| {
+        x > 0.0
+            && z > 0.0
+            && x < sx
+            && z < sz
+            && crate::scene::sample_terrain_mesh_height(&map.scmap, x, z) < w.elevation - 4.0
+    };
+    let mut best: Option<(f32, (f32, f32))> = None;
+    let mut z = 30.0;
+    while z < sz - 30.0 {
+        let mut x = 30.0;
+        while x < sx - 30.0 {
+            let fits = [-half, 0.0, half].iter().all(|&dx| [-25.0, 0.0, 25.0].iter().all(|&dz| deep(x + dx, z + dz)));
+            let d = (x - sx / 2.0).powi(2) + (z - sz / 2.0).powi(2);
+            if fits && best.is_none_or(|b| d < b.0) {
+                best = Some((d, (x, z)));
+            }
+            x += 8.0;
+        }
+        z += 8.0;
+    }
+    best.map(|(_, (x, z))| ((x * SCALE as f32) as i64, (z * SCALE as f32) as i64))
+}
+
 fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     let game_dir = game_dir_arg(args);
     let faction = flag(args, "--faction").unwrap_or_else(|| "cybran".into()).to_ascii_lowercase();
@@ -719,7 +755,17 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     let cat = Catalog::load(&game_dir)?;
     let map = crate::skirmish::MapContext::load(&game_dir, &map_id)?;
     let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &cat);
-    let (mut w, hold, centre) = fire_line(&cat, &map, &faction, &units)?;
+    // Phase 214: `--water` puts the line on open water (ships), `--centre X,Z` (m) anywhere.
+    let at = if args.iter().any(|a| a == "--water") {
+        Some(water_centre(&map, units.len()).ok_or_else(|| format!("{map_id}: no open water for the line"))?)
+    } else {
+        flag(args, "--centre").and_then(|s| {
+            let (x, z) = s.split_once(',')?;
+            let m = |v: &str| v.trim().parse::<f32>().ok().map(|v| (v * SCALE as f32) as i64);
+            Some((m(x)?, m(z)?))
+        })
+    };
+    let (mut w, hold, centre) = fire_line(&cat, &map, &faction, &units, at)?;
     let face = |w: &Skirmish, id: u32| -> Option<(i64, i64)> {
         let me = w.unit(id)?;
         w.units()
@@ -824,7 +870,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         Some("parity") => cmd_parity(args),
         _ => Err("usage: farust weapon-fire parity [GAME_DIR] [--faction F] [--units A,B] [--out FILE] [--check] | \
                   weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B] [--out DIR] [--tag T] [--size WxH] \
-                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M]"
+                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z]"
             .into()),
     }
 }
@@ -951,7 +997,9 @@ mod tests {
         for l in ["HiroCannonFront", "HiroCannonBack"] {
             let r = row("XES0307", l);
             assert!(r.fa.beam, "FA's Hiro cannon is a collision beam");
-            assert!(r.now.beam && !r.now.procedural && (r.now.beam_width - 0.66).abs() < 1e-3 && r.now.beam_ticks == 10);
+            assert!(
+                r.now.beam && !r.now.procedural && (r.now.beam_width - 0.66).abs() < 1e-3 && r.now.beam_ticks == 10
+            );
         }
         let novax = row("XEA0002", "OrbitalDeathLaserWeapon");
         assert!(novax.now.beam && (novax.now.beam_width - 0.8).abs() < 1e-3 && novax.now.beam_ticks == 80);
