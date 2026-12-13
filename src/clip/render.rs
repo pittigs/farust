@@ -585,6 +585,8 @@ pub fn render_clip(
     play::upload_hud_icons(game_dir, &device, &queue, &mut resources, &session, &meshes);
     let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
     let tree_sites = resources.tree_sites();
+    // Phase 219: tarmac pads follow the warm-up steps too (build starts, deaths).
+    session.decals.borrow_mut().pads.set_rules(meshes.living.tarmac_rules());
 
     // Advance headless from tick 0 -> from_tick (with a short CPU-only VFX/interp warm-up right
     // before from_tick so frame 0 has live trails, animations, decals, and felled trees).

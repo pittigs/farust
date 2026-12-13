@@ -1234,6 +1234,8 @@ struct UnitRenderAssets {
     idle_res: Option<IdleResolve>,
     /// Phase 159: blueprint `Physics.MeshExtentsX/Y/Z` (sizes the Aeon build pool).
     mesh_extents: [Option<f32>; 3],
+    /// Phase 219: blueprint `Display.Tarmacs` (FA's pads).
+    tarmacs: Vec<crate::tarmacs::TarmacBp>,
 }
 
 /// Phase 179: a structure type's idle life resolved against its rig.
@@ -3950,6 +3952,8 @@ pub struct LivingBattlefield {
     ribbon_wakes: std::cell::Cell<bool>,
     /// Phase 181: camera metrics for Phase 140 projectile / trail / beam pixel floors.
     view_metrics: std::cell::Cell<ViewMetrics>,
+    /// Phase 219: FA's tarmac data (blueprint entries and terrain variants) of this install.
+    tarmac_rules: Arc<crate::tarmacs::TarmacRules>,
 }
 
 impl Clone for LivingBattlefield {
@@ -3966,6 +3970,7 @@ impl Clone for LivingBattlefield {
             pose_pool: self.pose_pool.clone(),
             ribbon_wakes: std::cell::Cell::new(self.ribbon_wakes.get()),
             view_metrics: std::cell::Cell::new(self.view_metrics.get()),
+            tarmac_rules: Arc::clone(&self.tarmac_rules),
         }
     }
 }
@@ -4879,6 +4884,7 @@ fn content_unit_assets(
                 idle,
                 idle_res,
                 mesh_extents: [None; 3],
+                tarmacs: Vec::new(),
             },
         ));
     }
@@ -5311,6 +5317,7 @@ impl LivingBattlefield {
                     idle,
                     idle_res,
                     mesh_extents: infos[i].as_ref().map_or([None; 3], |inf| inf.mesh_extents),
+                    tarmacs: infos[i].as_ref().map_or_else(Vec::new, |inf| inf.tarmacs.clone()),
                 })
             });
             let mut assets = Vec::new();
@@ -5333,6 +5340,13 @@ impl LivingBattlefield {
         });
 
         let (proj_meshes, pool_textured) = proj_meshes;
+        let book = assets
+            .0
+            .iter()
+            .filter(|a| !a.tarmacs.is_empty())
+            .map(|a| (a.id.to_ascii_uppercase(), Arc::from(a.tarmacs.clone())))
+            .collect();
+        let tarmac_rules = Arc::new(crate::tarmacs::TarmacRules::load(game_dir, book));
         Self {
             assets: Arc::new(assets.0),
             asset_index: Arc::new(assets.1),
@@ -5345,7 +5359,13 @@ impl LivingBattlefield {
             pose_pool: std::sync::OnceLock::new(),
             ribbon_wakes: std::cell::Cell::new(false),
             view_metrics: std::cell::Cell::new(ViewMetrics::default()),
+            tarmac_rules,
         }
+    }
+
+    /// Phase 219: FA's tarmac data of the loaded install (empty without one).
+    pub fn tarmac_rules(&self) -> Arc<crate::tarmacs::TarmacRules> {
+        Arc::clone(&self.tarmac_rules)
     }
 
     fn asset(&self, type_id: &str) -> Option<&UnitRenderAssets> {
@@ -8291,7 +8311,11 @@ pub fn snapshot_warm_up(
     aspect: f32,
     final_tick: u64,
 ) {
-    session.decals.borrow_mut().observe(&session.world);
+    {
+        let mut t = session.decals.borrow_mut();
+        t.pads.set_rules(meshes.living.tarmac_rules());
+        t.observe(&session.world);
+    }
     if session.world.tick() + SNAPSHOT_WARMUP_TICKS < final_tick {
         return;
     }

@@ -568,6 +568,8 @@ pub struct UnitDisplayInfo {
     /// Phase 159: `Physics.MeshExtentsX/Y/Z` (FA world units; sizes the Aeon build pool,
     /// [`crate::aeon_pool::pool_scale`]).
     pub mesh_extents: [Option<f32>; 3],
+    /// Phase 219: `Display.Tarmacs` (FA's pads; empty without `Physics.FlattenSkirt`).
+    pub tarmacs: Vec<crate::tarmacs::TarmacBp>,
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
@@ -767,6 +769,7 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         has_uniform_scale: bp_uniform_scale(bp).is_some(),
         mesh_extents: ["MeshExtentsX", "MeshExtentsY", "MeshExtentsZ"]
             .map(|k| physics.and_then(|p| p.get_f64(k)).filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)),
+        tarmacs: crate::tarmacs::parse_tarmacs(bp),
         weapons: parse_weapon_display_info(bp),
         personal_shield,
         bank_factor: air_f("BankFactor").abs(),
@@ -2962,6 +2965,7 @@ mod tests {
                 water_params: ScMapWaterParams::default(),
                 props: Vec::new(),
                 props_tail_range: None,
+                terrain_type_tail_range: None,
                 props_dirty: false,
                 skybox: None,
                 wave_generators: Vec::new(),

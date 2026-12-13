@@ -3046,6 +3046,51 @@ pub(crate) fn upload_unit_templates(
     templates
 }
 
+/// Phase 219: FA's tarmac pads — loads the textures this map's structures can draw (on first
+/// use; the rest when a pad first needs one), resolves new pads against the map and rebuilds
+/// the geometry when the pads or their camera-distance fade change.
+pub(crate) fn sync_tarmacs(
+    device: &wgpu::Device,
+    resources: &mut GpuSceneResources,
+    pads: &mut crate::tarmacs::PadTracker,
+    world: &crate::skirmish::Skirmish,
+    scmap: &crate::scmap::ScMap,
+    eye: [f32; 3],
+) {
+    let Some(rules) = pads.rules().cloned() else { return };
+    if !crate::tarmacs::enabled() || rules.book.is_empty() {
+        return;
+    }
+    if resources.tarmac_textures().is_empty() {
+        let factions: std::collections::BTreeSet<usize> = world
+            .armies()
+            .iter()
+            .filter_map(|a| world.faction(a.id))
+            .filter_map(|f| crate::tarmacs::faction_index(&f.commander))
+            .collect();
+        let wanted: Vec<String> = rules.textures_for_map(scmap, &factions).into_iter().collect();
+        resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &wanted));
+    }
+    pads.resolve(scmap);
+    let list = pads.pads();
+    let missing: Vec<String> = list
+        .iter()
+        .map(|(p, _)| p.texture.clone())
+        .filter(|t| !resources.tarmac_textures().contains(t))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !missing.is_empty() {
+        resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &missing));
+    }
+    let key = (pads.revision, crate::tarmacs::fade_signature(&list, eye));
+    if key != resources.tarmac_key {
+        let meshes = crate::tarmacs::geometry(&list, resources.tarmac_textures(), scmap, eye);
+        resources.set_tarmac_geometry(device, &meshes);
+        resources.tarmac_key = key;
+    }
+}
+
 /// Phase 194: frame interval (ms) of the wall-clock surface animation while nothing else
 /// asks for frames (paused game, speed 0, idle camera).
 const AMBIENT_FRAME_MS: u64 = 33;
@@ -3069,6 +3114,7 @@ pub(crate) fn upload_frame_resources(
     {
         let _p = crate::profiler::scope("render.decals");
         let mut t = session.decals.borrow_mut();
+        t.pads.set_rules(meshes.living.tarmac_rules());
         t.observe(&session.world);
         if t.revision != resources.dyn_decal_rev {
             for k in 0..crate::decals::KINDS {
@@ -3077,6 +3123,8 @@ pub(crate) fn upload_frame_resources(
             }
             resources.dyn_decal_rev = t.revision;
         }
+        let _q = crate::profiler::scope("render.tarmacs");
+        sync_tarmacs(device, resources, &mut t.pads, &session.world, &map.scmap, camera.eye_position());
     }
     {
         // Phase 153: trees knocked over / set on fire by what the world shows (render only).

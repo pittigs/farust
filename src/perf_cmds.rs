@@ -272,6 +272,61 @@ fn spawn_construction(
     Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32 + 12.0)))
 }
 
+/// Phase 219 (`bench-render --structures FACTION[:N]`): a finished base of `n` structures of
+/// `faction` (army 0) on a 13 m grid around its start — factories, generators, defences,
+/// radar, storages in turn (no shield domes: they hide the ground) — for the tarmac pad cost and the before / after stills.
+fn spawn_structures(
+    catalog: &Catalog,
+    map: &MapContext,
+    key: &str,
+    n: usize,
+) -> Result<(Skirmish, (f32, f32)), String> {
+    let fi = catalog.faction_index(key).ok_or_else(|| format!("--structures: no faction {key}"))?;
+    let mut w = Skirmish::on_map(catalog.clone(), map, &[(0, fi), (1, fi)], sim::DEFAULT_SEED)?;
+    let f = w.faction(0).cloned().ok_or("faction")?;
+    let kinds: Vec<String> = [
+        &f.factory,
+        &f.generator,
+        &f.point_defense,
+        &f.air_factory,
+        &f.radar,
+        &f.anti_air,
+        &f.mass_storage,
+        &f.energy_storage,
+        &f.t2_pgen,
+        &f.tac_defense,
+        &f.t2_land_factory,
+    ]
+    .into_iter()
+    .filter(|t| catalog.get(t).is_some_and(|u| u.role.is_structure()))
+    .cloned()
+    .collect();
+    if kinds.is_empty() {
+        return Err("--structures: no structures".into());
+    }
+    let s0 = w.armies()[0].start;
+    let cols = (n as f64).sqrt().ceil() as i64;
+    let mut placed = 0;
+    for i in 0..(n as i64 * 4) {
+        if placed >= n {
+            break;
+        }
+        let ty = &kinds[placed % kinds.len()];
+        let (cx, cy) = (i % cols - cols / 2, i / cols - cols / 2);
+        let site = w.snap_build_pos(ty, s0.0 + cx * 13 * SCALE, s0.1 + 16 * SCALE + cy * 13 * SCALE);
+        let site =
+            (site.0.clamp(30 * SCALE, map.size.0 - 30 * SCALE), site.1.clamp(30 * SCALE, map.size.1 - 30 * SCALE));
+        if !w.site_is_free(ty, site.0, site.1) {
+            continue;
+        }
+        if w.spawn_unit(0, ty, site).is_some() {
+            placed += 1;
+        }
+    }
+    w.rebuild_spatial();
+    Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32 + 16.0)))
+}
+
 /// Phase 76 (`bench-render --naval N`): `n` ships per army in the deep water closest to the map
 /// centre, both groups ordered across it on parallel lanes so they pass each other (wakes).
 /// Returns the fleet centre for the camera, `None` when the map has no open water.
@@ -548,6 +603,11 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
         let (k, n) = v.split_once(':').unwrap_or((v, "16"));
         (k.trim().to_ascii_lowercase(), n.trim().parse::<usize>().unwrap_or(16).clamp(1, 200))
     });
+    // Phase 219: `--structures FACTION[:N]` = a finished base of N structures of FACTION.
+    let structures = crate::flag_str(args, "--structures").map(|v| {
+        let (k, n) = v.split_once(':').unwrap_or((v, "200"));
+        (k.trim().to_ascii_lowercase(), n.trim().parse::<usize>().unwrap_or(200).clamp(1, 400))
+    });
     let catalog = match &construction {
         Some(_) => {
             let content = crate::faction::default_content_dir().ok_or("no content package found")?;
@@ -617,6 +677,9 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
     for (ci, &n) in counts.iter().enumerate() {
         let (mut world, show_at) = if let Some((key, n)) = &construction {
             let (w, at) = spawn_construction(&catalog, &map, key, *n)?;
+            (w, Some(at))
+        } else if let Some((key, n)) = &structures {
+            let (w, at) = spawn_structures(&catalog, &map, key, *n)?;
             (w, Some(at))
         } else if teams {
             (spawn_team_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
@@ -818,6 +881,16 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
         }
         if !json {
             print_row(&row);
+            if structures.is_some() {
+                let d = session.decals.borrow();
+                println!(
+                    "  structures: {} alive, tarmac pads {} live / {} dead (FARUST_TARMACS={})",
+                    session.world.units().filter(|u| u.alive && u.role.is_structure()).count(),
+                    d.pads.live_len(),
+                    d.pads.dead_len(),
+                    if crate::tarmacs::enabled() { "on" } else { "0" }
+                );
+            }
             print_low_end(&row, emulate, sim_each_frame);
             println!("  spans (avg ms/frame):\n{}", indent(&profiler::report_table(None), "    "));
         }
@@ -1127,9 +1200,10 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 28] = [
+    const VALUED: [&str; 29] = [
         "--sim-every",
         "--construction",
+        "--structures",
         "--profile",
         "--render-scale",
         "--emulate",
