@@ -6689,16 +6689,19 @@ impl Skirmish {
     /// reachable cell (a land unit sent into the sea stops on the shore, a ship sent inland at
     /// the coast, a hover unit to an unreachable plateau at its foot). Aircraft: unchanged.
     fn reachable_goal(&mut self, id: UnitId, goal: (i64, i64)) -> (i64, i64) {
-        self.reachable_goal_avoiding(id, goal, &mut BTreeSet::new())
+        self.reachable_goal_avoiding(id, goal, &mut BTreeSet::new(), &BTreeSet::new())
     }
 
     /// [`Self::reachable_goal`] that never hands out a stand-in cell twice (`taken` collects
-    /// the stand-ins of one command).
+    /// the stand-ins of one command). Phase 190 (rules 35): nor a cell in `reserved` (the open
+    /// cells the command's other slots already stand in), so a slot moved off a building does
+    /// not land on top of a neighbour's slot (two units then fight over one spot every tick).
     fn reachable_goal_avoiding(
         &mut self,
         id: UnitId,
         goal: (i64, i64),
         taken: &mut BTreeSet<(u32, u32)>,
+        reserved: &BTreeSet<(u32, u32)>,
     ) -> (i64, i64) {
         let Some((layer, pos)) = self.units.get(&id).and_then(|u| Self::unit_layer(u).map(|l| (l, (u.pos.x, u.pos.y))))
         else {
@@ -6712,6 +6715,12 @@ impl Skirmish {
         let gcell = grid.world_to_cell(goal.0, goal.1);
         match hier.nearest_reachable_avoiding(from, gcell, taken) {
             Some(c) if c != gcell => {
+                let c = if reserved.is_empty() {
+                    c
+                } else {
+                    let avoid: BTreeSet<(u32, u32)> = taken.union(reserved).copied().collect();
+                    hier.nearest_reachable_avoiding(from, gcell, &avoid).filter(|&r| r != gcell).unwrap_or(c)
+                };
                 taken.insert(c);
                 grid.cell_to_world(c.0, c.1)
             }
@@ -6796,9 +6805,58 @@ impl Skirmish {
             };
             let mut slots: Vec<formation::MemberStart> = Vec::with_capacity(raw.len());
             let mut taken = BTreeSet::new();
-            for (id, (sx, sy)) in raw {
+            let reserved: BTreeSet<(u32, u32)> = raw
+                .iter()
+                .filter_map(|&(id, (sx, sy))| {
+                    let l = Self::unit_layer(self.units.get(&id)?)?;
+                    let p = self.clamp_cmd(sx, sy);
+                    let g = self.layer_grid(l);
+                    let c = g.world_to_cell(p.0, p.1);
+                    (!g.is_blocked(c.0, c.1)).then_some(c)
+                })
+                .collect();
+            // Phase 190 (rules 35): stand-ins are handed out in slot order (not member order) and
+            // a member already holding (or standing on) one of the command's final slots keeps
+            // it, so the AI re-issuing the same move does not swap units between stand-ins.
+            let n = raw.len();
+            let mut by_slot: Vec<usize> = (0..n).collect();
+            by_slot.sort_by_key(|&i| (raw[i].1, raw[i].0));
+            let mut finals = vec![(0, 0); n];
+            for i in by_slot {
+                let (id, (sx, sy)) = raw[i];
                 let p = self.clamp_cmd(sx, sy);
-                let p = self.reachable_goal_avoiding(id, p, &mut taken);
+                finals[i] = self.reachable_goal_avoiding(id, p, &mut taken, &reserved);
+            }
+            let mut pick: Vec<Option<usize>> = vec![None; n];
+            if !queue {
+                let mut free = vec![true; n];
+                let near = (spacing / 2) as i128;
+                for (k, &(id, _)) in raw.iter().enumerate() {
+                    let u = &self.units[&id];
+                    let at = match u.orders.front() {
+                        Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) => Some((*x, *y)),
+                        None if !u.moving => Some((u.pos.x, u.pos.y)),
+                        _ => None,
+                    };
+                    let Some(at) = at else { continue };
+                    if let Some(j) = (0..n)
+                        .filter(|&j| free[j] && dist_sq(finals[j], at) <= near * near)
+                        .min_by_key(|&j| (dist_sq(finals[j], at), j))
+                    {
+                        free[j] = false;
+                        pick[k] = Some(j);
+                    }
+                }
+                for k in 0..n {
+                    if pick[k].is_none() {
+                        let j = if free[k] { k } else { (0..n).find(|&j| free[j]).unwrap_or(k) };
+                        free[j] = false;
+                        pick[k] = Some(j);
+                    }
+                }
+            }
+            for (k, &(id, _)) in raw.iter().enumerate() {
+                let p = finals[pick[k].unwrap_or(k)];
                 let order =
                     if attack { UnitOrder::AttackMove { x: p.0, y: p.1 } } else { UnitOrder::Move { x: p.0, y: p.1 } };
                 self.push_order(id, order, queue);
@@ -11525,6 +11583,7 @@ impl Skirmish {
                     } else {
                         continue;
                     };
+                    let Some(p) = self.footprint_safe_push(u, p) else { continue };
                     let u = self.units.get_mut(&id).unwrap();
                     u.pos.x = p.0;
                     u.pos.y = p.1;
@@ -11534,10 +11593,29 @@ impl Skirmish {
                     continue;
                 }
             }
+            let Some(np) = self.footprint_safe_push(u, np) else { continue };
             let u = self.units.get_mut(&id).unwrap();
             u.pos.x = np.0;
             u.pos.y = np.1;
         }
+    }
+
+    /// Phase 190 (rules 35): a crowd push never shoves a ground unit from outside into a
+    /// structure's or site's footprint box (grown by its clearance): it slides along the face on
+    /// the free axis or stays put. Without this, a unit [`Skirmish::resolve_footprints`] parked
+    /// on the box edge is pushed back in and out again every tick (a crowd shaking at a rally
+    /// point next to a factory).
+    fn footprint_safe_push(&self, u: &Unit, np: (i64, i64)) -> Option<(i64, i64)> {
+        if self.obstacles.is_empty() || u.domain == NavDomain::Air {
+            return Some(np);
+        }
+        let c = u.radius.clamp(0, FOOTPRINT_CLEARANCE);
+        let cur = (u.pos.x, u.pos.y);
+        let clear = |q: (i64, i64)| self.obstacles_at(q, c).next().is_none();
+        if clear(np) || !clear(cur) {
+            return Some(np);
+        }
+        [(np.0, cur.1), (cur.0, np.1)].into_iter().find(|&q| q != cur && clear(q))
     }
 
     /// Phase 18 air transports: boarding (ascending passenger id, capacity-checked),

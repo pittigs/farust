@@ -325,6 +325,8 @@ pub(super) const JITTER_WINDOW: usize = 30;
 pub(super) struct JitterTracker {
     hist: BTreeMap<UnitId, (VecDeque<(i64, i64)>, i64, Option<UnitOrder>)>,
     pub by_type: BTreeMap<String, JitterProbe>,
+    /// Shake ticks per unit, and the first and last tick it shook (trace).
+    pub per_unit: BTreeMap<UnitId, (u64, u64, u64)>,
 }
 
 impl JitterTracker {
@@ -349,6 +351,22 @@ impl JitterTracker {
             {
                 pr.shake_ticks += 1;
                 pr.shake_dist += isqrt(dist_sq(q, p));
+                let c = self.per_unit.entry(u.id).or_insert((0, w.tick(), 0));
+                c.0 += 1;
+                c.2 = w.tick();
+                if std::env::var("PHASE190_FOLLOW").ok().and_then(|s| s.parse::<UnitId>().ok()) == Some(u.id) {
+                    println!(
+                        "    SHAKE t{} unit {} {} at {p:?} from {q:?} moving {} spd {} hd {} order {:?} path {:?}",
+                        w.tick(),
+                        u.id,
+                        u.type_id,
+                        u.moving,
+                        u.cur_speed,
+                        u.heading_mrad,
+                        u.orders.front(),
+                        u.path.iter().take(3).collect::<Vec<_>>()
+                    );
+                }
             }
             if still && u.heading_mrad != e.1 {
                 pr.turn_ticks += 1;
@@ -395,6 +413,27 @@ fn phase190_probe_hover_jitter_scmp009() {
         jt.observe(&w, |u| u.domain != NavDomain::Air && u.domain != NavDomain::Naval && !u.role.is_structure());
     }
     println!("{} ticks, hash {}", w.tick(), w.hash_hex());
+    if std::env::var("PHASE190_TRACE").is_ok() {
+        if let Some(at) = std::env::var("PHASE190_AT").ok().and_then(|s| {
+            let v: Vec<i64> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 2).then(|| (v[0], v[1]))
+        }) {
+            for (b, o) in w.obstacles.iter().zip(&w.obstacle_owner) {
+                if b.expanded(15 * SCALE).strictly_contains(at.0, at.1) {
+                    println!("  obstacle {b:?} owner {o} {:?}", w.unit(*o).map(|u| (u.type_id.clone(), u.army)));
+                }
+            }
+            let near =
+                w.units().filter(|u| u.alive && dist_sq((u.pos.x, u.pos.y), at) < (10 * SCALE as i128).pow(2)).count();
+            println!("  units within 10 m of {at:?}: {near}");
+        }
+        let mut top: Vec<_> = jt.per_unit.iter().collect();
+        top.sort_by_key(|(id, c)| (std::cmp::Reverse(c.0), **id));
+        for (id, c) in top.into_iter().take(8) {
+            let t = w.unit(*id).map(|u| u.type_id.clone());
+            println!("  top shaker {id} {t:?}: {} ticks, t{}..t{}", c.0, c.1, c.2);
+        }
+    }
     for (t, p) in &jt.by_type {
         if p.unit_ticks < 600 {
             continue;
@@ -843,4 +882,45 @@ fn phase190_hover_elevation_comes_from_the_blueprint() {
     let land =
         UnitType::from_blueprint("L", Role::Mobile, &crate::blueprint::parse_blueprint(&src("RULEUMT_Land")).unwrap());
     assert_eq!(land.motion.hover_elevation, 0);
+}
+
+/// Phase 190: 24 tanks rallying on a factory face while the AI re-issues their AttackMove every
+/// 6 s stand still once arrived. Slots that fall on the factory are moved to stand-in cells
+/// that avoid the other slots, and a re-issue keeps every member on the slot it already holds.
+/// Rules 34: 280 shake ticks (moved but stayed within 1 m over 3 s) and 1,308 m shuffled over
+/// 800 ticks; rules 35 before the slot fix: 1,174 and 197 m; rules 35: 0 and 0.
+#[test]
+fn phase190_rally_crowd_next_to_a_factory_stays_still() {
+    let mut w = test_world(197);
+    w.spawn_unit(0, "RF", (128 * SCALE, 128 * SCALE)).unwrap();
+    let ids: Vec<UnitId> = (0..24i64)
+        .map(|k| w.spawn_unit(0, "RT", ((100 + 2 * (k % 6)) * SCALE, (120 + 3 * (k / 6)) * SCALE)).unwrap())
+        .collect();
+    w.step();
+    let goal = (124 * SCALE, 128 * SCALE);
+    let (mut shake, mut dist) = (0u32, 0i64);
+    let mut hist: BTreeMap<UnitId, VecDeque<(i64, i64)>> = BTreeMap::new();
+    for t in 0..1200u32 {
+        if t % 60 == 0 {
+            w.issue(0, Command::AttackMove { units: ids.clone(), x: goal.0, y: goal.1, queue: false });
+        }
+        w.step();
+        for &id in &ids {
+            let u = w.unit(id).unwrap();
+            let p = (u.pos.x, u.pos.y);
+            let h = hist.entry(id).or_default();
+            let q = h.back().copied().unwrap_or(p);
+            h.push_back(p);
+            if h.len() > 30 {
+                h.pop_front();
+            }
+            if t >= 400 && p != q {
+                dist += isqrt(dist_sq(p, q));
+                if dist_sq(*h.front().unwrap(), p) < (SCALE as i128).pow(2) {
+                    shake += 1;
+                }
+            }
+        }
+    }
+    assert!(shake <= 20 && dist <= 5 * SCALE, "rally crowd shook {shake} ticks, moved {dist} mm once arrived");
 }
