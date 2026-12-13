@@ -2677,7 +2677,12 @@ impl PlaySession {
                 out.push((OrderKind::ToggleRepeat, repeat_on));
             }
         }
-        out.push((OrderKind::Pause, self.paused));
+        // The match pause (it shares the stop icon) stays off a unit's order bar: there a
+        // pause button reads as "pause this unit" (owner report 2026-12-13). Space, the Esc
+        // menu and the bar with nothing selected still pause the match.
+        if self.is_replay() || self.selected.is_empty() {
+            out.push((OrderKind::Pause, self.paused));
+        }
         out.push((OrderKind::Fog, self.fog_of_war));
         if !self.is_replay() {
             out.push((OrderKind::Ai, self.spectate));

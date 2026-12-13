@@ -15042,6 +15042,13 @@ the `Sweep` case in `sca::tests::idle_bones_spin_turn_and_slide_on_their_own_clo
 the 2 s / 5 s start offsets of the second and third dish are not drawn (all three swing in
 step). No sim change: rules, protocol and golden pins untouched.
 
+**Second item, same report: "pressing there paus, pauses the whole game".** The order bar
+of a selected unit ended with the match-pause tile, drawn with the stop icon, so it read as
+"pause this unit". The tile now shows only with nothing selected and in replays
+(`command_card::order_buttons`); Space and the Esc menu pause as before; the unit's own
+"pause construction" tile is unchanged. No dedicated test added (the 115 command-card / HUD /
+ui-audit tests pass).
+
 ### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (planned; presentation only)
 
 **Report (owner, 2026-12-13).** "the seraphin have the building animation of uef", and on a
