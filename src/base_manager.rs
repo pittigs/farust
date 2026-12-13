@@ -648,7 +648,12 @@ fn site_rebuild_priority(w: &Skirmish, army: ArmyId, site: &Site) -> u8 {
 fn upgrade_chain(w: &Skirmish, army: ArmyId, engineer: Option<&str>, target: &str) -> Vec<String> {
     let cat = w.catalog();
     let fi = w.army(army).map_or(usize::MAX, |a| a.faction);
-    let placeable = |t: &str| cat.faction_can_build(fi, t) || engineer.is_some_and(|e| cat.builder_can_build(e, t));
+    // Phase 203: the declared engineer's blueprint decides (else any builder of the faction
+    // that places it directly); upgrade-only types start from the chain's base.
+    let placeable = |t: &str| match engineer {
+        Some(e) => cat.may_build_type(fi, e, cat.get(e).map_or(1, |u| u.tier.clamp(1, 3)), t),
+        None => cat.directly_buildable(fi, t),
+    };
     let mut chain = vec![target.to_string()];
     while !placeable(&chain[0]) && chain.len() < 4 {
         let head = chain[0].clone();
@@ -1044,16 +1049,23 @@ fn think(
             continue;
         }
         let pos = s.sites[si].pos;
+        let chain = s.sites[si].chain.clone();
+        let fi = w.army(army).map_or(usize::MAX, |a| a.faction);
+        // Phase 203: only engineers whose blueprint may start the site (or its chain's base).
         let mut cands: Vec<(i128, UnitId)> = s
             .engineers
             .iter()
             .filter(|id| !busy.contains(id) && idle(w, **id))
-            .filter_map(|id| w.unit(*id).map(|u| (dist2((u.pos.x, u.pos.y), pos), *id)))
+            .filter_map(|id| w.unit(*id))
+            .filter(|u| [chain.last(), chain.first()].into_iter().flatten().any(|t| w.may_build(u, fi, t)))
+            .map(|u| (dist2((u.pos.x, u.pos.y), pos), u.id))
             .collect();
         cands.sort_unstable();
-        let chain = s.sites[si].chain.clone();
         'eng: for (_, e) in cands {
             for ty in [chain.last(), chain.first()].into_iter().flatten() {
+                if !w.unit(e).is_some_and(|u| w.may_build(u, fi, ty)) {
+                    continue;
+                }
                 if w.apply_command_direct(
                     army,
                     Command::Build { builder: e, unit_type: ty.clone(), x: pos.0, y: pos.1, queue: false },
