@@ -79,7 +79,7 @@ const POWER_ENGINEERS_MAX: usize = 6;
 /// its energy demand; a pending generator no longer blocks that upgrade).
 const POWER_T1_TECH: u32 = 10;
 /// Phase 196: land factories that must stand before that reservation (three, the
-/// Phase 155 `tech_afford` guard, scored worse on the 5 km maps: 45.0 % vs 48.5 %).
+/// Phase 155 `tech_afford` guard, scored worse on the five small pool maps: 45.0 % vs 48.5 %).
 const POWER_TECH_FACTORIES: usize = 2;
 /// Phase 196: a generator order not started this many ticks after it was issued no
 /// longer counts as planned energy, and its T2+ engineer is re-tasked (a Bloom T3 spire

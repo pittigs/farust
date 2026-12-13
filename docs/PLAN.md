@@ -12775,10 +12775,10 @@ base build's `hard` bit for bit (same game hashes).
 
   - The new hard wins most where its T2 / T3 economy has come on line: games decided between 20
     and 40 min.
-  - Games decided before 20 min are 43.8 % against the old hard. That is within noise (about ±7
-    points on 48 games), but the gap points one way: 12 of the 27 early losses are on SCMP_016 and
-    SCMP_019 (5 km). On the five 5–10 km maps (Phase 124) the new hard scores 48.5 % over 100
-    games.
+  - Games decided before 20 min are 43.8 % against the old hard. That is within noise (one
+    standard error is about 7 points on 48 games), but the 27 early losses cluster on small maps:
+    8 on SCMP_016, 7 on SCMP_013 and 5 on SCMP_019. On the five small maps (SCMP_012, 013, 016,
+    019, 023) the new hard scores 47-50-3 (48.5 %) over all 100 games.
   - Games that reach 40 min or the time limit are even: 49.0 %, 32 of 104 drawn.
   - So the brief's "clearly stronger in long games" holds for games decided between 20 and 40
     minutes, **not** for games that run past 40 min. "Not weaker in short games" is unproven
