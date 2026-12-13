@@ -1024,6 +1024,12 @@ enum HudScenario {
     Hint,
     /// Phase 176: the F1 overlay while watching (observer panel, live graphs, PiP open).
     ObserverHotkeys,
+    /// Phase 195: the team-share panel of a player with an ally (shares both ways).
+    TeamShare,
+    /// Phase 195: the same shares in an observer's read-only panel.
+    TeamShareObserver,
+    /// Phase 195: panel closed, the cursor on the economy bar's share badge (OUT / IN tooltip).
+    TeamShareBadge,
     /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
     PadRadial,
     /// Phase 111: the gamepad controls overlay (opt-in).
@@ -1031,7 +1037,7 @@ enum HudScenario {
 }
 
 impl HudScenario {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 15] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -1044,6 +1050,9 @@ impl HudScenario {
         Self::HotkeyOverlay,
         Self::Hint,
         Self::ObserverHotkeys,
+        Self::TeamShare,
+        Self::TeamShareObserver,
+        Self::TeamShareBadge,
     ];
 
     /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
@@ -1065,6 +1074,9 @@ impl HudScenario {
             Self::HotkeyOverlay => "HotkeyOverlay",
             Self::Hint => "Hint",
             Self::ObserverHotkeys => "ObserverHotkeys",
+            Self::TeamShare => "TeamShare",
+            Self::TeamShareObserver => "TeamShareObserver",
+            Self::TeamShareBadge => "TeamShareBadge",
         }
     }
 }
@@ -1220,6 +1232,27 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
         HudScenario::PadOverlay => {
             s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
         }
+        HudScenario::TeamShare | HudScenario::TeamShareObserver | HudScenario::TeamShareBadge => {
+            // The fixture is 1v1: make Beta an ally (as a map script can), share both ways.
+            s.world.set_alliance(0, 1, crate::skirmish::ALLIANCE_ALLY);
+            s.world.issue(0, Command::SetShare { to: 1, resource: 0, pct: 25 });
+            s.world.issue(0, Command::SetShare { to: 1, resource: 1, pct: 10 });
+            s.world.issue(1, Command::SetShare { to: 0, resource: 1, pct: 50 });
+            // Half-full stores, so the receivers have room and the flows show.
+            for a in s.world.armies_mut() {
+                a.mass = a.mass_cap / 2;
+                a.energy = a.energy_cap / 2;
+            }
+            for _ in 0..3 {
+                s.step_sim();
+            }
+            if !matches!(scenario, HudScenario::TeamShareBadge) {
+                s.menu = MatchMenu::TeamShare(crate::team_share_ui::SharePanel { focus: 1, typed: None });
+            }
+            if matches!(scenario, HudScenario::TeamShareObserver) {
+                s.spectate = true;
+            }
+        }
     }
     s
 }
@@ -1250,6 +1283,11 @@ fn configure_hud_viewport(
                 sess.ui.cursor_px = Some(to_phys([btn.x, btn.y, btn.w, btn.h]));
             }
         }
+        HudScenario::TeamShareBadge => {
+            if let Some(r) = layout.share_badge {
+                sess.ui.cursor_px = Some(to_phys(r));
+            }
+        }
         HudScenario::Overlays => {
             sess.ui.ping_wheel = Some(crate::ui_parity::PingWheel {
                 center: (layout.width * 0.5, layout.height * 0.5),
@@ -1270,6 +1308,10 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
         }
         for (r, idx) in &ml.load_rows {
             out.push((format!("LoadRow({idx})"), r4(*r)));
+        }
+        for (k, c) in ml.share.iter().enumerate() {
+            out.push((format!("ShareSlider({k})"), r4(c.slider_hit())));
+            out.push((format!("ShareField({k})"), r4(c.field)));
         }
         return out;
     }
@@ -1323,6 +1365,9 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
     }
     if let Some(r) = layout.idle_fac {
         out.push(("IdleFac".into(), r4(r)));
+    }
+    if let Some(r) = layout.share_badge {
+        out.push(("ShareBadge".into(), r4(r)));
     }
     for (r, i) in &layout.alerts {
         out.push((format!("Alert({i})"), r4(*r)));
@@ -1875,7 +1920,7 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "fallback");
-        assert_eq!(rep1.states.len(), 24, "12 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 30, "15 scenarios x 2 themes: {:?}", rep1.states);
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/StallAlerts"));
@@ -1886,7 +1931,10 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
-        assert_eq!(rep1.drawn, 24 * 2 * 4, "24 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShare"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/TeamShareObserver"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShareBadge"));
+        assert_eq!(rep1.drawn, 30 * 2 * 4, "30 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);
@@ -2005,6 +2053,11 @@ mod tests {
             assert!(has_text(HudScenario::MultiSelect, crate::settings::UiTheme::Modern, "SELECTION"));
             assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Modern, "LMB: Queue"));
             assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Classic, "Click to toggle"));
+            // Phase 195: the share panel's ally row and the badge tooltip with who gets what.
+            assert!(has_text(HudScenario::TeamShare, crate::settings::UiTheme::Modern, "Beta (Cybran)"));
+            assert!(has_text(HudScenario::TeamShareObserver, crate::settings::UiTheme::Classic, "Alpha (UEF)"));
+            assert!(has_text(HudScenario::TeamShareBadge, crate::settings::UiTheme::Modern, "To Beta"));
+            assert!(has_text(HudScenario::TeamShareBadge, crate::settings::UiTheme::Classic, "From Beta"));
             assert!(has_text(HudScenario::Enhancements, crate::settings::UiTheme::Modern, "ENHANCEMENTS"));
             assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "REPORT>"));
             assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "ALERT"));

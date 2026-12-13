@@ -90,11 +90,6 @@ impl TeamShares {
         self.pct.iter().filter(|((f, _), _)| *f == from).map(|(_, p)| p[(resource & 1) as usize] as u32).sum()
     }
 
-    /// Whether `army` gives or receives any share.
-    pub fn involves(&self, army: ArmyId) -> bool {
-        self.pct.keys().any(|&(f, t)| f == army || t == army)
-    }
-
     /// Last tick's flow `from` → `to` of `resource` (milli per tick).
     pub fn flow_of(&self, from: ArmyId, to: ArmyId, resource: u8) -> i64 {
         self.flow.get(&(from, to)).map_or(0, |f| f[(resource & 1) as usize])

@@ -177,6 +177,7 @@ mod steam_net;
 mod strategic_icons;
 mod structure_idle;
 mod team_share_bench;
+mod team_share_ui;
 mod telemetry;
 mod telemetry_server;
 mod templates;

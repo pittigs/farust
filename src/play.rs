@@ -1451,6 +1451,37 @@ impl PlaySession {
         }
     }
 
+    /// Phase 195: opens the team-share panel (closes it when open).
+    pub fn toggle_share_panel(&mut self) {
+        let open = matches!(self.menu, hud::MatchMenu::TeamShare(_));
+        self.menu = if open { hud::MatchMenu::None } else { hud::MatchMenu::TeamShare(Default::default()) };
+        self.ui_sound(if open { crate::ui_parity::UiSound::MenuClose } else { crate::ui_parity::UiSound::MenuOpen });
+    }
+
+    /// Phase 195: sets the player's share to `to` (players only; observers / replays read).
+    pub fn set_share(&mut self, to: ArmyId, resource: u8, pct: u8) {
+        if hud::share_viewer(self).is_none() {
+            return;
+        }
+        let cur = self.world.team_shares().pct_of(self.human_army, to, resource);
+        if cur != pct {
+            self.issue_local(Command::SetShare { to, resource, pct });
+            self.ui_sound(crate::ui_parity::UiSound::Economy);
+        }
+    }
+
+    /// Phase 195: a key while the share panel is open; `true` when the panel used it.
+    pub fn share_panel_key(&mut self, key: crate::team_share_ui::ShareKey) -> bool {
+        let view = crate::team_share_ui::ShareView::compute(&self.world, hud::share_viewer(self));
+        let hud::MatchMenu::TeamShare(panel) = &mut self.menu else {
+            return false;
+        };
+        if let Some(Command::SetShare { to, resource, pct }) = crate::team_share_ui::on_key(panel, &view, key) {
+            self.set_share(to, resource, pct);
+        }
+        true
+    }
+
     pub fn trigger_hud_action(&mut self, action: HudAction, shift: bool) {
         let count = crate::interaction173::modifier_count(shift, self.ui.ctrl_held);
         match action {
@@ -1491,6 +1522,7 @@ impl PlaySession {
                 self.ui.hints.turn_off();
                 self.persist_hints();
             }
+            HudAction::TeamShare => self.toggle_share_panel(),
             HudAction::IdleEngineer => {
                 self.cycle_idle_engineer();
             }
@@ -4316,6 +4348,13 @@ impl PlayApp {
                 self.session.end_shown = true;
                 self.session.menu = hud::MatchMenu::None;
             }
+            hud::MatchMenuAction::SetShare { to, resource, pct } => self.session.set_share(to, resource, pct),
+            hud::MatchMenuAction::FocusShare(k) => {
+                if let hud::MatchMenu::TeamShare(p) = &mut self.session.menu {
+                    p.focus = k;
+                    p.typed = Some(String::new());
+                }
+            }
             hud::MatchMenuAction::QuitToMenu => self.leave_match(event_loop, PlayExit::ToMenu),
             hud::MatchMenuAction::QuitGame => self.leave_match(event_loop, PlayExit::Quit),
         }
@@ -4369,6 +4408,11 @@ impl PlayApp {
                             hud::MatchMenu::None
                         }
                         hud::MatchMenu::Pause => hud::MatchMenu::None,
+                        // Phase 195: Esc ends typed entry first, then closes the panel.
+                        hud::MatchMenu::TeamShare(p) if p.typed.is_some() => {
+                            hud::MatchMenu::TeamShare(hud::MatchMenu::share_without_typing(p))
+                        }
+                        hud::MatchMenu::TeamShare(_) => hud::MatchMenu::None,
                     };
                     self.session.ui_sound(if self.session.menu.is_open() {
                         crate::ui_parity::UiSound::MenuOpen
@@ -4735,6 +4779,10 @@ impl PlayApp {
             }
             KA::GiveToAlly => {
                 self.session.trigger_give_to_ally();
+                ui_changed = true;
+            }
+            KA::TeamShare => {
+                self.session.toggle_share_panel();
                 ui_changed = true;
             }
             KA::Pause => {
@@ -6003,6 +6051,32 @@ impl ApplicationHandler for PlayApp {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                     return;
+                }
+                // Phase 195: the open team-share panel takes arrows, digits, Backspace and Enter.
+                if matches!(self.session.menu, hud::MatchMenu::TeamShare(_)) {
+                    use crate::team_share_ui::ShareKey as SK;
+                    let key = match event.physical_key {
+                        PhysicalKey::Code(KeyCode::ArrowUp) => Some(SK::Up),
+                        PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::Tab) => Some(SK::Down),
+                        PhysicalKey::Code(KeyCode::ArrowLeft) => Some(SK::Step { up: false, fine: shift }),
+                        PhysicalKey::Code(KeyCode::ArrowRight) => Some(SK::Step { up: true, fine: shift }),
+                        PhysicalKey::Code(KeyCode::Backspace) => Some(SK::Backspace),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => Some(SK::Enter),
+                        _ if ctrl || st.modifiers.alt_key() => None,
+                        _ => event
+                            .text
+                            .as_ref()
+                            .and_then(|t| t.chars().next())
+                            .and_then(|c| c.to_digit(10))
+                            .map(|d| SK::Digit(d as u8)),
+                    };
+                    if let Some(k) = key
+                        && self.session.share_panel_key(k)
+                    {
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                        return;
+                    }
                 }
                 // Phase 23: every binding goes through the (remappable) key map.
                 let PhysicalKey::Code(code) = event.physical_key else {

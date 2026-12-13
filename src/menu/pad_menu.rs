@@ -32,7 +32,7 @@ use crate::ui_kit::{FocusMove, ListKey, focus_step};
 pub(super) const PAD_TAB: u8 = crate::keymap::KeyGroup::ALL.len() as u8 + 1;
 
 /// Key actions offered in a pad button's dropdown (after the pad-only bindings).
-const PAD_KEY_CHOICES: [KA; 22] = [
+const PAD_KEY_CHOICES: [KA; 23] = [
     KA::CancelOrMenu,
     KA::HotkeyOverlay,
     KA::SelectAcu,
@@ -51,6 +51,7 @@ const PAD_KEY_CHOICES: [KA; 22] = [
     KA::OrbitLeft,
     KA::OrbitRight,
     KA::ScoreScreen,
+    KA::TeamShare,
     KA::Pause,
     KA::CycleSubgroup,
     KA::PingWheel,
