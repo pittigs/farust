@@ -62,7 +62,9 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_CPU_PARTICLES` | slot budget of the CPU particle fallback |
 | `FARUST_CULL` | =cpu forces CPU frustum culling |
 | `FARUST_IDLE_LIFE` | =0 turns off structure idle motion and ambient effects (Phase 179 before / after timings) |
+| `FARUST_PER_WEAPON_FX` | =0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots) |
 | `FARUST_AEON_POOL` | =0 turns off the Aeon build mercury pool (Phase 159 before / after shots) |
+| `FARUST_BUILD_LOOKS` | =0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots) |
 | `FARUST_CONSTRUCTION_STYLES` | =0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement) |
 | `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
 | `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
@@ -102,13 +104,15 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
 | `FARUST_ENH_AUDIT` | enhancement audit tests: append the Phase 198 table to this file |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
-| `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
 | `FARUST_SWEEP135` | Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated |
 | `FARUST_PROBE135` | Phase 135 learner probe (`robust135_probe`, ignored test): `switch`, `bait`, `mirror` or `fixed` |
 | `FARUST_PROBE135_STYLES` | Phase 135 probe: stand-in style names, comma-separated |
 | `FARUST_PROBE135_RUNS` | Phase 135 probe: cold-start learning runs per learner |
 | `FARUST_PROBE135_GAMES` | Phase 135 probe: games per learning run |
 | `FARUST_PROBE135_SEED` | Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds) |
+| `FARUST_HABIT228` | Phase 228 stand-in habit probe (`habit228_probe`, ignored test): style names, comma-separated |
+| `FARUST_HABIT228_TRAIN` | Phase 228 habit probe: games the model is built from (6) |
+| `FARUST_HABIT228_SEED` | Phase 228 habit probe: base match seed (41000 = the Phase 134 seeds) |
 | `FARUST_P138_FACTIONS` | Phase 138 probe (`faction138_probe`, ignored test): AI factions, comma-separated (default all seven) |
 | `FARUST_P138_RUNS` | Phase 138 probe: cold-start learning runs per faction (6) |
 | `FARUST_P138_GAMES` | Phase 138 probe: games per learning run (15) |

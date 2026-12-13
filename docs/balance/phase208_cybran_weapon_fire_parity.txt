@@ -1,0 +1,94 @@
+unit     slot label                 FA kind     FA width  FA life   reset | before                      | now                         | verdict
+DRA0202     0 AntiAirMissiles       projectile AA -         -           23t | AA bolt                     | AA bolt                     | ok
+DRA0202     1 GroundMissile         projectile  -         -          100t | no beam                     | no beam                     | ok
+DRL0204     0 RocketBackpack        projectile  -         -           40t | no beam                     | no beam                     | ok
+URA0102     0 AutoCannon            projectile AA -         -           10t | AA bolt                     | AA bolt                     | ok
+URA0102     1 AutoCannon2           projectile AA -         -           10t | AA bolt                     | AA bolt                     | ok
+URA0103     0 Bomb                  projectile  -         -           20t | procedural beam 0.850 m 3t  | no beam                     | ok
+URA0104     0 EMPCannon             projectile  -         -           11t | no beam                     | no beam                     | ok
+URA0104     1 AAAutocannon          projectile AA -         -            3t | AA bolt                     | AA bolt                     | ok
+URA0203     0 Missile01             projectile  -         -           10t | no beam                     | no beam                     | ok
+URA0204     0 Bomb                  projectile  -         -          125t | no beam                     | no beam                     | ok
+URA0303     0 Missiles1             projectile AA -         -           10t | AA bolt                     | AA bolt                     | ok
+URA0303     1 Missiles2             projectile AA -         -           10t | AA bolt                     | AA bolt                     | ok
+URA0304     0 Bomb                  projectile  -         -           50t | procedural beam 0.850 m 3t  | no beam                     | ok
+URA0304     1 AAGun1                projectile AA -         -            7t | procedural beam 0.850 m 3t  | AA bolt                     | ok
+URA0304     2 AAGun2                projectile AA -         -            7t | procedural beam 0.850 m 3t  | AA bolt                     | ok
+URA0401     0 Missile01             projectile  -         -           20t | no beam                     | no beam                     | ok
+URA0401     1 Missile02             projectile  -         -           20t | no beam                     | no beam                     | ok
+URA0401     2 AAMissile01           projectile AA -         -           25t | AA bolt                     | AA bolt                     | ok
+URA0401     3 AAMissile02           projectile AA -         -           25t | AA bolt                     | AA bolt                     | ok
+URA0401     4 HeavyBolter           projectile  -         -            7t | no beam                     | no beam                     | ok
+URA0401     5 HeavyBolterBack       projectile  -         -            7t | no beam                     | no beam                     | ok
+URB2101     0 MainGun               projectile  -         -            3t | no beam                     | no beam                     | ok
+URB2104     0 AAGun                 projectile AA -         -            4t | AA bolt                     | AA bolt                     | ok
+URB2109     0 Turret01              projectile  -         -           40t | no beam                     | no beam                     | ok
+URB2204     0 AAGun                 projectile AA -         -           10t | no beam                     | no beam                     | ok
+URB2205     0 Turret01              projectile  -         -           40t | no beam                     | no beam                     | ok
+URB2301     0 MainGun               beam        0.040 m   0.60 s       7t | beam 0.100 m 3t             | beam 0.040 m 6t             | ok
+URB2302     0 MainGun               projectile  -         -          100t | no beam                     | no beam                     | ok
+URB2303     0 MainGun               projectile  -         -          200t | no beam                     | no beam                     | ok
+URB2304     0 Missile01             projectile AA -         -           72t | AA bolt                     | AA bolt                     | ok
+URL0001     0 RightRipper           projectile  -         -           10t | beam 1.200 m 3t             | no beam                     | ok
+URL0001     3 MLG                   beam        0.500 m   contin.      3t | beam 1.200 m 3t             | beam 0.500 m 3t             | ok
+URL0001     4 Torpedo               projectile  -         -           40t | beam 1.200 m 3t             | no beam                     | ok
+URL0103     0 MainGun               projectile  -         -           50t | no beam                     | no beam                     | ok
+URL0104     0 AAGun                 projectile AA -         -            5t | AA bolt                     | AA bolt                     | ok
+URL0104     1 GroundGun             projectile  -         -            5t | no beam                     | no beam                     | ok
+URL0106     0 MainGun               projectile  -         -           10t | no beam                     | no beam                     | ok
+URL0107     0 LaserArms             projectile  -         -            6t | no beam                     | no beam                     | ok
+URL0111     0 MissileRack           projectile  -         -           33t | no beam                     | no beam                     | ok
+URL0202     0 MainGun               beam        0.040 m   0.10 s       5t | beam 0.100 m 3t             | beam 0.040 m 1t             | ok
+URL0203     0 Rocket                projectile  -         -           40t | no beam                     | no beam                     | ok
+URL0203     1 Bolter                projectile  -         -           20t | no beam                     | no beam                     | ok
+URL0203     2 Torpedo               projectile  -         -           40t | no beam                     | no beam                     | ok
+URL0205     0 AAGun                 projectile AA -         -           24t | no beam                     | no beam                     | ok
+URL0301     0 RightDisintegrator    projectile  -         -           10t | no beam                     | no beam                     | ok
+URL0301     1 NMissile              projectile AA -         -           36t | AA bolt                     | AA bolt                     | ok
+URL0303     0 Disintigrator         projectile  -         -           33t | procedural beam 0.850 m 3t  | no beam                     | ok
+URL0303     1 HeavyBolter           projectile  -         -            4t | procedural beam 0.850 m 3t  | no beam                     | ok
+URL0303     2 EMP                   projectile  -         -           20t | procedural beam 0.850 m 3t  | no beam                     | ok
+URL0304     0 MainGun               projectile  -         -           67t | no beam                     | no beam                     | ok
+URL0401     0 Gun01                 projectile  -         -           19t | no beam                     | no beam                     | ok
+URL0402     0 MainGun               beam        1.100 m   contin.      3t | beam 2.640 m 3t             | beam 1.100 m 3t             | ok
+URL0402     1 RightLaserTurret      projectile  -         -            7t | beam 2.640 m 3t             | no beam                     | ok
+URL0402     2 LeftLaserTurret       projectile  -         -            7t | beam 2.640 m 3t             | no beam                     | ok
+URL0402     3 RightAntiAirMissile   projectile AA -         -           20t | beam 2.640 m 3t             | AA bolt                     | ok
+URL0402     4 LeftAntiAirMissile    projectile AA -         -           20t | beam 2.640 m 3t             | AA bolt                     | ok
+URL0402     5 Torpedo               projectile  -         -           40t | beam 2.640 m 3t             | no beam                     | ok
+URS0103     0 ProtonCannon          projectile  -         -            7t | no beam                     | no beam                     | ok
+URS0103     1 AAGun                 projectile AA -         -           10t | AA bolt                     | AA bolt                     | ok
+URS0201     0 ParticleGun           projectile  -         -           10t | no beam                     | no beam                     | ok
+URS0201     1 AAGun                 projectile AA -         -            7t | AA bolt                     | AA bolt                     | ok
+URS0201     2 TorpedoL              projectile  -         -           40t | no beam                     | no beam                     | ok
+URS0202     0 ParticleGun           projectile  -         -           10t | no beam                     | no beam                     | ok
+URS0202     1 AAGun                 projectile AA -         -           13t | AA bolt                     | AA bolt                     | ok
+URS0202     3 GroundGun             projectile  -         -           20t | no beam                     | no beam                     | ok
+URS0203     0 Torpedo01             projectile  -         -           40t | no beam                     | no beam                     | ok
+URS0203     1 MainGun               projectile  -         -            5t | no beam                     | no beam                     | ok
+URS0302     0 FrontCannon01         projectile  -         -          120t | no beam                     | no beam                     | ok
+URS0302     1 BackCannon01          projectile  -         -          120t | no beam                     | no beam                     | ok
+URS0302     2 AAGun01               projectile AA -         -            8t | AA bolt                     | AA bolt                     | ok
+URS0302     3 AAGun02               projectile AA -         -            8t | AA bolt                     | AA bolt                     | ok
+URS0302     4 Torpedo01             projectile  -         -          100t | no beam                     | no beam                     | ok
+URS0303     0 AAGun01               projectile AA -         -            5t | AA bolt                     | AA bolt                     | ok
+URS0303     1 AAGun02               projectile AA -         -            5t | AA bolt                     | AA bolt                     | ok
+URS0303     2 AAGun03               projectile AA -         -            5t | AA bolt                     | AA bolt                     | ok
+URS0303     3 AAGun04               projectile AA -         -            5t | AA bolt                     | AA bolt                     | ok
+URS0304     0 CruiseMissile         projectile  -         -          600t | no beam                     | no beam                     | ok
+URS0304     1 Torpedo01             projectile  -         -           20t | no beam                     | no beam                     | ok
+XRA0105     0 MainGun               projectile  -         -            3t | no beam                     | no beam                     | ok
+XRA0305     0 Disintegrator01       projectile  -         -           10t | no beam                     | no beam                     | ok
+XRA0305     1 Missiles1             projectile AA -         -           10t | AA bolt                     | AA bolt                     | ok
+XRB2308     0 Turret01              projectile  -         -           40t | no beam                     | no beam                     | ok
+XRL0302     0 Suicide               none        -         -           10t | no beam                     | no beam                     | ok
+XRL0305     0 Disintigrator         projectile  -         -            4t | no beam                     | no beam                     | ok
+XRL0305     1 Torpedo               projectile  -         -           40t | no beam                     | no beam                     | ok
+XRL0403     0 ParticleGunRight      projectile  -         -           13t | no beam                     | no beam                     | ok
+XRL0403     1 ParticleGunLeft       projectile  -         -           13t | no beam                     | no beam                     | ok
+XRL0403     2 Torpedo01             projectile  -         -           39t | no beam                     | no beam                     | ok
+XRL0403     4 AAGun                 projectile AA -         -            6t | no beam                     | no beam                     | ok
+XRL0403     5 HackPegLauncher       projectile  -         -          333t | no beam                     | no beam                     | ok
+XRS0204     0 Torpedo01             projectile  -         -           40t | no beam                     | no beam                     | ok
+91 of 91 rows within (before: 55 of 91)
+texture layers 86 of 256; per-weapon emitters with their FA sprite 615, on the fallback sprite 0

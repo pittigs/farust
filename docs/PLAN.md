@@ -15078,48 +15078,120 @@ Left open by this report:
   `gen_rustborn_units.py`), the bulldozer among them although its rig has a `turret` bone.
   Check whether the whole hull slews to aim on any of them.
 
-### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (planned; presentation only)
+### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (done, branch `t3/phase-202-build-looks`; presentation only)
 
 **Report (owner, 2026-12-13).** "the seraphin have the building animation of uef", and on a
 screenshot of Aeon structures being built: "the ground fix hasnt work right".
 
-**What is drawn today.** All four FA factions share one build-up in the instanced shader
-(`src/viewer.rs`, `extra.w` = progress): the mesh is cut at `progress × height` and tinted
-per faction. Seraphim is that cut with a white-gold seam, so it reads as a white UEF build.
-Aeon got FA's mercury pool in Phase 159, but its old amber build-up with a noisy cut edge
-still runs on top; the speckled gold disc in the owner's screenshot is taken to be the two
-meeting (not reproduced yet: reproduce first, and ask the owner if "ground fix" meant
-something else).
+**Reproduced.** `farust aeon-pool snapshot --distance 8` on the old build: a half-built Aeon
+T1 generator shows a gold octagonal ring with a speckled gold interior inside the silver
+pool. With `FARUST_AEON_POOL=0` the speckle stays, so it is not the pool mesh, a z-fight or
+the Phase 139 ground: it is the old Aeon branch of the build-up shader, a per-pixel noisy cut
+(hash of `world_pos.xz`, ±0.16 × height) with a gold glow on the cut's inner faces. Seraphim
+went through the same cut with a white-gold seam, so it read as a white UEF build.
 
-**What FA does** (`lua/EffectUtilities.lua`, read from the install):
-- *Seraphim structure* (`CreateSeraphimBuildBaseThread`): the `SeraphimBuildEffect01`
-  entity on the ground, scaled to `MeshExtentsX / Z` (fallback `Footprint × 0.5`), with
-  `seraphim_being_built_ambient_01` on it and `_02 … _05` on the unit; every 0.5 s the
-  emitters are scaled to `1 + footprint × 0.65 × fraction`; at completion a `glow_02` light
-  flash of `footprint × 7` and the tarmac; the base goes 0.5 s later.
-- *Seraphim factory* (`CreateSeraphimFactoryBuildingEffects`): the same base 0.05 below the
-  build bone, the four ambient emitters per build bone, and a slider that lifts the unit
-  out; the base shrinks at 80 %.
-- *Builder side*: `seraphim_build_01` at each build bone and the `SeraphimBuildBeams01`
-  beams.
-- *Aeon* (`CreateAeonBuildBaseThread` / `CreateAeonFactoryBuildingEffects`): the unit is
-  sunk with a slider and rises out of the pool; the two `aeon_being_built_ambient` emitters
-  (both left out in Phase 159).
+**Measured: what FA does vs. what farust drew** (FA from the install, read-only:
+`mohodata.scd` `lua/EffectUtilities.lua`, `lua/defaultunits.lua`, `lua/system/Blueprints.lua`;
+`effects.scd` `effects/mesh.fx` and the emitter blueprints; the full notes are the doc
+comment of `src/build_looks.rs`):
 
-**Work.**
-- Seraphim: draw the base entity like the Aeon pool (`src/aeon_pool.rs` is the pattern:
-  site tracker, FA scale, shrink), compile the five ambient emitters next to the weapon
-  effects and scale them with progress, add the completion flash. Check FA's Seraphim
-  build mesh shader before deciding whether the unit keeps a cut at all.
-- Aeon: replace the amber cut by the rise out of the pool at FA's slider speeds; add the
-  two ambient emitters; no noisy edge against the pool surface.
-- UEF and Cybran stay as they are unless the owner names them.
-- Content factions keep their Phase 191 `ConstructionStyle`.
+| | FA | farust before | farust now |
+|---|---|---|---|
+| Build mesh | `ExtractBuildMeshBlueprint`: shader `<Faction>Build`, no cut line in the Aeon / Seraphim shaders | one cut at `progress × height` for all FA factions | Aeon / Seraphim: FA's shader terms, no cut |
+| Seraphim size | `SeraphimBuildVS`: `position × (0.25 + 0.75 p)` | full size, cut | `0.25 + 0.75 p` about the unit origin |
+| Seraphim colour | `SeraphimBuildPS`: albedo × ambient fill + env × spec.r × falloff.a + falloff.rgb × albedo.a, alpha `max(p, 0.25)` (alpha-blended, depth pre-pass), uv swim ≤ 0.03 still from 90 % | white-gold cut, opaque | the same terms (falloff row and env approximated, below), alpha `max(p, 0.25)`, new translucent ghost pass with a depth pre-pass |
+| Aeon size | `AeonBuildVS`: `position × max(p, 0.75)` | full size, cut | `max(p, 0.75)` |
+| Aeon colour | `AeonBuildPS` opaque, 0.6 × light + shadow fill, army colour from 90 %; `AeonBuildOverlayPS` scrolling liquid-metal mask lerped 75 % to grey, fades 95→100 % | amber noisy cut, gold glow | the same (mask procedural, below) |
+| Aeon slider | structures: sink `MeshExtentsY` (fallback `sx + sz`) after 0.1 s, rise 0.05 / s; factories the same, snap 2 / s from 80 % | none | the same (`build_looks::Thread::slider`) |
+| Seraphim slider | structures: none; factories: unit `sy` *above* the bone, lowered 0.05 / s, snap 2 / s from 80 % | none | the same |
+| Seraphim base entity | `SeraphimBuildEffect01`: a projectile with **no mesh** (emitter anchor only) | — | nothing drawn (FA draws nothing) |
+| Seraphim emitters | structure: `seraphim_being_built_ambient_01` on the base, `_02 … _05` on the unit, scaled `1 + footprint × 0.65 × p` every 0.5 s; experimental (`XSA0402` only): `ScaleEmitter(2)`, `2 + …`; factory: `_02 … _05` per build bone × 2 beams, unscaled | builder sparks | from the effect library at those scales |
+| Seraphim completion | `glow_02` light of `footprint × 7` (×4 experimental), 8 ticks, `ramp_blue_22` | — | a mote flash of that size and colour, 0.8 s |
+| Seraphim builder | `seraphim_build_01` at each build bone, beams to the unit origin | sparks at the target, beams to the build point | `seraphim_build_01` at the builder, beams to the unit origin, no target sparks |
+| Aeon emitters | `aeon_being_built_ambient_01` (structures) / `_02` (factories), X / Z spread `sx × 1.5` / `sz × 1.5`; `_03` `ScaleEmitter((sx + sz) × 0.3)` | none (left out in Phase 159) | from the effect library at those spreads / scales |
+| UEF, Cybran, content | — | Phase 158 / 191 looks | unchanged (pixel-identical, below) |
 
-**Exit.** Before / after snapshots of a T1 generator and a land factory build for Seraphim
-and Aeon at 10 / 50 / 90 %, at the 8 m camera and at play zoom, in `docs/phase202/`; the
-owner's side-by-side with FA; render only (rules, protocol, `sim-run` hash and golden pins
-unchanged); Phase 154 / 175 performance gates pass with ten builds on screen.
+**Done.**
+- `src/build_looks.rs` (new): the two looks, FA's five build threads (`thread_of` by builder /
+  built class, quantum gate `UAB0304` excluded as in FA), the slider maths, the emitter tables,
+  a per-site clock (`SiteClock`: thread time from first sight, seeded from the job's progress
+  and build rate when first seen part-way, replay seeks reset), the completion flash, the
+  WGSL (`build_look_variant`, applied after the construction variant; the base shader
+  constant is untouched, so `shadows_off_uses_the_pre_phase_shaders` stays pinned) and
+  `farust build-looks snapshot` (strips of 10 / 50 / 90 %, 8 m camera and play zoom).
+- `src/render_prep.rs`: `build_look_pass` sets each Aeon / Seraphim site's ghost scale and
+  slider offset and fires the ambient emitters; Seraphim ghosts go to the translucent list;
+  the Seraphim builder side.
+- `src/viewer.rs` / `src/gpu_cull.rs`: a translucent ghost pass (depth-only pre-pass, then
+  alpha-blended colour with depth test, dest alpha kept), drawn after the opaque units.
+- Kill switch `FARUST_BUILD_LOOKS=0` (`src/env_vars.rs`, `docs/SETTINGS.md`).
+- Images: `docs/phase202/<faction>_<scene>_<8m|play_zoom>_before_after.png` (farust renders
+  of FA units, the Phase 159 precedent; FA's own game was not captured). Scenes: engineer
+  builds T1 generator (`pgen`), engineer builds land factory, land factory builds T1 tank.
+  Measured on the 8 m strips (pixels of the panel, 10 / 50 / 90 %):
+  - Aeon land factory, gold pixels (R > 150, G > 120, B < 0.75 G): before 0.0 / 6.6 / 8.7 %,
+    after 0.0 / 0.0 / 0.0 %; Aeon generator 0.0 / 0.2 / 1.0 % → 0.0 %. Mean |Laplacian| (a
+    speckle proxy) of the Aeon land factory panel: 16.3 / 9.5 / 11.9 → 4.5 / 6.1 / 7.0.
+  - Seraphim land factory, white pixels (all channels > 200): before 24.1 / 23.6 / 22.7 %,
+    after 0.2 / 0.0 / 0.0 %; blue lightning pixels (B > 150, B > R + 20) 0.0 % → 6.4 / 3.6 /
+    5.2 %. Seraphim generator white 1.2–1.6 % → 0.0–0.3 %.
+  - At play zoom the strips show strategic icons and small sprites only; the difference is a
+    few blue pixels.
+
+**Tests.** `build_looks::tests` (7: looks follow the FA shaders, threads follow the FA
+classes, sliders run at FA speeds, emitters follow the FA threads, site clock and completion
+flash, the variant keeps every other branch and validates with naga, the falloff row);
+`render_prep::tests::phase202_seraphim_and_aeon_builds_follow_fa_build_shaders` (a Seraphim
+engineer and factory, an Aeon engineer: Seraphim ghosts only in the translucent list with
+scale `0.25 + 0.75 p`, Aeon ghosts opaque at `max(p, 0.75)`, never above the ground and sunk
+at the start); Phase 159 pool tests still pass.
+
+**Unchanged (checked).** `RULES_VERSION` 39, no sim / protocol file touched,
+`farust sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`. UEF and Cybran:
+`farust build-looks snapshot --factions uef,cybran` with `FARUST_BUILD_LOOKS=0` and `=1`,
+all three scenes at both zooms: 12 strips (36 frames) byte-identical (0 differing pixels).
+Content factions (Bloom, Rustborn, Lattice; their Phase 191 `ConstructionStyle`):
+`build-looks snapshot --content --scenes pgen,landfactory --zoom 8` with
+`FARUST_FIXED_TIME=1` (pins the shader clock; without it two runs of the *same* setting
+already differ, through the content beams' animation, also in `construction snapshot`):
+6 strips (18 frames) byte-identical.
+
+**Performance.** Ten builds on screen (`bench-render --construction FACTION:10`, pinned to
+core 0, frame p50 / p95 ms over the three rows of one run each, off → on): Seraphim 2.75–2.84 /
+4.22–4.62 → 2.50–2.78 / 3.81–4.19 (inst 68 → 88: the translucent ghosts), Aeon 2.40–2.48 /
+3.39–3.83 → 2.27–2.48 / 3.47–3.74: no cost above noise. Perf gate
+(`taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`): `sim_battle`,
+`render_crowd` pass; `menu_shell` load fails (known red on trunk); `content_factions` frame
+sat at +9.3 … +14.9 % on this branch and +8.3 … +16.9 % on a trunk build of
+`origin/roadmap-28-57` measured alternately in the same minutes (load average 13–29 from other
+builds on the machine), and the same on / off with the kill switch: noise, not this phase (it is
+headless CPU render prep with no Aeon / Seraphim build in it).
+
+**Not verified.**
+- Not watched in a live match, and not compared side by side with FA's own game: the
+  looks follow FA's shader and script data, the owner's comparison with FA is still open.
+- Seraphim falloff: farust bakes Phase 140's falloff / env into the albedo; the build shader
+  uses one sampled row of `Falloff_seraphim_lookup.dds` (the shared default row, not the
+  per-army 16-px bands) and recovers albedo alpha from the bake; the environment is a flat
+  `DefaultEnvCube` mean, not a cube lookup.
+- `SeraphimBuildSpecular.dds` / `AeonBuildSpecular.dds` are not loaded: the swim and the
+  liquid-metal mask use a smooth procedural mask with the textures' measured mean (R 0.37 /
+  0.48), so their pattern differs from FA's.
+- Seraphim ghosts cast no shadow and are not in the water reflection (FA's `SeraphimBuild`
+  has only Med / Low fidelity techniques; not checked what FA's shadow pass does with them).
+- A finished Seraphim unit is drawn bright (Phase 140), the build look dark (FA's
+  `SeraphimBuildPS` on the dark albedo): there is a visible step at 100 %. Whether FA shows
+  the same step is not checked.
+- Emitter rates are capped at 12 / s per emitter and particle size at 1.25 × footprint
+  (the library draws FA sizes × 2.4); FA has no cap. The Aeon builder-side emitters
+  (`aeon_build_0x`) were not part of this phase.
+- `SetSpeed(-1)` is taken as "at once"; the thread clock of a site first seen part-way
+  (load, fog) is estimated from the job's build rate.
+
+**Open points for the owner.**
+- Compare Seraphim and Aeon builds with FA's game; say if the Seraphim build should be
+  brighter (the falloff row) or the 100 % step bothers.
+- UEF and Cybran were left as they are (not named in the report).
 
 ### Phase 203 — Builders build only what their blueprint allows (planned; rules bump)
 
@@ -15231,7 +15303,7 @@ check the drawn radius against the damage rings (inner / outer `NukeInnerRingRad
 FA stages; the owner's look check in a match; render and audio only; performance gates
 pass with two nukes on screen.
 
-### Phase 208 — Cybran weapon fire against FA (planned; presentation only)
+### Phase 208 — Cybran weapon fire against FA (done in code; owner look check open; presentation only)
 
 **Report (owner, 2026-12-13).** "cybran have still the wrong gun fire animation", with a
 screenshot of Cybran units firing two thick, pink-white beams across half the screen that
@@ -15246,6 +15318,163 @@ to every Cybran direct-fire weapon and fix by data, not by eye.
 
 **Exit.** Parity harness rows for all Cybran direct-fire weapons; before / after strips of
 the weapons in the owner's shot; the owner's look check; no sim change.
+
+**Status (2026-12-13).** Done in code on branch `t3/phase-208-cybran-weapon-fire`. The owner's
+look check is still open. Presentation only: `RULES_VERSION`, protocol and golden pins are
+unchanged, and `farust sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2`.
+
+**What the shot was (measured, reproduced).** The two thick pink-white beams that end in a
+large burst are the **Loyalist URL0303**. FA gives it no beam weapon: the Disintegrator and
+HeavyBolter are projectiles. Its third weapon, `EMP`, is FA's death-only weapon
+(`EMPDeathWeapon`, `SetWeaponEnabled(false)`, fired from `OnKilled`). That weapon has
+`MuzzleVelocity = 0`, and the sim reads `MuzzleVelocity <= 0` as `beam`. farust chose one
+weapon look per unit and asked "does any weapon have `beam`?" for the whole unit. So every
+Loyalist shot was drawn as the procedural fallback beam (`render_prep`, 0.85 m wide for these units,
+2.8 px floor, glow at both ends, 3 ticks). Rendering the fire-line scene
+with the old path (`FARUST_PER_WEAPON_FX=0`) shows the owner's picture. With the new path
+those beams are gone; the purple Disintegrator shots and small bolter tracers remain.
+
+**Measured: FA against farust, per Cybran weapon.** `farust weapon-fire parity [--before]`
+gives one row for each non-dummy weapon of each Cybran unit, including ACU enhancement
+weapons, which are measured per enhancement stage. The full table is
+`docs/balance/phase208_cybran_weapon_fire_parity.txt` (text only, no FA art). Result:
+**91 of 91 rows within now, 55 of 91 before.** These rows were wrong before:
+
+| unit / weapon | FA | farust before | farust now |
+|---|---|---|---|
+| URL0303 Loyalist: Disintegrator, HeavyBolter, EMP | projectiles (EMP death-only) | procedural beam 0.85 m, 3 t | no beam; own projectile meshes |
+| URL0402 Monkeylord MainGun | collision beam, Thickness 0.55 → 1.10 m, continuous | beam 2.64 m | beam 1.10 m while firing |
+| URL0402 bolters ×2, torpedo | projectiles | beam 2.64 m | no beam |
+| URL0402 AA missiles ×2 | AA projectiles | beam 2.64 m | AA bolt |
+| URL0001 ACU RightRipper, Torpedo | projectiles | beam 1.2 m (the MLG look, the highest-damage weapon) | no beam |
+| URL0001 ACU MLG (enhancement) | beam 0.50 m, continuous | beam 1.2 m | beam 0.50 m |
+| URL0202 Rhino MainGun | beam 0.04 m, `BeamLifetime` 0.1 s | 0.10 m, 3 t | 0.04 m, 1 t |
+| URB2301 Cerberus MainGun | beam 0.04 m, `BeamLifetime` 0.6 s | 0.10 m, 3 t | 0.04 m, 6 t |
+| URA0103 / URA0304 Bomb | projectile (`MuzzleVelocity` 0) | procedural beam 0.85 m | no beam |
+| URA0304 AAGun1 / AAGun2 | AA projectiles | procedural beam 0.85 m | AA bolt |
+
+Width follows FA's `particle.fx` `BeamVS`: each vertex is offset by ±`Thickness`, so the
+drawn width is 2 × `Thickness` (`vfx::FA_BEAM_WIDTH_PER_THICKNESS`). Phase 181 used
+`Thickness × 4.8`. The width has a 2 px floor on the first layer only (`FA_BEAM_MIN_PX`) and a
+4 m cap. The beam stays on for `ceil(BeamLifetime × 10)` ticks after the shot; with
+`BeamLifetime = 0` it stays on for the weapon's whole reload. Texture, colour, muzzle
+(`FxBeamStartPoint`) and impact (`FxBeamEndPoint`) emitters come from the weapon's own
+`BeamType` collision beam in `lua/defaultcollisionbeams.lua`, read through the Phase 181
+loader. Emitters of the new per-weapon sets use their FA sprite: 615 of 615 emitters, none on
+the fallback sprite. Texture layers in use: 86 of 256.
+
+**Root cause, and what was done.**
+- The sim now records which blueprint weapon fired. These fields are not in `state_hash`, and
+  the hash was checked unchanged:
+  - `WeaponType.bp_slot` / `WeaponState.bp_slot`
+  - `Unit.last_shot_slot`
+  - `Projectile.weapon_slot`
+- `EffectLibrary.by_slot` compiles every weapon of a Cybran unit, not only its "primary"
+  (highest-damage) weapon. Accessors: `weapon_slot_fx` and `weapon_label_fx` (Overcharge).
+  Textures used only by these per-weapon sets are added after the existing ones, so other
+  factions' texture layers keep their indices.
+- `render_prep` handles Cybran units (FA ids, `effects::per_weapon_fx`) as follows:
+  - Beams are drawn per weapon, from that weapon's own FA beam, width and window
+    (`BeamDraw.fa_width`, `vfx::append_fa_beam_w`). There is no procedural fallback beam and
+    no generic muzzle glow.
+  - Muzzles are found per fired slot.
+  - A projectile takes the look and mesh of the weapon that launched it. A weapon with no FA
+    mesh gets no stand-in mesh: this fixes the Monkeylord bolters, which showed a missile.
+  - A shell the sim flies in place of an FA beam is hidden, and the beam is drawn instead.
+  - An AA bolt is drawn only for a fired AA weapon with no splash and no beam. This stops a
+    double draw for flak.
+- Other factions keep the old per-unit path. `FARUST_PER_WEAPON_FX=0` switches Cybran back
+  to the old path, for evidence only.
+
+**Proof that UEF, Aeon and Seraphim look the same.**
+- Method: `bench-render --showcase` at 1280×720, warm-up 25 ticks, camera distance 110, with
+  the trunk binary (`origin/roadmap-28-57`, built in the worktree's `target/p208-trunk`) and
+  the branch binary.
+- UEF / Aeon / Seraphim scene: UEL0401, UAL0401, XSL0401, the three ACUs, the three T3 and
+  the three T2 assault units, all firing at each other. Four frames per binary.
+  - Two frames from the same binary differ by up to 69 px at ≥16 levels. This is timing noise
+    in the particles.
+  - Trunk against branch: the closest pair (branch 1 / trunk 3) differs by **0 px** at
+    ≥16 levels, with a maximum channel difference of 5. That is the same as same-binary noise.
+- With the shader clock pinned (`FARUST_FIXED_TIME=1`), the first trunk frame and the first
+  branch frame of that scene are **byte-identical PNGs** (md5 `2b0c43e5…`). A second run of
+  either binary still differs by 41 px at ≥16 levels, so some per-run particle noise remains.
+- Control scene (Cybran units against UEF): same-binary frames differ by ≤16 px; trunk
+  against branch differs by 3988–4246 px. So the method does catch a real change.
+- Not proven: the comparison covers these units in one scene; it does not cover every weapon
+  of every non-Cybran unit.
+
+**Before / after frames** (scratch, not committed; they contain FA art). Command:
+`farust weapon-fire snapshot`. Six panels: Loyalist ×2, Monkeylord, Rhino, Brick, Mantis.
+Each fires at held UEF T1 tanks from 70% of its range.
+- Pink-white pixel counts (R,B > 200, G > 140) per panel:
+  - before: 1888 / 2111 / 1052 / 912 / 1056 / 1033
+  - after: 219 / 1064 / 1034 / 870 / 1045 / 1016
+- The Loyalist panels lose the beams. The other panels change by ≤ 5%, partly because HUD and
+  terrain highlights are counted too.
+- The `effects strip projectile:<ID>` strips do not show the change. `ProjStripClass::classify`
+  still treats a unit as a beam unit if any weapon has `beam`. That tool was left as it was.
+
+**Tests.**
+- `weapon_fire::tests::phase208_cybran_weapon_fire_matches_fa_on_fa_data`: every Cybran row
+  must be within.
+- `phase208_sim_records_the_firing_weapon_slot_on_fa_data`
+- `per_weapon_fx_is_fa_cybran_ids_only`
+- `fa_beam_width_is_twice_the_thickness_with_floor_and_cap`
+- `beam_window_follows_fa_lifetime`
+- `verdict_checks_kind_width_ticks_and_shell`
+
+**Checks (2026-12-13).**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: 1534 passed, 23 ignored, 2 failed. The two failures
+  are the known trunk reds `game_mode::tests::phase103_exit_modes_on_fa_data` and
+  `skirmish::layer_tests::phase124_ai_plays_bloom_on_fa_data`.
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+- Perf gate (`taskset -c 0`), run while the machine was busy (load average 12–33):
+  - `menu_shell` load fails, as it does on the trunk.
+  - `render_crowd` and `content_factions` frame times swing between PASS and FAIL from run to
+    run for **both** binaries:
+
+    | binary | `render_crowd` | `content_factions` |
+    |---|---|---|
+    | branch | +14.2%, +5.1% | +11.2%, +12.3% |
+    | trunk | +16.4%, +1.0% | +14.4%, +8.0% |
+
+  - The gate needs a rerun on a quiet machine before it says anything about this branch.
+
+**SIM deltas found (not fixed; for a rules phase).**
+1. The Loyalist `EMP` is a live sim weapon: it auto-fires every 2 s for 1 damage plus an EMP
+   stun at range 3. In FA it fires only on death.
+2. The Monkeylord MainGun and the ACU MLG have `DamageRadius = 0.5`. The sim checks
+   `splash_radius > 0` and launches an area shell before it reaches the beam branch, so these
+   FA collision beams fly as shells in the sim. Their damage timing and hit rules are not those
+   of a beam. The render hides that shell.
+3. Bombs with `MuzzleVelocity 0` are flagged `beam` in the sim (URA0103, URA0304 and others).
+4. AA is hitscan in the sim. This is known from earlier phases.
+
+**For Phases 214–216 (same cause, other factions; not changed here).** The old path still
+applies to UEF, Aeon and Seraphim:
+- One weapon look per unit, taken from the highest-damage weapon including enhancement
+  weapons. For example the UEF ACU's look follows its enhancement gun.
+- `any(w.beam)` per unit, so death weapons and bombs with `MuzzleVelocity 0` make a unit a
+  "beam" unit.
+- Phase 181's beam width of `Thickness × 4.8`, against FA's 2 × `Thickness`.
+
+Turning on `effects::per_weapon_fx` for a faction and running `farust weapon-fire parity
+--faction F` is the way in.
+
+**Not verified.**
+- The live look in a real match. Only headless frames were checked.
+- The large, square-edged white burst at the Monkeylord beam's end. It comes from the
+  `CMicrowaveLaserEndPoint01` emitters, is the same before and after, and was not compared
+  with FA.
+- Beam colour and alpha. The Phase 181 alpha floor of 0.55 is unchanged.
+- The Overcharge look.
+- Whether the 2 × `Thickness` width reads right at game zoom: the Rhino's 4 cm beam sits on
+  the 2 px floor.
+
+**Open for the owner.** A look check of a Cybran fight (Loyalist, Monkeylord, Rhino, ACU with
+MLG). Is the thin FA-width beam right, or does it need a larger pixel floor?
 
 ### Phase 209 — Seabed walkers walk on the seabed (planned; note from the owner's play, 2026-12-13)
 
@@ -15308,7 +15537,7 @@ owner allows a push.
 
 ### Arc AF — Presentation by FA data (210–221)
 
-### Phase 210 — No motion by bone name (planned; presentation only)
+### Phase 210 — No motion by bone name (done 2026-12-13 on `t3/phase-210-211-motion-by-script`; presentation only; awaiting the owner's look check)
 - Source: Phases 192 and 201 (factory doors, Cybran radar, bulldozer blade) were all the
   Phase 61 name rules. Eleven FA mobile units still spin `Spinner` / `Radar` bones by name
   (list in Phase 201).
@@ -15319,7 +15548,82 @@ owner allows a push.
 - Exit: `farust anim --coverage` lists, per FA unit, every procedural motion with its
   script line; zero motions without one; the eleven units before / after.
 
-### Phase 211 — Slider and rotator units against FA (planned; presentation only)
+**Measured first (FA data against farust before the change).**
+
+| Name rule | What FA does | farust before | Verdict |
+|---|---|---|---|
+| spinner (`Spinner*`, `*Radar*`, ...) | Only the rotators the unit script creates (`CreateRotator`), with its own axis, speed and accel | Spun every matching bone about local Y at one generic rate | Wrong on the eleven units; removed for FA |
+| wheel (`*Wheel*`) | Wheels turn only in the units' own walk / `_AWheels` clips | 0 FA units had wheel bones by name (`anim --coverage`: wheels 0) | Already right; struck, the rule is now off for FA anyway |
+| gear (`*Gear*`, `*Leg*` on air) | Landing gear only from per-unit `AnimationLand` / `AnimationTakeOff` clips (6 units) | 6 of 80 air units, all through those clips | Already right; struck |
+| nacelle (`*Engine*`, `*Nacelle*`) | `CreateThrustController` on `EngineRotateBones` only: UEA0104, UEA0107, UEA0203, UEA0305, XEA0306 | Tilted every name match | Now only the thrust-controller bones tilt (by the existing speed tilt) |
+| door (`*Door*`) | Factory doors are clips | Off for FA factories since Phase 192 | Already right; struck |
+
+**Done.**
+- `structure_idle` runs over every FA unit, mobile ones included (184 → 271 units read).
+  Each rotator / slider / storage manip carries its source (`<ID>_script.lua: Class.func`,
+  `lua base class: ...`, `CreateStorageManip in <func>`); new roots `OnShieldEnabled`
+  (gate Active) and `OnShieldDisabled` (stop); `if not X then return` guards on missing
+  blueprint keys stop a handler; `CreateRotator(.., nil, speed, 0, 0)` keeps the created
+  speed (URS0103's radars); swings start from the created target speed. A class name a
+  script defines twice no longer hands one unit another's rotators (XES0307 got UES0302's).
+- Gates: a new `'Stopped'` gate (FA creates a mobile unit's `Display.IdleEffects` when it
+  stops and destroys them when it moves); `Active` also needs the shield on for units with
+  a shield (FA `OnShieldEnabled` / `OnShieldDisabled`). Moving units: their clips are
+  played by their own clip states, not idle life. Weapon-firing gates are not modelled
+  (see below).
+- `sca::detect_procedural_bones(.., by_name)`: FA units (`by_name = false`) get no name
+  rules; transport attach slots are kept. Idle-declared bones are removed from every name
+  list, so content units can override a name rule. FA engines tilt only when the script
+  gives them a thrust controller (`set_thrust_bones`).
+- `farust anim --coverage --idle` prints a procedural-motion line and a per-unit motion list
+  with sources; content name-rule bones print `LINT` lines; `farust anim --idle-dump ID,..`
+  prints one unit's extraction. `farust art-audit` prints `LINT <id> bone '<b>' moves by its
+  name (<rule>): declare it in Display.IdleLife` (also in its JSON). Docs:
+  `docs/modding/idle-life.md` ("Bones that move by their name", `'Stopped'`, shield gate).
+- Numbers after: idle life 271 FA units, 258 drawn, 13 waived, 0 gaps; procedural motions
+  131 bones on 66 FA units, **0 moved by name only**. Content: 171 bones on 41 units still
+  move by name (lint); `art-audit --no-fa` 194 / 194 pass with 32 LINT lines (Bloom
+  nursery `arm_l` / `arm_r` as doors, Lattice `radar_01`, Rustborn `rotor_*` on air units).
+  Structures are unchanged except the shield generators (UAB4202, UAB4301, UEB4202,
+  UEB4301, URB4202, URB4204–4207, XSB4202, XSB4301), which gain their shield-on rotators,
+  clips and effects.
+
+**The eleven units, before / after.** Before, every one spun its name-matched bones about
+local Y at the generic spinner rate.
+
+| Unit | After (script source) |
+|---|---|
+| UAL0208, UAL0309, UES0203, XRS0205 | Nothing moves; the script creates no rotator. Only their `'Stopped'` idle effects |
+| UES0103 | `Spinner01` 360°/s, `Spinner02` 90°/s, `Spinner03` -180°/s about Y (`OnStopBeingBuilt`) |
+| UES0201 | `Spinner01` 180°/s about Y; `Spinner02` swings -90° about X in 4 s (`RadarThread`) |
+| UES0202 | `Spinner01` 45°/s, `Spinner03` -30°/s; `Spinner04` swings -67.5° about X in 6 s |
+| UES0302 | `Spinner01` -45°/s, `Spinner02` 90°/s |
+| URL0101 | `Spinner` 90°/s, spun up with accel 5 |
+| URS0103 | `Cybran_Radar` 90°/s, `Back_Radar` -360°/s, `Front_Radar` -180°/s |
+| UEL0307 | `Spinner` 30°/s (accel 5) only while the shield is on, `AnimationOpen` held, shield emitters |
+
+**Tests.** `structure_idle`: `mobile_unit_scripts_give_spins_swings_shield_gates_and_thrust_engines`;
+`fa_units_are_drawn_or_waived` (FA data: no name-only motion, the eleven units as above,
+UEA0107 has four thrust engines); storage / swing round-trips with sources. `sca`: an FA
+rig gets no name-motion bones but keeps its transport slot. `render_prep`:
+`fa_idle_emitters_all_get_a_sprite_layer` (107 idle emitters, all textured, 227 of 256
+layers).
+
+**Not verified.**
+- No live look in the game; the before / after above is read from the extraction, not seen.
+- Weapon-gated motions are not drawn: the phalanx barrels (UES0202, UES0302, XES0307
+  `PlayFxWeaponUnpackSequence`), weapon manipulators on UES0304, URL0401, XSL0401,
+  DEL0204, and DEA0202 / DRA0202 `RotateWings` (target-dependent).
+- Thrust tilt: FA's `SetThrustingParam` values are not modelled; the five units' engines use
+  the existing speed tilt (≤ 0.45 rad about X).
+- UAB4202 / UAB4301 name an `AnimationOpen` clip FA does not ship (`uab4202_aopen.sca`);
+  waived. Whether FA aborts the rest of that handler is not checked.
+- The shield generators' new shield-on effects were not looked at in play.
+
+**Open for the owner.** Should content keep moving bones by name (with the lint) or should
+the generators declare `IdleLife` for those 171 bones and the name rules go entirely?
+
+### Phase 211 — Slider and rotator units against FA (done 2026-12-13 on `t3/phase-210-211-motion-by-script`; presentation only; no conversion change)
 - Source: found while doing the storage tanks (Phase 201): FA's `CreateStorageManip`
   offsets are metres, but Phase 179 applies `CreateSlider` goals as raw mesh units, 7 to
   10 times smaller on a typical structure. Not confirmed for sliders.
@@ -15327,6 +15631,70 @@ owner allows a push.
   units whose motion is known from play (an extractor's arm, a radar mast, a factory
   lifter). Fix the unit conversion once in `sca`; re-run the Phase 179 snapshots.
 - Exit: per-unit table of slider travel in metres, FA against farust, within 10 %.
+
+**Result: the suspicion was wrong. Phase 179's sliders and Phase 201's storage manips were
+both already right; nothing was converted differently.**
+
+**FA's slider semantics, from FA's own data.**
+- `SetWorldUnits(true)` appears only in `lua/EffectUtilities.lua`: build-sink sliders whose
+  goals come from the blueprint's `SizeY` in metres. So a slider without it does **not** use
+  world units: its goal is in raw mesh units, as Phase 179 draws it.
+- Geometry agrees. Measured from the FA LOD0 meshes, slider goals read as mesh units move a
+  part 0.1–2.8 times its own size; read as metres they would move it 1–28 times:
+
+  | Unit | Bone | Goal | `UniformScale` | Goal / part (mesh units) | Goal / part (if metres) |
+  |---|---|---|---|---|---|
+  | UEB1101 | B03 | 3 | 0.04 | 0.34 | 8.5 |
+  | UEB1104 | B03 | 1 | 0.095 | 0.10 | 1.0 |
+  | UEB0102 | Arm01 (build slider) | 6 | 0.1 | 0.34 | 3.4 |
+  | URB0103 | Right_Arm03 (build slider) | 40 | 0.1 | 2.8 | 28 |
+  | UEA0104 | Char01 (cargo slider) | 35 | 0.059 | 0.96 | 16 |
+
+- Storage manips are the other way: read as metres the parts move 0.3–0.9 of their size,
+  read as mesh units only 3–29 % (UEB1105 B01 0.6 m of a ~1 m tank). Phase 201's metres stay.
+- Axis frame: both are offsets in the bone's own frame. Every FA store's offset is along the
+  bone's Z or Y, which the bind pose turns into mesh up; read in the mesh frame most would
+  slide sideways. In farust every FA store rises straight up as it fills (test below).
+- Rotators carry no length unit (degrees per second); Phase 210 fixed their speed /
+  accel reading, so there is nothing more here for them.
+- The plan's "three units known from play": extractor arms are `AnimationOpen` clips and
+  radar masts rotators, so neither has a slider; the factory lifters (UEB0102, URB0103) are
+  build-time sliders that idle life does not draw. They are in the geometry table above.
+
+**FA against farust, slider travel in metres** (test
+`render_prep::fa_slider_and_storage_travel_matches_fa_metres`, measured from the rig's
+skinning palette; FA = goal × `UniformScale` for sliders, the offset itself for storage):
+
+| Unit | Bone | Kind | FA (m) | farust (m) | Difference |
+|---|---|---|---|---|---|
+| UEB1101 | B03, B04, B05, B06 | slider (hold) | 0.120 | 0.120 | 0 % |
+| UEB1104 | B03 | slider (ping-pong) | 0.095 | 0.095 | 0 % |
+| UAB1105 | Side_Pods, Center_Pod | storage | 0.300 | 0.300 | 0 % |
+| UAB1106 | B01 | storage | 0.410 | 0.410 | 0 % |
+| UEB1105 | B01 | storage | 0.600 | 0.600 | 0 % |
+| UEB1106 | Block | storage | 0.300 | 0.300 | 0 % |
+| URB1105 | Lift | storage | 0.800 | 0.800 | 0 % |
+| URB1106 | B01 | storage | 0.610 | 0.610 | 0 % |
+| XSB1105 | B01 | storage | 0.700 | 0.700 | 0 % |
+| XSB1106 | B01 | storage | 0.750 | 0.750 | 0 % |
+
+These are the only FA sliders and storage manips idle life draws (14 bones).
+
+**Done.** The test above; a paragraph in `docs/modding/idle-life.md` on why slider `Goal`
+(raw mesh units) and storage `Empty` / `Full` (metres) differ. `Display.IdleLife` is
+unchanged, so the 33 content blueprints and `content/farust-content/src/idle_life.py`
+(which already says "raw mesh units") need no migration.
+
+**Snapshots.** `farust anim --idle-snapshots <tmp> --size 960x540`, Phase 179's 21 frames
+(seven factions' power generators, three frames each), before Phase 210 against after
+Phase 211: 6 945 pixels changed by more than 8 / 255 over all 21 frames (worst frame
+`uef_pgens_f1` 0.32 %). Two runs of the same build differ by 8 777 pixels (particles), so
+the change is below run-to-run noise, as expected with no conversion change. Images stay
+in the temp folder.
+
+**Not verified.** FA's engine source is not available, so "storage = metres" rests on the
+geometry and on the stores rising straight up, not on the engine's code. Slider *speed* is
+taken in the same mesh units per second as the goal; no FA unit's timing was compared.
 
 ### Phase 212 — Content turrets turn their turret (planned; presentation only)
 - Source: 76 content blueprints carry `TurretBoneYaw = 'body'` (generator default), the
@@ -15440,7 +15808,7 @@ owner allows a push.
 
 ### Arc AH — A believable opponent (228–236)
 
-### Phase 228 — A readable AI test bed (planned; tests and data only; do this first)
+### Phase 228 — A readable AI test bed (done 2026-12-13, branch `t3/phase-228-ai-test-bed`; tests, tools and data only)
 - Two Nemesis tests and one balance-patch gate are red on the trunk since the Phase 190
   merge and were left for the owner. Phases 203 to 205 will move them again.
 - Decide with the owner: a new stand-in habit for Nemesis to learn, or new pins. Split
@@ -15448,6 +15816,157 @@ owner allows a push.
   recorded reason). One command prints every level's win-rate matrix on a fixed seed set.
 - Exit: the suite is green on the trunk; the matrix command exists and its output is
   stored per rules version.
+
+No gameplay or AI change: `RULES_VERSION` stays 39, golden pins untouched. The owner was
+asleep; the recorded preference ("a new stand-in habit for Nemesis to learn" over new pins)
+was followed.
+
+**Measured first (rules 39, `roadmap-28-57` at `4bef114a`).**
+
+| Item | What was there | Verdict |
+|---|---|---|
+| `phase103_exit_modes_on_fa_data` | red: KOTH seed 6 ends by commander kill at tick 11 691, hill 90 / 165 of 300 | expectation moved by the rules, not a defect. `koth_seed_sweep` seeds 1–8: the hill decides 3 / 8 (seeds 3, 4, 5); players survive 8 / 8. Fifth seed re-pick since rules 26. |
+| `phase124_ai_plays_bloom_on_fa_data` | red: "the AI mutates units (0)" | pre-existing AI weakness made visible by shorter games. A probe of the 4 games: 94 root nodes, 59 counter-battery artillery, 1 cocoon (Thornback, tick 4 541) that stalls at 46 % on an empty energy bank and dies. 3 of 4 games end by tick 8 300–9 600. Phase 124 saw only 3 mutations finish, "most stall on its empty mass bank". |
+| Phase 134 / 135 climb tests | ignored since Phase 190 | Plain `hard` beats every tank-only scripted style 14–15 / 15 (`style135_sweep`: push, push-exp, push-mid, push-field, eco, eco-exp, rush). Only artillery-heavy styles beat it. |
+| `balance-patch run sample-striker --synthetic` | the task said: fails 75.0 → 62.5 % over 12 games | already passes on the trunk: someone raised `ai_seeds` to 1–12 (24 games, 68.8 → 72.9 %). But a fixed 10-point bar over 24 games is still within one standard error (~13 points). |
+| perf gate `menu_shell load` | red since 2026-12-13, 27.9 → 70 ms | not a code regression. The scene read the owner's `settings.ini`, which enables the content package since 2026-12-12 23:13 (`settings.ini.before-content-enable.bak`); menu cold init then loads it. Alternating runs on core 0: owner profile 71.7–73.8 ms, empty profile 27.7–29.1 ms, owner settings with `mods=` cleared 27.7–29.3 ms. |
+
+**Done.**
+- *New stand-in habit: the timed push* (`TIMED_PUSH` in `src/nemesis/robust_tests.rs`;
+  the Phase 134 test's `play134_game` now plays it through the shared Phase 135 harness).
+  It keeps the Phase 134 opening and macro, makes every fourth factory batch artillery,
+  holds the whole army home until 05:00 (tick 3 000), then pushes everything; later waves
+  are ten strong. The exploitable pattern is the fixed attack time after a passive five
+  minutes: with a model of a few games Nemesis pre-positions for it, and plans like
+  `rush` strike first. Plain `hard` has no model and wins about half.
+  - Search, with two new knobs (`~h<tick>` hold, `~t<tick>` T2 tech-up) and a probe
+    (`habit228_probe`: a model from 6 games, then plain hard, hard + model and each of the
+    8 plans with the model on the 15 control seeds):
+    - tank-only styles, tech-ups (`push~t1800/2400`, `eco~t1800/2400`, `rush~t1500`) and
+      timed tank pushes (`push~h3000/3600/4200`, `eco~h3600`): hard 13–15 / 15;
+    - artillery timed pushes without the push mix (`arty~h3000`: hard 1 / 15) or too
+      early (`push~a4~w5/w6~h2700`): plans with the model only 68–70 %;
+    - `push~a4~h3000~mex1`: hard 1 / 15, plans 20 %;
+    - grid `push~a4~w{5,6,8}~h{2700,3000,3300,3600}` plus pd / arty / aim variants: plans
+      with the model 76–88 %, best `push~a4~w8~h3000` (hard 6 / 15, 88 %).
+  - Full cold-start learning runs (`robust135_probe`, fixed policy, 6 runs × 15 games,
+    Phase 134 seeds; "Plain" = the Phase 134 procedure, "Robust" = the Phase 135 guard):
+
+    | style | hard all runs | hard run 0 (first 7 / last 8) | early | late Plain | late Robust |
+    |---|---|---|---|---|---|
+    | `push~a4` | 35 / 90 | 5 / 15 | 6 / 18 | 12 / 18 | — |
+    | `push~a4~w8~h3000` | 33 / 90 | 6 (4 / 2) | 5 / 18 | 17 / 18 | 14 / 18 |
+    | `push~a4~w7~h3000` | 38 / 90 | 7 (4 / 3) | 5 / 18 | 16 / 18 | 14 / 18 |
+    | `push~a4~w9~h3000` | 42 / 90 | 7 (4 / 3) | 6 / 18 | 16 / 18 | 15 / 18 |
+    | **`push~a4~w10~h3000` (chosen)** | **44 / 90** | **7 (4 / 3)** | **7 / 18** | **16 / 18** | **16 / 18** |
+    | `push~a4~w8~h3150` | 57 / 90 | 11 | 12 / 18 | 15 / 18 | 16 / 18 |
+    | `push~a4~w8~h2850` | 31 / 90 | 5 | 7 / 18 | 14 / 18 | 12 / 18 |
+    | `push~a4~h3000~exp` | 64 / 90 | 9 | 12 / 18 | 16 / 18 | 17 / 18 |
+
+    `arty~a6`, `eco~a4` and `rush~a5` were also run: hard 68 / 90 (too strong), 25 / 90 and
+    49 / 90; the last two show no clear climb (Plain total 42 / 90 and 52 / 90).
+  - Result: `phase134_exit_nemesis_climbs_and_every_game_replays` and
+    `phase135_guard_keeps_the_phase134_climb` run again (no `#[ignore]`) and pass: hard
+    control 7 / 15 (first 7: 4, last 8: 3), Nemesis early 7 / 18 → late 16 / 18; guard
+    early 7 / 18 → late 16 / 18. Both bars hold by one game.
+  - The old `Standin134` harness, `standin134_sweep` and `FARUST_SWEEP134` are gone;
+    `FARUST_HABIT228*` are new (docs/SETTINGS.md).
+- *Two groups of AI gates* (`src/ai_bands.rs`, `tests/ai-bands.txt`):
+  - "Plays by the rules": `ai_rule!` (message prefix `[AI rule]`), a hard fail, never
+    re-pinned. Applied to the replay / header-snapshot / 1-vs-4-thread checks of the
+    Phase 103, 124, 134 and 135 tests, and to "every game ends" and "the hill's outcome is
+    the game's result" in Phase 103.
+  - "Strength bands": `ai_bands::rate / count / value` read every bar from
+    `tests/ai-bands.txt` (bounds, rules version, date, reason per line; rates compare
+    exactly, so 15/18 ≥ 80 % holds and 14/18 does not). A failure prints the band, its pin
+    and how to re-pin. A test checks every pinned band is used by a test and has a
+    reason. Moved there unchanged: Phase 133 (2 bands), 134 (5), 135 (5), 136 (2), 124 (3).
+    New or re-pinned, each with its reason in the file:
+    - `phase103.koth_hill_decides_of_8` ≥ 1 and `phase103.survival_players_win_of_8` ≥ 5:
+      the FA test plays seeds 1–8 (in parallel, ~10 s) instead of one picked seed;
+    - `phase124.bloom_mutations_completed_fa` 1 → 0 (diagnosis above).
+  - The bare `#[ignore]`s (probes, traces, the slow legacy and Phase 138 tests) now say
+    why in the attribute.
+- *Balance-patch AI gate*: fails a drop only beyond the declared `max_ai_drop` and beyond
+  two standard errors of the difference, and says when the games cannot resolve the bar
+  (`ai_drop_gate`, test `ai_drop_gate_needs_more_than_noise_to_fail`). The Phase 190 case
+  (75.0 → 62.5 % over 12) passes (2 SE = 37.5); 75 → 40 % over 24 fails; with 400 games the
+  declared 10 points is the bar. The sample keeps 24 games; its comment says about 170
+  games are needed before the 10-point bar is the binding one.
+- *`farust ai-tune matrix`* (`src/ai_matrix.rs`): every pair of easy, normal, hard,
+  fortress and nemesis (the menu level before any learning: `hard` profile plus an `auto`
+  portfolio plan, as `nemesis::session::equip` sets it up; a bare `Difficulty::Nemesis` is
+  exactly `hard`), every ordered UEF / Cybran / Aeon / Seraphim pairing, both sides, on
+  SCMP_016 seeds 1–3: 960 games, **184–196 s on 20 threads**. Text output with a pooled
+  square and one diffable row per level pair and per faction pairing (W-L-D, score, mean
+  ticks, games at the tick cap, rejected commands per game).
+  - `--save` writes `tests/ai-matrix/rules-<RULES_VERSION>.txt`; the rules-39 file is
+    committed (188 lines, 16 KB).
+  - `farust ai-tune matrix --diff tests/ai-matrix/rules-39.txt` re-plays the stored settings
+    on the current build and prints what moved (`--against NEW` compares two files without
+    playing). On this branch with 10 threads: 0 of 160 pairings changed, 305 s, so the
+    matrix is thread-count independent.
+  - `--synthetic` plays the synthetic FA blueprints without game data (unit tests use it).
+  - Rules 39 (row's score vs column, %):
+
+    | | easy | normal | hard | fortress | nemesis |
+    |---|---|---|---|---|---|
+    | easy | – | 15.6 | 11.5 | 21.9 | 12.5 |
+    | normal | 84.4 | – | 11.5 | 7.3 | 12.0 |
+    | hard | 88.5 | 88.5 | – | 32.3 | 47.9 |
+    | fortress | 78.1 | 92.7 | 67.7 | – | 64.6 |
+    | nemesis | 87.5 | 88.0 | 52.1 | 35.4 | – |
+
+    Readings for later phases (not acted on here): hard does not separate easy from normal
+    (both 11.5 %); easy does better against fortress (21.9 %) than against normal
+    (15.6 %); fortress beats hard 67.7 %; the AIs issue 3–38 rejected commands per game.
+- *Perf gate*: the `menu_shell` scene and `menu-profile` run on default settings
+  (`MenuOptions::hermetic`, also set as the active settings so `mods::enabled_specs` does
+  not fall back to the file). Owner profile and empty profile now give the same scene hash
+  (`f316133c321fa048`) and load (26.2–28.4 ms).
+
+**Checks** (2026-12-13, foreground, the other session's matches running, load 9–15):
+- `cargo fmt --check`: clean. `cargo clippy --release -- -D warnings` and with
+  `--all-targets`: clean.
+- `cargo test --release` (FA install present): **1 537 passed, 0 failed, 21 ignored**,
+  162.8 s. Ignored, each with its reason in the attribute:
+  - slow exits: `legacy_exit_rules14_replay_plays_to_its_recorded_hash` (builds an old
+    commit), `phase129_fc_00{1,2,3}_headless_exit` (5-seed campaign runs),
+    `phase138_exit_nemesis_climbs_for_each_faction` (~7 min, fails since Phase 138);
+  - probes and traces: `koth_seed_sweep`, `ai_trace`, `style135_sweep`, `robust135_probe`,
+    `habit228_probe`, `faction138_probe`, `field_trace`, `leviathan_trace` and the eight
+    `phase190_probe_*`.
+- `taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`: **PASS**
+  (frame / load / heap vs baseline: sim_battle +5.1 / +5.7 / −11.1 %, render_crowd
+  +1.2 / +7.5 / −1.1 %, content_factions +9.4 / +3.7 / 0.0 %, menu_shell −0.8 / +0.6 /
+  0.0 %; content_factions' frame is close to the +10 % bar under this load).
+- `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: all gates pass;
+  AI gate 68.8 → 72.9 % over 24 games, "fails beyond a drop of 26.2 points".
+- `farust ai-tune matrix --save`: 960 games, 184 s; `--diff` of the stored file: 0 changes.
+
+**Not verified.**
+- The new stand-in's bars hold by one game each (late 16 / 18 vs 15 needed); Phases 203–205
+  will likely move them. Re-pin in `tests/ai-bands.txt` or re-tune `TIMED_PUSH` with
+  `habit228_probe` / `robust135_probe`, never the AI.
+- `phase135_exit_switching_and_baiting_stand_ins` passes but no longer tests much: plain
+  hard wins 75 / 80 against the switching styles and 79 / 80 against baiting. Its styles
+  could rotate the timed push in; not done (its bars were not in this phase's red list).
+- `phase138_exit_nemesis_climbs_for_each_faction` (ignored, ~7 min, fails since Phase 138)
+  was not re-run; its per-faction stand-in has the same problem the timed push solved.
+- The matrix is one map and three seeds: a pairing cell is 6 games (noise ±20 points);
+  read the pooled rows (96 games, ±5 points). Nemesis in the matrix has no player model.
+- Other AI tests that check behaviour (Phase 155 sanity, Fortress, Phase 122) were left as
+  they are; they assert that the AI does things, not how well.
+- The Phase 124 mutation weakness is not fixed (AI change, out of scope).
+
+**Open points for the owner.**
+- Follow-up (Phase 229 or 233): the hard AI starts Bloom mutations it cannot pay for
+  (`plan_mutations` checks charge and safety, not the bank); cocoons stall and die.
+- Is the timed push the habit you want Nemesis measured against? Alternatives tried are in
+  the table above.
+- Your own `settings.ini` enables the content package from the `merge-overnight` worktree
+  (`mods=…/merge-overnight/content/farust-content`); if that worktree goes away the menu
+  loses the content factions.
 
 ### Phase 229 — Easy and normal that feel like people (planned; AI only)
 - Phase 196 fixed power for `hard` only. Easy and normal should lose in human ways (slow

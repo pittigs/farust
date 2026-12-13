@@ -162,7 +162,17 @@ pub const ENV_VARS: &[EnvVar] = &[
         Class::Dev,
         "=0 turns off structure idle motion and ambient effects (Phase 179 before / after timings)",
     ),
+    env(
+        "FARUST_PER_WEAPON_FX",
+        Class::Dev,
+        "=0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots)",
+    ),
     env("FARUST_AEON_POOL", Class::Dev, "=0 turns off the Aeon build mercury pool (Phase 159 before / after shots)"),
+    env(
+        "FARUST_BUILD_LOOKS",
+        Class::Dev,
+        "=0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots)",
+    ),
     env(
         "FARUST_CONSTRUCTION_STYLES",
         Class::Dev,
@@ -214,11 +224,6 @@ pub const ENV_VARS: &[EnvVar] = &[
         "set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156)",
     ),
     env(
-        "FARUST_SWEEP134",
-        Class::Test,
-        "Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...`",
-    ),
-    env(
         "FARUST_SWEEP135",
         Class::Test,
         "Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated",
@@ -232,6 +237,13 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_PROBE135_RUNS", Class::Test, "Phase 135 probe: cold-start learning runs per learner"),
     env("FARUST_PROBE135_GAMES", Class::Test, "Phase 135 probe: games per learning run"),
     env("FARUST_PROBE135_SEED", Class::Test, "Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds)"),
+    env(
+        "FARUST_HABIT228",
+        Class::Test,
+        "Phase 228 stand-in habit probe (`habit228_probe`, ignored test): style names, comma-separated",
+    ),
+    env("FARUST_HABIT228_TRAIN", Class::Test, "Phase 228 habit probe: games the model is built from (6)"),
+    env("FARUST_HABIT228_SEED", Class::Test, "Phase 228 habit probe: base match seed (41000 = the Phase 134 seeds)"),
     env(
         "FARUST_P138_FACTIONS",
         Class::Test,

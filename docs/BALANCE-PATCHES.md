@@ -72,7 +72,8 @@ ai_seeds = "1-2"           # tuned hard vs hard52 check
 max_ticks = 36000
 max_worsen = 10            # points a pairing may move further from 50 %
 ai_check = true
-max_ai_drop = 10           # points of score the tuned AI may lose vs hard52
+max_ai_drop = 10           # points of score the tuned AI may lose vs hard52, or 2 standard
+                           # errors of the difference if the games are too few (24: ~26)
 
 [[gates.expect]]           # optional: the direction you intend
 faction = "uef"

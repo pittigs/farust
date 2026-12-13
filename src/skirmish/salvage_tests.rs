@@ -615,7 +615,7 @@ fn rustborn_orders_and_tooltips_go_through_the_command_card() {
 /// Debug trace (not a test of record): the Leviathan test's setup, printing factory
 /// tiers and engineer counts. `cargo test leviathan_trace -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "probe: Leviathan test setup trace"]
 fn leviathan_trace() {
     let mut w = rb_world(81);
     let acu = w.commander_of(0).unwrap().id;

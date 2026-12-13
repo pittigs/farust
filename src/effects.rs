@@ -1308,6 +1308,46 @@ impl CoverageReport {
     }
 }
 
+/// Phase 208: units whose shots draw the FA effects of the weapon that fired (instead of one
+/// "primary" weapon's for every shot). Cybran first; Phases 214–216 extend it to UEF, Aeon and
+/// Seraphim once each faction's weapons are checked against FA the same way.
+pub fn per_weapon_fx(unit_id: &str) -> bool {
+    if !per_weapon_fx_enabled() {
+        return false;
+    }
+    // FA unit ids only (`URL0402`, `XRB2308`, `DRA0202`): content units keep their own looks.
+    let b = unit_id.as_bytes();
+    b.len() == 7
+        && matches!(b[0].to_ascii_uppercase(), b'U' | b'X' | b'D')
+        && b[2].is_ascii_alphabetic()
+        && b[3..].iter().all(u8::is_ascii_digit)
+        && Faction::from_unit_id(unit_id) == Faction::Cybran
+}
+
+/// Phase 208: per-weapon effects switch: 0 = not yet read, 1 = on, 2 = off.
+static PER_WEAPON_FX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Phase 208: [`per_weapon_fx`] is on unless `FARUST_PER_WEAPON_FX=0` (the before look for
+/// evidence frames, like `FARUST_AEON_POOL=0`) or [`set_per_weapon_fx_enabled`] turned it off.
+pub fn per_weapon_fx_enabled() -> bool {
+    use std::sync::atomic::Ordering;
+    match PER_WEAPON_FX.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let on = std::env::var("FARUST_PER_WEAPON_FX").map_or(true, |v| v.trim() != "0");
+            PER_WEAPON_FX.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// Phase 208: switches [`per_weapon_fx`] on or off for this process (the parity harness
+/// measures the before and after looks in one run). Load the effect library after switching.
+pub fn set_per_weapon_fx_enabled(on: bool) {
+    PER_WEAPON_FX.store(if on { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Metadata extracted from a unit blueprint's `Weapon = { ... }` for effect mapping.
 #[derive(Debug, Clone)]
 pub struct WeaponSpec {
@@ -1318,6 +1358,8 @@ pub struct WeaponSpec {
     pub projectile_id: Option<String>,
     pub dummy: bool,
     pub damage: f32,
+    /// Phase 208: `BeamLifetime` in seconds (`0` when absent).
+    pub beam_lifetime: f32,
 }
 
 pub fn extract_weapon_specs(unit_id: &str, bp: &Value) -> Vec<WeaponSpec> {
@@ -1334,7 +1376,17 @@ pub fn extract_weapon_specs(unit_id: &str, bp: &Value) -> Vec<WeaponSpec> {
             let projectile_id = w.get_str("ProjectileId").map(norm_asset_path).filter(|s| !s.is_empty());
             let dummy = w.get_bool("DummyWeapon").unwrap_or(false);
             let damage = w.get_f64("Damage").map(|v| finite_or(v, 0.0)).unwrap_or(0.0);
-            WeaponSpec { unit_id: unit_id.to_string(), faction, label, category, projectile_id, dummy, damage }
+            let beam_lifetime = w.get_f64("BeamLifetime").map(|v| finite_or(v, 0.0).max(0.0)).unwrap_or(0.0);
+            WeaponSpec {
+                unit_id: unit_id.to_string(),
+                faction,
+                label,
+                category,
+                projectile_id,
+                dummy,
+                damage,
+                beam_lifetime,
+            }
         })
         .collect()
 }
@@ -1709,6 +1761,22 @@ pub struct UnitWeaponFx {
     pub extra_beams: Vec<CompiledBeam>,
     /// Phase 181: `FxTrailScale` multiplier (`1.0` default).
     pub trail_scale: f32,
+    /// Phase 208: the weapon blueprint's `BeamLifetime` in seconds (`0` = the beam stays on
+    /// while the weapon keeps firing, FA `DefaultBeamWeapon` without a lifetime thread).
+    pub beam_lifetime: f32,
+}
+
+impl UnitWeaponFx {
+    /// Phase 208: sim ticks a beam of this weapon shows after a shot: FA `BeamLifetime`
+    /// (rounded up to whole ticks, at least one), or the whole fire cycle `reset_ticks` for a
+    /// beam with no lifetime (it stays on between shots while the weapon keeps firing).
+    pub fn beam_window_ticks(&self, reset_ticks: u32) -> u32 {
+        if self.beam_lifetime > 0.0 {
+            ((self.beam_lifetime * MOHO_TICK_HZ - 1e-3).ceil() as u32).max(1)
+        } else {
+            reset_ticks.max(1)
+        }
+    }
 }
 
 impl Default for UnitWeaponFx {
@@ -1722,8 +1790,18 @@ impl Default for UnitWeaponFx {
             beam: None,
             extra_beams: Vec::new(),
             trail_scale: 1.0,
+            beam_lifetime: 0.0,
         }
     }
+}
+
+/// Phase 208: one weapon's compiled effects of a [`per_weapon_fx`] unit.
+#[derive(Debug, Clone)]
+pub struct SlotFx {
+    /// Index in the blueprint's `Weapon` list (`WeaponType::bp_slot` in the sim).
+    pub slot: u8,
+    pub label: String,
+    pub fx: UnitWeaponFx,
 }
 
 /// Packed uniform-size RGBA8 layers for the GPU `texture_2d_array`.
@@ -1738,6 +1816,9 @@ pub struct VfxTextureArray {
 #[derive(Debug, Clone, Default)]
 pub struct EffectLibrary {
     pub by_unit: HashMap<String, UnitWeaponFx>,
+    /// Phase 208: every weapon's effects of a [`per_weapon_fx`] unit, by blueprint `Weapon`
+    /// slot (death and dummy weapons left out).
+    pub by_slot: HashMap<String, Vec<SlotFx>>,
     pub shield_hit: [Vec<CompiledEmitter>; 4],
     /// Build beams of mobile builders (all of a faction's FA template, e.g. Aeon's glow beam
     /// plus its two material strands from `AeonBuildBeams01`).
@@ -1761,6 +1842,17 @@ impl EffectLibrary {
 
     pub fn unit_weapon_fx(&self, unit_id: &str) -> Option<&UnitWeaponFx> {
         self.by_unit.get(unit_id)
+    }
+
+    /// Phase 208: the effects of the weapon in blueprint slot `slot` of a [`per_weapon_fx`]
+    /// unit (`None` for other units, unknown slots and death / dummy weapons).
+    pub fn weapon_slot_fx(&self, unit_id: &str, slot: u8) -> Option<&UnitWeaponFx> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot).map(|s| &s.fx)
+    }
+
+    /// Phase 208: the effects of the weapon labelled `label` of a [`per_weapon_fx`] unit.
+    pub fn weapon_label_fx(&self, unit_id: &str, label: &str) -> Option<&UnitWeaponFx> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.label.eq_ignore_ascii_case(label)).map(|s| &s.fx)
     }
 
     /// Phase 179: a compiled structure idle emitter (`path` as a unit script names it).
@@ -1973,9 +2065,16 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         effect_bps_raw.into_iter().map(|(k, v)| (norm_asset_path(&k), v)).collect();
     let valid_bps: BTreeSet<String> = effect_raw_map.keys().cloned().collect();
 
-    // Map primary combat weapon for each catalog unit.
+    // Map primary combat weapon for each catalog unit (Phase 208: plus every weapon of a
+    // [`per_weapon_fx`] unit, by blueprint slot).
     let threads = default_thread_count();
-    let unit_mappings: Vec<(String, WeaponEffectPaths)> =
+    struct SlotPaths {
+        slot: u8,
+        label: String,
+        life: f32,
+        m: WeaponEffectPaths,
+    }
+    let all_mappings: Vec<(String, WeaponEffectPaths, Vec<SlotPaths>)> =
         par_map_ordered(&unit_bps_raw, threads, |_, (path, bytes)| {
             let uid = blueprint::unit_id_from_path(path);
             let bp = blueprint::parse_blueprint(&String::from_utf8_lossy(bytes)).ok()?;
@@ -2006,21 +2105,49 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
                         .max_by(|a, b| a.damage.total_cmp(&b.damage))
                 })
                 .or_else(|| specs.first())?;
-            let mapped = map_weapon(
-                primary,
-                &lua_idx.unit_script_weapons,
-                &lua_idx.weapon_classes,
-                &lua_idx.beam_classes,
-                &lua_idx.proj_scripts,
-                &lua_idx.proj_classes,
-                &lua_idx.templates,
-                &valid_bps,
-            );
-            Some((uid, mapped))
+            let map = |w: &WeaponSpec| {
+                map_weapon(
+                    w,
+                    &lua_idx.unit_script_weapons,
+                    &lua_idx.weapon_classes,
+                    &lua_idx.beam_classes,
+                    &lua_idx.proj_scripts,
+                    &lua_idx.proj_classes,
+                    &lua_idx.templates,
+                    &valid_bps,
+                )
+            };
+            let mapped = map(primary);
+            let slots: Vec<SlotPaths> = if per_weapon_fx(&uid) {
+                specs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| !w.dummy && !w.category.eq_ignore_ascii_case("Death"))
+                    .filter_map(|(i, w)| {
+                        Some(SlotPaths {
+                            slot: u8::try_from(i).ok()?,
+                            label: w.label.clone(),
+                            life: w.beam_lifetime,
+                            m: map(w),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some((uid, mapped, slots))
         })
         .into_iter()
         .flatten()
         .collect();
+    let mut unit_mappings: Vec<(String, WeaponEffectPaths)> = Vec::with_capacity(all_mappings.len());
+    let mut slot_mappings: Vec<(String, Vec<SlotPaths>)> = Vec::new();
+    for (uid, m, slots) in all_mappings {
+        if !slots.is_empty() {
+            slot_mappings.push((uid.clone(), slots));
+        }
+        unit_mappings.push((uid, m));
+    }
 
     // Global template paths (shields, build beams/sparks, explosions, nukes).
     let tpl_paths = |names: &[&str]| -> Vec<String> {
@@ -2105,6 +2232,21 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         idle_paths.iter().map(|p| norm_asset_path(p)).filter(|p| valid_bps.contains(p)).collect();
     let idle_only: BTreeSet<String> = idle_list.iter().filter(|p| !used_bps.contains(*p)).cloned().collect();
     used_bps.extend(idle_list.iter().cloned());
+    // Phase 208: the other weapons of per-weapon units. Their sprites rank after every primary
+    // weapon, burst and idle sprite, so the texture layers of everything else stay as they were.
+    let mut slot_only: BTreeSet<String> = BTreeSet::new();
+    for (_, slots) in &slot_mappings {
+        for SlotPaths { m, .. } in slots {
+            let paths = m.muzzle.iter().take(3).chain(m.impact.iter().take(4)).chain(m.trails.iter().take(2));
+            let paths = paths.chain(m.poly_trails.iter().take(3)).chain(m.beams.iter().take(2));
+            for p in paths.chain(m.proj_beams.iter().take(1)) {
+                if !used_bps.contains(p) {
+                    slot_only.insert(p.clone());
+                }
+            }
+        }
+    }
+    used_bps.extend(slot_only.iter().cloned());
 
     // Parse all used effect blueprints in parallel.
     let used_list: Vec<String> = used_bps.into_iter().collect();
@@ -2122,8 +2264,9 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
     let mut ramp_paths: BTreeSet<String> = BTreeSet::new();
     for (path, bp) in &parsed_bps {
         match bp {
-            // Phase 179: idle-only sprites rank after every weapon / burst sprite (below).
-            EffectBp::Emitter(e) if idle_only.contains(path) => {
+            // Phase 179: idle-only sprites rank after every weapon / burst sprite (below);
+            // Phase 208: per-weapon-only sprites after those.
+            EffectBp::Emitter(e) if idle_only.contains(path) || slot_only.contains(path) => {
                 if !e.ramp_texture.is_empty() {
                     ramp_paths.insert(e.ramp_texture.clone());
                 }
@@ -2134,6 +2277,13 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
                 }
                 if !e.ramp_texture.is_empty() {
                     ramp_paths.insert(e.ramp_texture.clone());
+                }
+            }
+            EffectBp::Beam(_) | EffectBp::Trail(_) if slot_only.contains(path) => {
+                if let EffectBp::Trail(t) = bp
+                    && !t.ramp_texture.is_empty()
+                {
+                    ramp_paths.insert(t.ramp_texture.clone());
                 }
             }
             EffectBp::Beam(b) => {
@@ -2167,6 +2317,25 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
     idle_tex.sort();
     idle_tex.dedup();
     for tex in idle_tex {
+        if sprite_ranked.len() + 1 >= MAX_VFX_TEX_LAYERS {
+            break;
+        }
+        if !sprite_ranked.iter().any(|(p, _)| *p == tex) {
+            sprite_ranked.push((tex, 0));
+        }
+    }
+    let mut slot_tex: Vec<String> = slot_only
+        .iter()
+        .filter_map(|p| match parsed_bps.get(p) {
+            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => Some(e.texture.clone()),
+            Some(EffectBp::Beam(b)) if !b.texture.is_empty() => Some(b.texture.clone()),
+            Some(EffectBp::Trail(t)) if !t.repeat_texture.is_empty() => Some(t.repeat_texture.clone()),
+            _ => None,
+        })
+        .collect();
+    slot_tex.sort();
+    slot_tex.dedup();
+    for tex in slot_tex {
         if sprite_ranked.len() + 1 >= MAX_VFX_TEX_LAYERS {
             break;
         }
@@ -2268,8 +2437,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         Some(CompiledTrail { bp: bp.clone(), tex_layer, has_texture, ramp })
     };
 
-    let mut by_unit = HashMap::with_capacity(unit_mappings.len());
-    for (uid, m) in unit_mappings {
+    let compile_fx = |m: &WeaponEffectPaths| -> UnitWeaponFx {
         let muzzle = compile_emitters(&m.muzzle, 3);
         let impact = compile_emitters(&m.impact, 4);
         let trail_emitters = compile_emitters(&m.trails, 2);
@@ -2282,19 +2450,34 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         let mut compiled_beams: Vec<CompiledBeam> = m.beams.iter().filter_map(|p| compile_beam(p)).take(2).collect();
         let beam = if compiled_beams.is_empty() { None } else { Some(compiled_beams.remove(0)) };
         let extra_beams = compiled_beams;
-        by_unit.insert(
-            uid,
-            UnitWeaponFx {
-                muzzle,
-                impact,
-                trail_emitters,
-                poly_trails,
-                proj_beam,
-                beam,
-                extra_beams,
-                trail_scale: m.trail_scale,
-            },
-        );
+        UnitWeaponFx {
+            muzzle,
+            impact,
+            trail_emitters,
+            poly_trails,
+            proj_beam,
+            beam,
+            extra_beams,
+            trail_scale: m.trail_scale,
+            beam_lifetime: 0.0,
+        }
+    };
+    let mut by_unit = HashMap::with_capacity(unit_mappings.len());
+    for (uid, m) in &unit_mappings {
+        by_unit.insert(uid.clone(), compile_fx(m));
+    }
+
+    let mut by_slot: HashMap<String, Vec<SlotFx>> = HashMap::with_capacity(slot_mappings.len());
+    for (uid, slots) in &slot_mappings {
+        let fx = slots
+            .iter()
+            .map(|sp| SlotFx {
+                slot: sp.slot,
+                label: sp.label.clone(),
+                fx: UnitWeaponFx { beam_lifetime: sp.life, ..compile_fx(&sp.m) },
+            })
+            .collect();
+        by_slot.insert(uid.clone(), fx);
     }
 
     let shield_hit = std::array::from_fn(|i| compile_emitters(&shield_paths[i], 3));
@@ -2305,6 +2488,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
 
     EffectLibrary {
         by_unit,
+        by_slot,
         shield_hit,
         build_beams,
         factory_build_beams,
@@ -3623,6 +3807,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             category: "Direct Fire".into(),
             projectile_id: Some("projectiles/tdfgauss01/tdfgauss01_proj.bp".into()),
             dummy: false,
+            beam_lifetime: 0.0,
             damage: 24.0,
         };
         let mapped = map_weapon(
@@ -3647,6 +3832,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             category: "Direct Fire".into(),
             projectile_id: None,
             dummy: false,
+            beam_lifetime: 0.0,
             damage: 12.0,
         };
         let mapped_fb = map_weapon(

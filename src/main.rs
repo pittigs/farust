@@ -17,8 +17,11 @@
 mod achievements;
 mod adjacency_view;
 mod aeon_pool;
+#[cfg(test)]
+mod ai_bands;
 mod ai_build;
 mod ai_legacy;
+mod ai_matrix;
 mod ai_report;
 mod ai_threat;
 mod ai_tune;
@@ -34,6 +37,7 @@ mod base_manager;
 mod bc_encode;
 mod blueprint;
 mod branding;
+mod build_looks;
 mod camera;
 mod campaign;
 mod caster;
@@ -202,6 +206,7 @@ mod vault;
 mod vfx;
 mod viewer;
 mod water;
+mod weapon_fire;
 mod xact;
 
 use std::collections::BTreeMap;
@@ -275,7 +280,7 @@ pub const USAGE: &[&str] = &[
     "  farust textures [FILE.scd] [--limit N] [--check]",
     "  farust dds <PATH> [FILE.scd] [--png OUT.png]",
     "  farust effects [GAME_DIR] [--check] [--coverage] | effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png]  (FA blueprints, coverage, Phase 144 frame strips)",
-    "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
+    "  farust anim <list|UNIT_ID|--coverage [--idle]|--idle-dump ID,..|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
     "  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)",
     "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)",
     "  farust presentation --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--json]   (Phase 128 voice / icon / tooltip / tutorial coverage per faction)",
@@ -318,11 +323,14 @@ pub const USAGE: &[&str] = &[
     "  farust balance-patch validate PATCH_DIR [GAME_DIR] [--synthetic] | new ID [--dir DIR] | season SEASON.toml [RESULTS ..] [--arm-of MATCH_ID]",
     "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
     "  farust aeon-pool snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M] [--tag NAME]   (Phase 159: Aeon build mercury pool before / after shots; FARUST_AEON_POOL=0 = before)",
+    "  farust weapon-fire parity|snapshot [GAME_DIR] [--faction F] [--units A,B] [--out FILE|DIR] [--check]   (Phase 208: per-weapon fire looks against FA; FARUST_PER_WEAPON_FX=0 = before)",
+    "  farust build-looks snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--scenes pgen,landfactory,factory_tank] [--progress 10,50,90] [--zoom 8,play] [--tag NAME] [--content]   (Phase 202: FA Seraphim / Aeon build looks before / after; FARUST_BUILD_LOOKS=0 = before)",
     "  farust construction snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--progress 10,40,70,100] [--map M] [--size WxH] [--distance M] [--structure factory|generator|radar] [--content DIR] [--crop F] [--frames]   (Phase 191: per-faction construction look, the commander building one structure, frames side by side)",
     "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D|mirrors] [--spread] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
     "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..|mirrors] [--spread] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
     "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
     "  farust ai-tune power [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--armies N] [--ai hard|FILE] [--max-ticks N] [--threads K]  (Phase 196: energy tech-up probe)",
+    "  farust ai-tune matrix [GAME_DIR] [--levels easy,normal,hard,fortress,nemesis] [--factions uef,cybran,aeon,seraphim] [--maps SCMP_016] [--seeds 1-3] [--max-ticks N] [--synthetic] [--threads K] [--out FILE] [--save] [--diff OLD [--against NEW]]  (Phase 228: every level's win-rate matrix; --save writes tests/ai-matrix/rules-<N>.txt)",
     "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)",
     "  farust fortress-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--subjects fortress,hard] [--opponents hard,normal,nemesis] [--factions uef,cybran,..] [--max-ticks N] [--threads K] [--team] [--synthetic] [--base-report] [--json FILE]  (Phase 199: Fortress AI character and win-rate report)",
     "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
@@ -468,6 +476,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "balance-patch" => balance_patch::cmd(args, parse_game_options(args)?),
         "adjacency" => adjacency_view::cmd(args),
         "aeon-pool" => aeon_pool::cmd(args),
+        "weapon-fire" => weapon_fire::cmd(args),
+        "build-looks" => build_looks::cmd(args),
         "construction" => construction_style::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "ai-report" => ai_report::cmd(args, parse_game_options(args)?),
@@ -1041,6 +1051,37 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
     if has_flag(args, "--coverage") || args.get(2).is_some_and(|a| a.eq_ignore_ascii_case("coverage")) {
         return render_prep::cmd_anim_coverage(args);
     }
+    // Phase 210: what the script extractor reads for some FA units (`--idle-dump A,B`).
+    if let Some(ids) = flag_str(args, "--idle-dump") {
+        let ids: Vec<String> =
+            ids.split(',').map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()).collect();
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--") && args.get(i.saturating_sub(1)).map(String::as_str) != Some("--idle-dump")
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        for (id, ex) in structure_idle::extract_fa(&game_dir, &ids) {
+            println!("-- {id} ({})", ex.chain.join(" < "));
+            print!("{}", structure_idle::to_lua(&ex.life));
+            for r in &ex.life.rotators {
+                println!("   rotator {} from {}", r.bone, r.source);
+            }
+            for s in &ex.life.sliders {
+                println!("   slider {} from {}", s.bone, s.source);
+            }
+            for (b, src) in &ex.thrust {
+                println!("   thrust {b} from {src}");
+            }
+            for n in &ex.notes {
+                println!("   {}: {}", n.kind.name(), n.text);
+            }
+        }
+        return Ok(());
+    }
     // Phase 179: structure idle life snapshots / timing.
     if flag_str(args, "--idle-snapshots").is_some() || has_flag(args, "--idle-bench") {
         let game_dir = args
@@ -1083,7 +1124,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
         return render_prep::cmd_anim_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
     }
     if args.len() < 3 {
-        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle]|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
+        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle]|--idle-dump ID,..|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
     }
     let target = args[2].as_str();
     let check = has_flag(args, "--check");
@@ -3825,6 +3866,7 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         } else {
             None
         },
+        hermetic: false,
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
     if opts.snapshot.is_none() && opts.startup_probe != Some(menu::StartupProbe::Headless) {

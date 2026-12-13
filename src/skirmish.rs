@@ -898,7 +898,14 @@ pub struct WeaponType {
     pub energy_charge_first: bool,
     /// Phase 193: minimum range, ballistic / missile flight, unpacking and stun filters.
     pub fire: FireModel,
+    /// Phase 208 (presentation record, never read by the sim): index of this weapon in the
+    /// blueprint's `Weapon` list ([`NO_BP_SLOT`] for hand-made / content weapons), so the
+    /// renderer draws the FA effects of the weapon that fired.
+    pub bp_slot: u8,
 }
+
+/// Phase 208: [`WeaponType::bp_slot`] of a weapon with no FA blueprint slot.
+pub const NO_BP_SLOT: u8 = u8::MAX;
 
 /// Phase 193 (rules 35): the parts of FA's fire model beyond the Phase 29 / 97 fire cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1997,6 +2004,7 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         energy_drain_per_tick,
         energy_charge_first,
         fire,
+        bp_slot: NO_BP_SLOT,
     })
 }
 
@@ -2206,7 +2214,8 @@ impl UnitType {
 
         let weapons: Vec<WeaponType> = raw_weapons
             .iter()
-            .filter_map(|t| {
+            .enumerate()
+            .filter_map(|(slot, t)| {
                 let label = t.get_str("Label").unwrap_or("").to_string();
                 if EXCLUDED_WEAPONS.iter().any(|x| label.contains(x)) || weapon_enhancement_gated(t) {
                     return None;
@@ -2257,7 +2266,9 @@ impl UnitType {
                     return None;
                 }
 
-                weapon_type_from(t, label, r, role, tier, is_winged_air)
+                let mut wt = weapon_type_from(t, label, r, role, tier, is_winged_air)?;
+                wt.bp_slot = u8::try_from(slot).unwrap_or(NO_BP_SLOT);
+                Some(wt)
             })
             .collect();
 
@@ -2704,7 +2715,7 @@ impl UnitTypeExt {
             .unwrap_or_default();
         let is_winged_air =
             domain == NavDomain::Air && root.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
-        for w in raw_weapons {
+        for (slot, w) in raw_weapons.iter().enumerate() {
             let label = w.get_str("Label").unwrap_or("");
             let manual = w.get_bool("ManualFire").unwrap_or(false);
             let Some(enh) = w
@@ -2746,6 +2757,7 @@ impl UnitTypeExt {
                     })
                     .unwrap_or_default();
                 wt.naval_only = !layers.is_empty() && !layers.contains("Land") && !layers.contains("Air");
+                wt.bp_slot = u8::try_from(slot).unwrap_or(NO_BP_SLOT);
                 out.enh_weapons.push((enh, wt));
             }
         }
@@ -4046,6 +4058,8 @@ pub struct WeaponState {
     /// Phase 193: ticks without a target while unpacked (packing starts after
     /// `fire.repack_wait`).
     pub idle_unpacked: u32,
+    /// Phase 208: copied from [`WeaponType::bp_slot`] (presentation record only).
+    pub bp_slot: u8,
 }
 
 impl WeaponState {
@@ -4080,6 +4094,7 @@ impl WeaponState {
             fire: w.fire,
             unpacked: 0,
             idle_unpacked: 0,
+            bp_slot: w.bp_slot,
         }
     }
 
@@ -4149,6 +4164,10 @@ pub struct Unit {
     pub mass_point: Option<usize>,
     /// Last target fired at and the tick it happened (render tracers).
     pub last_shot: Option<(UnitId, u64)>,
+    /// Phase 208: blueprint slot ([`WeaponState::bp_slot`]) of the weapon that made
+    /// `last_shot` ([`NO_BP_SLOT`] = unknown / Overcharge). Presentation record only: the sim
+    /// never reads it and it is not part of the state hash.
+    pub last_shot_slot: u8,
     last_hit_by: Option<ArmyId>,
     last_hit_by_unit: Option<UnitId>,
     // ----- Phase 18 -----
@@ -4370,6 +4389,9 @@ pub struct Projectile {
     pub outer: (i64, i64),
     /// Phase 193: fragments, homing and stun filter.
     pub shell: ShellExtra,
+    /// Phase 208: blueprint slot of the weapon that fired it ([`NO_BP_SLOT`] = unknown, e.g.
+    /// fragments). Presentation record only: the sim never reads it and it is not hashed.
+    pub weapon_slot: u8,
 }
 
 /// Phase 193 (rules 35): what an artillery shell or tactical missile carries beyond the
@@ -8195,6 +8217,7 @@ impl Skirmish {
                 rally: None,
                 mass_point: None,
                 last_shot: None,
+                last_shot_slot: NO_BP_SLOT,
                 last_hit_by: None,
                 last_hit_by_unit: None,
                 carried_by: None,
@@ -12568,6 +12591,7 @@ impl Skirmish {
                 kind: if is_overcharge { DamageKind::Overcharge } else { DamageKind::Normal },
                 outer: (0, 0),
                 shell: ShellExtra::default(),
+                weapon_slot: NO_BP_SLOT,
             },
         );
     }
@@ -12862,6 +12886,7 @@ impl Skirmish {
                     let tick = self.tick;
                     if let Some(me) = self.units.get_mut(&id) {
                         me.last_shot = Some((tid, tick));
+                        me.last_shot_slot = NO_BP_SLOT;
                         me.orders.pop_front();
                         me.oc_pause = oc.pause_ticks;
                         me.oc_debt = oc.energy;
@@ -13106,6 +13131,7 @@ impl Skirmish {
                             me.weapons[wi].energy_debt = debt;
                         }
                         me.last_shot = Some((tid, tick));
+                        me.last_shot_slot = w.bp_slot;
                         me.turret_yaw_mrad = yaw_mrad;
                     }
                     if debt > 0 {
@@ -13158,6 +13184,7 @@ impl Skirmish {
                         if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                             // Phase 55: renderers resolve the shell look from its shooter.
                             p.shooter = id;
+                            p.weapon_slot = w.bp_slot;
                             p.shell.stun_tiers = w.fire.stun_tiers;
                             if let Some((ticks, radius)) = stun {
                                 p.stun_ticks = ticks;
@@ -13243,6 +13270,9 @@ impl Skirmish {
                                 }
                             }
                             self.spawn_direct_projectile(army, id, muzzle, centre(aim2), spd, w.damage);
+                            if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+                                p.weapon_slot = w.bp_slot;
+                            }
                             if let Some((ticks, radius)) = stun
                                 && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                             {
@@ -13322,6 +13352,7 @@ impl Skirmish {
                 me.weapons[wi].yaw = combat::atan2_mrad(g.0 - pos.0, g.1 - pos.1);
                 me.turret_yaw_mrad = me.weapons[wi].yaw;
                 me.last_shot = Some((0, tick));
+                me.last_shot_slot = w.bp_slot;
             }
             if debt > 0 {
                 self.weapon_charge_active = true;
@@ -13339,6 +13370,7 @@ impl Skirmish {
                 self.launch_area_shell(id, army, pos, g, &w, (0, 0), false, 0);
                 if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                     p.shooter = id;
+                    p.weapon_slot = w.bp_slot;
                 }
             } else if !w.beam {
                 let muzzle =
@@ -13351,6 +13383,9 @@ impl Skirmish {
                     w.muzzle_velocity.max(SCALE / 2),
                     w.damage,
                 );
+                if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+                    p.weapon_slot = w.bp_slot;
+                }
             }
         }
     }
@@ -13531,6 +13566,7 @@ impl Skirmish {
                 kind: DamageKind::Normal,
                 outer: (0, 0),
                 shell: ShellExtra::default(),
+                weapon_slot: NO_BP_SLOT,
             },
         );
     }
@@ -14681,6 +14717,7 @@ pub(crate) mod synthetic {
                     energy_drain_per_tick: 0,
                     energy_charge_first: false,
                     fire: FireModel::default(),
+                    bp_slot: crate::skirmish::NO_BP_SLOT,
                 }]
             } else {
                 vec![]

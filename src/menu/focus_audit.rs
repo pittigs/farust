@@ -797,7 +797,7 @@ impl MenuLatencyRow {
 }
 
 fn profile_state() -> Result<MenuState, String> {
-    let opts = MenuOptions { snapshot: Some(PathBuf::from("menu-profile")), ..MenuOptions::default() };
+    let opts = MenuOptions { snapshot: Some(PathBuf::from("menu-profile")), hermetic: true, ..MenuOptions::default() };
     let mut st = MenuState::new(Path::new("/nonexistent"), &opts)?;
     audit_fixture(&mut st, Path::new("/nonexistent"), "us");
     crate::loc::set_thread_language(None);

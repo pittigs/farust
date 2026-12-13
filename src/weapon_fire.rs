@@ -1,0 +1,862 @@
+//! Phase 208: `farust weapon-fire` — how a faction's weapons are drawn against FA's data.
+//!
+//! - `weapon-fire parity [GAME_DIR] [--faction cybran] [--out FILE] [--all]`: one row per weapon
+//!   the sim fires, FA's value (from the unit, weapon-class, collision-beam and beam blueprints)
+//!   against what the renderer draws for a shot of exactly that weapon (kind, beam width before
+//!   the screen-pixel floor, ticks the beam shows), before (`FARUST_PER_WEAPON_FX=0`, the Phase
+//!   181 unit-wide look) and now.
+//! - `weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B,..] [--out DIR] [--tag NAME]
+//!   [--size WxH] [--distance M] [--frames N]`: a row of the faction's units firing at held
+//!   targets, frames 0.1 s apart side by side (`FARUST_PER_WEAPON_FX=0` renders the before look).
+//!
+//! Presentation only: the scenes hold units in place with the balance-parity bench hooks and
+//! never change the sim rules.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::blueprint::Value;
+use crate::sim::SCALE;
+use crate::skirmish::{ArmySetup, Catalog, FireState, NO_BP_SLOT, Skirmish};
+
+/// Measured draws by blueprint weapon slot: `(drawn, fire cycle ticks, anti-air only)`.
+type SlotDraws = BTreeMap<u8, (Drawn, u32, bool)>;
+/// Units held in place by the snapshot scene: `(unit, position)`.
+type Holds = Vec<(u32, (i64, i64))>;
+
+/// FA's drawn look of one weapon, read from the install.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaWeapon {
+    pub unit: String,
+    pub slot: u8,
+    pub label: String,
+    /// The weapon's FA Lua class has a `BeamType` (a collision beam).
+    pub beam: bool,
+    /// Full width (m) of the first `FxBeam` layer: `Thickness` × 2 (`particle.fx` `BeamVS`).
+    pub beam_width: f32,
+    /// `BeamLifetime` (s); `0` = the beam stays on while the weapon fires.
+    pub beam_lifetime: f32,
+    /// `ProjectileId` (lower case, `projectiles/x/x_proj.bp`).
+    pub projectile: Option<String>,
+    /// `MuzzleVelocity` (m/s).
+    pub muzzle_velocity: f32,
+}
+
+/// What farust draws for one shot of the weapon.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Drawn {
+    pub beam: bool,
+    /// Widest beam layer drawn (m, before the pixel floor).
+    pub beam_width: f32,
+    /// Sim ticks the beam showed after one shot.
+    pub beam_ticks: u32,
+    /// A procedural (non-FA) beam was drawn.
+    pub procedural: bool,
+    /// Hitscan anti-air visual shot spawned.
+    pub aa_shot: bool,
+    /// Projectile mesh key a shell of this weapon gets.
+    pub shell_mesh: Option<String>,
+}
+
+/// One parity row.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub fa: FaWeapon,
+    pub reset_ticks: u32,
+    pub anti_air: bool,
+    pub before: Drawn,
+    pub now: Drawn,
+    /// `None` = green; `Some(reason)` = red.
+    pub verdict: Option<String>,
+}
+
+/// Expected farust beam window for an FA beam: `BeamLifetime` in whole ticks (at least one), or
+/// the whole fire cycle for a beam without a lifetime (FA keeps it on while the weapon fires).
+pub fn expected_beam_ticks(fa: &FaWeapon, reset_ticks: u32) -> u32 {
+    if fa.beam_lifetime > 0.0 { ((fa.beam_lifetime * 10.0 - 1e-3).ceil() as u32).max(1) } else { reset_ticks.max(1) }
+}
+
+/// Compares FA with what is drawn now (`None` = green).
+pub fn verdict(fa: &FaWeapon, reset_ticks: u32, d: &Drawn) -> Option<String> {
+    if fa.beam != d.beam {
+        return Some(format!("kind: FA {} / drawn {}", kind_fa(fa), kind_drawn(d)));
+    }
+    if fa.beam {
+        if d.procedural {
+            return Some("procedural beam instead of the FA beam".into());
+        }
+        if (d.beam_width - fa.beam_width).abs() > 1e-3 {
+            return Some(format!("width: FA {:.3} m / drawn {:.3} m", fa.beam_width, d.beam_width));
+        }
+        let want = expected_beam_ticks(fa, reset_ticks);
+        if d.beam_ticks != want {
+            return Some(format!("beam ticks: FA {want} / drawn {}", d.beam_ticks));
+        }
+    } else if let Some(p) = &fa.projectile {
+        let name = p.rsplit('/').next().unwrap_or("").trim_end_matches("_proj.bp").to_ascii_lowercase();
+        if let Some(k) = &d.shell_mesh
+            && !k.to_ascii_lowercase().ends_with(&name)
+        {
+            return Some(format!("shell mesh: FA {name} / drawn {k}"));
+        }
+    }
+    None
+}
+
+fn kind_fa(fa: &FaWeapon) -> &'static str {
+    if fa.beam {
+        "beam"
+    } else if fa.projectile.is_some() {
+        "projectile"
+    } else {
+        "none"
+    }
+}
+
+fn kind_drawn(d: &Drawn) -> &'static str {
+    if d.beam && d.procedural {
+        "procedural beam"
+    } else if d.beam {
+        "beam"
+    } else if d.aa_shot {
+        "AA bolt"
+    } else {
+        "no beam"
+    }
+}
+
+/// Reads FA's look of every weapon slot of `unit_id` from the install's blueprints and the
+/// compiled effect library's per-slot effects (`lib` must be loaded with per-weapon effects on).
+pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary) -> Vec<FaWeapon> {
+    let Some(list) = bp.get("Weapon") else {
+        return Vec::new();
+    };
+    list.table_list()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, w)| {
+            let slot = u8::try_from(i).ok()?;
+            let fx = lib.weapon_slot_fx(unit_id, slot);
+            let beam = fx.and_then(|f| f.beam.as_ref());
+            Some(FaWeapon {
+                unit: unit_id.to_string(),
+                slot,
+                label: w.get_str("Label").unwrap_or("").to_string(),
+                beam: beam.is_some(),
+                beam_width: beam.map_or(0.0, |b| b.bp.thickness * crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS),
+                beam_lifetime: w.get_f64("BeamLifetime").unwrap_or(0.0).max(0.0) as f32,
+                projectile: w.get_str("ProjectileId").map(crate::effects::norm_asset_path).filter(|s| !s.is_empty()),
+                muzzle_velocity: w.get_f64("MuzzleVelocity").unwrap_or(0.0) as f32,
+            })
+        })
+        .collect()
+}
+
+/// A small flat bench world (the Phase 181 test layout) with `shooter` for army 0 and a land,
+/// an air and a naval target for army 1, everyone holding fire.
+fn bench_world(cat: &Catalog, shooter: &str) -> Option<(Skirmish, u32, [u32; 3])> {
+    let mut w = Skirmish::new(
+        cat.clone(),
+        crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+        (256 * SCALE, 256 * SCALE),
+        vec![],
+        &[
+            ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+            ArmySetup { name: "ARMY_2".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+        ],
+        20_808,
+    )
+    .ok()?;
+    w.remove_initial_commander(0);
+    w.remove_initial_commander(1);
+    let at = (128 * SCALE, 100 * SCALE);
+    let me = w.spawn_unit(0, shooter, at)?;
+    let land = w.spawn_unit(1, "UEL0201", (at.0, at.1 + 12 * SCALE))?;
+    let air = w.spawn_unit(1, "UEA0101", (at.0 + 6 * SCALE, at.1 + 12 * SCALE)).unwrap_or(land);
+    let sea = w.spawn_unit(1, "UES0203", (at.0 - 6 * SCALE, at.1 + 12 * SCALE)).unwrap_or(land);
+    for id in [me, land, air, sea] {
+        if let Some(u) = w.bench_unit_mut(id) {
+            u.fire_state = FireState::HoldFire;
+        }
+    }
+    w.rebuild_spatial();
+    Some((w, me, [land, air, sea]))
+}
+
+/// Measures what the renderer draws for one shot of each sim weapon of `unit_id`.
+fn measure_unit(
+    cat: &Catalog,
+    living: &crate::render_prep::LivingBattlefield,
+    scmap: &crate::scmap::ScMap,
+    unit_id: &str,
+) -> SlotDraws {
+    let mut out = BTreeMap::new();
+    let Some((mut w, me, [land, air, sea])) = bench_world(cat, unit_id) else {
+        return out;
+    };
+    let mut interp = crate::interp::RenderInterp::default();
+    let hold: Vec<(u32, (i64, i64))> =
+        [me, land, air, sea].iter().filter_map(|&id| w.unit(id).map(|u| (id, (u.pos.x, u.pos.y)))).collect();
+    // The base weapons, then each enhancement that switches a weapon on (ACU / SCU upgrades).
+    let enh: Vec<String> =
+        cat.get(unit_id).map(|t| t.ext.enh_weapons.iter().map(|(e, _)| e.clone()).collect()).unwrap_or_default();
+    for stage in 0..=enh.len() {
+        if stage > 0 {
+            w.script_apply_enhancement(me, &enh[stage - 1]);
+        }
+        let now: Vec<(u8, u32, bool, bool, bool)> = w
+            .unit(me)
+            .map(|u| {
+                u.weapons
+                    .iter()
+                    .map(|s| (s.bp_slot, s.reset, s.anti_air && !s.anti_surface, s.naval_only, s.sub_only))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (slot, reset, aa, naval, sub) in now {
+            measure_slot(
+                &mut w,
+                living,
+                scmap,
+                &mut interp,
+                me,
+                [land, air, sea],
+                &hold,
+                (slot, reset, aa, naval, sub),
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+/// One weapon slot of [`measure_unit`]: a recorded shot of exactly that weapon, frame by frame.
+#[allow(clippy::too_many_arguments)]
+fn measure_slot(
+    w: &mut Skirmish,
+    living: &crate::render_prep::LivingBattlefield,
+    scmap: &crate::scmap::ScMap,
+    interp: &mut crate::interp::RenderInterp,
+    me: u32,
+    [land, air, sea]: [u32; 3],
+    hold: &[(u32, (i64, i64))],
+    (slot, reset, aa, naval, sub): (u8, u32, bool, bool, bool),
+    out: &mut SlotDraws,
+) {
+    {
+        if slot == NO_BP_SLOT || out.contains_key(&slot) {
+            return;
+        }
+        let tid = if aa {
+            air
+        } else if naval || sub {
+            sea
+        } else {
+            land
+        };
+        let mut d = Drawn::default();
+        let shot_tick = w.tick() + 1;
+        let span = reset.max(1) + 4;
+        for k in 0..span.min(60) {
+            interp.capture_before_step(w);
+            w.step();
+            for &(id, pos) in hold {
+                w.bench_hold(id, pos, None, true);
+            }
+            if let Some(u) = w.bench_unit_mut(me) {
+                u.last_shot = Some((tid, shot_tick));
+                u.last_shot_slot = slot;
+                for ws in &mut u.weapons {
+                    ws.cooldown = if ws.bp_slot == slot { reset.saturating_sub(k) } else { 0 };
+                }
+            }
+            interp.sync_world(w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            let shots_before = living.audit_visual_shot_count();
+            living.begin_frame(w, &alive, interp, scmap, None, 1.0);
+            if k == 0 && living.audit_visual_shot_count() > shots_before {
+                d.aa_shot = true;
+            }
+            let beams = living.audit_weapon_beams();
+            if !beams.is_empty() {
+                d.beam = true;
+                d.beam_ticks += 1;
+                for b in &beams {
+                    d.beam_width = d.beam_width.max(b.width_m);
+                    d.procedural |= b.procedural;
+                }
+            }
+        }
+        // The shell this weapon fires (render-side mesh choice only; no sim projectile).
+        let p = crate::skirmish::Projectile {
+            id: u32::MAX,
+            army: 0,
+            start: w.unit(me).map_or(crate::sim::Vec2 { x: 0, y: 0 }, |u| u.pos),
+            pos: w.unit(me).map_or(crate::sim::Vec2 { x: 0, y: 0 }, |u| u.pos),
+            target: w.unit(tid).map_or(crate::sim::Vec2 { x: 0, y: 0 }, |u| u.pos),
+            speed: SCALE,
+            damage: 1,
+            splash_radius: 0,
+            arc_height: 0,
+            ticks_lived: 0,
+            total_ticks: 10,
+            is_overcharge: false,
+            is_missile: false,
+            is_nuke: false,
+            target_air: aa,
+            direct: true,
+            shooter: me,
+            z: 0,
+            start_z: 0,
+            target_z: 0,
+            stun_ticks: 0,
+            stun_radius: 0,
+            emp_shield_break: false,
+            wreck_mass: 0,
+            kind: crate::skirmish::DamageKind::Normal,
+            outer: (0, 0),
+            shell: crate::skirmish::ShellExtra::default(),
+            weapon_slot: slot,
+        };
+        d.shell_mesh = living.projectile_mesh_key(w, &p);
+        out.insert(slot, (d, reset, aa));
+        // Let the beam window run out before the next weapon.
+        if let Some(u) = w.bench_unit_mut(me) {
+            u.last_shot = None;
+            for ws in &mut u.weapons {
+                ws.cooldown = 0;
+            }
+        }
+        for _ in 0..2 {
+            interp.capture_before_step(w);
+            w.step();
+            interp.sync_world(w);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            living.begin_frame(w, &alive, interp, scmap, None, 1.0);
+        }
+    }
+}
+
+/// The parity table for every unit of `faction` (FA unit ids) that fires a sim weapon.
+///
+/// `with_before` also measures the Phase 181 look (per-weapon effects switched off for that pass,
+/// so only for a process that renders nothing else meanwhile, the CLI); otherwise `before` stays
+/// empty.
+pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_before: bool) -> Result<Vec<Row>, String> {
+    let cat = Catalog::load(game_dir)?;
+    let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
+    let prefix = match faction {
+        "cybran" => 'R',
+        "uef" => 'E',
+        "aeon" => 'A',
+        "seraphim" => 'S',
+        _ => return Err(format!("weapon-fire parity: FA factions only, not {faction}")),
+    };
+    let _ = fi;
+    let mut ids: Vec<String> = match units {
+        Some(u) => u.to_vec(),
+        None => cat
+            .types
+            .values()
+            .filter(|t| {
+                let b = t.id.as_bytes();
+                b.len() == 7
+                    && b[1].to_ascii_uppercase() == prefix as u8
+                    && t.weapons.iter().any(|w| w.bp_slot != NO_BP_SLOT)
+            })
+            .map(|t| t.id.clone())
+            .collect(),
+    };
+    ids.sort();
+    let units_scd = crate::scd::gamedata_dir(game_dir).join("units.scd");
+    let wanted: std::collections::BTreeSet<String> = ids
+        .iter()
+        .map(|id| {
+            let l = id.to_ascii_lowercase();
+            format!("units/{l}/{l}_unit.bp")
+        })
+        .collect();
+    let raw = crate::scd::read_scd_matching(&units_scd, |n| wanted.contains(&crate::effects::norm_asset_path(n)))
+        .map_err(|e| format!("{}: {e}", units_scd.display()))?;
+    let bps: BTreeMap<String, Value> = raw
+        .into_iter()
+        .filter_map(|(path, bytes)| {
+            let uid = crate::blueprint::unit_id_from_path(&path);
+            Some((uid.to_ascii_uppercase(), crate::blueprint::parse_blueprint(&String::from_utf8_lossy(&bytes)).ok()?))
+        })
+        .collect();
+    let scmap = crate::ground_audit::synthetic_scmap(0.0);
+    let mut measured: [BTreeMap<String, SlotDraws>; 2] = Default::default();
+    let mut fa_lib = None;
+    let was_on = crate::effects::per_weapon_fx_enabled();
+    for (k, on) in [false, true].into_iter().enumerate() {
+        if !on && !with_before {
+            continue;
+        }
+        if with_before {
+            crate::effects::set_per_weapon_fx_enabled(on);
+        }
+        let living = crate::render_prep::LivingBattlefield::load(Some(game_dir), &cat);
+        for id in &ids {
+            measured[k].insert(id.clone(), measure_unit(&cat, &living, &scmap, id));
+        }
+        if on {
+            fa_lib = Some(crate::effects::load_effect_library(game_dir, &ids));
+        }
+    }
+    crate::effects::set_per_weapon_fx_enabled(was_on);
+    let lib = fa_lib.ok_or("effect library")?;
+    let mut rows = Vec::new();
+    for id in &ids {
+        let Some(bp) = bps.get(id) else { continue };
+        let fa = fa_weapons(id, bp, &lib);
+        for f in fa {
+            let Some((now, reset, aa)) = measured[1].get(id).and_then(|m| m.get(&f.slot)).cloned() else {
+                continue;
+            };
+            let before = measured[0].get(id).and_then(|m| m.get(&f.slot)).map(|m| m.0.clone()).unwrap_or_default();
+            let verdict = verdict(&f, reset, &now);
+            rows.push(Row { fa: f, reset_ticks: reset, anti_air: aa, before, now, verdict });
+        }
+    }
+    Ok(rows)
+}
+
+fn fmt_drawn(d: &Drawn) -> String {
+    if d.beam {
+        format!("{} {:.3} m {}t", kind_drawn(d), d.beam_width, d.beam_ticks)
+    } else {
+        kind_drawn(d).to_string()
+    }
+}
+
+/// The table as text (one row per weapon, then the totals).
+pub fn format_rows(rows: &[Row]) -> String {
+    let mut s = String::new();
+    s.push_str("unit     slot label                 FA kind     FA width  FA life   reset | before                      | now                         | verdict\n");
+    for r in rows {
+        let life = if !r.fa.beam {
+            "-".to_string()
+        } else if r.fa.beam_lifetime > 0.0 {
+            format!("{:.2} s", r.fa.beam_lifetime)
+        } else {
+            "contin.".into()
+        };
+        let width = if r.fa.beam { format!("{:.3} m", r.fa.beam_width) } else { "-".into() };
+        s.push_str(&format!(
+            "{:<8} {:>4} {:<21} {:<11} {:<9} {:<9} {:>4}t | {:<27} | {:<27} | {}\n",
+            r.fa.unit,
+            r.fa.slot,
+            r.fa.label.chars().take(21).collect::<String>(),
+            format!("{}{}", kind_fa(&r.fa), if r.anti_air { " AA" } else { "" }),
+            width,
+            life,
+            r.reset_ticks,
+            fmt_drawn(&r.before),
+            fmt_drawn(&r.now),
+            r.verdict.as_deref().unwrap_or("ok"),
+        ));
+    }
+    let green = rows.iter().filter(|r| r.verdict.is_none()).count();
+    let before_green = rows.iter().filter(|r| verdict(&r.fa, r.reset_ticks, &r.before).is_none()).count();
+    s.push_str(&format!("{green} of {} rows within (before: {before_green} of {})\n", rows.len(), rows.len()));
+    s
+}
+
+fn flag(args: &[String], k: &str) -> Option<String> {
+    args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn game_dir_arg(args: &[String]) -> PathBuf {
+    (3..args.len())
+        .find(|&i| !args[i].starts_with("--") && !args[i - 1].starts_with("--"))
+        .map(|i| PathBuf::from(&args[i]))
+        .unwrap_or_else(crate::scd::default_game_dir)
+}
+
+/// Default firing line per faction: the owner's Phase 208 shot first (Cybran T3 siege bots),
+/// then the other land direct-fire and beam weapons.
+fn default_units(faction: &str) -> Vec<String> {
+    let v: &[&str] = match faction {
+        "cybran" => &["URL0303", "URL0303", "URL0402", "URL0202", "XRL0305", "URL0107"],
+        "uef" => &["UEL0303", "UEL0303", "UEL0401", "UEL0202", "XEL0305", "UEL0201"],
+        "aeon" => &["UAL0303", "UAL0303", "UAL0401", "UAL0202", "XAL0203", "UAL0201"],
+        _ => &["XSL0303", "XSL0303", "XSL0401", "XSL0202", "XSL0305", "XSL0201"],
+    };
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Builds the firing line: each shooter (army 0) with a held, non-firing UEF T1 tank (army 1)
+/// in front of it at 70 % of its shortest surface weapon reach (so every gun fires).
+fn fire_line(
+    cat: &Catalog,
+    map: &crate::skirmish::MapContext,
+    faction: &str,
+    units: &[String],
+) -> Result<(Skirmish, Holds, (i64, i64)), String> {
+    let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
+    let fe = cat.faction_index("uef").unwrap_or(0);
+    let mut w = Skirmish::on_map(cat.clone(), map, &[(0, fi), (1, fe)], 7)?;
+    w.remove_initial_commander(0);
+    w.remove_initial_commander(1);
+    let centre = (map.size.0 / 2, map.size.1 / 2);
+    let mut hold = Vec::new();
+    let n = units.len() as i64;
+    for (i, ty) in units.iter().enumerate() {
+        let t = cat.get(ty).ok_or_else(|| format!("unknown unit {ty}"))?;
+        let reach = t
+            .weapons
+            .iter()
+            .filter(|w| w.anti_surface && !w.naval_only && w.range >= 8 * SCALE)
+            .map(|w| w.range)
+            .min()
+            .unwrap_or(20 * SCALE);
+        let d = (reach * 7 / 10).clamp(8 * SCALE, 40 * SCALE);
+        let x = centre.0 + (i as i64 - n / 2) * 14 * SCALE;
+        let a = (x, centre.1 - d / 2);
+        let b = (x, centre.1 + d / 2);
+        let me = w.spawn_unit(0, ty, a).ok_or_else(|| format!("cannot place {ty}"))?;
+        let tgt = w.spawn_unit(1, "UEL0201", b).ok_or("cannot place target")?;
+        if let Some(u) = w.bench_unit_mut(tgt) {
+            // A target no gun kills inside one tick (the hold refills it every tick).
+            u.fire_state = FireState::HoldFire;
+            u.max_hp = 1_000_000 * SCALE;
+            u.hp = u.max_hp;
+        }
+        hold.push((me, a));
+        hold.push((tgt, b));
+    }
+    w.rebuild_spatial();
+    Ok((w, hold, centre))
+}
+
+/// Frames side by side with a 4 px gap.
+fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
+    let read = |p: &PathBuf| -> Result<(u32, u32, Vec<u8>), String> {
+        let f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut dec = png::Decoder::new(std::io::BufReader::new(f));
+        dec.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+        let mut r = dec.read_info().map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut buf = vec![0; r.output_buffer_size()];
+        let info = r.next_frame(&mut buf).map_err(|e| format!("{}: {e}", p.display()))?;
+        buf.truncate(info.buffer_size());
+        let px = match info.color_type {
+            png::ColorType::Rgba => buf,
+            png::ColorType::Rgb => buf.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+            _ => return Err(format!("{}: unexpected colour type", p.display())),
+        };
+        Ok((info.width, info.height, px))
+    };
+    let imgs = frames.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+    let (fw, fh) = imgs.first().map(|i| (i.0, i.1)).ok_or("no frames")?;
+    let gap = 4u32;
+    let w = fw * imgs.len() as u32 + gap * (imgs.len() as u32).saturating_sub(1);
+    let mut px = vec![18u8; (w * fh * 4) as usize];
+    for (k, (iw, ih, ip)) in imgs.iter().enumerate() {
+        let x0 = k as u32 * (fw + gap);
+        for y in 0..(*ih).min(fh) {
+            let s = (y * iw * 4) as usize;
+            let d = ((y * w + x0) * 4) as usize;
+            let n = ((*iw).min(fw) * 4) as usize;
+            px[d..d + n].copy_from_slice(&ip[s..s + n]);
+        }
+    }
+    let file = std::fs::File::create(out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, fh);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header().map_err(|e| format!("png header: {e}"))?;
+    wr.write_image_data(&px).map_err(|e| format!("png write: {e}"))
+}
+
+fn cmd_snapshot(args: &[String]) -> Result<(), String> {
+    let game_dir = game_dir_arg(args);
+    let faction = flag(args, "--faction").unwrap_or_else(|| "cybran".into()).to_ascii_lowercase();
+    let units: Vec<String> = flag(args, "--units")
+        .map(|s| s.split(',').map(|t| t.trim().to_ascii_uppercase()).filter(|t| !t.is_empty()).collect())
+        .unwrap_or_else(|| default_units(&faction));
+    let out = PathBuf::from(flag(args, "--out").unwrap_or_else(|| "weapon-fire".into()));
+    let tag = flag(args, "--tag")
+        .unwrap_or_else(|| if crate::effects::per_weapon_fx_enabled() { "after".into() } else { "before".into() });
+    let size = flag(args, "--size")
+        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))))
+        .unwrap_or((960, 600));
+    let distance = flag(args, "--distance").and_then(|d| d.parse::<f32>().ok()).unwrap_or(95.0);
+    let pitch = flag(args, "--pitch").and_then(|d| d.parse::<f32>().ok()).unwrap_or(1.25);
+    let frames = flag(args, "--frames").and_then(|d| d.parse::<usize>().ok()).unwrap_or(4).clamp(1, 12);
+    let warmup = flag(args, "--warmup").and_then(|d| d.parse::<u32>().ok()).unwrap_or(40);
+    let map_id = flag(args, "--map").unwrap_or_else(|| "SCMP_001".into());
+    std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let cat = Catalog::load(&game_dir)?;
+    let map = crate::skirmish::MapContext::load(&game_dir, &map_id)?;
+    let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &cat);
+    let (mut w, hold, centre) = fire_line(&cat, &map, &faction, &units)?;
+    let face = |w: &Skirmish, id: u32| -> Option<(i64, i64)> {
+        let me = w.unit(id)?;
+        w.units()
+            .filter(|o| o.army != me.army && o.alive)
+            .min_by_key(|o| (o.pos.x - me.pos.x).abs())
+            .map(|o| (o.pos.x, o.pos.y))
+    };
+    let step = |w: &mut Skirmish| {
+        w.step();
+        for &(id, pos) in &hold {
+            let f = face(w, id);
+            w.bench_hold(id, pos, f, true);
+        }
+    };
+    for _ in 0..warmup {
+        step(&mut w);
+    }
+    let mut paths = Vec::new();
+    for k in 0..frames {
+        if k > 0 {
+            step(&mut w);
+        }
+        let mut s = crate::play::PlaySession::new(w.clone(), 0, false, 1);
+        s.ais.clear();
+        s.selected.clear();
+        let aspect = size.0 as f32 / size.1 as f32;
+        let mut cam = crate::play::initial_army_camera(&s.world, &map.scmap, 0, aspect);
+        let (cx, cz) = (centre.0 as f32 / SCALE as f32, centre.1 as f32 / SCALE as f32);
+        cam.target = [cx, crate::play::sample_terrain_y(&map.scmap, cx, cz), cz];
+        cam.distance = distance;
+        cam.pitch = pitch;
+        cam.yaw = 0.0;
+        cam.min_distance = cam.min_distance.min(distance);
+        cam.max_distance = cam.max_distance.max(distance);
+        let path = out.join(format!("{faction}_fire_{tag}_f{k}.png"));
+        crate::play::render_skirmish_snapshot_fixed(
+            Some(&game_dir),
+            &s,
+            &map,
+            &meshes,
+            size.0,
+            size.1,
+            &path,
+            Some(cam),
+            Some(1.0),
+        )?;
+        paths.push(path);
+    }
+    let strip = out.join(format!("{faction}_fire_{tag}.png"));
+    compose(&paths, &strip)?;
+    for p in &paths {
+        let _ = std::fs::remove_file(p);
+    }
+    println!("{}", strip.display());
+    Ok(())
+}
+
+fn cmd_parity(args: &[String]) -> Result<(), String> {
+    let game_dir = game_dir_arg(args);
+    let faction = flag(args, "--faction").unwrap_or_else(|| "cybran".into()).to_ascii_lowercase();
+    let units: Option<Vec<String>> = flag(args, "--units")
+        .map(|s| s.split(',').map(|t| t.trim().to_ascii_uppercase()).filter(|t| !t.is_empty()).collect());
+    let rows = parity(&game_dir, &faction, units.as_deref(), true)?;
+    let mut text = format_rows(&rows);
+    // Sprite budget: per-weapon sprites only get a texture layer while the array has room.
+    crate::effects::set_per_weapon_fx_enabled(true);
+    let ids: Vec<String> = rows.iter().map(|r| r.fa.unit.clone()).collect();
+    let lib = crate::effects::load_effect_library(&game_dir, &ids);
+    let layers = lib.texture_array.as_ref().map_or(0, |t| t.layers.len());
+    let (mut with, mut without) = (0, 0);
+    for slots in lib.by_slot.values() {
+        for sf in slots {
+            for e in sf.fx.muzzle.iter().chain(&sf.fx.impact).chain(&sf.fx.trail_emitters) {
+                if e.has_texture || e.bp.texture.is_empty() {
+                    with += 1;
+                } else {
+                    without += 1;
+                }
+            }
+        }
+    }
+    text.push_str(&format!(
+        "texture layers {layers} of {}; per-weapon emitters with their FA sprite {with}, on the fallback sprite {without}\n",
+        crate::effects::MAX_VFX_TEX_LAYERS
+    ));
+    print!("{text}");
+    if let Some(out) = flag(args, "--out") {
+        std::fs::write(&out, &text).map_err(|e| format!("{out}: {e}"))?;
+    }
+    if args.iter().any(|a| a == "--check") && rows.iter().any(|r| r.verdict.is_some()) {
+        return Err("weapon-fire parity: red rows".into());
+    }
+    Ok(())
+}
+
+/// `farust weapon-fire parity|snapshot ...` (see the module docs).
+pub fn cmd(args: &[String]) -> Result<(), String> {
+    match args.get(2).map(String::as_str) {
+        Some("snapshot") => cmd_snapshot(args),
+        Some("parity") => cmd_parity(args),
+        _ => Err("usage: farust weapon-fire parity [GAME_DIR] [--faction F] [--units A,B] [--out FILE] [--check] | \
+                  weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B] [--out DIR] [--tag T] [--size WxH] \
+                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M]"
+            .into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fa(beam: bool, width: f32, life: f32) -> FaWeapon {
+        FaWeapon {
+            unit: "URL0202".into(),
+            slot: 0,
+            label: "MainGun".into(),
+            beam,
+            beam_width: width,
+            beam_lifetime: life,
+            projectile: (!beam).then(|| "projectiles/cdfbolter02/cdfbolter02_proj.bp".into()),
+            muzzle_velocity: 30.0,
+        }
+    }
+
+    fn fa_game_dir() -> Option<PathBuf> {
+        let g = crate::scd::default_game_dir();
+        crate::scd::gamedata_dir(&g).join("units.scd").is_file().then_some(g)
+    }
+
+    /// Phase 208: every Cybran weapon the sim fires is drawn as FA's data says (kind, beam
+    /// width, beam ticks, shell mesh); the owner's report — Loyalist shots drawn as thick
+    /// procedural beams — and the Monkeylord / ACU guns drawn as microwave beams are gone.
+    #[test]
+    fn phase208_cybran_weapon_fire_matches_fa_on_fa_data() {
+        let Some(g) = fa_game_dir() else {
+            return;
+        };
+        if !crate::effects::per_weapon_fx_enabled() {
+            return;
+        }
+        let rows = parity(&g, "cybran", None, false).expect("parity");
+        assert!(rows.len() >= 80, "{} rows", rows.len());
+        let red: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.verdict.as_ref().map(|v| format!("{} {} {}: {v}", r.fa.unit, r.fa.slot, r.fa.label)))
+            .collect();
+        assert!(red.is_empty(), "red rows:\n{}", red.join("\n"));
+        let row = |u: &str, l: &str| rows.iter().find(|r| r.fa.unit == u && r.fa.label == l).expect(l);
+        for l in ["Disintigrator", "HeavyBolter", "EMP"] {
+            assert!(!row("URL0303", l).now.beam, "Loyalist {l} drew a beam");
+        }
+        for l in ["RightLaserTurret", "LeftLaserTurret", "Torpedo"] {
+            assert!(!row("URL0402", l).now.beam, "Monkeylord {l} drew a beam");
+        }
+        assert!(!row("URL0001", "RightRipper").now.beam);
+        let ml = &row("URL0402", "MainGun").now;
+        assert!(
+            ml.beam && (ml.beam_width - 1.1).abs() < 1e-3 && ml.beam_ticks == row("URL0402", "MainGun").reset_ticks
+        );
+        let rhino = &row("URL0202", "MainGun").now;
+        assert!(rhino.beam && (rhino.beam_width - 0.04).abs() < 1e-3 && rhino.beam_ticks == 1);
+        let mlg = &row("URL0001", "MLG").now;
+        assert!(mlg.beam && (mlg.beam_width - 0.5).abs() < 1e-3);
+    }
+
+    /// Phase 208: the sim records which blueprint weapon made a shot (unit and shell) without
+    /// changing the shot.
+    #[test]
+    fn phase208_sim_records_the_firing_weapon_slot_on_fa_data() {
+        let Some(g) = fa_game_dir() else {
+            return;
+        };
+        let cat = Catalog::load(&g).expect("catalog");
+        let t = cat.get("URL0303").expect("Loyalist");
+        let slots: Vec<u8> = t.weapons.iter().map(|w| w.bp_slot).collect();
+        // Disintigrator, HeavyBolter, EMP are blueprint slots 0, 1, 2.
+        assert_eq!(slots, vec![0, 1, 2]);
+        let (mut w, me, [land, _, _]) = bench_world(&cat, "URL0303").expect("world");
+        if let Some(u) = w.bench_unit_mut(me) {
+            u.fire_state = FireState::FireAtWill;
+        }
+        let mut saw = false;
+        for _ in 0..60 {
+            w.step();
+            w.bench_hold(land, (128 * SCALE, 112 * SCALE), None, true);
+            let u = w.unit(me).expect("me");
+            if u.last_shot.is_some() {
+                assert!(slots.contains(&u.last_shot_slot), "slot {}", u.last_shot_slot);
+                saw = true;
+            }
+            for p in w.projectiles().filter(|p| p.shooter == me) {
+                assert!(slots.contains(&p.weapon_slot), "shell slot {}", p.weapon_slot);
+            }
+        }
+        assert!(saw, "the Loyalist never fired");
+    }
+
+    #[test]
+    fn per_weapon_fx_is_fa_cybran_ids_only() {
+        if !crate::effects::per_weapon_fx_enabled() {
+            return;
+        }
+        for id in ["URL0303", "url0402", "XRB2308", "DRA0202", "URS0202"] {
+            assert!(crate::effects::per_weapon_fx(id), "{id}");
+        }
+        for id in ["UEL0201", "UAL0401", "XSL0303", "drone_pod", "rustborn_rail_tripod", "URL03030"] {
+            assert!(!crate::effects::per_weapon_fx(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn fa_beam_width_is_twice_the_thickness_with_floor_and_cap() {
+        let mut b = crate::effects::CompiledBeam {
+            bp: crate::effects::BeamBp {
+                id: "b".into(),
+                lifetime: 10.0,
+                texture: String::new(),
+                thickness: 0.55,
+                start_color: [1.0; 4],
+                end_color: [1.0; 4],
+                blend_mode: crate::effects::BlendMode::Additive,
+                repeat_rate: 0.01,
+                length: 2000.0,
+                extends_backward: false,
+                u_shift: 0.0,
+                v_shift: -0.25,
+                lod_cutoff: 400.0,
+            },
+            tex_layer: 0,
+            has_texture: false,
+        };
+        assert!((crate::render_prep::fa_beam_width(&b, 1.0, 0.0) - 1.1).abs() < 1e-6);
+        // The screen-pixel floor lifts a 0.04 m particle cannon to a visible line ...
+        b.bp.thickness = 0.02;
+        assert!((crate::render_prep::fa_beam_width(&b, 1.0, 0.15) - 0.15).abs() < 1e-6);
+        // ... and the cap holds a huge beam.
+        b.bp.thickness = 5.0;
+        assert!((crate::render_prep::fa_beam_width(&b, 1.0, 0.0) - crate::render_prep::FA_BEAM_MAX_W).abs() < 1e-6);
+    }
+
+    #[test]
+    fn beam_window_follows_fa_lifetime() {
+        assert_eq!(expected_beam_ticks(&fa(true, 0.04, 0.1), 5), 1);
+        assert_eq!(expected_beam_ticks(&fa(true, 0.04, 0.6), 7), 6);
+        // No `BeamLifetime`: on for the whole fire cycle (FA keeps the beam on while firing).
+        assert_eq!(expected_beam_ticks(&fa(true, 1.1, 0.0), 3), 3);
+    }
+
+    #[test]
+    fn verdict_checks_kind_width_ticks_and_shell() {
+        let f = fa(true, 0.04, 0.1);
+        let ok = Drawn { beam: true, beam_width: 0.04, beam_ticks: 1, ..Drawn::default() };
+        assert!(verdict(&f, 5, &ok).is_none());
+        assert!(verdict(&f, 5, &Drawn { beam_width: 0.192, ..ok.clone() }).is_some());
+        assert!(verdict(&f, 5, &Drawn { beam_ticks: 3, ..ok.clone() }).is_some());
+        assert!(verdict(&f, 5, &Drawn { procedural: true, ..ok.clone() }).is_some());
+        let p = fa(false, 0.0, 0.0);
+        assert!(verdict(&p, 5, &Drawn::default()).is_none());
+        // A projectile weapon drawn as a beam (the owner's report) is red.
+        assert!(
+            verdict(&p, 5, &Drawn { beam: true, procedural: true, beam_width: 0.34, ..Drawn::default() }).is_some()
+        );
+        let wrong_mesh = Drawn { shell_mesh: Some("proj:CDFLaserHeavy01".into()), ..Drawn::default() };
+        assert!(verdict(&p, 5, &wrong_mesh).is_some());
+        let right_mesh = Drawn { shell_mesh: Some("proj:CDFBolter02".into()), ..Drawn::default() };
+        assert!(verdict(&p, 5, &right_mesh).is_none());
+    }
+}

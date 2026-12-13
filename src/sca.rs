@@ -669,6 +669,10 @@ impl AimPose {
     }
 }
 
+/// Phase 210: idle gates (`structure_idle::Gate`: always, active, stopped), each with its own
+/// clocks.
+pub const IDLE_GATES: usize = 3;
+
 /// Phase 194: max weapons with their own aim pose (battleships carry nine).
 pub const MAX_WEAPON_AIM: usize = 16;
 
@@ -698,10 +702,10 @@ pub struct ProceduralPose {
     /// Phase 179: structure idle clocks (seconds, slowed by spin-up / spin-down) per gate
     /// (`[Always, Active]`), driving [`RigBoneControls::idle_bones`] rotators and ping-pong
     /// sliders.
-    pub idle_clock: [f32; 2],
+    pub idle_clock: [f32; IDLE_GATES],
     /// Phase 179: seconds each gate has been running (counts back down when it stops), driving
     /// held sliders and turn-once rotators.
-    pub idle_open: [f32; 2],
+    pub idle_open: [f32; IDLE_GATES],
     /// Phase 188: tread scroll phase (in pattern periods, `0..1`) of the −X and +X tracks.
     pub tread_phase: [f32; 2],
     /// The army's stored `[mass, energy]` as a fraction of its storage, for
@@ -747,14 +751,19 @@ pub enum IdleMotion {
 pub struct IdleBone {
     pub bone: usize,
     pub motion: IdleMotion,
-    /// Gate index (`0` always, `1` only while active).
+    /// Gate index (`0` always, `1` only while active, `2` only while standing still).
     pub gate: u8,
 }
 
 impl IdleBone {
     /// Local transform this bone adds at clocks `clock` / `open` (`None`: rest).
-    pub fn local_mat(&self, clock: [f32; 2], open: [f32; 2], storage: Option<[f32; 2]>) -> Option<[[f32; 4]; 4]> {
-        let g = usize::from(self.gate.min(1));
+    pub fn local_mat(
+        &self,
+        clock: [f32; IDLE_GATES],
+        open: [f32; IDLE_GATES],
+        storage: Option<[f32; 2]>,
+    ) -> Option<[[f32; 4]; 4]> {
+        let g = usize::from(self.gate).min(IDLE_GATES - 1);
         let rot = |axis: u8, a: f32| match axis {
             0 => mat4_rot_x(a),
             1 => mat4_rot_y(a),
@@ -1145,6 +1154,12 @@ impl UnitRig {
 
     /// Scans skeleton bone names once at load time to populate procedural wheel, radar/spinner,
     /// factory door, landing-gear, VTOL nacelle and transport attach-point bone controls.
+    ///
+    /// Phase 210: `by_name = false` (FA units) keeps only the transport attach points. FA moves
+    /// none of these bones by their name: spinners and dishes turn from the unit script (the
+    /// Phase 179 extractor), wheels and landing gear from clips (`AnimationWalk`,
+    /// `AnimationWater` `*_awheels.sca`, `AnimationLand` / `AnimationTakeOff`), and nothing
+    /// tilts engine nacelles or opens factory doors without a clip.
     pub fn detect_procedural_bones(
         &mut self,
         is_air: bool,
@@ -1152,6 +1167,7 @@ impl UnitRig {
         is_factory: bool,
         is_transport_or_staging: bool,
         is_land_vehicle: bool,
+        by_name: bool,
     ) {
         let c = &mut self.controls;
         c.transport_attach_bones.clear();
@@ -1180,6 +1196,9 @@ impl UnitRig {
                     1
                 };
                 c.transport_attach_bones.push((i, class));
+            }
+            if !by_name {
+                continue;
             }
             // Ground vehicle rotating wheels: one bone per wheel only. A plural bone
             // (`L_Wheels`, `Wheels_Right` on the UEF engineers) carries a whole row of
@@ -1343,9 +1362,30 @@ impl UnitRig {
                 IdleMotion::Storage { energy: st.energy, empty: st.empty.map(|v| v * k), full: st.full.map(|v| v * k) };
             out.push(IdleBone { bone, motion, gate: 0 });
         }
-        self.controls.spinner_bones.retain(|b| !out.iter().any(|i| i.bone == *b));
-        self.controls.idle_bones = out;
+        // A bone the idle life declares moves only as declared: no name rule on top (Phase 210).
+        let taken = |b: &usize| !out.iter().any(|i| i.bone == *b);
+        let c = &mut self.controls;
+        c.spinner_bones.retain(taken);
+        c.wheel_bones.retain(taken);
+        c.gear_bones.retain(taken);
+        c.nacelle_bones.retain(taken);
+        c.door_bones.retain(|(b, _)| taken(b));
+        c.idle_bones = out;
         resolved
+    }
+
+    /// Phase 210: bones moved only because of their name (`(bone, rule)`: `spinner`, `wheel`,
+    /// `door`, `gear`, `nacelle`). Empty for FA units; for content units these are the bones
+    /// their blueprint should declare in `Display.IdleLife`.
+    pub fn name_motion_bones(&self) -> Vec<(usize, &'static str)> {
+        let c = &self.controls;
+        let mut out: Vec<(usize, &'static str)> = Vec::new();
+        out.extend(c.spinner_bones.iter().map(|&b| (b, "spinner")));
+        out.extend(c.wheel_bones.iter().map(|&b| (b, "wheel")));
+        out.extend(c.door_bones.iter().map(|&(b, _)| (b, "door")));
+        out.extend(c.gear_bones.iter().map(|&b| (b, "gear")));
+        out.extend(c.nacelle_bones.iter().map(|&b| (b, "nacelle")));
+        out
     }
 
     /// Computes a bone's normalized template-space position with `aim` applied along its ancestor
@@ -1652,14 +1692,14 @@ mod tests {
     fn idle_bones_spin_turn_and_slide_on_their_own_clocks() {
         let spin = IdleBone { bone: 0, motion: IdleMotion::Spin { axis: 2, rad_per_sec: 1.0 }, gate: 1 };
         // Gate 1 reads the active clock only: a paused unit (active clock 0) rests.
-        assert!(spin.local_mat([5.0, 0.0], [0.0; 2], None).is_none());
-        let m = spin.local_mat([0.0, std::f32::consts::FRAC_PI_2], [0.0; 2], None).unwrap();
+        assert!(spin.local_mat([5.0, 0.0, 0.0], [0.0; 3], None).is_none());
+        let m = spin.local_mat([0.0, std::f32::consts::FRAC_PI_2, 0.0], [0.0; 3], None).unwrap();
         assert!((m[0][1].abs() - 1.0).abs() < 1e-5, "{m:?}");
         let sweep = IdleBone { bone: 0, motion: IdleMotion::Sweep { axis: 0, amp_rad: -0.8, period: 12.0 }, gate: 0 };
         // Rest at the start and after a full swing, the far end half way.
-        assert!(sweep.local_mat([0.0; 2], [0.0; 2], None).is_none());
-        assert!(sweep.local_mat([12.0, 0.0], [0.0; 2], None).is_none());
-        let far = sweep.local_mat([6.0, 0.0], [0.0; 2], None).unwrap();
+        assert!(sweep.local_mat([0.0; 3], [0.0; 3], None).is_none());
+        assert!(sweep.local_mat([12.0, 0.0, 0.0], [0.0; 3], None).is_none());
+        let far = sweep.local_mat([6.0, 0.0, 0.0], [0.0; 3], None).unwrap();
         assert!((far[1][1] - (0.8f32).cos()).abs() < 1e-5, "{far:?}");
         let tank = IdleBone {
             bone: 0,
@@ -1667,21 +1707,21 @@ mod tests {
             gate: 0,
         };
         // Full stores (or no reading) rest; 25 % energy sits three quarters of the way down.
-        assert!(tank.local_mat([0.0; 2], [0.0; 2], None).is_none());
-        assert!(tank.local_mat([0.0; 2], [0.0; 2], Some([0.0, 1.0])).is_none());
-        let low = tank.local_mat([0.0; 2], [0.0; 2], Some([1.0, 0.25])).unwrap();
+        assert!(tank.local_mat([0.0; 3], [0.0; 3], None).is_none());
+        assert!(tank.local_mat([0.0; 3], [0.0; 3], Some([0.0, 1.0])).is_none());
+        let low = tank.local_mat([0.0; 3], [0.0; 3], Some([1.0, 0.25])).unwrap();
         assert!((low[3][2] + 3.0).abs() < 1e-5, "{low:?}");
         let turn =
             IdleBone { bone: 0, motion: IdleMotion::Turn { axis: 1, rad_per_sec: 1.0, goal_rad: -0.5 }, gate: 0 };
-        let a = turn.local_mat([0.0; 2], [9.0, 0.0], None).unwrap();
-        let b = turn.local_mat([0.0; 2], [0.5, 0.0], None).unwrap();
+        let a = turn.local_mat([0.0; 3], [9.0, 0.0, 0.0], None).unwrap();
+        let b = turn.local_mat([0.0; 3], [0.5, 0.0, 0.0], None).unwrap();
         assert_eq!(a, b, "turns hold at the goal");
         let hold = IdleBone { bone: 0, motion: IdleMotion::Hold { goal: [0.0, 2.0, 0.0], speed: 1.0 }, gate: 0 };
-        assert!((hold.local_mat([0.0; 2], [1.0, 0.0], None).unwrap()[3][1] - 1.0).abs() < 1e-5);
-        assert!((hold.local_mat([0.0; 2], [30.0, 0.0], None).unwrap()[3][1] - 2.0).abs() < 1e-5);
+        assert!((hold.local_mat([0.0; 3], [1.0, 0.0, 0.0], None).unwrap()[3][1] - 1.0).abs() < 1e-5);
+        assert!((hold.local_mat([0.0; 3], [30.0, 0.0, 0.0], None).unwrap()[3][1] - 2.0).abs() < 1e-5);
         let pp = IdleBone { bone: 0, motion: IdleMotion::PingPong { goal: [0.0, 0.0, 1.0], speed: 1.0 }, gate: 0 };
-        assert!((pp.local_mat([1.0, 0.0], [0.0; 2], None).unwrap()[3][2] - 1.0).abs() < 1e-5);
-        assert!(pp.local_mat([2.0, 0.0], [0.0; 2], None).is_none(), "back at rest after a full cycle");
+        assert!((pp.local_mat([1.0, 0.0, 0.0], [0.0; 3], None).unwrap()[3][2] - 1.0).abs() < 1e-5);
+        assert!(pp.local_mat([2.0, 0.0, 0.0], [0.0; 3], None).is_none(), "back at rest after a full cycle");
     }
 
     fn build_synthetic_sca() -> Vec<u8> {
@@ -2139,7 +2179,7 @@ mod tests {
         let mut rig = UnitRig::new(bones, [0.0; 3], 1.0);
         rig.set_weapon_bones_ex(&[], &[], &[("Barrel_L", -1.0), ("Barrel_R", -1.0)], &[], 10.0);
         rig.set_build_bones(&["Build_Muzzle"], Some("Attachpoint_Med_01"));
-        rig.detect_procedural_bones(false, false, true, true, true);
+        rig.detect_procedural_bones(false, false, true, true, true, true);
         assert_eq!(rig.controls.wheel_bones, vec![3]);
         // A bone holding a whole row of wheels never spins (UEL0208 `L_Wheels`).
         let mut row = UnitRig::new(
@@ -2147,7 +2187,7 @@ mod tests {
             [0.0; 3],
             1.0,
         );
-        row.detect_procedural_bones(false, false, false, false, true);
+        row.detect_procedural_bones(false, false, false, false, true, true);
         assert!(row.controls.wheel_bones.is_empty());
         // A dozer's `blade` is no propeller (Rustborn bulldozer); an aircraft's still spins.
         let dozer = || {
@@ -2158,11 +2198,16 @@ mod tests {
             )
         };
         let mut land = dozer();
-        land.detect_procedural_bones(false, false, false, false, true);
+        land.detect_procedural_bones(false, false, false, false, true, true);
         assert!(land.controls.spinner_bones.is_empty());
         let mut air = dozer();
-        air.detect_procedural_bones(true, false, false, false, false);
+        air.detect_procedural_bones(true, false, false, false, false, true);
         assert_eq!(air.controls.spinner_bones, vec![1]);
+        // Phase 210: an FA unit moves no bone by its name, only transport slots stay.
+        let mut fa = UnitRig::new(rig.bones.clone(), [0.0; 3], 1.0);
+        fa.detect_procedural_bones(true, false, true, true, true, false);
+        assert!(fa.name_motion_bones().is_empty(), "{:?}", fa.name_motion_bones());
+        assert_eq!(fa.controls.transport_attach_bones, vec![(6, 2)]);
         assert_eq!(rig.controls.spinner_bones, vec![4]);
         assert_eq!(rig.controls.door_bones, vec![(5, -1.0)]);
         assert_eq!(rig.controls.transport_attach_bones, vec![(6, 2)]);

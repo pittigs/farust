@@ -675,6 +675,22 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Phase 208: pixel floor (full width) of an FA weapon beam drawn at FA width: FA draws a
+/// 0.02 m particle-cannon beam sub-pixel at battle zoom and lets its additive texture carry it;
+/// farust keeps such a beam a 2 px line instead of letting it vanish (Phase 162 does the same
+/// for adjacency beams), never a bar.
+pub(crate) const FA_BEAM_MIN_PX: f32 = 2.0;
+
+/// Phase 208: largest drawn FA weapon beam width (m), the Phase 181 cap.
+pub(crate) const FA_BEAM_MAX_W: f32 = 4.0;
+
+/// Phase 208: drawn full width (m) of an FA weapon beam: FA's `Thickness` ×
+/// [`crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS`] × `scale`, at least `min_w` (the pixel floor at
+/// the beam's distance), at most [`FA_BEAM_MAX_W`].
+pub(crate) fn fa_beam_width(beam: &crate::effects::CompiledBeam, scale: f32, min_w: f32) -> f32 {
+    (beam.bp.thickness * crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS * scale).max(min_w).min(FA_BEAM_MAX_W)
+}
+
 #[inline]
 fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = sub3(b, a);
@@ -1107,6 +1123,9 @@ struct UnitFxInfo {
     /// Projectile template keys for shells / missiles (`None` = glow tracer fallback).
     shell_proj: Option<String>,
     missile_proj: Option<String>,
+    /// Phase 208: projectile template key of each blueprint weapon slot (per-weapon units,
+    /// [`crate::effects::per_weapon_fx`]; empty for the others).
+    slot_proj: Vec<Option<String>>,
     personal_shield: bool,
     bank_factor: f32,
     winged: bool,
@@ -1165,6 +1184,7 @@ impl Default for UnitFxInfo {
             indirect: false,
             shell_proj: None,
             missile_proj: None,
+            slot_proj: Vec::new(),
             personal_shield: false,
             bank_factor: 2.0,
             winged: true,
@@ -1212,8 +1232,8 @@ struct UnitRenderAssets {
 /// Phase 179: a structure type's idle life resolved against its rig.
 #[derive(Debug, Clone, Default)]
 struct IdleRuntime {
-    /// Seconds each gate (`[Always, Active]`) takes to spin up / down (FA rotator accel).
-    spin_secs: [f32; 2],
+    /// Seconds each gate (`[Always, Active, Stopped]`) takes to spin up / down (FA rotator accel).
+    spin_secs: [f32; crate::sca::IDLE_GATES],
     /// Seconds after which every held slider / turn / open clip has arrived.
     open_secs: f32,
     /// Gate of `rig.hold_open` and of the looping `rig.activate` clip.
@@ -1249,6 +1269,84 @@ pub struct IdleResolve {
     pub clips: (usize, usize),
     /// Effects whose bones resolved (emitter compilation is checked against the library).
     pub effects: (usize, usize),
+}
+
+/// Phase 210: one bone the renderer moves by itself (not from a clip), and the data behind it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcMotion {
+    pub bone: String,
+    /// `spin`, `turn`, `swing`, `slide`, `glide`, `storage` (idle life), or the name rule that
+    /// moves it (`spinner`, `wheel`, `door`, `gear`, `nacelle`).
+    pub kind: &'static str,
+    /// `always`, `active` (paused / unpowered / intel or shield off stops it), `stopped` (only
+    /// while the unit stands still).
+    pub gate: &'static str,
+    /// The FA script file and function, or `Display.IdleLife`; `None`: moved for its name only.
+    pub source: Option<String>,
+}
+
+/// Phase 210: tilts the FA engine bones named by `CreateThrustController` (`(bone, source)`)
+/// with the flight model, the way the Phase 61 VTOL nacelle rule tilts content engines.
+fn set_thrust_bones(rig: &mut crate::sca::UnitRig, bones: &[(String, String)]) {
+    let idx: Vec<usize> = bones
+        .iter()
+        .filter_map(|(b, _)| rig.bones.iter().position(|x| x.name.trim().eq_ignore_ascii_case(b)))
+        .collect();
+    rig.controls.nacelle_bones = idx;
+}
+
+/// Phase 210: every bone `rig` moves by itself, with where it comes from (`life`: the idle life
+/// resolved onto it; `thrust`: FA thrust-controller engine bones).
+pub fn proc_motions(
+    rig: &crate::sca::UnitRig,
+    life: Option<&crate::structure_idle::IdleLife>,
+    thrust: &[(String, String)],
+) -> Vec<ProcMotion> {
+    use crate::sca::IdleMotion;
+    let name = |b: usize| rig.bones.get(b).map_or_else(String::new, |x| x.name.trim().to_string());
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim()) || (a.is_empty() && b.is_empty());
+    let src = |s: Option<&String>| {
+        s.map(|s| if s.is_empty() { "Display.IdleLife".to_string() } else { s.clone() })
+            .or_else(|| life.map(|_| "Display.IdleLife".to_string()))
+    };
+    let mut out = Vec::new();
+    for ib in &rig.controls.idle_bones {
+        let bone = name(ib.bone);
+        let is_root = ib.bone == 0;
+        let hit = |b: &str| same(b, &bone) || (is_root && b.is_empty());
+        let (kind, source) = match ib.motion {
+            IdleMotion::Spin { .. } | IdleMotion::Turn { .. } | IdleMotion::Sweep { .. } => {
+                let kind = match ib.motion {
+                    IdleMotion::Spin { .. } => "spin",
+                    IdleMotion::Turn { .. } => "turn",
+                    _ => "swing",
+                };
+                (kind, src(life.and_then(|l| l.rotators.iter().find(|r| hit(&r.bone))).map(|r| &r.source)))
+            }
+            IdleMotion::Hold { .. } | IdleMotion::PingPong { .. } => {
+                let kind = if matches!(ib.motion, IdleMotion::Hold { .. }) { "slide" } else { "glide" };
+                (kind, src(life.and_then(|l| l.sliders.iter().find(|r| hit(&r.bone))).map(|r| &r.source)))
+            }
+            IdleMotion::Storage { .. } => {
+                ("storage", src(life.and_then(|l| l.storage.iter().find(|r| hit(&r.bone))).map(|r| &r.source)))
+            }
+        };
+        let gate = match ib.gate {
+            0 => "always",
+            1 => "active",
+            _ => "stopped",
+        };
+        out.push(ProcMotion { bone, kind, gate, source });
+    }
+    for (b, rule) in rig.name_motion_bones() {
+        let bone = name(b);
+        let source = (rule == "nacelle")
+            .then(|| thrust.iter().find(|(t, _)| same(t, &bone)).map(|(_, s)| format!("{s} (CreateThrustController)")))
+            .flatten();
+        let kind = if source.is_some() { "thrust" } else { rule };
+        out.push(ProcMotion { bone, kind, gate: "always", source });
+    }
+    out
 }
 
 /// Phase 179: idle emitters the renderer can draw (it has no refraction pass: FA's heat
@@ -1289,7 +1387,7 @@ fn build_idle_runtime(
     clip: &dyn Fn(&str) -> Option<crate::sca::AnimClip>,
     mesh_per_m: f32,
 ) -> (Option<IdleRuntime>, IdleResolve) {
-    use crate::structure_idle::{Gate, Layer, SlideMode};
+    use crate::structure_idle::{Layer, SlideMode};
     let has_bone = |n: &str| n.is_empty() || rig.bones.iter().any(|b| b.name.trim().eq_ignore_ascii_case(n));
     let mut res = IdleResolve {
         rotators: (life.rotators.iter().filter(|r| has_bone(&r.bone)).count(), life.rotators.len()),
@@ -1301,7 +1399,8 @@ fn build_idle_runtime(
         effects: (0, life.effects.len()),
     };
     let resolved = rig.set_idle_bones(life, mesh_per_m);
-    let mut rt = IdleRuntime { spin_secs: [0.4; 2], open_gate: 0, loop_gate: 0, ..IdleRuntime::default() };
+    let mut rt =
+        IdleRuntime { spin_secs: [0.4; crate::sca::IDLE_GATES], open_gate: 0, loop_gate: 0, ..IdleRuntime::default() };
     for r in &life.rotators {
         let g = r.gate.index();
         let secs = if r.accel > 1e-3 { r.speed.abs() / r.accel } else { 0.4 };
@@ -1390,10 +1489,7 @@ fn build_idle_runtime(
             scale: e.scale,
             rate: e.rate,
             water: e.layer.map(|l| l == Layer::Water),
-            gate: match e.gate {
-                Gate::Always => 0,
-                Gate::Active => 1,
-            },
+            gate: e.gate.index() as u8,
         });
         any = true;
     }
@@ -1733,10 +1829,10 @@ struct UnitVis {
     idle_init: bool,
     /// The army's stored `[mass, energy]` fraction as drawn on storage tanks (eased).
     storage_fill: [f32; 2],
-    idle_level: [f32; 2],
-    idle_clock: [f32; 2],
-    idle_open: [f32; 2],
-    idle_fx_t: [f32; 2],
+    idle_level: [f32; crate::sca::IDLE_GATES],
+    idle_clock: [f32; crate::sca::IDLE_GATES],
+    idle_open: [f32; crate::sca::IDLE_GATES],
+    idle_fx_t: [f32; crate::sca::IDLE_GATES],
     // Phase 188: tread scroll phase (pattern periods) of the −X / +X tracks.
     tread_phase: [f32; 2],
 }
@@ -1821,10 +1917,10 @@ impl Default for UnitVis {
             last_inst_frame: 0,
             idle_init: false,
             storage_fill: [1.0; 2],
-            idle_level: [0.0; 2],
-            idle_clock: [0.0; 2],
-            idle_open: [0.0; 2],
-            idle_fx_t: [0.0; 2],
+            idle_level: [0.0; crate::sca::IDLE_GATES],
+            idle_clock: [0.0; crate::sca::IDLE_GATES],
+            idle_open: [0.0; crate::sca::IDLE_GATES],
+            idle_fx_t: [0.0; crate::sca::IDLE_GATES],
             tread_phase: [0.0; 2],
         }
     }
@@ -1904,6 +2000,18 @@ struct BeamDraw {
     max_len_m: f32,
     /// True for builder / construction beams (not weapon / projectile beams).
     is_build: bool,
+    /// Phase 208: FA width (`Thickness` × [`crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS`] ×
+    /// `width_scale`, pixel floor `min_px`) instead of the Phase 181 width.
+    fa_width: bool,
+}
+
+/// Phase 208: one weapon beam drawn this frame ([`LivingBattlefield::audit_weapon_beams`]).
+#[derive(Debug, Clone)]
+pub struct WeaponBeamRecord {
+    /// Drawn full width (m) before the screen-pixel floor.
+    pub width_m: f32,
+    /// A procedural fallback beam (no FA `BeamBlueprint`).
+    pub procedural: bool,
 }
 
 /// Phase 181: one procedural tapered tracer / laser bolt / fallback weapon beam ribbon.
@@ -2037,6 +2145,18 @@ struct LivingFrame {
     link_fx: (Vec<crate::vfx::VfxVertex>, Vec<u32>),
     /// Phase 159: FA's Aeon build pools by build site (they shrink after the job ends).
     pools: crate::aeon_pool::PoolTracker,
+    /// Phase 202: FA's build-effect thread clock per build site (sliders run on time).
+    build_clock: crate::build_looks::SiteClock,
+    /// Phase 202: this frame's Aeon / Seraphim ghost look per build site (slider offset in
+    /// world units, mesh scale), from `begin_frame` for `append_frame_instances`.
+    build_sites: BTreeMap<(i64, i64, String), GhostLook>,
+}
+
+/// Phase 202: where FA's slider and build shader put a construction ghost this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GhostLook {
+    dy: f32,
+    scale: f32,
 }
 
 /// Phase 181: an FA `TrailEmitterBlueprint` multi-station ribbon (`pts[0]` = head .. `pts[count-1]` = tail).
@@ -2928,27 +3048,34 @@ fn update_unit_vis<'a>(
     if let Some((tid, shot_tick)) = u.last_shot {
         let seen = if primed { st.shot_seen } else { None };
         let fresh = is_new_shot(shot_tick, seen, tick);
-        let compute_muzzle = |st: &UnitVis, dir_xz: [f32; 3], len_xz: f32| -> [f32; 3] {
+        // Phase 208: `force` = the blueprint weapon slot whose muzzle to use (per-weapon units
+        // know which weapon fired; FA display weapons are listed in blueprint order).
+        let compute_muzzle = |st: &UnitVis, dir_xz: [f32; 3], len_xz: f32, force: Option<usize>| -> [f32; 3] {
             // Phase 194: the flash comes from a muzzle of the weapon that can hit the target
             // (main guns at ships, AA at aircraft, torpedo tubes at submarines), aimed with
             // that weapon's own turret pose — not from the next muzzle in a unit-wide cycle.
             if let Some(r) = rig
                 && !r.controls.muzzle_bone_weapon.is_empty()
-                && let Some(tg) = st.weapon_target.as_deref().copied()
             {
-                let slot = fx.weapon_aim.iter().enumerate().find(|(wi, w)| {
-                    let matches = if tg.air {
-                        w.anti_air
-                    } else if !w.anti_surface {
-                        false
-                    } else if w.sub_only {
-                        tg.sub
-                    } else if w.naval_only {
-                        tg.naval
-                    } else {
-                        true
-                    };
-                    matches && r.controls.muzzle_bone_weapon.iter().any(|(_, s)| *s as usize == *wi)
+                let has_bones = |wi: usize| r.controls.muzzle_bone_weapon.iter().any(|(_, s)| *s as usize == wi);
+                let forced =
+                    force.filter(|&wi| wi < fx.weapon_aim.len() && has_bones(wi)).map(|wi| (wi, &fx.weapon_aim[wi]));
+                let slot = forced.or_else(|| {
+                    let tg = st.weapon_target.as_deref().copied()?;
+                    fx.weapon_aim.iter().enumerate().find(|(wi, w)| {
+                        let matches = if tg.air {
+                            w.anti_air
+                        } else if !w.anti_surface {
+                            false
+                        } else if w.sub_only {
+                            tg.sub
+                        } else if w.naval_only {
+                            tg.naval
+                        } else {
+                            true
+                        };
+                        matches && has_bones(*wi)
+                    })
                 });
                 if let Some((wi, w)) = slot {
                     let bones: Vec<usize> = r
@@ -3002,33 +3129,99 @@ fn update_unit_vis<'a>(
                 st.fire_anim_at = t;
                 st.reload_anim_at = t + 0.15;
             }
-            let muzzle = compute_muzzle(st, dir, len);
+            // Phase 208: per-weapon units ([`crate::effects::per_weapon_fx`]) draw the FA
+            // effects of the weapon that fired (`last_shot_slot`): a beam only for a weapon whose
+            // FA class has a `BeamType`, for its `BeamLifetime`, at FA width. Every other unit
+            // keeps the Phase 181 unit-wide look (Phases 214–216).
+            let per_weapon = crate::effects::per_weapon_fx(&u.type_id) && effects.by_slot.contains_key(&u.type_id);
+            let fired_slot = (u.last_shot_slot != crate::skirmish::NO_BP_SLOT).then_some(usize::from(u.last_shot_slot));
+            let slot_fx = if per_weapon {
+                match fired_slot {
+                    Some(s) => effects.weapon_slot_fx(&u.type_id, s as u8),
+                    // Overcharge (the sim records no slot for it).
+                    None => effects.weapon_label_fx(&u.type_id, "OverCharge"),
+                }
+            } else {
+                None
+            };
+            let muzzle = compute_muzzle(st, dir, len, fired_slot.filter(|_| per_weapon));
             st.last_muzzle_pos = Some(muzzle);
 
-            let wfx = effects.unit_weapon_fx(&u.type_id);
+            let wfx = if per_weapon { slot_fx } else { effects.unit_weapon_fx(&u.type_id) };
             let style = projectile_style(&u.type_id, army_rgb_fast(u.army));
-            let is_beam_weapon = u.weapons.iter().any(|w| w.beam) || wfx.is_some_and(|w| w.beam.is_some());
+            let is_beam_weapon = if per_weapon {
+                slot_fx.is_some_and(|w| w.beam.is_some())
+            } else {
+                u.weapons.iter().any(|w| w.beam) || wfx.is_some_and(|w| w.beam.is_some())
+            };
             let max_beam_range = (u.max_range + tgt.radius) as f32 / scale + 3.0;
             // Clip continuous weapon beams against covering enemy shields so they impact the dome.
-            let beam_end = if is_beam_weapon {
+            let clip_beam = |from: [f32; 3]| {
                 ctx.shields
                     .iter()
                     .filter(|s| !world.are_allies(s.3, u.army))
-                    .filter_map(|s| segment_sphere_entry(muzzle, tp, s.1, s.2))
+                    .filter_map(|s| segment_sphere_entry(from, tp, s.1, s.2))
                     .min_by(|a, b| {
-                        let da = sub3(*a, muzzle);
-                        let db = sub3(*b, muzzle);
+                        let da = sub3(*a, from);
+                        let db = sub3(*b, from);
                         dot3(da, da).total_cmp(&dot3(db, db))
                     })
                     .unwrap_or(tp)
-            } else {
-                tp
             };
+            let beam_end = if is_beam_weapon { clip_beam(muzzle) } else { tp };
             let bd = sub3(beam_end, muzzle);
             let beam_len = dot3(bd, bd).sqrt();
+            if per_weapon {
+                // Every FA beam weapon of the unit that is still within its beam window
+                // (`cooldown` restarts at `reset` on each shot, so `reset - cooldown` is the
+                // ticks since that weapon last fired).
+                for ws in &u.weapons {
+                    let Some(bfx) = effects.weapon_slot_fx(&u.type_id, ws.bp_slot) else {
+                        continue;
+                    };
+                    let Some(beam) = bfx.beam.as_ref() else {
+                        continue;
+                    };
+                    let since = ws.reset.saturating_sub(ws.cooldown);
+                    let reach = (crate::skirmish::isqrt(ws.range_sq) + tgt.radius) as f32 / scale + 3.0;
+                    if !vis
+                        || ws.cooldown == 0
+                        || since >= bfx.beam_window_ticks(ws.reset)
+                        || !tgt.alive
+                        || tgt.carried_by.is_some()
+                    {
+                        continue;
+                    }
+                    let a = if Some(usize::from(ws.bp_slot)) == fired_slot {
+                        muzzle
+                    } else {
+                        compute_muzzle(st, dir, len, Some(usize::from(ws.bp_slot)))
+                    };
+                    let b = clip_beam(a);
+                    let l = dist3(a, b);
+                    if l <= 0.05 || l > reach {
+                        continue;
+                    }
+                    for (i, layer) in std::iter::once(beam).chain(&bfx.extra_beams).enumerate() {
+                        out.beams.push(BeamDraw {
+                            a,
+                            b,
+                            beam: layer.clone(),
+                            width_scale: 1.0,
+                            min_px: if i == 0 { FA_BEAM_MIN_PX } else { 0.0 },
+                            fade_end: false,
+                            tint: None,
+                            max_len_m: reach,
+                            is_build: false,
+                            fa_width: true,
+                        });
+                    }
+                }
+            }
             // Phase 181: beam weapons draw strictly while actively firing, shooter & target alive,
             // and target within weapon range (never sticking past beam end or warping across map).
-            if vis
+            if !per_weapon
+                && vis
                 && is_beam_weapon
                 && tick.saturating_sub(shot_tick) <= 2
                 && tgt.alive
@@ -3049,6 +3242,7 @@ fn update_unit_vis<'a>(
                         tint: None,
                         max_len_m: max_beam_range,
                         is_build: false,
+                        fa_width: false,
                     });
                     for extra in &w.extra_beams {
                         out.beams.push(BeamDraw {
@@ -3061,6 +3255,7 @@ fn update_unit_vis<'a>(
                             tint: None,
                             max_len_m: max_beam_range,
                             is_build: false,
+                            fa_width: false,
                         });
                     }
                 } else {
@@ -3087,22 +3282,41 @@ fn update_unit_vis<'a>(
             if fresh {
                 out.shots.push((muzzle, beam_end));
                 if vis {
-                    // Muzzle flash ALWAYS spawns at the real muzzle bone.
+                    // Muzzle flash ALWAYS spawns at the real muzzle bone. Phase 208: a per-weapon
+                    // unit flashes with its firing weapon's FA emitters only (FA weapons with an
+                    // empty `FxMuzzleFlash` show none), never the generic flash or glow.
                     if let Some(w) = wfx
                         && !w.muzzle.is_empty()
                     {
                         out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
-                    } else {
+                    } else if !per_weapon {
                         out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
                     }
-                    out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                    if !per_weapon {
+                        out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                    }
 
                     // Phase 181: distinguish instant beams, hitscan AA, and travelling projectiles.
                     // Travelling projectile weapons spawn their impact when the shell arrives/hits,
                     // NOT prematurely at firing time!
-                    let aa_hitscan_w = (tgt.domain == NavDomain::Air && !is_beam_weapon)
-                        .then(|| u.weapons.iter().find(|w| w.anti_air && w.splash_radius == 0 && !w.beam))
-                        .flatten();
+                    let aa_hitscan_w = if per_weapon {
+                        (tgt.domain == NavDomain::Air && !is_beam_weapon)
+                            .then(|| {
+                                // Only a sim-hitscan AA shot needs a visual bolt; flak (splash)
+                                // flies a real sim shell.
+                                u.weapons.iter().find(|w| {
+                                    fired_slot == Some(usize::from(w.bp_slot))
+                                        && w.anti_air
+                                        && w.splash_radius == 0
+                                        && !w.beam
+                                })
+                            })
+                            .flatten()
+                    } else {
+                        (tgt.domain == NavDomain::Air && !is_beam_weapon)
+                            .then(|| u.weapons.iter().find(|w| w.anti_air && w.splash_radius == 0 && !w.beam))
+                            .flatten()
+                    };
                     if let Some(aw) = aa_hitscan_w {
                         let spd_mps =
                             ((aw.muzzle_velocity as f32 / scale) * crate::sim::TICK_HZ as f32).clamp(32.0, 95.0);
@@ -3137,19 +3351,29 @@ fn update_unit_vis<'a>(
             st.reload_anim_at = t + 0.15;
             let yaw = uvis.turret_yaw;
             let dir = [yaw.sin(), 0.25, yaw.cos()];
-            let muzzle = compute_muzzle(st, dir, 1.0);
+            let ag_slot = (crate::effects::per_weapon_fx(&u.type_id)
+                && u.last_shot_slot != crate::skirmish::NO_BP_SLOT)
+                .then_some(usize::from(u.last_shot_slot));
+            let muzzle = compute_muzzle(st, dir, 1.0, ag_slot);
             st.last_muzzle_pos = Some(muzzle);
             if vis {
-                let wfx = effects.unit_weapon_fx(&u.type_id);
+                let per_weapon = crate::effects::per_weapon_fx(&u.type_id) && effects.by_slot.contains_key(&u.type_id);
+                let wfx = if per_weapon {
+                    ag_slot.and_then(|s| effects.weapon_slot_fx(&u.type_id, s as u8))
+                } else {
+                    effects.unit_weapon_fx(&u.type_id)
+                };
                 let style = projectile_style(&u.type_id, army_rgb_fast(u.army));
                 if let Some(w) = wfx
                     && !w.muzzle.is_empty()
                 {
                     out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
-                } else {
+                } else if !per_weapon {
                     out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
                 }
-                out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                if !per_weapon {
+                    out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                }
             }
         }
         st.shot_seen = Some(shot_tick);
@@ -3318,10 +3542,17 @@ fn update_unit_vis<'a>(
     }
     // Phase 179: structure idle life. Live units are finished (construction is a ghost);
     // gated items run only while the unit is on (FA: paused, unpowered, intel off, stunned).
+    // Phase 210: also while its shield is switched on (UEL0307), and the `Stopped` gate (a mobile
+    // unit's `Display.IdleEffects`) only while it stands still.
     let idle_rt = asset.and_then(|a| a.idle.as_ref());
     if let Some(idle) = idle_rt {
-        let active = !u.build_paused && !u.maint_stalled && !u.enh.stalled && u.intel_off == 0 && u.stunned == 0;
-        let on = [true, active && !is_upgrading];
+        let active = !u.build_paused
+            && !u.maint_stalled
+            && !u.enh.stalled
+            && u.intel_off == 0
+            && u.stunned == 0
+            && (u.shield_max_hp == 0 || u.shield_on);
+        let on = [true, active && !is_upgrading, !u.moving];
         // Fresh units out of construction spin up; units already there when the view opens
         // are drawn running.
         let snap = !st.idle_init && !(is_new_unit && primed);
@@ -3336,7 +3567,7 @@ fn update_unit_vis<'a>(
         if !st.idle_init {
             st.idle_init = true;
             let ph = unit_anim_phase(u.id) * 60.0;
-            st.idle_clock = [ph; 2];
+            st.idle_clock = [ph; crate::sca::IDLE_GATES];
         }
         for g in 0..2 {
             let target = if on[g] { 1.0 } else { 0.0 };
@@ -3355,7 +3586,7 @@ fn update_unit_vis<'a>(
     }
     if let Some(clip) = rig.and_then(|r| r.activate.as_ref()) {
         let dur = clip.duration().max(1e-3);
-        let rate = idle_rt.map_or(1.0, |i| st.idle_level[usize::from(i.loop_gate.min(1))]);
+        let rate = idle_rt.map_or(1.0, |i| st.idle_level[usize::from(i.loop_gate).min(crate::sca::IDLE_GATES - 1)]);
         if !is_upgrading {
             st.activate_t = crate::sca::wrap_anim_time(st.activate_t + dt * rate, dur);
         }
@@ -3373,7 +3604,7 @@ fn update_unit_vis<'a>(
             if f.water.is_some_and(|w| w != in_water) {
                 continue;
             }
-            let g = usize::from(f.gate.min(1));
+            let g = usize::from(f.gate).min(crate::sca::IDLE_GATES - 1);
             let running = st.idle_level[g] > 0.5;
             let list = if running { &f.emitters } else { &f.emitters_off };
             let ems: Vec<&crate::effects::CompiledEmitter> =
@@ -3561,6 +3792,9 @@ fn update_unit_vis<'a>(
             let fac = crate::effects::Faction::from_unit_id(&u.type_id);
             let dst = match aeon_base {
                 Some(base) if fac == crate::effects::Faction::Aeon => base,
+                // Phase 202: FA's Seraphim beams end at the unit's origin
+                // (`AttachBeamEntityToEntity(builder, bone, unitBeingBuilt, -1, …)`).
+                Some(base) if fac == crate::effects::Faction::Seraphim && crate::build_looks::enabled() => base,
                 _ => dst,
             };
             let factory = fx.is_factory && u.build.is_some() && !is_upgrading;
@@ -4131,6 +4365,8 @@ fn build_unit_rig_and_fx(
     let is_staging = utype.ext.staging.is_some();
     let is_air = utype.domain == NavDomain::Air;
     let is_mobile = !utype.role.is_structure();
+    // Phase 210: bones move by their name only on content units (FA units: by script / clip).
+    let by_name = utype.ext.content_art.is_some();
     fx.is_factory = is_factory;
     fx.is_builder = is_builder;
     fx.is_transport = is_transport;
@@ -4278,6 +4514,9 @@ fn build_unit_rig_and_fx(
                 .iter()
                 .filter(|w| w.projectile_id.as_deref().is_some_and(|p| p.contains("missile") || p.contains("nuke")))
                 .find_map(|w| proj_key(&w.projectile_id));
+            if crate::effects::per_weapon_fx(&utype.id) {
+                fx.slot_proj = ws.iter().map(|w| proj_key(&w.projectile_id)).collect();
+            }
             fx.is_sub = utype.ext.categories.iter().any(|c| c == "SUBMERSIBLE");
             fx.personal_shield = inf.personal_shield;
             fx.bank_factor = if inf.bank_factor > 0.0 { inf.bank_factor } else { 2.0 };
@@ -4308,7 +4547,14 @@ fn build_unit_rig_and_fx(
             // production cycle. Content factories keep the heuristic (their art has no FA
             // counterpart to check against).
             let factory_doors = is_factory && utype.ext.content_art.is_some();
-            rig.detect_procedural_bones(is_air, fx.winged, factory_doors, is_transport || is_staging, is_land_vehicle);
+            rig.detect_procedural_bones(
+                is_air,
+                fx.winged,
+                factory_doors,
+                is_transport || is_staging,
+                is_land_vehicle,
+                by_name,
+            );
 
             fx.motion_kind = if !is_mobile {
                 MotionAnimKind::Stationary
@@ -4331,7 +4577,14 @@ fn build_unit_rig_and_fx(
             let is_land_vehicle = is_mobile && !is_air && utype.domain != NavDomain::Naval;
             // Phase 192: same FA factory-door rule as the `Some` branch above.
             let factory_doors = is_factory && utype.ext.content_art.is_some();
-            rig.detect_procedural_bones(is_air, fx.winged, factory_doors, is_transport || is_staging, is_land_vehicle);
+            rig.detect_procedural_bones(
+                is_air,
+                fx.winged,
+                factory_doors,
+                is_transport || is_staging,
+                is_land_vehicle,
+                by_name,
+            );
             fx.motion_kind = if !is_mobile {
                 MotionAnimKind::Stationary
             } else if is_air {
@@ -4347,15 +4600,20 @@ fn build_unit_rig_and_fx(
     (rig, fx, lod_cutoff)
 }
 
-/// Phase 179: FA structure idle life extracted from the unit scripts, plus FA's
-/// `EffectTemplates` (expands `IdleEffect.template`).
+/// Phase 179: FA idle life extracted from the unit scripts, plus FA's `EffectTemplates`
+/// (expands `IdleEffect.template`). Phase 210: every FA unit, mobile ones included (UES0201's
+/// radar swing, URS0103's spinners); what moves on an FA unit is what its script moves.
 #[derive(Debug, Default)]
 struct FaIdle {
     lives: BTreeMap<String, crate::structure_idle::IdleLife>,
-    /// Structures whose FA unit script was read: what moves on them is what the script
-    /// moves, so bone names (`Spinner`, `Radar01`) start no spin of their own.
-    scripted: BTreeSet<String>,
+    /// Engine bones FA tilts in flight (`CreateThrustController`), with their script source.
+    thrust: BTreeMap<String, Vec<(String, String)>>,
     templates: BTreeMap<String, Vec<String>>,
+}
+
+/// Phase 210: the FA unit ids of `catalog` the script extractor reads (every non-content type).
+fn fa_script_ids(catalog: &crate::skirmish::Catalog) -> Vec<String> {
+    catalog.types.iter().filter(|(_, t)| t.ext.content_art.is_none()).map(|(k, _)| k.clone()).collect()
 }
 
 impl FaIdle {
@@ -4363,16 +4621,11 @@ impl FaIdle {
         if !crate::structure_idle::enabled() {
             return Self::default();
         }
-        let ids: Vec<String> = catalog
-            .types
-            .iter()
-            .filter(|(_, t)| t.role.is_structure() && t.ext.content_art.is_none())
-            .map(|(k, _)| k.clone())
-            .collect();
-        let (ex, templates) = crate::structure_idle::extract_fa_full(game_dir, &ids);
-        let scripted = ex.iter().filter(|(_, e)| !e.chain.is_empty()).map(|(k, _)| k.clone()).collect();
+        let (ex, templates) = crate::structure_idle::extract_fa_full(game_dir, &fa_script_ids(catalog));
+        let thrust =
+            ex.iter().filter(|(_, e)| !e.thrust.is_empty()).map(|(k, e)| (k.clone(), e.thrust.clone())).collect();
         let lives = ex.into_iter().filter(|(_, e)| !e.life.is_empty()).map(|(k, e)| (k, e.life)).collect();
-        Self { lives, scripted, templates }
+        Self { lives, thrust, templates }
     }
 
     /// The idle life `utype` draws: its blueprint's `Display.IdleLife`, else the extraction.
@@ -4478,7 +4731,7 @@ fn content_unit_assets(
                 // Wheeled / tracked content units (`wheel_*` bones) roll their wheels from speed and
                 // ride the suspension model; the move clip keeps playing on top.
                 let attach = rig.controls.transport_attach_bones.clone();
-                rig.detect_procedural_bones(false, false, false, false, true);
+                rig.detect_procedural_bones(false, false, false, false, true, true);
                 rig.controls.transport_attach_bones = attach;
                 if !rig.controls.wheel_bones.is_empty() {
                     fx.motion_kind = MotionAnimKind::TrackedWheeled;
@@ -4622,7 +4875,11 @@ impl LivingBattlefield {
             let (idle_tx, idle_rx) = std::sync::mpsc::channel::<Arc<FaIdle>>();
             let effects_job = scope.spawn(move || {
                 let idle = Arc::new(FaIdle::load(game_dir, catalog));
-                let paths = idle.emitter_paths(catalog);
+                let mut paths = idle.emitter_paths(catalog);
+                // Phase 202: FA's being-built ambient emitters and the Seraphim builder emitter.
+                if crate::build_looks::enabled() {
+                    paths.extend(crate::build_looks::emitter_paths());
+                }
                 let _ = idle_tx.send(Arc::clone(&idle));
                 (crate::effects::load_effect_library_with(game_dir, &effects_ids, &paths), idle)
             });
@@ -4802,11 +5059,9 @@ impl LivingBattlefield {
                 );
                 // Phase 179: idle rotators / sliders / clips / effects of the structure.
                 let mut rig = rig;
-                // The Cybran radars carry `Spinner` / `Radar01..03` bones their scripts never
-                // turn (only the dishes swing): spinning them by name tipped the mast over.
-                if utype.role.is_structure() && (fa_idle.scripted.contains(id) || fa_idle.life_of(id, utype).is_some())
-                {
-                    rig.controls.spinner_bones.clear();
+                // Phase 210: FA tilts only the engines its script hands a thrust controller.
+                if let Some(bones) = fa_idle.thrust.get(id) {
+                    set_thrust_bones(&mut rig, bones);
                 }
                 let (idle, idle_res) = fa_idle.life_of(id, utype).map_or((None, None), |life| {
                     let inf = infos[i].as_ref();
@@ -5427,6 +5682,12 @@ impl LivingBattlefield {
             return (None, shooter_type);
         }
         let fx = self.fx_info(&shooter.type_id);
+        // Phase 208: a per-weapon unit's shell uses its own weapon's `ProjectileId` mesh, and
+        // none when that FA projectile has no mesh (Cybran electron bolts are trails / bolts
+        // only), never another weapon's.
+        if let Some(k) = fx.slot_proj.get(usize::from(p.weapon_slot)) {
+            return (k.clone(), shooter_type);
+        }
         let mesh_key = if p.is_missile || p.is_nuke { fx.missile_proj } else { fx.shell_proj };
         (mesh_key, shooter_type)
     }
@@ -5490,6 +5751,40 @@ impl LivingBattlefield {
             });
         }
         out
+    }
+
+    /// Phase 208: weapon beams drawn this frame (FA beam layers and procedural fallback beams;
+    /// build beams and projectile bolts left out), with the width each is drawn at before the
+    /// screen-pixel floor.
+    pub fn audit_weapon_beams(&self) -> Vec<WeaponBeamRecord> {
+        let f = self.frame.borrow();
+        let mut out = Vec::new();
+        for b in f.beams.iter().filter(|b| !b.is_build && !b.fade_end) {
+            let width_m = if b.fa_width {
+                fa_beam_width(&b.beam, b.width_scale, 0.0)
+            } else {
+                (b.beam.bp.thickness * 4.8 * b.width_scale).clamp(0.10, 4.0)
+            };
+            out.push(WeaponBeamRecord { width_m, procedural: false });
+        }
+        for s in f.streaks.iter().filter(|s| s.is_weapon_beam) {
+            out.push(WeaponBeamRecord { width_m: s.width.min(s.max_w), procedural: true });
+        }
+        out
+    }
+
+    /// Phase 208: hitscan anti-air visual shots spawned so far and still flying.
+    pub fn audit_visual_shot_count(&self) -> usize {
+        self.frame.borrow().visual_shots.len()
+    }
+
+    /// Phase 208: the projectile mesh key the renderer gives shell `p` (parity harness).
+    pub fn projectile_mesh_key(
+        &self,
+        world: &crate::skirmish::Skirmish,
+        p: &crate::skirmish::Projectile,
+    ) -> Option<String> {
+        self.resolve_projectile_key(world, p).0
     }
 
     /// Phase 181: count of live visual projectile meshes + trails + tracers + non-build beams in
@@ -6154,7 +6449,13 @@ impl LivingBattlefield {
                 let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) };
                 let key = proj_kind.get(&p.id).and_then(Option::as_ref);
                 let shooter_tid = proj_shooter.get(&p.id).map(String::as_str);
-                let wfx = shooter_tid.and_then(|tid| effects.unit_weapon_fx(tid));
+                // Phase 208: a per-weapon unit's shell carries its own weapon's FA effects.
+                let wfx = shooter_tid.and_then(|tid| {
+                    (p.weapon_slot != crate::skirmish::NO_BP_SLOT && crate::effects::per_weapon_fx(tid))
+                        .then(|| effects.weapon_slot_fx(tid, p.weapon_slot))
+                        .flatten()
+                        .or_else(|| effects.unit_weapon_fx(tid))
+                });
                 let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
                 // Phase 181: draw projectile meshes at exact blueprint scale (`UniformScale`),
                 // lifting ONLY at zoom-out to meet the Phase 140 screen-pixel floor.
@@ -6219,7 +6520,13 @@ impl LivingBattlefield {
                 prev_trail_tail,
             } = o;
             let tail = add_scaled(pos, dir, -len * 0.5);
-            if !proj_seen(p.army, pos) {
+            // Phase 208: an FA beam weapon the sim flies as an area shell (`DamageRadius > 0`:
+            // Monkeylord microwave laser, ACU MLG) is drawn as its beam at the shooter, not as
+            // a second shell.
+            let beam_stand_in = p.weapon_slot != crate::skirmish::NO_BP_SLOT
+                && shooter_tid.is_some_and(crate::effects::per_weapon_fx)
+                && proj_wfx.is_some_and(|w| w.beam.is_some());
+            if beam_stand_in || !proj_seen(p.army, pos) {
                 f.proj_hidden.insert(id, ());
                 f.prev_proj.insert(
                     id,
@@ -6285,6 +6592,7 @@ impl LivingBattlefield {
                             tint: None,
                             max_len_m: pbeam.bp.length,
                             is_build: false,
+                            fa_width: false,
                         });
                     }
                 } else {
@@ -6417,6 +6725,7 @@ impl LivingBattlefield {
                                 tint: None,
                                 max_len_m: pbeam.bp.length,
                                 is_build: false,
+                                fa_width: false,
                             });
                             drew_fa_ribbon = true;
                         }
@@ -6704,6 +7013,7 @@ impl LivingBattlefield {
                                 tint: None,
                                 max_len_m: pbeam.bp.length,
                                 is_build: false,
+                                fa_width: false,
                             });
                             drew_fa = true;
                         }
@@ -6749,6 +7059,8 @@ impl LivingBattlefield {
         } else {
             6
         };
+        // Phase 202: FA's Aeon / Seraphim build looks (slider, scale, being-built emitters).
+        self.build_look_pass(f, world, alive, interp, scmap, viewer, zb);
         for (bi, b) in builders.iter().enumerate() {
             if b.style != crate::construction_style::ConstructionStyle::Fa {
                 // Phase 191: the content factions' own builder effect instead of FA's beams.
@@ -6801,7 +7113,35 @@ impl LivingBattlefield {
                     tint: (!material).then_some(b.rgb),
                     max_len_m: 32.0,
                     is_build: true,
+                    fa_width: false,
                 });
+            }
+            // Phase 202: FA's Seraphim builders glow at their build bones (`seraphim_build_01`)
+            // instead of throwing sparks at the target.
+            if b.faction == crate::effects::Faction::Seraphim
+                && crate::build_looks::enabled()
+                && let Some(em) = self.effects.idle_emitter(crate::build_looks::SERAPHIM_BUILDER)
+            {
+                let pps = crate::build_looks::emit_per_sec(em) * 2.0;
+                let ph = crate::vfx::hash32(b.id.wrapping_mul(131).wrapping_add(bi as u32)) as f32 / u32::MAX as f32;
+                let n = if f.primed {
+                    ((t * pps + ph).floor() - ((t - dt) * pps + ph).floor()).clamp(0.0, 4.0) as usize
+                } else {
+                    3
+                };
+                for _ in 0..n {
+                    f.vfx.spawn_emitter_capped(
+                        em,
+                        b.src,
+                        [0.0, 1.0, 0.0],
+                        zb.sqrt(),
+                        None,
+                        crate::vfx::FxClass::Ambient,
+                        1,
+                        1.5 * zb.sqrt(),
+                    );
+                }
+                continue;
             }
             let bfx = self.effects.build_sparks_fx(b.faction);
             if !bfx.is_empty() {
@@ -6914,6 +7254,219 @@ impl LivingBattlefield {
         f(&WreckView { time: fr.time, dying, wrecks_seen: &fr.wrecks_seen, dead_poses: &fr.dead_poses })
     }
 
+    /// Where the construction ghost of builder `u`'s job stands (the factory's `BuildAttachBone`
+    /// pad, a mobile factory's hull, else the build site on the ground) and its render scale.
+    fn ghost_anchor(
+        &self,
+        f: &LivingFrame,
+        u: &crate::skirmish::Unit,
+        built_is_structure: bool,
+        interp: &crate::interp::RenderInterp,
+        scmap: &crate::scmap::ScMap,
+        zb: f32,
+    ) -> ([f32; 3], f32) {
+        let Some(job) = u.build.as_ref() else {
+            return ([0.0; 3], 1.0);
+        };
+        let scale = crate::sim::SCALE as f32;
+        let (mut wx, mut wz) = (job.x as f32 / scale, job.y as f32 / scale);
+        let mut wy = crate::play::sample_terrain_y(scmap, wx, wz);
+        let rs = if built_is_structure { zb.powf(0.45) } else { zb * 1.15 };
+        // Anchor factory-produced units on the factory's `BuildAttachBone` pad when present
+        // (or the factory's interpolated position for mobile factories).
+        if (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory)
+            && !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)))
+        {
+            if let Some(fst) = f.units.get(&u.id)
+                && let Some(finst) = fst.last_inst
+                && let Some(frig) = fst.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref())
+                && let Some(ab) = frig.controls.build_attach_bone
+            {
+                let ap = transform_inst_point(&finst, frig.bone_norm_pos(ab, crate::sca::AimPose::default()));
+                wx = ap[0];
+                wy = ap[1];
+                wz = ap[2];
+            } else if u.speed > 0 {
+                let fxy = interp.unit_visual(u).xz;
+                wx = fxy[0];
+                wz = fxy[1];
+                wy = crate::play::sample_terrain_y(scmap, wx, wz);
+            }
+        }
+        ([wx, wy, wz], rs)
+    }
+
+    /// Phase 202: FA's Aeon / Seraphim build looks for this frame's build sites: the build
+    /// shader's mesh scale and the thread's slider (read by `append_frame_instances`), the
+    /// being-built ambient emitters, and the Seraphim completion flash. A fresh renderer (a
+    /// snapshot) emits a few generations so the emitters show mid-life.
+    #[allow(clippy::too_many_arguments)]
+    fn build_look_pass(
+        &self,
+        f: &mut LivingFrame,
+        world: &crate::skirmish::Skirmish,
+        alive: &[&crate::skirmish::Unit],
+        interp: &crate::interp::RenderInterp,
+        scmap: &crate::scmap::ScMap,
+        viewer: Option<crate::skirmish::ArmyId>,
+        zb: f32,
+    ) {
+        use crate::build_looks::{Anchor, Look, Scale, Thread};
+        f.build_sites.clear();
+        if !crate::build_looks::enabled() {
+            return;
+        }
+        let (t, dt, frame_no, primed) = (f.time, f.dt, f.frame_no, f.primed);
+        struct Fire<'e> {
+            em: &'e crate::effects::CompiledEmitter,
+            pos: [f32; 3],
+            spread: [f32; 2],
+            scale: f32,
+            max: f32,
+            n: usize,
+        }
+        let mut fires: Vec<Fire<'_>> = Vec::new();
+        for u in alive.iter().filter(|u| u.alive) {
+            let Some(job) = u.build.as_ref() else {
+                continue;
+            };
+            if viewer.is_some_and(|a| world.intel_visibility(a, u) != crate::skirmish::IntelVisibility::Visible) {
+                continue;
+            }
+            let key = (job.x, job.y, job.unit_type.clone());
+            if f.build_sites.contains_key(&key) {
+                continue;
+            }
+            let Some(jt) = world.catalog().get(&job.unit_type) else {
+                continue;
+            };
+            let Some(look) = Look::of(crate::scene::shader_family(&job.unit_type)) else {
+                continue;
+            };
+            if crate::construction_style::style_for(world, u.army, &job.unit_type)
+                != crate::construction_style::ConstructionStyle::Fa
+            {
+                continue;
+            }
+            let raw = job.progress_permille() as f32 / 1000.0;
+            let (anchor, rs) = self.ghost_anchor(f, u, jt.role.is_structure(), interp, scmap, zb);
+            let upgrading = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
+            let fixed_factory = (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory) && u.speed == 0;
+            let mut gl = GhostLook { dy: 0.0, scale: look.mesh_scale(raw.clamp(0.02, 0.98)) };
+            if let Some(thread) = crate::build_looks::thread_of(
+                &u.type_id,
+                fixed_factory,
+                upgrading,
+                &job.unit_type,
+                jt.role.is_structure(),
+            ) {
+                let ext = self.asset(&job.unit_type).map_or([None; 3], |a| a.mesh_extents);
+                let fp = [jt.footprint_cells.0 as f32, jt.footprint_cells.1 as f32];
+                let [sx, sy, sz] = crate::build_looks::extents(thread, ext, fp);
+                let fp_size = fp[0].max(fp[1]);
+                let flash_k = match thread {
+                    Thread::SeraphimStructure => Some(crate::build_looks::FLASH_SIZE),
+                    Thread::SeraphimExperimental => Some(crate::build_looks::FLASH_SIZE_EXPERIMENTAL),
+                    _ => None,
+                };
+                let flash = flash_k.map(|k| (anchor, fp_size * k * rs));
+                let time = f.build_clock.observe(
+                    (job.x, job.y, &job.unit_type),
+                    thread,
+                    raw,
+                    crate::build_looks::estimated_elapsed(&job.project),
+                    t,
+                    frame_no,
+                    flash,
+                );
+                gl.dy = thread.slider(sy, time.elapsed, time.snap) * rs;
+                let since_snap = time.snap.map(|s| time.elapsed - s);
+                if time.elapsed >= thread.delay() && thread.emits_at(raw, since_snap) {
+                    let base_dy = if thread.snap_at().is_some() { -0.05 * rs } else { 0.0 };
+                    let base = [anchor[0], anchor[1] + base_dy, anchor[2]];
+                    let unit_pos = [anchor[0], anchor[1] + gl.dy, anchor[2]];
+                    let bones = self
+                        .asset(&u.type_id)
+                        .and_then(|a| a.rig.as_ref())
+                        .map_or(1, |r| r.controls.build_effect_bones.len());
+                    let copies = thread.copies(bones) as f32;
+                    // Particles stay within the footprint (the library draws FA sizes × 2.4).
+                    let max = (fp_size.max(1.0) * 1.25 * rs).max(1.0);
+                    for (k, a) in thread.ambients().iter().enumerate() {
+                        let Some(em) = self.effects.idle_emitter(a.path).filter(|e| idle_drawable(e)) else {
+                            continue;
+                        };
+                        let pps = (crate::build_looks::emit_per_sec(em) * copies)
+                            .min(crate::build_looks::MAX_EMIT_PER_SEC * 2.0);
+                        let ph =
+                            crate::vfx::hash32((job.x as u32).wrapping_mul(31).wrapping_add(job.y as u32 ^ k as u32))
+                                as f32
+                                / u32::MAX as f32;
+                        let n = if primed {
+                            ((t * pps + ph).floor() - ((t - dt) * pps + ph).floor()).clamp(0.0, 4.0) as usize
+                        } else {
+                            // Seed: about a third of a second's worth per generation (below).
+                            ((pps * 0.35).round() as usize).clamp(1, 4)
+                        };
+                        if n == 0 {
+                            continue;
+                        }
+                        let spread =
+                            if a.scale == Scale::PoolSpread { [sx * 1.5 * rs, sz * 1.5 * rs] } else { [0.0; 2] };
+                        let pos = if a.anchor == Anchor::Base { base } else { unit_pos };
+                        let scale = crate::build_looks::emitter_scale(a, fp_size, sx, sz, raw) * rs;
+                        fires.push(Fire { em, pos, spread, scale, max, n });
+                    }
+                }
+            }
+            f.build_sites.insert(key, gl);
+        }
+        // FA: the Seraphim completion flash (`CreateLightParticle … 'glow_02', 'ramp_blue_22'`).
+        for (pos, size) in f.build_clock.sweep(frame_no) {
+            let c = crate::build_looks::FLASH_RGB;
+            f.vfx.spawn_mote(
+                [pos[0], pos[1] + 0.3, pos[2]],
+                [0.0; 3],
+                0.0,
+                [size, size],
+                [[c[0], c[1], c[2], 0.9], [c[0], c[1], c[2], 0.0]],
+                crate::build_looks::FLASH_SECS,
+            );
+        }
+        if fires.is_empty() {
+            return;
+        }
+        let gens = if primed { 1 } else { 4 };
+        for g in 0..gens {
+            for fire in &fires {
+                for i in 0..fire.n {
+                    let h = crate::vfx::hash32((frame_no as u32).wrapping_mul(7919).wrapping_add((g * 64 + i) as u32))
+                        as f32
+                        / u32::MAX as f32;
+                    let h2 = crate::vfx::hash32(h.to_bits()) as f32 / u32::MAX as f32;
+                    let pos = [
+                        fire.pos[0] + (h * 2.0 - 1.0) * fire.spread[0] * 0.5,
+                        fire.pos[1],
+                        fire.pos[2] + (h2 * 2.0 - 1.0) * fire.spread[1] * 0.5,
+                    ];
+                    f.vfx.spawn_emitter_capped(
+                        fire.em,
+                        pos,
+                        [0.0, 1.0, 0.0],
+                        fire.scale,
+                        None,
+                        crate::vfx::FxClass::Ambient,
+                        1,
+                        fire.max,
+                    );
+                }
+            }
+            if !primed && g + 1 < gens {
+                f.vfx.step(0.35);
+            }
+        }
+    }
+
     /// Appends this frame's extra mesh instances: death-clip poses, construction build-up ghosts
     /// (`extra.w` = progress, `extra.y` = template height) and projectile meshes.
     #[allow(clippy::too_many_arguments)]
@@ -6957,7 +7510,6 @@ impl LivingBattlefield {
             }
 
             // Construction ghosts rising out of the ground (deduplicated per site).
-            let scale = crate::sim::SCALE as f32;
             let zb = zoom_boost.max(1.0);
             let mut sites = BTreeSet::new();
             // `builders` = indices of the live units with a build job, ascending (Phase 74: the
@@ -6976,30 +7528,7 @@ impl LivingBattlefield {
                     continue;
                 }
                 let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.02, 0.98);
-                let (mut wx, mut wz) = (job.x as f32 / scale, job.y as f32 / scale);
-                let mut wy = crate::play::sample_terrain_y(scmap, wx, wz);
-                let rs = if jt.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
-                // Anchor factory-produced units on the factory's `BuildAttachBone` pad when present
-                // (or the factory's interpolated position for mobile factories).
-                if (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory)
-                    && !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)))
-                {
-                    if let Some(fst) = f.units.get(&u.id)
-                        && let Some(finst) = fst.last_inst
-                        && let Some(frig) = fst.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref())
-                        && let Some(ab) = frig.controls.build_attach_bone
-                    {
-                        let ap = transform_inst_point(&finst, frig.bone_norm_pos(ab, crate::sca::AimPose::default()));
-                        wx = ap[0];
-                        wy = ap[1];
-                        wz = ap[2];
-                    } else if u.speed > 0 {
-                        let fxy = interp.unit_visual(u).xz;
-                        wx = fxy[0];
-                        wz = fxy[1];
-                        wy = crate::play::sample_terrain_y(scmap, wx, wz);
-                    }
-                }
+                let ([wx, wy, wz], rs) = self.ghost_anchor(f, u, jt.role.is_structure(), interp, scmap, zb);
                 // Phase 159: FA's Aeon mercury pool under the unit being built (factories: 0.05
                 // below the build bone), at the ghost's zoom boost.
                 let upgrading = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
@@ -7037,24 +7566,31 @@ impl LivingBattlefield {
                 let style = crate::construction_style::style_for(world, u.army, &job.unit_type);
                 let half_w = self.asset(&job.unit_type).map_or(1.0, |a| a.half_ext[0].max(a.half_ext[1]));
                 let ghost_extra = crate::construction_style::ghost_extra(style, fam_code, height, half_w, prog);
-                batches.push_always(
-                    &job.unit_type,
-                    GpuUnitInstance::from_pos_yaw_scale(
-                        [wx, wy, wz],
+                // Phase 202: FA's Aeon / Seraphim build shaders scale the mesh about its origin,
+                // their sliders sink (Aeon) or lift (Seraphim factory) it; the Seraphim ghost is
+                // translucent (its own pass, no shadow).
+                let look = f.build_sites.get(&(job.x, job.y, job.unit_type.clone())).copied();
+                let (dy, gscale) = look.map_or((0.0, 1.0), |l| (l.dy, l.scale));
+                let inst = GpuUnitInstance::from_pos_yaw_scale(
+                    [wx, wy + dy, wz],
+                    0.0,
+                    0.0,
+                    rs * gscale,
+                    crate::play::unit_team_tint(rgb),
+                    [
+                        tex,
+                        crate::play::unit_light_model(world.catalog(), &job.unit_type),
                         0.0,
-                        0.0,
-                        rs,
-                        crate::play::unit_team_tint(rgb),
-                        [
-                            tex,
-                            crate::play::unit_light_model(world.catalog(), &job.unit_type),
-                            0.0,
-                            crate::play::TEAM_MASK_STRENGTH,
-                        ],
-                    )
-                    .with_extra(ghost_extra)
-                    .icon_faded(),
-                );
+                        crate::play::TEAM_MASK_STRENGTH,
+                    ],
+                )
+                .with_extra(ghost_extra)
+                .icon_faded();
+                if look.is_some() && fam_code == 3.0 {
+                    batches.push_translucent(&job.unit_type, inst);
+                } else {
+                    batches.push_always(&job.unit_type, inst);
+                }
             }
             let frame_no = f.frame_no;
             let pools = f.pools.draws(t, frame_no);
@@ -7247,6 +7783,21 @@ impl LivingBattlefield {
                         for bd in &beams[a..b] {
                             let mid = [(bd.a[0] + bd.b[0]) * 0.5, (bd.a[1] + bd.b[1]) * 0.5, (bd.a[2] + bd.b[2]) * 0.5];
                             let min_w = vm.px_to_world(mid, bd.min_px);
+                            if bd.fa_width {
+                                crate::vfx::append_fa_beam_w(
+                                    vv,
+                                    vi,
+                                    bd.a,
+                                    bd.b,
+                                    &bd.beam,
+                                    fa_beam_width(&bd.beam, bd.width_scale, min_w),
+                                    bd.fade_end,
+                                    time,
+                                    eye,
+                                    bd.tint,
+                                );
+                                continue;
+                            }
                             crate::vfx::append_fa_beam_ex(
                                 vv,
                                 vi,
@@ -7579,8 +8130,8 @@ fn skin_unit(
         door_open: if rig.controls.door_bones.is_empty() { 0.0 } else { st.door_open },
         gear_deploy: if rig.controls.gear_bones.is_empty() { 0.0 } else { st.gear_deploy },
         nacelle_tilt,
-        idle_clock: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_clock },
-        idle_open: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_open },
+        idle_clock: if rig.controls.idle_bones.is_empty() { [0.0; crate::sca::IDLE_GATES] } else { st.idle_clock },
+        idle_open: if rig.controls.idle_bones.is_empty() { [0.0; crate::sca::IDLE_GATES] } else { st.idle_open },
         tread_phase: if rig.controls.tread_bones.is_empty() { [0.0; 2] } else { st.tread_phase },
         storage: rig
             .controls
@@ -7590,7 +8141,7 @@ fn skin_unit(
             .then_some(st.storage_fill),
     };
     let hold_open_t = match (&rig.hold_open, asset.idle.as_ref()) {
-        (Some(_), Some(i)) => st.idle_open[usize::from(i.open_gate.min(1))],
+        (Some(_), Some(i)) => st.idle_open[usize::from(i.open_gate).min(crate::sca::IDLE_GATES - 1)],
         _ => 0.0,
     };
     let (work_w, work_t) = (st.work_w, st.work_t);
@@ -8140,12 +8691,21 @@ pub struct IdleCoverageRow {
     pub fx_drawn: (usize, usize),
     pub notes: Vec<crate::structure_idle::Note>,
     pub waiver: Option<&'static str>,
+    /// Phase 210: every bone the renderer moves by itself on this unit, with its source.
+    pub motions: Vec<ProcMotion>,
+    /// Phase 210: a content unit listed only for its name-moved bones (no idle life to cover).
+    pub lint_only: bool,
 }
 
 impl IdleCoverageRow {
+    /// Phase 210: bones moved only for their name (`None` source).
+    pub fn name_only(&self) -> impl Iterator<Item = &ProcMotion> {
+        self.motions.iter().filter(|m| m.source.is_none())
+    }
+
     /// Why this row is not fully drawn (`None`: drawn, or waived by name).
     pub fn gap(&self) -> Option<String> {
-        if self.waiver.is_some() {
+        if self.waiver.is_some() || self.lint_only {
             return None;
         }
         let mut why = Vec::new();
@@ -8167,6 +8727,12 @@ impl IdleCoverageRow {
         for n in &self.notes {
             if n.kind == crate::structure_idle::NoteKind::Unread {
                 why.push(format!("unread: {}", n.text));
+            }
+        }
+        // Phase 210: an FA unit moves nothing for its bone names alone.
+        if self.source == "fa" {
+            for m in self.name_only() {
+                why.push(format!("{} moved by name only ({})", m.bone, m.kind));
             }
         }
         (!why.is_empty()).then(|| why.join("; "))
@@ -8228,19 +8794,15 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
     };
     let living = LivingBattlefield::load(fa, &catalog);
     let extracted = match fa {
-        Some(g) => {
-            let ids: Vec<String> = catalog
-                .types
-                .iter()
-                .filter(|(_, t)| t.role.is_structure() && t.ext.content_art.is_none())
-                .map(|(k, _)| k.clone())
-                .collect();
-            crate::structure_idle::extract_fa(g, &ids)
-        }
+        Some(g) => crate::structure_idle::extract_fa(g, &fa_script_ids(&catalog)),
         None => BTreeMap::new(),
     };
     let row_for = |id: &str, source: &'static str, life: &crate::structure_idle::IdleLife| {
         let asset = living.asset(id);
+        let thrust = extracted.get(id).map_or(&[][..], |e| e.thrust.as_slice());
+        let motions = asset
+            .and_then(|a| a.rig.as_ref())
+            .map_or_else(Vec::new, |r| proc_motions(r, (!life.is_empty() || source == "bp").then_some(life), thrust));
         let res = asset.and_then(|a| a.idle_res);
         let fx_drawn = asset.and_then(|a| a.idle.as_ref()).map_or((0, 0), |rt| {
             let drawn = rt
@@ -8263,14 +8825,16 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
             fx_drawn,
             notes: Vec::new(),
             waiver: crate::structure_idle::waiver(id),
+            motions,
+            lint_only: false,
         }
     };
     let mut rows = Vec::new();
     for (id, ex) in &extracted {
-        if ex.life.is_empty() && ex.notes.is_empty() {
+        let mut row = row_for(id, "fa", &ex.life);
+        if ex.life.is_empty() && ex.notes.is_empty() && row.motions.is_empty() {
             continue;
         }
-        let mut row = row_for(id, "fa", &ex.life);
         if ex.life.is_empty() {
             row.res = Some(IdleResolve::default());
         }
@@ -8292,7 +8856,13 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
                 row.res = Some(IdleResolve::default());
                 rows.push(row);
             }
-            None => {}
+            None => {
+                // Phase 210: content units that move bones by name only (lint).
+                let row = row_for(id, "bp", &crate::structure_idle::IdleLife::default());
+                if !row.motions.is_empty() {
+                    rows.push(IdleCoverageRow { lint_only: true, ..row });
+                }
+            }
         }
     }
     rows.sort_by(|a, b| a.faction.cmp(&b.faction).then_with(|| a.id.cmp(&b.id)));
@@ -8302,8 +8872,17 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
 fn cmd_idle_coverage(args: &[String], rows: &[IdleCoverageRow], detail: bool, json: bool) {
     let only_fac =
         args.iter().position(|a| a == "--faction").and_then(|i| args.get(i + 1)).map(|s| s.to_ascii_lowercase());
-    let rows: Vec<&IdleCoverageRow> =
+    let all: Vec<&IdleCoverageRow> =
         rows.iter().filter(|r| only_fac.as_ref().is_none_or(|f| r.faction.starts_with(f.as_str()))).collect();
+    let rows: Vec<&IdleCoverageRow> = all.iter().copied().filter(|r| !r.lint_only).collect();
+    // Phase 210: procedural motions (FA: each with its script source; content: name-moved bones).
+    let fa_moving: Vec<&IdleCoverageRow> =
+        all.iter().copied().filter(|r| r.source == "fa" && !r.motions.is_empty()).collect();
+    let fa_bones: usize = fa_moving.iter().map(|r| r.motions.len()).sum();
+    let fa_name_only: usize = fa_moving.iter().map(|r| r.name_only().count()).sum();
+    let content_named: Vec<&IdleCoverageRow> =
+        all.iter().copied().filter(|r| r.source == "bp" && r.name_only().next().is_some()).collect();
+    let content_name_only: usize = content_named.iter().map(|r| r.name_only().count()).sum();
     let gaps: Vec<(&IdleCoverageRow, String)> = rows.iter().filter_map(|r| Some((*r, r.gap()?))).collect();
     let waived = rows.iter().filter(|r| r.waiver.is_some()).count();
     let drawn = rows.len() - gaps.len() - waived;
@@ -8323,16 +8902,18 @@ fn cmd_idle_coverage(args: &[String], rows: &[IdleCoverageRow], detail: bool, js
             .map(|(f, (n, d, w))| format!("\"{f}\":{{\"rows\":{n},\"drawn\":{d},\"waived\":{w}}}"))
             .collect();
         println!(
-            "{{\"idle_life\":{{\"rows\":{},\"drawn\":{drawn},\"waived\":{waived},\"gaps\":{},\"factions\":{{{}}}}}}}",
+            "{{\"idle_life\":{{\"rows\":{},\"drawn\":{drawn},\"waived\":{waived},\"gaps\":{},\"factions\":{{{}}}}},\"motions\":{{\"fa_units\":{},\"fa_bones\":{fa_bones},\"fa_name_only\":{fa_name_only},\"content_units_name_only\":{},\"content_name_only\":{content_name_only}}}}}",
             rows.len(),
             gaps.len(),
-            fac_json.join(",")
+            fac_json.join(","),
+            fa_moving.len(),
+            content_named.len()
         );
         return;
     }
     let pct = if rows.is_empty() { 100.0 } else { (drawn + waived) as f64 * 100.0 / rows.len() as f64 };
     println!(
-        "  structure idle life (Phase 179): {} units, drawn {drawn}, waived {waived}, gaps {} ({pct:.1}% drawn or waived)",
+        "  idle life (Phase 179, FA mobile units since Phase 210): {} units, drawn {drawn}, waived {waived}, gaps {} ({pct:.1}% drawn or waived)",
         rows.len(),
         gaps.len()
     );
@@ -8368,6 +8949,34 @@ fn cmd_idle_coverage(args: &[String], rows: &[IdleCoverageRow], detail: bool, js
             for n in &r.notes {
                 println!("        {}: {}", n.kind.name(), n.text);
             }
+        }
+    }
+    println!(
+        "  procedural motions (Phase 210): {fa_bones} bones on {} FA units, {fa_name_only} moved by name only; content: {content_name_only} bones on {} units moved by name only",
+        fa_moving.len(),
+        content_named.len()
+    );
+    // The exit list of Phase 210: per FA unit, every procedural motion and where it comes from.
+    {
+        for r in &fa_moving {
+            for m in &r.motions {
+                println!(
+                    "    {:<8} {:<26} {:<7} {:<6} {}",
+                    r.id,
+                    m.bone,
+                    m.kind,
+                    m.gate,
+                    m.source.as_deref().unwrap_or("NONE: moved by name only")
+                );
+            }
+        }
+    }
+    for r in &content_named {
+        for m in r.name_only() {
+            println!(
+                "    LINT {:<28} bone '{}' moves by name ({}): declare it in Display.IdleLife",
+                r.id, m.bone, m.kind
+            );
         }
     }
 }
@@ -8945,6 +9554,94 @@ mod tests {
     use super::*;
     use crate::sim::SCALE;
 
+    /// Phase 211: every FA slider and storage manip travels as far in the drawn scene as in
+    /// FA. Sliders (`CreateSlider` goals) are raw mesh units in the bone's frame, so FA moves
+    /// them `goal × UniformScale` metres; storage manips (`CreateStorageManip`) are metres in
+    /// the bone's frame. Measured from the skinning palette of the real rig.
+    #[test]
+    fn fa_slider_and_storage_travel_matches_fa_metres() {
+        let game_dir = crate::scd::default_game_dir();
+        let units_scd = crate::scd::gamedata_dir(&game_dir).join("units.scd");
+        if !crate::structure_idle::enabled() || !units_scd.is_file() {
+            return;
+        }
+        let catalog = crate::skirmish::Catalog::load(&game_dir).unwrap();
+        let idle = FaIdle::load(&game_dir, &catalog);
+        let mut rows = 0;
+        for (id, life) in idle.lives.iter().filter(|(_, l)| !l.sliders.is_empty() || !l.storage.is_empty()) {
+            let Some(utype) = catalog.types.get(id) else { continue };
+            let l = id.to_ascii_lowercase();
+            let read = |suf: &str| crate::scd::read_scd_file_ci(&units_scd, &format!("units/{l}/{l}{suf}")).unwrap().1;
+            let scm = ScmMesh::parse(&read("_lod0.scm")).unwrap();
+            let bp = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(&read("_unit.bp"))).unwrap();
+            let s = crate::scene::bp_uniform_scale(&bp).unwrap();
+            let b = scm.bounds.unwrap();
+            let span_raw = raw_mesh_span(b.min, b.max);
+            let target = unit_mesh_span(utype, span_raw, Some(s));
+            let (off, sc) = normalization_for_bounds(b.min, b.max, target);
+            let mut rig = crate::sca::UnitRig::new(scm.bones.clone(), off, sc);
+            rig.set_idle_bones(life, span_raw / target);
+            let all = rig.controls.idle_bones.clone();
+            let pose = rig.bind_pose();
+            for ib in all {
+                use crate::sca::IdleMotion as M;
+                let (kind, fa_m, clock) = match ib.motion {
+                    M::Hold { goal, .. } => ("slider", goal.iter().map(|v| v * v).sum::<f32>().sqrt() * s, 0.0),
+                    M::PingPong { goal, speed } => {
+                        let len = goal.iter().map(|v| v * v).sum::<f32>().sqrt();
+                        ("ping-pong slider", len * s, len / speed.max(1e-6))
+                    }
+                    M::Storage { empty, full, .. } => {
+                        // Back to metres: the rig holds them in raw mesh units.
+                        let d = [0, 1, 2].map(|k| (full[k] - empty[k]) * target / span_raw);
+                        ("storage", d.iter().map(|v| v * v).sum::<f32>().sqrt(), 0.0)
+                    }
+                    _ => continue,
+                };
+                rig.controls.idle_bones = vec![ib];
+                let at = |pp: crate::sca::ProceduralPose| rig.palette_from_pose_ex(&pose, pp)[ib.bone][3];
+                let rest = at(crate::sca::ProceduralPose { storage: Some([0.0, 0.0]), ..Default::default() });
+                let far = at(crate::sca::ProceduralPose {
+                    storage: Some([1.0, 1.0]),
+                    idle_open: [1e4; crate::sca::IDLE_GATES],
+                    idle_clock: [clock; crate::sca::IDLE_GATES],
+                    ..Default::default()
+                });
+                let d = [0, 1, 2].map(|k| far[k] - rest[k]);
+                let drawn = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let name = &scm.bones[ib.bone].name;
+                eprintln!("{id} {name} {kind}: FA {fa_m:.3} m, drawn {drawn:.3} m (up {:+.3})", d[1]);
+                assert!((drawn - fa_m).abs() <= 0.1 * fa_m.max(1e-3), "{id} {name}: FA {fa_m} drawn {drawn}");
+                // Read in the bone's own frame, every FA store rises straight up as it fills
+                // (in the mesh frame most of them would slide sideways).
+                assert!(kind != "storage" || d[1] >= 0.99 * drawn, "{id} {name}: {d:?}");
+                rows += 1;
+            }
+        }
+        assert!(rows >= 13, "{rows} slider / storage bones");
+    }
+
+    /// Phase 210: the idle emitters of every FA unit (mobile ones and shield generators
+    /// included) still find a sprite layer in the 256-layer VFX array.
+    #[test]
+    fn fa_idle_emitters_all_get_a_sprite_layer() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::structure_idle::enabled() || !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let catalog = crate::skirmish::Catalog::load(&game_dir).unwrap();
+        let idle = FaIdle::load(&game_dir, &catalog);
+        let paths = idle.emitter_paths(&catalog);
+        let ids: Vec<String> = catalog.types.keys().cloned().collect();
+        let lib = crate::effects::load_effect_library_with(&game_dir, &ids, &paths);
+        let layers = lib.texture_array.as_ref().map_or(0, |t| t.layers.len());
+        let untextured: Vec<&String> =
+            paths.iter().filter(|p| lib.idle_emitter(p).is_some_and(|e| !e.has_texture)).collect();
+        eprintln!("idle emitters {} compiled {} layers {layers}", paths.len(), lib.idle.len());
+        assert!(untextured.is_empty(), "{untextured:?}");
+        assert!(layers <= crate::effects::MAX_VFX_TEX_LAYERS);
+    }
+
     /// Phase 193: artillery barrels elevate to FA's ballistic launch angle.
     #[test]
     fn artillery_barrel_pitch_is_the_fa_launch_angle() {
@@ -9046,6 +9743,132 @@ mod tests {
     /// Phase 159: an Aeon engineer building a structure and an Aeon factory producing each draw
     /// FA's mercury pool (the procedural one here, no install); another faction's build draws
     /// none, and the pools are gone shortly after the jobs end.
+    #[test]
+    fn phase202_seraphim_and_aeon_builds_follow_fa_build_shaders() {
+        use crate::sim::SCALE;
+        use crate::skirmish::{ArmySetup, Command, Skirmish};
+        if !crate::build_looks::enabled() {
+            return; // FARUST_BUILD_LOOKS=0 in the environment
+        }
+        let mut cat = crate::skirmish::tests::test_catalog();
+        for (src, id) in [
+            ("RENG", "XSL0105"),
+            ("RP", "XSB1101"),
+            ("RF", "XSB0101"),
+            ("RT", "XSL0201"),
+            ("RENG", "UAL0105"),
+            ("RP", "UAB1101"),
+        ] {
+            let mut t = cat.get(src).expect(src).clone();
+            t.id = id.into();
+            cat.types.insert(id.into(), t);
+        }
+        let f0 = &mut cat.factions[0];
+        f0.engineer = "XSL0105".into();
+        f0.generator = "XSB1101".into();
+        f0.factory = "XSB0101".into();
+        f0.land_units = vec!["XSL0201".into()];
+        let f1 = &mut cat.factions[1];
+        f1.engineer = "UAL0105".into();
+        f1.generator = "UAB1101".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(48, 48, 4 * SCALE),
+            (192 * SCALE, 192 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+                ArmySetup { name: "ARMY_2".into(), faction: 1, start: (150 * SCALE, 150 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .expect("skirmish");
+        let ser_eng = w.spawn_unit(0, "XSL0105", (60 * SCALE, 60 * SCALE)).unwrap();
+        let ser_fac = w.spawn_unit(0, "XSB0101", (100 * SCALE, 60 * SCALE)).unwrap();
+        let aeon_eng = w.spawn_unit(1, "UAL0105", (60 * SCALE, 120 * SCALE)).unwrap();
+        let build = |builder, unit_type: &str, x: i64, y: i64| Command::Build {
+            builder,
+            unit_type: unit_type.into(),
+            x: x * SCALE,
+            y: y * SCALE,
+            queue: false,
+        };
+        w.issue(0, build(ser_eng, "XSB1101", 64, 60));
+        w.issue(0, Command::Produce { factory: ser_fac, unit_type: "XSL0201".into(), count: 1 });
+        w.issue(1, build(aeon_eng, "UAB1101", 64, 120));
+
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let living = LivingBattlefield::load(None, w.catalog());
+        let mut interp = crate::interp::RenderInterp::default();
+        let (mut ser_seen, mut aeon_seen, mut aeon_sunk) = (0usize, 0usize, false);
+        let (mut ser_scales, mut ser_alphas) = (Vec::new(), Vec::new());
+        for _ in 0..3000 {
+            for a in [0, 1] {
+                w.bench_set_resources(a, 10_000 * SCALE, 100_000 * SCALE);
+            }
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            living.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+            let builders: Vec<usize> = (0..alive.len()).filter(|&i| alive[i].build.is_some()).collect();
+            let mut batches = crate::gpu_cull::UnitDrawList::default();
+            living.append_frame_instances(
+                &w,
+                &alive,
+                &interp,
+                &builders,
+                &scmap,
+                None,
+                1.0,
+                false,
+                &mut batches,
+                &|_| false,
+            );
+            let scale_of = |i: &GpuUnitInstance| (i.row0[0].powi(2) + i.row1[0].powi(2) + i.row2[0].powi(2)).sqrt();
+            // Seraphim ghosts: only in the translucent list (FA `SeraphimBuild`), growing from
+            // 25 % of their size, never cut.
+            for key in ["XSB1101", "XSL0201"] {
+                if let Some(b) = batches.batch_index(key) {
+                    assert!(batches.records.iter().all(|r| r.lod[0] != b), "{key}: no opaque ghost");
+                }
+            }
+            for (b, inst) in &batches.translucent {
+                let key = &batches.keys[*b as usize];
+                assert!(key.starts_with("XS"), "only Seraphim ghosts are translucent ({key})");
+                assert_eq!(inst.extra[2], -4.0, "Seraphim family code");
+                let p = inst.extra[3];
+                let rs = if key == "XSB1101" { 1.0 } else { 1.15 };
+                let sc = scale_of(inst) / rs;
+                assert!((sc - (0.25 + 0.75 * p)).abs() < 0.03, "{key}: scale {sc} at {p}");
+                ser_scales.push(sc);
+                ser_alphas.push(crate::build_looks::seraphim_alpha(p));
+                ser_seen += 1;
+            }
+            // Aeon ghost: opaque, scaled by max(f, 0.75), sunk into the pool by the slider.
+            if let Some(b) = batches.batch_index("UAB1101") {
+                for r in batches.records.iter().filter(|r| r.lod[0] == b) {
+                    let sc = scale_of(&r.inst);
+                    let p = r.inst.extra[3];
+                    assert!((sc - p.max(0.75)).abs() < 0.03, "Aeon scale {sc} at {p}");
+                    let ground = crate::play::sample_terrain_y(&scmap, r.inst.row0[3], r.inst.row2[3]);
+                    assert!(r.inst.row1[3] <= ground + 1e-4, "the Aeon slider never lifts");
+                    aeon_sunk |= r.inst.row1[3] < ground - 0.05;
+                    aeon_seen += 1;
+                }
+            }
+            if ser_seen > 10 && aeon_seen > 10 && alive.iter().all(|u| u.build.is_none()) {
+                break;
+            }
+        }
+        assert!(ser_seen > 10 && aeon_seen > 10, "{ser_seen} / {aeon_seen}");
+        assert!(aeon_sunk, "the Aeon unit rises out of the pool");
+        let (lo, hi) = ser_scales.iter().fold((f32::MAX, 0.0f32), |(a, b), &s| (a.min(s), b.max(s)));
+        assert!(lo < 0.4 && hi > 0.9, "the Seraphim ghost grows ({lo} .. {hi})");
+        assert!(ser_alphas.iter().all(|&a| (0.25..=1.0).contains(&a)));
+    }
+
     #[test]
     fn phase159_aeon_builds_draw_the_mercury_pool() {
         use crate::sim::SCALE;
@@ -9631,6 +10454,7 @@ mod tests {
             kind: crate::skirmish::DamageKind::Normal,
             outer: (0, 0),
             shell: crate::skirmish::ShellExtra::default(),
+            weapon_slot: crate::skirmish::NO_BP_SLOT,
         };
         for uid in ["UEL0201", "URL0107", "XSL0201"] {
             for poly in &lib.unit_weapon_fx(uid).unwrap().poly_trails {

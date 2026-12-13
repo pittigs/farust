@@ -1697,9 +1697,33 @@ pub fn append_fa_beam_ex(
     eye: [f32; 3],
     tint: Option<[f32; 3]>,
 ) {
+    let width = (beam.bp.thickness * 4.8 * width_scale).max(min_width_m).clamp(0.10, 4.0);
+    append_fa_beam_w(verts, indices, a, b, beam, width, fade_end, time_sec, eye, tint);
+}
+
+/// Phase 208: full width (m) FA draws a `BeamBlueprint` of `Thickness` 1 at: `particle.fx`
+/// `BeamVS` moves each vertex `normalize(offset) * Size.w` (the thickness) to one side or the
+/// other of the beam axis, so the quad spans twice the thickness.
+pub const FA_BEAM_WIDTH_PER_THICKNESS: f32 = 2.0;
+
+/// Phase 208: FA `BeamBlueprint` ribbon `width_m` wide (full width; callers apply FA's
+/// [`FA_BEAM_WIDTH_PER_THICKNESS`] and any screen-pixel floor), else as [`append_fa_beam_ex`].
+#[allow(clippy::too_many_arguments)]
+pub fn append_fa_beam_w(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    beam: &CompiledBeam,
+    width_m: f32,
+    fade_end: bool,
+    time_sec: f32,
+    eye: [f32; 3],
+    tint: Option<[f32; 3]>,
+) {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let seg_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if seg_len < 1e-4 {
+    if seg_len < 1e-4 || !width_m.is_finite() || width_m <= 0.0 {
         return;
     }
     let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
@@ -1709,7 +1733,7 @@ pub fn append_fa_beam_ex(
     if sl < 1e-6 {
         return;
     }
-    let width = (beam.bp.thickness * 4.8 * width_scale).max(min_width_m).clamp(0.10, 4.0);
+    let width = width_m;
     let hw = width * 0.5 / sl;
     s = [s[0] * hw, s[1] * hw, s[2] * hw];
     let s_end = if fade_end { [s[0] * 0.35, s[1] * 0.35, s[2] * 0.35] } else { s };
