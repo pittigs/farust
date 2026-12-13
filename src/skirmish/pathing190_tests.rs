@@ -942,3 +942,232 @@ fn phase190_rally_crowd_next_to_a_factory_stays_still() {
     }
     assert!(shake <= 20 && dist <= 5 * SCALE, "rally crowd shook {shake} ticks, moved {dist} mm once arrived");
 }
+
+/// Probe: one FA-vs-FA hard-AI game (`PHASE190_GAME=MAP,faction0,faction1,seed`) to its end;
+/// every 6000 ticks, per army: mobiles, structures and "stuck" units (holding a non-build order
+/// yet moved < 2 m over 60 s), with their order kinds and where they cluster.
+#[test]
+#[ignore]
+fn phase190_probe_fa_game_stuck_units() {
+    let Some(game_dir) = fa_dir() else { return };
+    let spec = std::env::var("PHASE190_GAME").unwrap_or_else(|_| "SCMP_012,uef,seraphim,1".into());
+    let v: Vec<&str> = spec.split(',').collect();
+    let cat = Catalog::load(&game_dir).unwrap();
+    let map = MapContext::load(&game_dir, v[0]).unwrap();
+    let (f0, f1) = (cat.faction_index(v[1]).unwrap(), cat.faction_index(v[2]).unwrap());
+    let seed: u64 = v[3].parse().unwrap();
+    let mut w = Skirmish::on_map(cat, &map, &[(0, f0), (1, f1)], seed).unwrap();
+    let mut ais = [
+        crate::skirmish_ai::ScriptedAi::with_difficulty(0, crate::skirmish_ai::Difficulty::Hard),
+        crate::skirmish_ai::ScriptedAi::with_difficulty(1, crate::skirmish_ai::Difficulty::Hard),
+    ];
+    let mut then: BTreeMap<UnitId, (i64, i64)> = BTreeMap::new();
+    let mut stuck_ticks = [0u64; 2];
+    let follow: Option<UnitId> = std::env::var("PHASE190_FOLLOW").ok().and_then(|s| s.parse().ok());
+    let mut last_o = None;
+    let stop: u64 = std::env::var("PHASE190_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(36_000);
+    while w.tick() < stop && w.result().is_none() {
+        for ai in &mut ais {
+            ai.think(&mut w);
+        }
+        w.step();
+        if let Some(u) = follow.and_then(|f| w.unit(f)) {
+            let o = (u.orders.front().cloned(), u.formation);
+            if Some(&o) != last_o.as_ref() {
+                println!(
+                    "FOLLOW t{} at ({}, {}) order {:?} formation {} moving {}",
+                    w.tick(),
+                    u.pos.x,
+                    u.pos.y,
+                    o.0,
+                    o.1,
+                    u.moving
+                );
+                last_o = Some(o);
+            }
+        }
+        if !w.tick().is_multiple_of(600) {
+            continue;
+        }
+        let mut stuck: Vec<(u8, String, (i64, i64), String)> = Vec::new();
+        for u in w.units().filter(|u| u.alive && u.speed > 0 && u.domain != NavDomain::Air && u.carried_by.is_none()) {
+            let p = (u.pos.x, u.pos.y);
+            let busy = match u.orders.front() {
+                None
+                | Some(UnitOrder::Build { .. })
+                | Some(UnitOrder::Guard(_))
+                | Some(UnitOrder::Assist(_))
+                | Some(UnitOrder::Attack(_)) => false,
+                _ => u.moving || !u.path.is_empty(),
+            };
+            if busy
+                && u.build.is_none()
+                && let Some(q) = then.get(&u.id)
+                && dist_sq(*q, p) < (2 * SCALE as i128).pow(2)
+            {
+                let o = format!("{:?}", u.orders.front()).chars().take(12).collect::<String>();
+                stuck.push((u.army, u.type_id.clone(), p, o));
+            }
+            then.insert(u.id, p);
+        }
+        for s in &stuck {
+            stuck_ticks[s.0 as usize % 2] += 600;
+        }
+        if w.tick().is_multiple_of(6000) {
+            for a in 0..2u8 {
+                let mob = w.units().filter(|u| u.alive && u.army == a && u.speed > 0).count();
+                let st = w.units().filter(|u| u.alive && u.army == a && u.speed == 0).count();
+                let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+                let mut cells: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+                for s in stuck.iter().filter(|s| s.0 == a) {
+                    *kinds.entry(s.3.clone()).or_default() += 1;
+                    *cells.entry((s.2.0 / 20_000 * 20, s.2.1 / 20_000 * 20)).or_default() += 1;
+                }
+                let mut top: Vec<_> = cells.into_iter().collect();
+                top.sort_by_key(|c| std::cmp::Reverse(c.1));
+                top.truncate(4);
+                println!(
+                    "t{} a{a} mobiles {mob} structures {st} stuck {} {:?} at {:?}",
+                    w.tick(),
+                    stuck.iter().filter(|s| s.0 == a).count(),
+                    kinds,
+                    top
+                );
+            }
+        }
+    }
+    for a in 0..2u8 {
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        let mut cells: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+        for u in w.units().filter(|u| u.alive && u.army == a && u.speed > 0) {
+            let o = format!("{:?}", u.orders.front()).chars().take(22).collect::<String>();
+            *kinds.entry(format!("{o} moving={}", u.moving)).or_default() += 1;
+            *cells.entry((u.pos.x / 20_000 * 20, u.pos.y / 20_000 * 20)).or_default() += 1;
+        }
+        let mut top: Vec<_> = cells.into_iter().collect();
+        top.sort_by_key(|c| std::cmp::Reverse(c.1));
+        top.truncate(6);
+        println!("end a{a} orders {kinds:?}");
+        for u in w
+            .units()
+            .filter(|u| {
+                u.alive && u.army == a && !u.moving && matches!(u.orders.front(), Some(UnitOrder::AttackMove { .. }))
+            })
+            .take(6)
+        {
+            let g = match u.orders.front() {
+                Some(UnitOrder::AttackMove { x, y }) => Some((*x, *y)),
+                _ => None,
+            };
+            let inside: Vec<usize> = g.map(|g| w.obstacles_at(g, 0).collect()).unwrap_or_default();
+            println!(
+                "  sample {} {} at ({}, {}) order {:?} path {:?} goal-in-obstacle {:?} formation {} cd {:?}",
+                u.id,
+                u.type_id,
+                u.pos.x,
+                u.pos.y,
+                u.orders.front(),
+                u.path.len(),
+                inside.iter().map(|&i| w.obstacles[i]).collect::<Vec<_>>(),
+                u.formation,
+                u.weapons.iter().map(|x| x.cooldown).collect::<Vec<_>>()
+            );
+        }
+        println!("end a{a} cells {top:?} start {:?}", w.armies()[a as usize].start);
+    }
+    if let Some(at) = std::env::var("PHASE190_AT").ok().and_then(|s| {
+        let v: Vec<i64> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+        (v.len() == 2).then(|| (v[0], v[1]))
+    }) {
+        let g = w.layer_grid(NavLayer::Land);
+        let (cx, cz) = g.world_to_cell(at.0, at.1);
+        for z in cz.saturating_sub(6)..(cz + 4).min(g.height) {
+            let row: String = (cx.saturating_sub(2)..(cx + 10).min(g.width))
+                .map(|x| {
+                    let here = (x, z) == (cx, cz);
+                    let b = g.is_blocked(x, z);
+                    let base = w.base_layer_grid(NavLayer::Land).is_blocked(x, z);
+                    match (here, b, base) {
+                        (true, _, _) => '@',
+                        (_, true, true) => '#',
+                        (_, true, false) => 'S',
+                        _ => '.',
+                    }
+                })
+                .collect();
+            println!("  grid z{z:3} {row}");
+        }
+        for (b, o) in w.obstacles.iter().zip(&w.obstacle_owner) {
+            if b.expanded(20 * SCALE).strictly_contains(at.0, at.1) {
+                println!("  obstacle {b:?} {:?}", w.unit(*o).map(|u| u.type_id.clone()));
+            }
+        }
+    }
+    for (fid, f) in &w.formations {
+        println!(
+            "  formation {fid} a{} members {} anchor {:?} goal {:?} done {} path {} dirty {} speed {} pace {}",
+            f.army,
+            f.members.len(),
+            f.anchor,
+            f.anchor_goal,
+            f.done,
+            f.path.len(),
+            f.path_dirty,
+            f.speed,
+            f.pace
+        );
+    }
+    println!(
+        "result {:?} at tick {}, stuck unit-ticks {:?}, hash {:016x}",
+        w.result(),
+        w.tick(),
+        stuck_ticks,
+        w.state_hash()
+    );
+}
+
+#[test]
+#[ignore]
+fn phase190_probe_duplicate_slots() {
+    for (label, n, dest, fac) in [
+        ("corner-150", 150i64, (10 * SCALE, 246 * SCALE), true),
+        ("corner-150-nofac", 150, (10 * SCALE, 246 * SCALE), false),
+        ("open-150-fac", 150, (128 * SCALE, 128 * SCALE), true),
+        ("corner-400", 400, (10 * SCALE, 246 * SCALE), true),
+    ] {
+        let mut w = test_world(199);
+        if fac {
+            for (x, z) in [(20, 236), (30, 236), (20, 246), (128, 118), (118, 128), (138, 128), (128, 138)] {
+                w.spawn_unit(0, "RF", (x * SCALE, z * SCALE)).unwrap();
+            }
+        }
+        let ids: Vec<UnitId> = (0..n)
+            .map(|k| w.spawn_unit(0, "RT", ((60 + 2 * (k % 20)) * SCALE, (150 + 2 * (k / 20)) * SCALE)).unwrap())
+            .collect();
+        w.step();
+        w.issue(0, Command::AttackMove { units: ids.clone(), x: dest.0, y: dest.1, queue: false });
+        w.step();
+        let goals: BTreeSet<(i64, i64)> = ids
+            .iter()
+            .filter_map(|id| match w.unit(*id).unwrap().orders.front() {
+                Some(UnitOrder::AttackMove { x, y }) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        let mut cnt: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+        for id in &ids {
+            if let Some(UnitOrder::AttackMove { x, y }) = w.unit(*id).unwrap().orders.front() {
+                *cnt.entry((*x, *y)).or_default() += 1;
+            }
+        }
+        let maxdup = cnt.values().max().copied().unwrap_or(0);
+        for _ in 0..1500 {
+            w.step();
+        }
+        let holding = ids.iter().filter(|id| w.unit(**id).is_some_and(|u| !u.orders.is_empty())).count();
+        println!(
+            "DUP {label}: {n} units, {} distinct goals, max {maxdup} on one goal, {holding} still holding the order after 150 s",
+            goals.len()
+        );
+    }
+}
