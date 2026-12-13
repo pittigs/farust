@@ -12541,3 +12541,131 @@ briefed, no art was changed to chase them.
   on x86-64 Linux only.
 - The look in a live skirmish.
 - A GPU path for BC textures (not built, see above).
+
+### Phase 194 — Naval units and moving water (done 2026-12-13; presentation only)
+
+Owner report from live play (8-army skirmish on SCMP_009, all seven factions): naval units
+looked wrong when attacking, and the water only moved while the camera scrolled.
+
+**Water — cause and fix.** The water, wake, shore-foam, sky-cirrus and shield shaders read
+their clock from the scene uniform `eye_pos.w`, which only `GpuSceneResources::update_camera`
+wrote. The play loop calls that on camera movement, so with a fixed camera every time-driven
+surface stood still; scrolling refreshed the clock as a side effect. Fix
+(`src/viewer.rs`, `src/play.rs`):
+
+- `encode_draw` now rewrites the uniforms with the current `shader_time()` every frame
+  (`refresh_shader_time`), including the mirrored water-reflection uniforms. The clock is
+  wall-clock (or the pinned test time) and never depends on the camera or the sim, so water
+  also moves while paused or at speed 0.
+- The play loop asks for ambient frames at 30 Hz while a water surface is on screen and the
+  game is not animating (`surface_animating`), unless reduced-motion is set; shore surf
+  (`update_shore_waves`) also runs on frames that carry no new unit data.
+- Map water settings (wave / scroll speeds and direction from the map) were already read by
+  the Phase 76 water path and are unchanged; lava and other animated surfaces share the same
+  clock and are fixed by the same change. No separate lava surface exists in the roster.
+- Regression test `viewer::tests::water_moves_with_a_fixed_camera`: two frames one second
+  apart with the camera uploaded once must differ at every water quality. Measured changed
+  pixels (320×200, synthetic scene): Off 239, Low 22 763, High 25 050. With
+  `refresh_shader_time` disabled the test fails (frames identical). The same clock drives
+  shore surf, reflections, unit wakes and cloud shadows, which were checked by reading their
+  shader inputs — all read `eye_pos.w`.
+
+**Naval audit.** Roster from the install: 36 mobile FA naval units (frigates `*0103`,
+destroyers `*0201`, cruisers `*0202`, attack submarines `*0203`, battleships `*0302`,
+carriers `*0303`, strategic submarines / submarine hunters `*0304`, experimentals `*0401`,
+plus `XES0102/XES0205/XES0307`, `XRS0204/XRS0205`, `XAS0204/XAS0306`) and the content-faction
+naval units (Bloom: Eel, Kelp Bed, Kraken Seed, Lilypad, Reef Titan; Lattice: Skimmer, Shard,
+Tide Node, Sonar Drone, Bastion Hull; Rustborn: Raft, Barge, Diver, Ironclad, Ram Ship,
+Dreadnought Scrap, Salvage Carrier, Scrap Leviathan, and the naval factories of all three).
+`anim --coverage` before and after: 564 roster units, `turret_aim=158/269`,
+`recoil=70/269`, `naval_rocking=36/36`, `water_clips=7` (unchanged counts — the gaps below
+were in how the bones were driven, not in whether they exist).
+
+| unit / group | feature | FA | farust before | fixed? |
+| --- | --- | --- | --- | --- |
+| all multi-turret ships (e.g. UES0302, URS0302, UAS0302) | turret aim | each weapon aims its own turret at its own target | one unit-wide yaw/pitch drove every yaw/pitch bone: AA turrets followed the main guns and vice versa | yes — per-weapon aim (`ProceduralPose::weapon_aim`, slew per weapon in `skin_unit`) |
+| battleships, cruisers | slew speed / elevation | per weapon `TurretYawSpeed`, `TurretPitch ± TurretPitchRange` (main guns 25–60°/s, pitch 10±20°) | unit-wide max over all weapons (AA/zapper values up to 720°/s, 89°) drove every turret | yes — per-weapon speeds and pitch clamp |
+| fore/aft turrets (UES0302, UAS0302, URS0302) | firing arc | `TurretYaw ± TurretYawRange` about the bone's bind facing (stern turrets face aft) | renderer aimed 360°; a stern turret visibly traversed through the superstructure | yes (render) — bind facing from the bind pose, yaw clamped to the FA arc. The sim still fires outside the arc: open sim item, see below |
+| all ships | muzzle flash | at the firing weapon's muzzle bone | cycled through every muzzle bone of the unit in shot order (AA muzzles flashed for main-gun shots) | yes — muzzle bones grouped per weapon, chosen by target layer |
+| submarines (`SUBMERSIBLE`: *0203, *0304, XSS0201/0304, XRS0204, XAS0204, Bloom Eel, Rustborn Diver) | submerged travel | submerged, deck guns only surfaced | drawn surfaced at the waterline with bow spray and a wake ribbon | partly — hull sunk 0.68× its height under the waterline, rocking damped, no bow/stern wake and no wake ribbon. No dive/surface cycle and no periscope state (the sim has no submerge state at all) |
+| submarines | torpedoes | launched submerged, run under water | projectile ran at seabed height from a surface muzzle flash | partly — the firing boat no longer flashes on deck; the torpedo path itself is the sim's direct-projectile height (unchanged, presentation of the trail is FA poly-trails) |
+| carriers / missile ships (UAS0303, XSS0303, XAS0306, UES0304) | missile hatches / unpack | `WeaponUnpackAnimation` clips exist for 15 roster units | already played via `weapon_unpack` when engaging | verified present, unchanged |
+| all ships | rocking, bow wave, wake | FA rocking + wakes | `naval_rocking=36/36`, bow/stern wakes only while moving, none at rest | verified, unchanged (wakes stop when the ship stops) |
+| anti-torpedo turrets (XSS0304, XRS0204, XAS0204) | tracking torpedoes | turreted `Defense` weapons | the sim excludes `Defense` weapons, so these turrets have no sim target; they now rest at bind facing instead of following the main target | partly — no longer wrong, but they do not track incoming torpedoes (no sim torpedo entities to track) |
+| depth-charge / anti-sub ships | firing at submarines | only anti-sub weapons bear | sim `sub_only` gating existed (Phase 97) | verified, unchanged |
+| sinking / wreck on the sea floor | death clips + wreck settling | `AnimationDeath` + seabed wreck | death clips 95 roster-wide, `wreck_settle=564/564`, naval wrecks sink to the floor | verified, unchanged |
+| sonar (UES0203, Lattice Sonar Drone, Bloom Eel) | sonar ping visuals | intel only in FA | no ping visual existed | open — no visual added (not visible in FA either beyond intel) |
+
+Content-faction naval units use the same path through the Phase 184 reserved bones: their
+single display weapon now also gets its own aim slot, bind facing and muzzle grouping, and
+the two content submarines (Bloom Eel, Rustborn Diver) sink and lose their wakes like FA subs.
+
+**Sim — not changed.** Two sim faults were found and are left as documented open items,
+because fixing them changes balance and the golden hash, and three other phases are
+renumbering rules today (the orchestrator renumbers at merge):
+
+1. Bearing: the sim slews each weapon's yaw without any `TurretYawRange` check, so a turret
+   can fire through its own hull outside its FA arc. The render clamp above hides the visual,
+   but shots still leave at impossible angles. A correct fix needs the yaw bone's bind facing
+   in `WeaponType` (parsed from the mesh at catalog load), a per-weapon arc check in the fire
+   loop, `RULES_VERSION` 35 + `legacy.rs` + `base_rules`, and a win-rate re-measure — that
+   belongs with the Phase 190/193 sim work, not in a presentation phase.
+2. Submerged layer: surface direct-fire weapons can hit `SUBMERSIBLE` units in the sim
+   (FA restricts them to torpedoes, depth charges and anti-navy weapons). Same rules-bump
+   treatment needed.
+
+`sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`; `RULES_VERSION` stays 34.
+
+**Evidence** (temp folder only, contains FA units — not in git): `anim --snapshots` gained a
+fourth scene, `naval.png`: UES0302 + UES0203 + UES0201 against URS0302 + URS0201 in deep
+water on SCMP_001, rendered at the first tick with at least two ships firing (tick 41).
+Battleship turrets bear and elevate toward the Cybran fleet, shells are in the air, the
+attack submarine is under the surface, and no wake trails the submarine. Frame-time cost:
+the per-weapon aim resolves each bone's aim once per pose (`sca`) and slews at most 16
+weapons per unit (`render_prep`); see the perf note under Checks.
+
+**Shared files touched** (other phases take note): `src/scene.rs` (weapon display info),
+`src/sca.rs` (rig aim — used by every animated unit), `src/render_prep.rs` (frame/unit
+render), `src/viewer.rs` (scene uniforms / water), `src/play.rs` (redraw loop),
+`src/water.rs` (wake tracker). No unit shader file was touched.
+
+**Checks** (foreground; `FA_PATH=/nonexistent` where game data is read):
+
+- `cargo fmt --all --check`: pass.
+- `cargo clippy --release --all-targets --locked -- -D warnings`: pass (one pre-existing
+  `too_many_arguments` allow had been detached from its function by the water commit; restored).
+- `FA_PATH=/nonexistent cargo test --release --locked`: 1449 passed, 0 failed, 13 ignored
+  (includes the two new tests above and the Nemesis pins, unmoved).
+- `cargo build --release --locked`: pass.
+- `target/release/farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `FA_PATH=/nonexistent target/release/farust asset check content/farust-content`: pass.
+- `FA_PATH=/nonexistent target/release/farust art-audit --check`: 194/194 pass.
+- `modding-ref --check`: up to date.
+- `FA_PATH=/nonexistent target/release/farust ui-snapshots --check`: all within tolerance
+  (no render baseline moved; water in snapshots is pinned by `FARUST_FIXED_TIME`-style
+  fixed clocks, so stills do not change).
+- `platform-proof run`: pass (rc 0).
+- `taskset -c 0 target/release/farust perf-budget --check tests/perf-budget-baseline.json`:
+  FAIL on this machine today, not re-baselined. Load average was 27–40 during the run (other
+  phases compiling and benching in parallel, plus a game running), and even `sim_battle`
+  (+10.4 %) and `menu_shell` load (+173 %, a disk/load metric this phase cannot affect)
+  miss their gates, so the run does not isolate this change. Numbers from the last run:
+  render_crowd frame 1.239 → 1.700 ms, content_factions 0.993 → 1.137 ms under that load.
+  Re-run on an idle machine before judging the per-weapon aim cost.
+- `motion-audit`: 2 failures (UEL0106 and LATTICE_SEED foot-slide, land walkers); turret lag
+  0.00° for every faction. The two failures are in walk-clip code this phase does not touch.
+
+**Not verified.**
+
+- The naval look in a live 8-army game on SCMP_009 (only the scripted snapshot above, one
+  map, one camera, stills not a frame sequence).
+- Per-weapon aim for ships engaging air and surface targets at the same time (the sim gives
+  a unit one target; AA turrets now rest instead of tracking a second target — FA tracks
+  both, which needs per-weapon targets in the sim).
+- Torpedo wakes, splashes on water vs land impacts, anti-torpedo tracking, dive/surface
+  cycles, and sonar pings (see the table).
+- The perf-budget gate on an idle machine, and the water at `--water off|low|high` in the
+  live game (the regression test covers all three qualities headless; bench-render stills
+  are time-pinned).
+- Content-faction naval units in a rendered engagement (code path shared and coverage
+  unchanged, but no content naval snapshot was rendered).

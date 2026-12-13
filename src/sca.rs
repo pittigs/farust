@@ -1440,6 +1440,22 @@ impl UnitRig {
     pub fn palette_from_pose_ex_into(&self, pose: &[ScaBonePose], pp: ProceduralPose, out: &mut [[[f32; 4]; 4]]) {
         let aim = pp.aim;
         let yaw = wrap_angle_pi(aim.yaw);
+        // Phase 194: resolve the per-weapon aim of every bone once, not per bone in the loop.
+        let mut bone_yaw = [None::<f32>; 256];
+        let mut bone_pitch = [None::<f32>; 256];
+        if pp.weapon_aim_mask != 0 {
+            for &(b, w) in &self.controls.yaw_bone_weapon {
+                if pp.weapon_aim_mask & (1u16 << w) != 0 && b < bone_yaw.len() {
+                    bone_yaw[b] = Some(wrap_angle_pi(pp.weapon_aim[usize::from(w)].yaw));
+                    bone_pitch[b] = Some(pp.weapon_aim[usize::from(w)].pitch);
+                }
+            }
+            for &(b, w) in &self.controls.pitch_bone_weapon {
+                if pp.weapon_aim_mask & (1u16 << w) != 0 && b < bone_pitch.len() {
+                    bone_pitch[b] = Some(pp.weapon_aim[usize::from(w)].pitch);
+                }
+            }
+        }
         let recoil_n = self.controls.recoil_bones.len();
         let active_recoil_slot = if recoil_n > 1 { Some((pp.shot_seq as usize) % recoil_n) } else { None };
         let locals: Vec<[[f32; 4]; 4]> = (0..self.bones.len())
@@ -1451,14 +1467,8 @@ impl UnitRig {
                 let mut m = mat4_from_trs_wxyz(p.position, p.rotation_wxyz);
                 // Phase 194: a bone wired to a weapon with its own aim uses that aim, not the
                 // unit-wide one (a battleship's AA must not follow its main guns).
-                let bone_aim = |list: &[(usize, u8)]| -> Option<AimPose> {
-                    let &(_, w) = list.iter().find(|(b, _)| *b == i)?;
-                    (pp.weapon_aim_mask & (1u16 << w) != 0).then(|| pp.weapon_aim[usize::from(w)])
-                };
-                let yaw_i = bone_aim(&self.controls.yaw_bone_weapon).map_or(yaw, |a| wrap_angle_pi(a.yaw));
-                let pitch_i = bone_aim(&self.controls.pitch_bone_weapon)
-                    .or_else(|| bone_aim(&self.controls.yaw_bone_weapon))
-                    .map_or(aim.pitch, |a| a.pitch);
+                let yaw_i = bone_yaw.get(i).copied().flatten().unwrap_or(yaw);
+                let pitch_i = bone_pitch.get(i).copied().flatten().unwrap_or(aim.pitch);
                 if yaw_i.abs() > 1e-4 && self.controls.yaw_bones.contains(&i) {
                     m = mat4_mul(&m, &mat4_rot_y(yaw_i));
                 }

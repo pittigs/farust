@@ -2991,11 +2991,11 @@ pub(crate) fn upload_unit_templates(
     templates
 }
 
-#[allow(clippy::too_many_arguments)] // established render entry point: device, resources and per-frame inputs
 /// Phase 194: frame interval (ms) of the wall-clock surface animation while nothing else
 /// asks for frames (paused game, speed 0, idle camera).
 const AMBIENT_FRAME_MS: u64 = 33;
 
+#[allow(clippy::too_many_arguments)] // established render entry point: device, resources and per-frame inputs
 pub(crate) fn upload_frame_resources(
     device: &wgpu::Device,
     resources: &mut GpuSceneResources,

@@ -10,6 +10,24 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v34 — current (protocol v31, replay header v10, settings schema 19)
 
+- **Phase 194: naval units and moving water** (presentation only; rules, replays and sim
+  hashes unchanged — `sim-run` hash stays `35db8f2bd7a6faf2`).
+  - **Water moves again.** The shader clock sat in a camera uniform that was only rewritten
+    when the camera moved, so waves, shore surf, reflections and wakes froze between
+    scrolls. The clock now advances every frame (also while paused or at speed 0, unless
+    reduced-motion is set), with a regression test that renders a fixed-camera water view
+    one second apart at every water quality.
+  - **Every turret aims on its own.** A ship's weapons each slew at their blueprint speed,
+    elevate within their FA pitch arc, stay inside their yaw arc about the turret's bind
+    facing (stern turrets face aft), and rest when their weapon cannot hit the current
+    target — a battleship's AA no longer follows its main guns. Muzzle flashes come from
+    the firing weapon's own muzzle bones.
+  - **Submarines ride submerged** (FA `SUBMERSIBLE` units and the Bloom Eel / Rustborn
+    Diver): hull under the waterline, no bow wake and no wake ribbon.
+  - Two sim faults are documented in `docs/PLAN.md` and left open for a rules-35 change:
+    turrets can still fire outside their yaw arc, and surface guns can still hit submerged
+    submarines.
+
 - **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
   and sim hashes unchanged).
   - **Formats.** Original-faction textures ship block-compressed:
