@@ -13871,11 +13871,8 @@ base build's `hard` bit for bit (same game hashes).
     end before their injected windows close.
   - Case 1's idle window (02:30–04:30) is cut at 04:13, case 14's overflow window (05:30) starts
     after the game ended at 05:17, and case 20's idle window (07:00–09:00) is cut at 08:46.
-  - **Left failing on purpose.** Proposed re-measurement (not applied), either of:
-    - (a) as in Phase 152, move the synthetic injection slots of cases 1, 14 and 20 so each window
-      closes before its game ends. Case 1 needs a check against its own 01:51 idle.
-    - (b) better: play the coach suite on a frozen profile (the pre-196 hard as checked-in data)
-      so that AI tuning stops moving a detection test.
+  - *Resolved after the merge onto rules 37 (below):* the suite now plays the frozen
+    `data/ai/coach-suite.profile` and passes 26/26 again.
 - `phase134_exit_nemesis_climbs_and_every_game_replays`: unchanged (early 9/18, late 18/18, hard vs
   stand-in 8/15, identical sequence `L L W W L L W L W W W L W L W`).
 - `phase135_guard_keeps_the_phase134_climb`: unchanged (9/18, 18/18).
@@ -13893,11 +13890,7 @@ base build's `hard` bit for bit (same game hashes).
     error at this size is about 10 points.
   - The other tuner gates pass: the "expected uef up" gate and the hard-vs-`hard52` edge gate
     (62.5 % → 87.5 %, same as base).
-  - **Left failing.** Proposed (not applied), either of:
-    - (a) as Phase 183 did, re-measure with the new hard and set `max_worsen` above the
-      measured noise (20);
-    - (b) better: give the sample enough seeds (for example `seeds = "1-48"`, 96 games per
-      pairing, one standard error about 5 points) and keep 15.
+  - *On the merged tree (rules 37) all gates pass without touching the sample (below).*
 - New test `power_tech_builds_power_at_the_armys_tier`:
   - the T2 engineer builds T2;
   - a T1 engineer builds no T1 for a plain shortfall, but builds one in an emergency;
@@ -13960,3 +13953,84 @@ Everything else is in `src/skirmish_ai.rs`, `src/skirmish_ai/power_probe.rs` (ne
     was written by a newer build (schema 20).
   - Not caused by this phase, which does not touch the menu. Not re-measured on an idle
     machine.
+
+**Merged onto rules 37 (2026-12-13, branch `merge/196-wip`).** The roadmap head now includes
+Phase 193 (artillery parity, rules 36), Phase 195 (team sharing, rules 37 / protocol 32) and
+Phases 191, 192, 194 and 198. On that tree two tests failed; both are fixed. The strength
+numbers above were measured on rules 34 and were not re-run on rules 37.
+- **`phase126_lattice_ai_match_is_deterministic_on_1_and_n_threads`: hard Lattice did not
+  beat easy Cybran in 60 000 ticks.**
+  - **Symptom** (per-5-minute trace of the test game):
+    - from 35 min the hard army's income froze at 186 e/s net and 142 mass/s, with 0 energy
+      stored;
+    - its engineers kept the same orders for 65 minutes (T3 Wells, a T2 core, the Conduit and
+      assists), and nothing finished;
+    - it still had 21 T1, 12 T2 and 3 T3 cores, about 15 000 e/s gross.
+  - **Cause.** Lattice Wells take their energy before construction is paid. The Well rule
+    (`fields.rs`, Phase 126: a Well while energy income exceeds 25 × mass income) only saw
+    finished Wells' drain. With `power_tech` the army had 7–10 T3 engineers and big energy
+    jumps from T2 / T3 cores, so it ordered T3 Wells in successive thinks before the first
+    ones finished. Once online they drained all stored energy every tick, construction starved
+    and no generator could be built again.
+  - The same deadlock exists without `power_tech`: storage 0 and stall growing by 300 s every
+    5 min from 65 min on. That game only ended at tick 49 520 because a strategic silo was
+    already standing.
+  - **Fix (rule 12, `power_tech` only):** Wells ordered or under construction (builders' jobs,
+    queued orders and orders not yet applied) count against the energy income in the Well
+    check. Other AIs play as before.
+  - **Result:** the test game ends at tick 25 132 (`Victory(0)`; 49 520 with `power_tech`
+    off). The Lattice gate test still passes: conduit at tick 6 890, 40 units through gates.
+- **Sanity sample** (synthetic map, hard vs easy, seeds 1–2, every faction; Cybran plays UEF,
+  the rest play Cybran): all 14 games won by hard.
+  - With `power_tech`: ticks 11 085–15 248.
+  - Lattice: 15 248 and 12 801 ticks, against 56 183 and 49 585 with `power_tech` off.
+  - The other six factions are within ±2 400 ticks of `power_tech` off.
+- **Coach exit suite (`phase105_exit_20_synthetic…`).**
+  - `farust coach suite` and the Phase 105 exit tests now play every army with
+    `data/ai/coach-suite.profile`. It is a frozen copy of `hard.profile` with `power_tech = 0`,
+    the hard AI before this phase, kept out of future tuning.
+  - What the suite asserts is unchanged. Synthetic: 26/26 detected, every injected window fully
+    inside its game (cases 1, 14 and 20 back to 02:30–04:30, 05:10–06:10 and 07:00–09:00),
+    no control or other-army false positives.
+  - The FA-data suite passes too.
+  - New test `phase196_coach_suite_plays_a_frozen_profile`.
+- **Merge leftover:** `profile_files_round_trip_and_reject_bad_input` asserted both 73 and 75
+  knobs; it now asserts 75 (Phase 195's two plus `power_tech`).
+- **Headline on the merged tree** (SCMP_009, 8 armies, seeds 1–2; old = `coach-suite.profile`):
+
+  | | old | new |
+  |---|---|---|
+  | T1 generators per army at 20 / 30 / 40 min | 50 / 74 / 87 | 22 / 22 / 16 |
+  | T1 share of energy at 20 / 30 / 40 min | 95 / 79 / 73 % | 45 / 28 / 29 % |
+  | Energy income at 30 / 40 min (e/s) | 2 026 / 2 923 | 2 359 / 2 770 |
+  | First T2 engineer (median) | 19.7 min | 9.3 min |
+  | First T2 generator | 26.0 min (10 never) | 14.8 min (2 never) |
+  | T1 generators built after the first T2 engineer | 24.3 | 1.6 |
+
+- **Late energy stalls, re-checked: still open.**
+  - Cumulative stall at 30 / 40 min is 55 / 161 s old and 72 / 317 s new (army means; only 6
+    armies live at 40 min).
+  - On seed 2, stall growth from 30 to 40 min was:
+    - UEF +446 s at 6 464 e/s (old +168 s at 2 866 e/s);
+    - Cybran +429 s (old +200 s);
+    - Bloom +399 s (its generators were destroyed: 2 163 → 108 e/s);
+    - Rustborn +236 s (old 0 s).
+  - An army stalling 74 % of the time at 6 464 e/s is short of headroom for its strategic and
+    experimental projects, not of generators. No cheap and clearly correct rule was found
+    within this phase, so it stays documented (a candidate: limit concurrent strategic projects
+    while energy-stalled).
+- **Checks on the merged tree** (all in the foreground):
+
+  | check | result |
+  |---|---|
+  | `cargo fmt --all --check` | clean |
+  | `cargo clippy --release --all-targets --locked -- -D warnings` | clean |
+  | `FA_PATH=/nonexistent cargo test --release --locked` | 1 496 passed, 0 failed, 13 ignored |
+  | `cargo build --release --locked` | ok |
+  | `farust sim-run --ticks 10000 --hash` | `35db8f2bd7a6faf2` |
+  | `farust modding-ref --check` | up to date (6 pages) |
+  | `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic` | all gates pass (largest move +4.2 points; hard vs `hard52` 70.8 % → 70.8 %) |
+  | Phase 134 / 135 Nemesis tests | unchanged: early 9/18, late 18/18, hard 8/15 (`L L W W L L W L W W W L W L W`); guard 9/18, 18/18 |
+
+  - `RULES_VERSION` stays 37.
+  - Perf was not re-baselined.
