@@ -446,7 +446,10 @@ impl WakeTracker {
         let s = crate::sim::SCALE as f32;
         let mut seen = std::collections::BTreeSet::new();
         for u in w.units() {
-            if u.domain != crate::flowfield::NavDomain::Naval || u.carried_by.is_some() || u.altitude < 0 {
+            // Phase 194: submerged submarines leave no surface wake ribbon.
+            let is_sub =
+                w.catalog().get(&u.type_id).is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE"));
+            if u.domain != crate::flowfield::NavDomain::Naval || u.carried_by.is_some() || u.altitude < 0 || is_sub {
                 continue;
             }
             let visible = viewer.is_none_or(|a| w.intel_visibility(a, u) == crate::skirmish::IntelVisibility::Visible);

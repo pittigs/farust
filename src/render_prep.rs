@@ -1042,9 +1042,44 @@ pub(crate) struct MotionProbe {
     pub clip_slip: Option<f32>,
 }
 
+/// Phase 194: render aim data of one weapon (slot = its order in the display weapon list):
+/// its own slew speeds and FA aim-manipulator limits, its bind facing, and the sim weapon it
+/// mirrors (matched by turret bone or label at load).
+#[derive(Debug, Clone, Default)]
+struct WeaponAimFx {
+    yaw_bone: Option<String>,
+    pitch_bone: Option<String>,
+    bind_yaw: f32,
+    yaw_center: f32,
+    yaw_range: f32,
+    pitch_center: f32,
+    pitch_range: f32,
+    yaw_speed: f32,
+    pitch_speed: f32,
+    splash: bool,
+    sim_idx: Option<usize>,
+    anti_air: bool,
+    anti_surface: bool,
+    naval_only: bool,
+    sub_only: bool,
+}
+
+/// Phase 194: the unit's current aim target as the per-weapon aim sees it.
+#[derive(Debug, Clone, Copy, Default)]
+struct WeaponTarget {
+    pos: [f32; 3],
+    dist: f32,
+    dy: f32,
+    air: bool,
+    naval: bool,
+    sub: bool,
+}
+
 /// Per-type render behaviour derived from the blueprint (Phase 17 + Phase 61).
 #[derive(Debug, Clone)]
 struct UnitFxInfo {
+    /// Phase 194: per-weapon aim (empty = the unit-wide aim below drives every turret).
+    weapon_aim: Vec<WeaponAimFx>,
     /// Max barrel elevation (radians) and turret slew speeds (rad/s).
     max_pitch: f32,
     yaw_speed: f32,
@@ -1070,6 +1105,7 @@ struct UnitFxInfo {
 impl Default for UnitFxInfo {
     fn default() -> Self {
         Self {
+            weapon_aim: Vec::new(),
             max_pitch: 1.2,
             yaw_speed: 1.6,
             pitch_speed: 1.0,
@@ -1568,6 +1604,13 @@ struct UnitVis {
     aim_yaw: f32,
     aim_pitch: f32,
     aim_init: bool,
+    /// Phase 194: per-weapon slewed world yaw + pitch, and the target they track.
+    aim_w_world: [f32; crate::sca::MAX_WEAPON_AIM],
+    aim_w_pitch: [f32; crate::sca::MAX_WEAPON_AIM],
+    aim_w_init: bool,
+    weapon_target: Option<WeaponTarget>,
+    /// Phase 194: this unit is a `SUBMERSIBLE` (drawn submerged, no surface wake).
+    is_sub: bool,
     shot_at: f32,
     shot_seq: u32,
     fire_anim_at: f32,
@@ -1663,6 +1706,11 @@ impl Default for UnitVis {
             aim_yaw: 0.0,
             aim_pitch: 0.0,
             aim_init: false,
+            aim_w_world: [0.0; crate::sca::MAX_WEAPON_AIM],
+            aim_w_pitch: [0.0; crate::sca::MAX_WEAPON_AIM],
+            aim_w_init: false,
+            weapon_target: None,
+            is_sub: false,
             shot_at: f32::NEG_INFINITY,
             shot_seq: 0,
             fire_anim_at: f32::NEG_INFINITY,
@@ -2701,6 +2749,15 @@ fn update_unit_vis<'a>(
         st.pitch = np;
         st.bank = nr;
         st.extra_lift = nh;
+        if st.is_sub {
+            // Phase 194: FA submarines travel submerged; drawn at the surface they looked
+            // like surfaced boats and threw a bow wake. Sink most of the hull under the
+            // waterline (the sail stays awash) and damp the surface rocking.
+            let sink = asset.map_or(0.5, |a| a.height * render_scale * 0.68);
+            st.extra_lift = nh * 0.3 - sink;
+            st.pitch = np * 0.4;
+            st.bank = nr * 0.4;
+        }
     } else if fx.motion_kind == MotionAnimKind::HoverModel {
         let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
         let (hp, hr, hl) = hover_motion(t, ph, speed, st.accel, st.yaw_rate);
@@ -2808,6 +2865,44 @@ fn update_unit_vis<'a>(
         let seen = if primed { st.shot_seen } else { None };
         let fresh = is_new_shot(shot_tick, seen, tick);
         let compute_muzzle = |st: &UnitVis, dir_xz: [f32; 3], len_xz: f32| -> [f32; 3] {
+            // Phase 194: the flash comes from a muzzle of the weapon that can hit the target
+            // (main guns at ships, AA at aircraft, torpedo tubes at submarines), aimed with
+            // that weapon's own turret pose — not from the next muzzle in a unit-wide cycle.
+            if let Some(r) = rig
+                && !r.controls.muzzle_bone_weapon.is_empty()
+                && let Some(tg) = st.weapon_target
+            {
+                let slot = fx.weapon_aim.iter().enumerate().find(|(wi, w)| {
+                    let matches = if tg.air {
+                        w.anti_air
+                    } else if !w.anti_surface {
+                        false
+                    } else if w.sub_only {
+                        tg.sub
+                    } else if w.naval_only {
+                        tg.naval
+                    } else {
+                        true
+                    };
+                    matches && r.controls.muzzle_bone_weapon.iter().any(|(_, s)| *s as usize == *wi)
+                });
+                if let Some((wi, w)) = slot {
+                    let bones: Vec<usize> = r
+                        .controls
+                        .muzzle_bone_weapon
+                        .iter()
+                        .filter(|(_, s)| *s as usize == wi)
+                        .map(|(b, _)| *b)
+                        .collect();
+                    let bi = bones[st.shot_seq as usize % bones.len()];
+                    let aim = crate::sca::AimPose {
+                        yaw: crate::sca::wrap_angle_pi(st.aim_w_world[wi] - st.heading - w.bind_yaw),
+                        pitch: st.aim_w_pitch[wi],
+                        recoil: crate::sca::recoil_curve(t - st.shot_at, fx.recoil_return_secs),
+                    };
+                    return transform_inst_point(&hull_inst, r.bone_norm_pos(bi, aim));
+                }
+            }
             if let Some(r) = rig
                 && !r.controls.muzzle_bones.is_empty()
             {
@@ -3017,6 +3112,42 @@ fn update_unit_vis<'a>(
         let pitch = st.aim_target.map_or(0.0, |a| a.1);
         st.aim_target = Some((uvis.turret_yaw, pitch));
     }
+    // Phase 194: per-weapon target (each turret tracks only what its own weapon may hit) and
+    // the submersible flag (submarines ride submerged and throw no surface wake).
+    st.is_sub = world.catalog().get(&u.type_id).is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE"));
+    st.weapon_target = None;
+    if st.aim_target.is_some() {
+        let tid = u.last_shot.map(|(t, _)| t).filter(|&t| t != 0).or_else(|| match u.orders.front() {
+            Some(crate::skirmish::UnitOrder::Attack(t)) => Some(*t),
+            _ => None,
+        });
+        if let Some(tgt) = tid.and_then(|t| world.unit(t)).filter(|t| t.alive) {
+            let tvis = interp.unit_visual(tgt);
+            let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+            let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
+            st.weapon_target = Some(WeaponTarget {
+                pos: tp,
+                dist: ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt(),
+                dy: tp[1] - pos[1],
+                air: tgt.domain == NavDomain::Air,
+                naval: tgt.domain == NavDomain::Naval,
+                sub: world
+                    .catalog()
+                    .get(&tgt.type_id)
+                    .is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE")),
+            });
+        } else if let Some(crate::skirmish::UnitOrder::AttackGround { x, y }) = u.orders.front() {
+            let tp = ctx.ground(*x, *y, 0.35);
+            st.weapon_target = Some(WeaponTarget {
+                pos: tp,
+                dist: ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt(),
+                dy: tp[1] - pos[1],
+                air: false,
+                naval: false,
+                sub: false,
+            });
+        }
+    }
     if matches!(
         u.orders.front(),
         Some(crate::skirmish::UnitOrder::Attack(_) | crate::skirmish::UnitOrder::AttackGround { .. })
@@ -3225,6 +3356,7 @@ fn update_unit_vis<'a>(
         st.tips = None;
     }
     if vis
+        && !st.is_sub
         && (u.domain == NavDomain::Naval || fx.motion_kind == MotionAnimKind::HoverModel)
         && let Some(wl) = water
         && speed > 0.4
@@ -3987,6 +4119,45 @@ fn build_unit_rig_and_fx(
 
             // Weapon aim/recoil/muzzle bones & build bones.
             crate::scene::apply_weapon_bones(&mut rig, &inf.weapons, span_raw);
+            // Phase 194: per-weapon aim data (own speeds / FA manipulator limits / bind
+            // facing, matched to the sim weapon by turret bone or label).
+            fx.weapon_aim =
+                inf.weapons
+                    .iter()
+                    .enumerate()
+                    .take(crate::sca::MAX_WEAPON_AIM)
+                    .map(|(wi, w)| {
+                        let sim_idx = utype.weapons.iter().position(|sw| {
+                            sw.turret_yaw_bone
+                                .as_deref()
+                                .is_some_and(|b| w.yaw_bone.as_deref().is_some_and(|wb| wb.eq_ignore_ascii_case(b)))
+                                || sw.turret_pitch_bone.as_deref().is_some_and(|b| {
+                                    w.pitch_bone.as_deref().is_some_and(|wb| wb.eq_ignore_ascii_case(b))
+                                })
+                                || (!w.label.is_empty() && sw.label.eq_ignore_ascii_case(&w.label))
+                        });
+                        let sw = sim_idx.and_then(|i| utype.weapons.get(i));
+                        WeaponAimFx {
+                            yaw_bone: w.yaw_bone.clone(),
+                            pitch_bone: w.pitch_bone.clone(),
+                            bind_yaw: rig.weapon_bind_yaw(wi).unwrap_or(0.0),
+                            yaw_center: w.yaw_center_deg.to_radians(),
+                            yaw_range: w.yaw_range_deg.to_radians(),
+                            pitch_center: w.pitch_center_deg.to_radians(),
+                            pitch_range: w.pitch_range_deg.to_radians(),
+                            yaw_speed: w.yaw_speed_deg.clamp(5.0, 720.0).to_radians(),
+                            pitch_speed: w.pitch_speed_deg.clamp(5.0, 720.0).to_radians(),
+                            splash: w.splash,
+                            sim_idx,
+                            // No sim counterpart (content rigs, defence turrets): fall back to
+                            // tracking the unit's target like the old unit-wide aim did.
+                            anti_air: sw.is_none_or(|s| s.anti_air),
+                            anti_surface: sw.is_none_or(|s| s.anti_surface),
+                            naval_only: sw.is_some_and(|s| s.naval_only),
+                            sub_only: sw.is_some_and(|s| s.sub_only),
+                        }
+                    })
+                    .collect();
             let build_refs: Vec<&str> = inf.build_effect_bones.iter().map(String::as_str).collect();
             rig.set_build_bones(&build_refs, inf.build_attach_bone.as_deref());
             // Fallback build effect bone for builders without explicit `BuildEffectBones` (e.g. UAL0105).
@@ -7142,6 +7313,65 @@ fn skin_unit(
         pitch: st.aim_pitch,
         recoil: crate::sca::recoil_curve(t - st.shot_at, fx.recoil_return_secs),
     };
+    // Phase 194: slew every turreted weapon on its own. Active weapons track the sim weapon's
+    // world yaw (the sim already slews at `TurretYawSpeed`); idle weapons return to their bind
+    // facing. Yaw is clamped to the FA manipulator arc (`TurretYaw ± TurretYawRange`, relative
+    // to the bone's bind facing) and pitch to `TurretPitch ± TurretPitchRange`, so a stern
+    // turret neither aims through the hull nor elevates like an AA gun.
+    let mut weapon_aim = [AimPose::default(); crate::sca::MAX_WEAPON_AIM];
+    let mut weapon_aim_mask = 0u16;
+    if !fx.weapon_aim.is_empty() {
+        let hull_pos = [inst.row0[3], inst.row1[3], inst.row2[3]];
+        for (wi, w) in fx.weapon_aim.iter().enumerate().take(crate::sca::MAX_WEAPON_AIM) {
+            if w.yaw_bone.is_none() && w.pitch_bone.is_none() {
+                continue;
+            }
+            let active = st.weapon_target.is_some_and(|tg| {
+                if tg.air {
+                    w.anti_air
+                } else if !w.anti_surface {
+                    false
+                } else if w.sub_only {
+                    tg.sub
+                } else if w.naval_only {
+                    tg.naval
+                } else {
+                    true
+                }
+            });
+            let (desired_world, desired_pitch) = if active {
+                let tg = st.weapon_target.unwrap();
+                let sim_yaw = w
+                    .sim_idx
+                    .and_then(|i| u.weapons.get(i))
+                    .map(|ws| ws.yaw as f32 / 1000.0)
+                    .unwrap_or_else(|| (tg.pos[0] - hull_pos[0]).atan2(tg.pos[2] - hull_pos[2]));
+                let arc = if w.splash && !tg.air { (tg.dist / 4.0).min(18.0) } else { 0.0 };
+                let lo = w.pitch_center - w.pitch_range.abs();
+                let hi = w.pitch_center + w.pitch_range.abs();
+                let pitch = crate::sca::aim_pitch(tg.dist, tg.dy, arc, lo.min(hi), hi.max(lo));
+                (sim_yaw, pitch.clamp(lo.min(hi), hi.max(lo)))
+            } else {
+                (yaw + w.bind_yaw + w.yaw_center, w.pitch_center)
+            };
+            if !st.aim_w_init {
+                st.aim_w_world[wi] = desired_world;
+                st.aim_w_pitch[wi] = desired_pitch;
+            } else {
+                st.aim_w_world[wi] =
+                    crate::sca::slew_angle(st.aim_w_world[wi], desired_world, w.yaw_speed * dt + hull_turn.abs());
+                st.aim_w_pitch[wi] = approach(st.aim_w_pitch[wi], desired_pitch, w.pitch_speed * dt);
+            }
+            let mut rel = crate::sca::wrap_angle_pi(st.aim_w_world[wi] - yaw - w.bind_yaw);
+            if w.yaw_range > 1e-3 && w.yaw_range < core::f32::consts::PI - 1e-3 {
+                rel = rel.clamp(w.yaw_center - w.yaw_range, w.yaw_center + w.yaw_range);
+                st.aim_w_world[wi] = yaw + w.bind_yaw + rel;
+            }
+            weapon_aim[wi] = AimPose { yaw: rel, pitch: st.aim_w_pitch[wi], recoil: aim.recoil };
+            weapon_aim_mask |= 1u16 << wi;
+        }
+        st.aim_w_init = true;
+    }
     let nacelle_tilt = if !rig.controls.nacelle_bones.is_empty() {
         let spd = st.speed();
         ((spd / 10.0).clamp(0.0, 1.0) * 0.45).clamp(0.0, 0.55)
@@ -7150,6 +7380,8 @@ fn skin_unit(
     };
     let proc_pose = crate::sca::ProceduralPose {
         aim,
+        weapon_aim,
+        weapon_aim_mask,
         shot_seq: st.shot_seq,
         wheel_angle: if rig.controls.wheel_bones.is_empty() { 0.0 } else { st.wheel_angle },
         spinner_angle: if rig.controls.spinner_bones.is_empty() { 0.0 } else { st.spinner_angle },
@@ -8424,6 +8656,88 @@ pub fn cmd_anim_snapshots(
             Some(cam),
         )?;
         println!("snapshot [banking]: {} ({width}x{height}, {gpu}, tick={})", out.display(), session.world.tick());
+    }
+
+    // 4. Phase 194 naval snapshot: UEF battleship + submarine against a Cybran battleship in
+    // open water (per-weapon turret aim, wakes, a submerged boat). Evidence only; the PNG
+    // holds FA units, so it stays out of git.
+    if map.scmap.water.has_water {
+        let (mut w, _) = make_sandbox()?;
+        // Deepest water spot on a coarse grid.
+        let mut spot: Option<(i64, i64)> = None;
+        let mut best = f32::MAX;
+        for gz in (20..map.scmap.map_height as i64 - 20).step_by(16) {
+            for gx in (20..map.scmap.map_width as i64 - 20).step_by(16) {
+                let h = crate::scene::sample_scmap_height(&map.scmap, gx as f32, gz as f32);
+                if h < map.scmap.water.elevation - 2.5 && h < best {
+                    best = h;
+                    spot = Some((gx * SCALE, gz * SCALE));
+                }
+            }
+        }
+        if let Some(c) = spot {
+            let mut uef = Vec::new();
+            for (tid, dx, dz) in [("UES0302", -14, 0), ("UES0203", -10, 6), ("UES0201", -8, -6)] {
+                if let Some(id) = w.spawn_unit(0, tid, (c.0 + dx * SCALE, c.1 + dz * SCALE)) {
+                    uef.push(id);
+                }
+            }
+            let mut cyb = Vec::new();
+            for (tid, dx, dz) in [("URS0302", 14, 2), ("URS0201", 10, -5)] {
+                if let Some(id) = w.spawn_unit(1, tid, (c.0 + dx * SCALE, c.1 + dz * SCALE)) {
+                    cyb.push(id);
+                }
+            }
+            if let (Some(&a), Some(&b)) = (uef.first(), cyb.first()) {
+                w.issue(0, Command::Attack { units: uef.clone(), target: b, queue: false });
+                w.issue(1, Command::Attack { units: cyb.clone(), target: a, queue: false });
+                let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+                session.fog_of_war = false;
+                let fx = c.0 as f32 / scale_f;
+                let fz = c.1 as f32 / scale_f;
+                let fy = crate::play::sample_terrain_y(&map.scmap, fx, fz);
+                let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, fy, aspect);
+                cam.target = [fx, fy + 1.0, fz];
+                cam.distance = 42.0;
+                cam.yaw = 0.6;
+                cam.pitch = 0.34;
+                let m_fresh = meshes.clone();
+                for _ in 0..120 {
+                    session.interp.borrow_mut().capture_before_step(&session.world);
+                    session.world.step();
+                    let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+                    let now_t = session.world.tick();
+                    let firing = session
+                        .world
+                        .units()
+                        .filter(|u| u.last_shot.is_some_and(|(_, st)| now_t.saturating_sub(st) <= 1))
+                        .count();
+                    if now_t >= 30 && firing >= 2 {
+                        break;
+                    }
+                }
+                let out = out_dir.join("naval.png");
+                let gpu = crate::play::render_skirmish_snapshot(
+                    Some(game_dir),
+                    &session,
+                    &map,
+                    &m_fresh,
+                    width,
+                    height,
+                    &out,
+                    Some(cam),
+                )?;
+                println!(
+                    "snapshot [naval]: {} ({width}x{height}, {gpu}, tick={})",
+                    out.display(),
+                    session.world.tick()
+                );
+            } else {
+                println!("snapshot [naval]: skipped (no deep-water spawn)");
+            }
+        } else {
+            println!("snapshot [naval]: skipped (no deep water on {})", map_name);
+        }
     }
 
     Ok(())
