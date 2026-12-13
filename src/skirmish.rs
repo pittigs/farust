@@ -50,6 +50,8 @@ pub mod adjacency;
 #[cfg(test)]
 mod adjacency_tests;
 #[cfg(test)]
+mod enhancement_audit_tests;
+#[cfg(test)]
 mod field_tests;
 pub mod fields;
 #[cfg(test)]
@@ -983,7 +985,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      and a member ahead of its slot keeps driving along the route, slower, instead of
 ///      turning back or standing (a full spacing ahead it still waits). Changes every game
 ///      that moves surface units as a group.
-pub const RULES_VERSION: u32 = 34;
+/// 35 = Phase 198 enhancement audit: a negative enhancement `NewRegenRate` applies (Rustborn
+///      Foreman Overclock: -5 hp/s, as documented; total regen still clamped at 0) and FA's
+///      `NewDamageRadiusMod` widens the primary weapon's blast (Aeon SCU Stability
+///      Suppressant: +4). Only games that install one of those two enhancements change.
+pub const RULES_VERSION: u32 = 35;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

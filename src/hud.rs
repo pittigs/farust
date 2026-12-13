@@ -640,6 +640,12 @@ pub enum HudAction {
     /// Phase 174: first-time hint card buttons ("Got it" / "Turn off hints").
     HintOk,
     HintsOff,
+    /// Phase 198: the Upgrades tab beside the tech tabs (opens / closes the enhancement panel).
+    ToggleUpgrades,
+    /// Phase 198: Remove button of an installed enhancement row (index into the panel rows).
+    EnhRemove(u16),
+    /// Phase 198: cancel button of a queued / running enhancement row.
+    EnhCancel(u16),
 }
 
 /// Phase 21 modal match overlay.
@@ -1062,7 +1068,10 @@ const ORD_BH: f32 = 48.0;
 const ORD_COLS: usize = 6;
 const ORD_W: f32 = 6.0 + ORD_COLS as f32 * (ORD_BW + 4.0) + 2.0;
 const QUEUE_H: f32 = 64.0;
-const ENH_ROW_H: f32 = 24.0;
+/// Phase 198: enhancement rows show icon, name, cost / time and a one-line effect; the
+/// compact height (no effect line) is used when the full rows do not fit above the cluster.
+const ENH_ROW_H: f32 = 46.0;
+const ENH_ROW_H_COMPACT: f32 = 30.0;
 
 /// Command card geometry (tabs, category chips, page button, grid slots).
 #[derive(Debug, Clone)]
@@ -1075,24 +1084,38 @@ pub struct CardLayout {
     pub page: Option<[f32; 4]>,
     /// One rect per entry of `model.page_items()`.
     pub slots: Vec<[f32; 4]>,
+    /// Phase 198: the Upgrades tab (selection holds a unit with enhancements).
+    pub upgrades: Option<[f32; 4]>,
 }
 
 impl CardLayout {
-    fn compute(model: CardModel, x0: f32, y0: f32) -> Self {
+    fn compute(model: CardModel, x0: f32, y0: f32, upgrades: bool) -> Self {
         let panel = [x0, y0, CARD_W, CARD_H];
         let mut tabs = Vec::new();
         let mut groups = Vec::new();
         let mut page = None;
         let mut slots = Vec::new();
+        // Phase 198: with an Upgrades tab the tech tabs narrow and the page button moves to
+        // the end of the category row, so the tab sits where FA puts the enhancement tabs.
+        let (tab_step, tab_w) = if upgrades { (43.0, 40.0) } else { (50.0, 46.0) };
+        let upgrades = upgrades.then(|| {
+            let x = x0 + 8.0 + 4.0 * tab_step;
+            [x, y0 + 4.0, x0 + CARD_W - 8.0 - x, 24.0]
+        });
         if model.source.is_some() {
             for t in 1..=4u8 {
-                tabs.push(([x0 + 8.0 + (t - 1) as f32 * 50.0, y0 + 4.0, 46.0, 24.0], t));
+                tabs.push(([x0 + 8.0 + (t - 1) as f32 * tab_step, y0 + 4.0, tab_w, 24.0], t));
             }
+            let mut inner = CARD_W - 16.0;
             if model.pages > 1 {
-                page = Some([x0 + CARD_W - 8.0 - 66.0, y0 + 4.0, 66.0, 24.0]);
+                page = Some(if upgrades.is_some() {
+                    inner -= 52.0;
+                    [x0 + CARD_W - 8.0 - 49.0, y0 + 28.0, 49.0, 24.0]
+                } else {
+                    [x0 + CARD_W - 8.0 - 66.0, y0 + 4.0, 66.0, 24.0]
+                });
             }
             let n = model.groups.len() + 1;
-            let inner = CARD_W - 16.0;
             let chip_w = ((inner - (n as f32 - 1.0) * 3.0) / n as f32).min(56.0);
             for k in 0..n {
                 let idx = if k == 0 { 255 } else { (k - 1) as u8 };
@@ -1103,7 +1126,7 @@ impl CardLayout {
                 slots.push([x0 + 8.0 + c * (SLOT + SLOT_GAP), y0 + 52.0 + r * (SLOT + SLOT_GAP), SLOT, SLOT]);
             }
         }
-        Self { panel, model, tabs, groups, page, slots }
+        Self { panel, model, tabs, groups, page, slots, upgrades }
     }
 }
 
@@ -1158,16 +1181,26 @@ pub struct EnhLayout {
     pub rows: Vec<([f32; 4], EnhRow, usize)>,
     /// Phase 100: queued enhancements `(rect, queue index, name)` (click / RMB cancels).
     pub queue: Vec<([f32; 4], usize, String)>,
+    /// Phase 198: row height ([`ENH_ROW_H`] or the compact [`ENH_ROW_H_COMPACT`]).
+    pub row_h: f32,
+    /// Phase 198: Remove buttons of installed rows `(rect, row index)`.
+    pub remove: Vec<([f32; 4], usize)>,
+    /// Phase 198: cancel buttons of queued / running rows `(rect, row index)`.
+    pub cancel: Vec<([f32; 4], usize)>,
+    /// Phase 198: the help line under the rows.
+    pub footer: [f32; 4],
 }
 
 impl EnhLayout {
     fn compute(session: &PlaySession, x0: f32, top: f32, full_w: f32) -> Option<Self> {
-        // Phase 142 (H-09): the enhancement panel opens deliberately
-        // (`ui.enh_open`), it is not part of the default selected-commander HUD.
+        // Phase 142 (H-09): the enhancement panel opens deliberately (`ui.enh_open`, the
+        // Phase 198 Upgrades tab or K), it is not open on mere commander selection.
         if !session.ui.enh_open {
             return None;
         }
         let (unit, rows) = session.enhancement_panel()?;
+        let u = session.world.unit(unit)?;
+        let t = session.world.catalog().get(&u.type_id)?;
         let mut slots: Vec<String> = Vec::new();
         for r in &rows {
             if !slots.contains(&r.slot) {
@@ -1176,20 +1209,35 @@ impl EnhLayout {
         }
         let ncols = slots.len().clamp(1, 4);
         slots.truncate(ncols);
-        let max_rows = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
+        let most = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
         // Phase 100: a row of queued enhancements under the title.
         let queued = session.ui.enh_queue.queued(unit);
         let qh = if queued.is_empty() { 0.0 } else { 24.0 };
-        let ph = 24.0 + qh + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
+        let (head_h, foot_h) = (24.0 + qh + 18.0, 18.0);
+        // Keep the panel under the top bar: full rows when they fit, else compact rows.
+        let avail = (top - MARGIN - 84.0 - head_h - foot_h - 6.0).max(ENH_ROW_H_COMPACT + 3.0);
+        let row_h = if most as f32 * (ENH_ROW_H + 3.0) <= avail { ENH_ROW_H } else { ENH_ROW_H_COMPACT };
+        let max_rows = most.min(((avail / (row_h + 3.0)).floor() as usize).max(1));
+        let ph = head_h + max_rows as f32 * (row_h + 3.0) + foot_h + 6.0;
         let panel = [x0, top - MARGIN - ph, full_w, ph];
         let col_w = (full_w - 16.0 - (ncols as f32 - 1.0) * 6.0) / ncols as f32;
         let mut headers = Vec::new();
         let mut out = Vec::new();
+        let (mut remove, mut cancel) = (Vec::new(), Vec::new());
         for (c, s) in slots.iter().enumerate() {
             let cx = x0 + 8.0 + c as f32 * (col_w + 6.0);
-            headers.push(([cx, panel[1] + 24.0 + qh, col_w, 14.0], s.clone()));
+            headers.push(([cx, panel[1] + 24.0 + qh, col_w, 16.0], s.clone()));
             for (k, (idx, r)) in rows.iter().enumerate().filter(|(_, r)| r.slot == *s).take(max_rows).enumerate() {
-                out.push(([cx, panel[1] + 40.0 + qh + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
+                let rect = [cx, panel[1] + head_h + k as f32 * (row_h + 3.0), col_w, row_h];
+                let btn = [rect[0] + rect[2] - 27.0, rect[1] + 3.0, 24.0, 24.0];
+                if crate::upgrades::removal_for(t, r, &u.enh.installed).is_some() {
+                    remove.push((btn, idx));
+                } else if session.ui.enh_queue.position(unit, &r.name).is_some()
+                    || matches!(r.state, EnhState::InProgress(_))
+                {
+                    cancel.push((btn, idx));
+                }
+                out.push((rect, r.clone(), idx));
             }
         }
         let chip_w = 118.0;
@@ -1200,7 +1248,8 @@ impl EnhLayout {
             .enumerate()
             .map(|(k, n)| ([x0 + 110.0 + k as f32 * (chip_w + 4.0), panel[1] + 22.0, chip_w, 24.0], k, n))
             .collect();
-        Some(Self { panel, unit, headers, rows: out, queue })
+        let footer = [x0 + 8.0, panel[1] + ph - foot_h - 3.0, full_w - 16.0, foot_h];
+        Some(Self { panel, unit, headers, rows: out, queue, row_h, remove, cancel, footer })
     }
 }
 
@@ -1333,7 +1382,7 @@ impl HudLayout {
         };
 
         let card_y = h - MARGIN - CARD_H;
-        let card = CardLayout::compute(session.card_model(), card_x, card_y);
+        let card = CardLayout::compute(session.card_model(), card_x, card_y, session.upgrades_unit().is_some());
         // Phase 142: the orders panel fits its drawn icon rows (FA: 2 rows of
         // 12 slots); empty chrome no longer swallows world clicks (H-26).
         let mut order_kinds = session.order_buttons();
@@ -1567,6 +1616,9 @@ impl HudLayout {
         if c.page.is_some_and(|r| rect_hit(r, px, py)) {
             return Some(HudAction::CardPage);
         }
+        if c.upgrades.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::ToggleUpgrades);
+        }
         if let Some(q) = &self.queue {
             if let Some(i) = q.entries.iter().position(|(r, _)| rect_hit(*r, px, py)) {
                 return Some(HudAction::QueueItem(i as u16));
@@ -1579,6 +1631,12 @@ impl HudLayout {
             }
         }
         if let Some(e) = &self.enh {
+            if let Some((_, idx)) = e.remove.iter().find(|(r, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhRemove(*idx as u16));
+            }
+            if let Some((_, idx)) = e.cancel.iter().find(|(r, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhCancel(*idx as u16));
+            }
             if let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
                 return Some(HudAction::EnhanceRow(*idx as u16));
             }
@@ -3976,11 +4034,6 @@ fn trunc(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn fmt_cost(v: i64) -> String {
-    let whole = v / SCALE;
-    if whole >= 10_000 { format!("{}K", whole / 1000) } else { whole.to_string() }
-}
-
 /// Phase 23 bottom command cluster: command card, orders, queue / upgrade, enhancements.
 fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
     let keymap = crate::keymap::active_arc();
@@ -4010,7 +4063,9 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             } else {
                 crate::loc::tr("hud.card.select_builder", "Select a builder or factory")
             };
-            b.text(c.panel[0] + 14.0, c.panel[1] + 14.0, 1.6, &msg, [0.55, 0.62, 0.70, 1.0]);
+            // Phase 198: under the Upgrades tab when a non-builder with enhancements is selected.
+            let my = if c.upgrades.is_some() { 40.0 } else { 14.0 };
+            b.text(c.panel[0] + 14.0, c.panel[1] + my, 1.6, &msg, [0.55, 0.62, 0.70, 1.0]);
         }
         Some(src) => {
             for (r, t) in &c.tabs {
@@ -4072,6 +4127,35 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 }
             }
         }
+    }
+
+    // Phase 198: the Upgrades tab (FA shows the enhancement tabs beside the tech tabs).
+    if let Some(r) = c.upgrades {
+        let on = layout.enh.is_some();
+        let hover = session.ui.hud_hover == Some(HudAction::ToggleUpgrades);
+        b.bg(
+            r,
+            if on {
+                slot_active
+            } else if hover {
+                slot_hover
+            } else {
+                slot_bg
+            },
+        );
+        b.outline(r, 1.2, if on || hover { slot_brd_active } else { slot_brd });
+        if session.ui.hints.current.is_some_and(|(h, _)| h == crate::hints::HintId::Enhancement) {
+            // The first-time hint points here.
+            b.outline([r[0] - 2.0, r[1] - 2.0, r[2] + 4.0, r[3] + 4.0], 2.0, [1.0, 0.78, 0.22, 1.0]);
+        }
+        let ir = [r[0] + 3.0, r[1] + 4.0, 16.0, 16.0];
+        if !b.icon("enh:tab", ir, 1.0) {
+            b.fg([ir[0] + 5.0, ir[1] + 7.0, 6.0, 8.0], [1.0, 0.84, 0.35, 1.0]);
+            b.fg([ir[0] + 2.0, ir[1] + 4.0, 12.0, 3.0], [1.0, 0.84, 0.35, 1.0]);
+            b.fg([ir[0] + 5.0, ir[1] + 1.0, 6.0, 3.0], [1.0, 0.84, 0.35, 1.0]);
+        }
+        let label = crate::loc::tr("hud.upgrades", "Upgrades");
+        b.draw_px(r[0] + 21.0, r[1] + 7.0, 10.0, true, &label, r[2] - 23.0, [1.0, 0.92, 0.62, 1.0]);
     }
 
     drop(_p_card);
@@ -4209,49 +4293,126 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             .unwrap_or_default();
         let enh_hdr = crate::loc::tr("hud.enhancements", "ENHANCEMENTS");
         b.text(e.panel[0] + 8.0, e.panel[1] + 7.0, 1.5, &format!("{enh_hdr}  {}", trunc(&name, 30)), title_col);
+        let enh_unit = session.world.unit(e.unit);
+        let enh_type = session.world.catalog().get(&enh_uid);
+        let installed: Vec<(String, String)> = enh_unit.map(|u| u.enh.installed.clone()).unwrap_or_default();
+        // FA: enhancement time = BuildTime / the unit's own build rate.
+        let own_rate = enh_unit
+            .map(|u| if u.enh.build_rate > 0 { u.enh.build_rate } else { enh_type.map_or(1, |t| t.build_rate) })
+            .unwrap_or(1)
+            .max(1);
         for (r, slot) in &e.headers {
-            b.text(
-                r[0] + 2.0,
-                r[1] + 2.0,
-                1.3,
-                &crate::command_card::localized_slot_label(slot),
-                [0.55, 0.72, 0.90, 1.0],
-            );
+            let cur = installed
+                .iter()
+                .find(|(s, _)| s == slot)
+                .and_then(|(_, n)| enh_type.and_then(|t| t.ext.enhancement(n)))
+                .map(|sp| crate::loc::enhancement_name(&enh_uid, &sp.name, &sp.display));
+            let head = match cur {
+                Some(n) => format!("{}: {n}", crate::command_card::localized_slot_label(slot)),
+                None => crate::command_card::localized_slot_label(slot),
+            };
+            b.draw_px(r[0] + 2.0, r[1] + 2.0, 10.5, true, &head.to_uppercase(), r[2] - 4.0, [0.55, 0.72, 0.90, 1.0]);
         }
+        let full = e.row_h >= ENH_ROW_H;
+        let has_btn = |idx: usize| e.remove.iter().chain(&e.cancel).any(|(_, k)| *k == idx);
         for (r, row, idx) in &e.rows {
             let hover = session.ui.hud_hover == Some(HudAction::EnhanceRow(*idx as u16));
+            let focus = session.ui.enh_focus == Some(*idx);
             let (bg, txt) = match row.state {
-                EnhState::Installed => ([0.10, 0.30, 0.16, 0.95], [0.70, 1.0, 0.72, 1.0]),
+                EnhState::Installed => ([0.025, 0.10, 0.045, 0.95], [0.70, 1.0, 0.72, 1.0]),
                 EnhState::Available => (if hover { slot_hover } else { slot_bg }, [0.94, 0.97, 1.0, 1.0]),
-                EnhState::Locked => ([0.07, 0.08, 0.10, 0.90], [0.45, 0.50, 0.56, 1.0]),
+                EnhState::Locked => {
+                    (if hover { [0.10, 0.12, 0.15, 0.92] } else { [0.07, 0.08, 0.10, 0.90] }, [0.58, 0.62, 0.68, 1.0])
+                }
                 EnhState::InProgress(_) => (slot_bg, [1.0, 0.95, 0.70, 1.0]),
             };
             b.bg(*r, bg);
             if let EnhState::InProgress(p) = row.state {
-                b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.035, 0.15, 0.065, 0.95]);
             }
             // Phase 100: queued rows carry their queue position and an amber border.
             let queued = session.ui.enh_queue.position(e.unit, &row.name);
-            let brd = if queued.is_some() {
+            let brd = if focus {
+                [0.45, 0.92, 1.0, 1.0]
+            } else if queued.is_some() {
                 [1.0, 0.74, 0.20, 0.95]
             } else if hover {
                 slot_brd_active
             } else {
                 slot_brd
             };
-            b.outline(*r, 1.0, brd);
-            let cost = match (row.state, queued) {
-                (EnhState::Installed, _) => "OK".to_string(),
+            b.outline(*r, if focus { 2.0 } else { 1.0 }, brd);
+            let spec = enh_type.and_then(|t| t.ext.enhancement(&row.name));
+            let kind = match (enh_type, spec) {
+                (Some(t), Some(sp)) => crate::upgrades::EnhKind::of(session.world.catalog(), t, sp),
+                _ => crate::upgrades::EnhKind::Other,
+            };
+            // Icon: FA's own enhancement button when the install has it, else the original
+            // pictogram of the effect kind, else a tinted tile.
+            let isz = if full { 34.0 } else { 24.0 };
+            let ir = [r[0] + 4.0, r[1] + (r[3] - isz) * 0.5, isz, isz];
+            let alpha = if row.state == EnhState::Locked { 0.55 } else { 1.0 };
+            let fa_icon = crate::upgrades::fa_icon_id(&enh_uid, &row.name);
+            if !fa_icon.is_some_and(|id| b.icon(&id, ir, alpha)) && !b.icon(kind.icon_id(), ir, alpha) {
+                let k = kind.tint();
+                b.fg(ir, [k[0] * 0.16, k[1] * 0.16, k[2] * 0.16, 0.95]);
+                b.outline(ir, 1.0, [k[0], k[1], k[2], alpha]);
+                b.fg([ir[0] + isz * 0.3, ir[1] + isz * 0.3, isz * 0.4, isz * 0.4], [k[0], k[1], k[2], alpha]);
+            }
+            let tx = ir[0] + isz + 6.0;
+            let right = r[0] + r[2] - if has_btn(*idx) { 31.0 } else { 5.0 };
+            let badge = match (row.state, queued) {
+                (EnhState::Installed, _) => crate::loc::tr("hud.enh.installed", "Installed"),
                 (EnhState::InProgress(p), _) => format!("{}%", p / 10),
                 (_, Some(q)) => format!("#{q}"),
-                _ => format!("M{}", fmt_cost(row.cost_mass)),
+                _ => String::new(),
             };
-            let cw = text_w(&cost, 1.3);
-            let max_chars = (((r[2] - cw - 14.0) / (4.0 * 1.3)).floor().max(3.0)) as usize;
+            let bw = if badge.is_empty() { 0.0 } else { b.measure_px(&badge, 10.0, true) + 6.0 };
+            if !badge.is_empty() {
+                b.draw_px_right(right, r[1] + 4.0, 10.0, true, &badge, bw, txt);
+            }
             let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
-            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl, max_chars), txt);
-            b.text(r[0] + r[2] - cw - 5.0, r[1] + 8.0, 1.3, &cost, txt);
+            b.draw_px(tx, r[1] + 3.0, 11.5, true, &enh_lbl, (right - bw - tx).max(8.0), txt);
+            let cost = crate::loc::tr("hud.enh.cost", "M {m}  E {e}  {t} s")
+                .replace("{m}", &(row.cost_mass / SCALE).to_string())
+                .replace("{e}", &(row.cost_energy / SCALE).to_string())
+                .replace("{t}", &crate::upgrades::build_secs(row.build_work, own_rate).to_string());
+            let sub = if row.state == EnhState::Locked { [0.70, 0.74, 0.80, 1.0] } else { [0.84, 0.90, 0.96, 1.0] };
+            b.draw_px(tx, r[1] + 17.0, 10.0, false, &cost, (r[0] + r[2] - 5.0 - tx).max(8.0), sub);
+            if full && let (Some(t), Some(sp)) = (enh_type, spec) {
+                let (line, col) = match crate::upgrades::lock_reason(t, row, &installed) {
+                    Some(why) => (why, [1.0, 0.70, 0.42, 1.0]),
+                    None => (crate::upgrades::effect_summary(session.world.catalog(), t, sp), [0.78, 0.86, 0.92, 1.0]),
+                };
+                b.draw_px(tx, r[1] + 30.0, 10.0, false, &line, (r[0] + r[2] - 5.0 - tx).max(8.0), col);
+            }
         }
+        // Phase 198: Remove (installed) and cancel (queued / running) buttons.
+        for (list, is_remove) in [(&e.remove, true), (&e.cancel, false)] {
+            for (r, idx) in list {
+                let act = if is_remove { HudAction::EnhRemove(*idx as u16) } else { HudAction::EnhCancel(*idx as u16) };
+                let hover = session.ui.hud_hover == Some(act);
+                b.bg(*r, if hover { [0.42, 0.14, 0.12, 0.96] } else { [0.16, 0.07, 0.07, 0.94] });
+                b.outline(*r, 1.0, if hover { [1.0, 0.55, 0.45, 1.0] } else { [0.70, 0.32, 0.28, 0.95] });
+                // Remove: the removal pictogram (a minus without the atlas); cancel: a stop square.
+                if !is_remove {
+                    b.fg([r[0] + 7.0, r[1] + 7.0, 10.0, 10.0], [1.0, 0.85, 0.80, 1.0]);
+                } else if !b.icon(
+                    crate::upgrades::EnhKind::Removal.icon_id(),
+                    [r[0] + 3.0, r[1] + 3.0, 18.0, 18.0],
+                    1.0,
+                ) {
+                    b.fg([r[0] + 5.0, r[1] + 11.0, 14.0, 2.0], [1.0, 0.85, 0.80, 1.0]);
+                }
+            }
+        }
+        let foot = crate::loc::tr(
+            "hud.enh.footer",
+            "LMB: install (requirements queue first)   RMB: cancel   {cycle}: choose   {key}: install",
+        )
+        .replace("{cycle}", &keymap.label(crate::keymap::Action::EnhanceCycle).unwrap_or_default())
+        .replace("{key}", &keymap.label(crate::keymap::Action::Enhance).unwrap_or_default());
+        b.draw_px(e.footer[0], e.footer[1] + 3.0, 10.0, false, &foot, e.footer[2], [0.55, 0.64, 0.74, 1.0]);
         // Phase 100: the enhancement queue (click / RMB cancels an entry).
         if !e.queue.is_empty() {
             let ql = crate::loc::tr("hud.queue", "QUEUE");
@@ -4266,7 +4427,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 );
                 if running && let Some(j) = unit.and_then(|u| u.build.as_ref()) {
                     let p = j.progress_permille() as f32 / 1000.0;
-                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.035, 0.15, 0.065, 0.95]);
                 }
                 b.outline(*r, 1.0, if hover { slot_brd_active } else { [1.0, 0.74, 0.20, 0.9] });
                 let spec = spec_of(name);
@@ -4362,11 +4523,13 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             None => Vec::new(),
         },
         HudAction::EnhanceRow(i) => match session.enhancement_panel().and_then(|(uid, rows)| {
-            let type_id = session.world.unit(uid).map(|u| u.type_id.clone()).unwrap_or_default();
-            rows.get(i as usize).cloned().map(|r| (type_id, r))
+            let u = session.world.unit(uid)?;
+            rows.get(i as usize).cloned().map(|r| (u, r))
         }) {
-            Some((type_id, r)) => {
-                let rate = session.card_build_rate().max(1);
+            Some((u, r)) => {
+                let type_id = u.type_id.clone();
+                let t = cat.get(&type_id);
+                let rate = if u.enh.build_rate > 0 { u.enh.build_rate } else { t.map_or(1, |t| t.build_rate) };
                 let enh_title = crate::loc::enhancement_name(&type_id, &r.name, &r.display);
                 let slot_lbl = crate::command_card::localized_slot_label(&r.slot);
                 let l_mass = crate::loc::tr("tt.mass", "Mass");
@@ -4375,33 +4538,82 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                 let mut v = vec![
                     format!("{enh_title} ({slot_lbl})"),
                     format!(
-                        "{l_mass} {}  {l_energy} {}  {l_time} {:.0}s",
+                        "{l_mass} {}  {l_energy} {}  {l_time} {}s",
                         r.cost_mass / SCALE,
                         r.cost_energy / SCALE,
-                        r.build_work as f64 / rate as f64 / TICK_HZ as f64
+                        crate::upgrades::build_secs(r.build_work, rate)
                     ),
                 ];
+                // Phase 198: the effect from the blueprint data, then FA's own description.
+                if let Some((t, sp)) = t.and_then(|t| t.ext.enhancement(&r.name).map(|sp| (t, sp))) {
+                    for line in crate::loc::word_wrap(&crate::upgrades::effect_summary(cat, t, sp), 48) {
+                        v.push(line);
+                    }
+                    if sp.upkeep_per_tick > 0 || sp.shield.as_ref().is_some_and(|s| s.upkeep_per_tick > 0) {
+                        let up = sp.upkeep_per_tick + sp.shield.as_ref().map_or(0, |s| s.upkeep_per_tick);
+                        v.push(
+                            crate::loc::tr("tt.enh_upkeep", "Upkeep: {v} energy/s while active")
+                                .replace("{v}", &(up * TICK_HZ as i64 / SCALE).to_string()),
+                        );
+                    }
+                }
                 if let Some(desc) = crate::loc::enhancement_description(&type_id, &r.name) {
                     for line in crate::loc::word_wrap(&desc, 48).into_iter().take(4) {
                         v.push(line);
                     }
                 }
-                v.push(match (r.state, &r.prerequisite) {
-                    (EnhState::Installed, _) => crate::loc::tr("tt.installed", "Installed"),
-                    (EnhState::InProgress(p), _) => {
-                        format!("{} {}%", crate::loc::tr("tt.installing", "Installing"), p / 10)
-                    }
-                    (EnhState::Locked, Some(p)) => {
-                        let pre_name = crate::loc::enhancement_name(&type_id, p, p);
-                        format!("{} {pre_name}", crate::loc::tr("tt.requires", "Requires"))
-                    }
-                    (EnhState::Locked, None) => crate::loc::tr("tt.slot_occupied", "Slot occupied"),
-                    (EnhState::Available, _) => crate::loc::tr("tt.click_install", "Click to install"),
+                let queued = session.ui.enh_queue.position(u.id, &r.name).is_some();
+                v.push(match r.state {
+                    EnhState::Installed => crate::loc::tr("tt.installed", "Installed"),
+                    EnhState::InProgress(p) => format!(
+                        "{} {}%  -  {}",
+                        crate::loc::tr("tt.installing", "Installing"),
+                        p / 10,
+                        crate::loc::tr("tt.enh_rmb_cancel", "RMB: cancel")
+                    ),
+                    _ if queued => crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel"),
+                    EnhState::Locked => t
+                        .and_then(|t| crate::upgrades::lock_reason(t, &r, &u.enh.installed))
+                        .unwrap_or_else(|| crate::loc::tr("tt.slot_occupied", "Slot occupied")),
+                    EnhState::Available => crate::loc::tr("tt.click_install", "Click to install"),
                 });
                 v
             }
             None => Vec::new(),
         },
+        HudAction::ToggleUpgrades => {
+            let mut v = vec![crate::loc::tr("hud.upgrades", "Upgrades")];
+            for line in crate::loc::word_wrap(
+                &crate::loc::tr(
+                    "tt.upgrades_desc",
+                    "Commander enhancements: engineering suites for T2 / T3 construction, weapons, shields, sensors, economy and teleporter, fitted to the left arm, right arm and back.",
+                ),
+                46,
+            ) {
+                v.push(line);
+            }
+            let kl = crate::loc::tr("tt.key", "Key");
+            v.push(format!(
+                "{kl}: {}  /  {}",
+                keymap.label(crate::keymap::Action::Enhance).unwrap_or_default(),
+                keymap.label(crate::keymap::Action::EnhanceCycle).unwrap_or_default()
+            ));
+            v
+        }
+        HudAction::EnhRemove(i) | HudAction::EnhCancel(i) => {
+            let Some((uid, rows)) = session.enhancement_panel() else { return Vec::new() };
+            let Some(r) = rows.get(i as usize) else { return Vec::new() };
+            let type_id = session.world.unit(uid).map(|u| u.type_id.clone()).unwrap_or_default();
+            let name = crate::loc::enhancement_name(&type_id, &r.name, &r.display);
+            if matches!(hit, HudAction::EnhRemove(_)) {
+                vec![
+                    crate::loc::tr("tt.enh_remove", "Remove {name}").replace("{name}", &name),
+                    crate::loc::tr("tt.enh_remove_desc", "Uninstalls it to free the slot for another upgrade."),
+                ]
+            } else {
+                vec![crate::loc::tr("tt.enh_cancel", "Cancel {name}").replace("{name}", &name)]
+            }
+        }
         HudAction::CardTab(t) => {
             let entries = crate::loc::tr("tt.entries", "entries");
             let next_tab = crate::loc::tr("tt.next_tab", "Next tab");

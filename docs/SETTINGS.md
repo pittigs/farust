@@ -99,6 +99,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_HELP` | snapshot hook: `overlay` (F1 hotkeys) or `hint:<id>` (first-time hint card) |
 | `FARUST_SNAPSHOT_PAD` | snapshot hook: the pad as the last input — menu `hints`, `gamepad` (Keys > Gamepad), `osk` (on-screen keyboard); match `radial`, `orders`, `overlay`; add `,shapes` for shape glyphs |
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
+| `FARUST_ENH_AUDIT` | enhancement audit tests: append the Phase 198 table to this file |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
 | `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
 | `FARUST_SWEEP135` | Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated |

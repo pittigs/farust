@@ -12601,3 +12601,228 @@ stand in for it). UEF air/naval factory arm sliders are script-driven in FA
 those factories are now static while building instead of rotating wrongly, a smaller wrong.
 A factory placed partly on a slope can still sink its base into the uphill ground (seen in
 reproduction on SCMP_009's start slope); that is the Phase 139 grounding rule, not this bug.
+### Phase 198 — Visible commander upgrade button (done 2026-12-13; UI, plus a rules-35 sim fix)
+**Status.** Done on `t3/commander-upgrade-button` (based on `f76e534`). The UI and presentation
+work leaves the sim alone. One separate sim commit fixes two enhancement-data bugs found by the
+audit: **RULES_VERSION 34 → 35**, with legacy entry 34 → `f76e534`, sample patch / season
+`base_rules` 35 and the golden `rules` line 35. Other branches also take 35 today, so renumber at
+merge. The golden pins and `sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) are unchanged.
+
+**What was missing.** The owner reported: "I don't see the upgrade button for the commander".
+- The enhancement panel opened only with K, and nothing on screen pointed to it.
+- K with the panel closed started the first available enhancement directly.
+- Rows showed name, cost and a progress bar. There was no effect text, no reason why a row was
+  locked, no remove / cancel button, and the build time was the blueprint's, not the commander's.
+- The gamepad could not reach enhancements at all.
+
+**New entry point.**
+- **Upgrades tab.** Whenever the selection holds a unit with enhancements (ACU, SCU, content
+  commanders), the command card shows an **Upgrades** tab: an icon plus the label, at the end
+  of the T1–T4 tech-tab row, as in FA.
+  - The tech tabs narrow (40 px, 43 px step) to make room.
+  - The page button moves to the end of the category row.
+  - It is the same widget in the Modern and Classic HUD.
+  - Its tooltip names the hotkeys.
+  - During the first-time hint it gets an amber outline.
+- **Keyboard.**
+  - K toggles the panel.
+  - Shift+K opens it and moves a cyan focus to the next row that can be installed, with a banner.
+  - K then installs the focused row.
+  - Esc closes the panel.
+- **Gamepad.** The build radial gets an **Upgrades** item; non-builders open the upgrades ring
+  directly. A pick queues the enhancement, B goes back.
+- **Layout sweep.** Tested at 1280×720, 1280×800, 1920×1080, 2560×1440 and 3840×2160, at UI
+  scales 1.0 / 1.25 / 1.5 / 2.0, in both HUDs (`upgrades_tab_is_visible_clickable_and_opens_the_panel`).
+- **First-time hint.** The Phase 174 enhancement hint now waits 3 minutes (was 120 s). It fires
+  when the commander is selected, points at the tab and explains it.
+
+**Panel.**
+- **Layout.** Grouped by slot. Each header reads "SLOT: installed name".
+- **Rows.** Each row has three lines:
+  - icon (FA enhancement button from `textures.scd` when present, else a kind pictogram),
+    name, and a state badge (Installed / % / queue #);
+  - `M … E … … s`, with the time at the **unit's own** build rate;
+  - the lock reason in amber ("Needs X first", "Replaces X in this slot", "Slot taken by X") or
+    a one-line effect summary built from the data (`src/upgrades.rs` `effect_summary`).
+- **Buttons.** 24 px **remove** (FA's `…Remove` enhancement) and **cancel** buttons sit on the
+  row. RMB also cancels.
+- **Tooltip.** Full FA description from the install's loc data, upkeep, state.
+- **Footer.** A key reminder.
+- **Compact rows.** Used when the screen is short.
+- **Strings.** 53 new `hud.*` / `tt.*` / `enh.*` keys in all eleven tables.
+- **UI snapshots.** New `HUD_{Modern,Classic}_Upgrades` state (us / de × 3 sizes). The
+  `Enhancements` and `Match` states were re-approved.
+
+**Enhancement audit** (`src/skirmish/enhancement_audit_tests.rs`). For every enhancement it:
+- starts it through `Command::Enhance` after its prerequisites;
+- compares cost and the measured install ticks with `BuildCostMass` / `BuildCostEnergy` /
+  `BuildTime ÷ rate`;
+- checks the effect keys on the unit;
+- checks that a missing prerequisite and an occupied slot are refused;
+- replays the command log through the replay codec (saves are replays) and compares
+  `state_hash`;
+- lists `ShowBones` / `HideBones`.
+
+Content rows run in CI. FA rows need the install; they ran locally on 2026-12-13. The stock FA
+install ships no SCU preset blueprints (`EnhancementPresetAssigned` units are a FAF addition),
+so the four SCUs are audited with every enhancement instead. Every row passed the cost, time,
+prerequisite, slot and replay checks.
+
+Gap labels in the table:
+- **bones**: the renderer has no per-bone visibility, so `ShowBones` / `HideBones` do nothing.
+- **assist regen**: `RegenAssistMult` (faster shield regen while assisted) is not modelled.
+- **Lua mechanic**: FA implements the effect in unit Lua; the blueprint has no effect keys.
+
+| unit | enhancement (slot) | FA / blueprint data | farust (install time at the unit's rate: effect) | result |
+| --- | --- | --- | --- | --- |
+| BLOOM_GARDENER | EngineeringGraft (LCH) | 720M 18000E BT 900 | 90.0s: builds T2 (16 entries), build rate 30, +3000 hp, regen +20 hp/s | ok |
+| BLOOM_GARDENER | AdvancedEngineeringGraft (LCH) | 2400M 72000E BT 2800, after EngineeringGraft | 93.4s: builds T3 (19 entries), build rate 90, +6000 hp, regen +40 hp/s | ok |
+| BLOOM_GARDENER | ThornLance (RCH) | 800M 24000E BT 800 | 80.0s: range 30 | ok |
+| BLOOM_GARDENER | SeedLauncher (RCH) | 600M 15000E BT 600 | 60.0s: faction layer values | ok |
+| BLOOM_GARDENER | DeepRoots (Back) | 900M 20000E BT 900 | 90.0s: faction layer values | ok |
+| BLOOM_GARDENER | SymbioticCarapace (Back) | 1800M 90000E BT 1600 | 160.0s: +6000 hp, regen +120 hp/s | ok |
+| BLOOM_GARDENER | Pollinator (Back) | 1200M 40000E BT 1200 | 120.0s: vision 36, faction layer values | ok |
+| RUSTBORN_FOREMAN | TechRig (LCH) | 720M 18000E BT 900 | 90.0s: builds T2 (16 entries), build rate 30, +3000 hp, regen +20 hp/s | ok |
+| RUSTBORN_FOREMAN | AdvancedTechRig (LCH) | 2400M 72000E BT 2800, after TechRig | 93.4s: builds T3 (19 entries), build rate 90, +6000 hp, regen +40 hp/s | ok |
+| RUSTBORN_FOREMAN | BigGun (RCH) | 900M 26000E BT 900 | 90.0s: range 30 | ok |
+| RUSTBORN_FOREMAN | MagnetArm (RCH) | 500M 12000E BT 600 | 60.0s: salvage values | ok |
+| RUSTBORN_FOREMAN | CargoFrame (Back) | 600M 14000E BT 700 | 70.0s: +2000 hp, salvage values | ok |
+| RUSTBORN_FOREMAN | Overclock (Back) | 1000M 30000E BT 1000 | 100.0s: build rate 40, regen -5 hp/s | ok |
+| LATTICE_KERNEL | CompilerT2 (LCH) | 680M 22000E BT 900 | 90.0s: builds T2 (20 entries), build rate 30, +2400 hp, regen +18 hp/s | ok |
+| LATTICE_KERNEL | CompilerT3 (LCH) | 2100M 88000E BT 2800, after CompilerT2 | 93.4s: builds T3 (25 entries), build rate 90, +4800 hp, regen +36 hp/s | ok |
+| LATTICE_KERNEL | SwarmCore (RCH) | 750M 28000E BT 800 | 80.0s: faction layer values | ok |
+| LATTICE_KERNEL | PhaseStep (RCH) | 850M 36000E BT 900 | 90.0s: teleport, faction layer values | ok |
+| LATTICE_KERNEL | Broadcast (Back) | 700M 26000E BT 800 | 80.0s: faction layer values | ok |
+| LATTICE_KERNEL | Redundancy (Back) | 650M 24000E BT 750 | 75.0s: faction layer values | ok |
+| LATTICE_KERNEL | Firewall (Back) | 1500M 105000E BT 1500 | 150.0s: shield 6500 | ok |
+| UAL0001 | AdvancedEngineering (LCH) | 720M 18000E BT 900 | 90.0s: builds T2 (28 entries), build rate 30, +3000 hp, regen +20 hp/s | ok · gap: bones |
+| UAL0001 | ChronoDampener (Back) | 2500M 125000E BT 1250 | 125.0s: weapon (2 total) | ok · gap: bones |
+| UAL0001 | CrysalisBeam (LCH) | 500M 15000E BT 500 | 50.0s: range 35 | ok · gap: bones |
+| UAL0001 | EnhancedSensors (RCH) | 750M 12500E BT 625 | 62.5s: vision 50, omni 100 | ok · gap: bones |
+| UAL0001 | HeatSink (RCH) | 500M 15000E BT 500 | 50.0s: rate of fire | ok · gap: bones |
+| UAL0001 | ResourceAllocation (Back) | 5000M 150000E BT 1000 | 100.0s: +18 mass/s, +2700 energy/s | ok · gap: bones |
+| UAL0001 | ResourceAllocationAdvanced (Back) | 5000M 150000E BT 1000, after ResourceAllocation | 100.0s: +36 mass/s, +5400 energy/s | ok · gap: bones |
+| UAL0001 | Shield (Back) | 1500M 93750E BT 1250 | 125.0s: shield 29000 | ok · gap: assist regen, bones |
+| UAL0001 | ShieldHeavy (Back) | 4500M 1000000E BT 2500, after Shield | 250.0s: shield 44000 | ok · gap: bones |
+| UAL0001 | T3Engineering (LCH) | 2400M 50000E BT 6000, after AdvancedEngineering | 200.0s: builds T3 (41 entries), build rate 90, +6000 hp, regen +15 hp/s | ok · gap: bones |
+| UAL0001 | Teleporter (Back) | 15000M 1500000E BT 3000 | 300.0s: teleport | ok · gap: bones |
+| UAL0301 | EngineeringFocusingModule (LCH) | 2100M 75000E BT 9000 | 150.0s: build rate 90 | ok |
+| UAL0301 | ResourceAllocation (RCH) | 2500M 30000E BT 6000 | 100.0s: +11 mass/s, +900 energy/s | ok |
+| UAL0301 | Sacrifice (LCH) | 150M 2500E BT 750 | 12.5s | gap: Lua mechanic |
+| UAL0301 | Shield (Back) | 1500M 93750E BT 7500 | 125.0s: shield 20000 | ok · gap: assist regen, bones |
+| UAL0301 | ShieldHeavy (Back) | 2250M 135000E BT 9000, after Shield | 150.0s: shield 35000 | ok |
+| UAL0301 | StabilitySuppressant (RCH) | 1000M 93750E BT 7500 | 125.0s: damage | ok |
+| UAL0301 | SystemIntegrityCompensator (Back) | 1800M 90000E BT 9000 | 150.0s: regen +300 hp/s | ok · gap: bones |
+| UAL0301 | Teleporter (Back) | 15000M 1500000E BT 18000 | 300.0s: teleport | ok · gap: bones |
+| UEL0001 | AdvancedEngineering (LCH) | 720M 18000E BT 900 | 90.0s: builds T2 (29 entries), build rate 30, +3000 hp, regen +20 hp/s | ok · gap: bones |
+| UEL0001 | DamageStablization (LCH) | 3000M 225000E BT 2000 | 200.0s: regen +200 hp/s | ok · gap: bones |
+| UEL0001 | HeavyAntiMatterCannon (RCH) | 800M 24000E BT 800 | 80.0s: range 30, damage | ok · gap: bones |
+| UEL0001 | LeftPod (Back) | 120M 2400E BT 400 | 40.0s | gap: Lua mechanic, bones |
+| UEL0001 | ResourceAllocation (RCH) | 5000M 150000E BT 1000 | 100.0s: +14 mass/s, +3300 energy/s | ok · gap: bones |
+| UEL0001 | RightPod (Back) | 120M 2400E BT 400, after LeftPod | 40.0s | gap: Lua mechanic |
+| UEL0001 | Shield (Back) | 1500M 112500E BT 1500 | 150.0s: shield 24000 | ok · gap: assist regen, bones |
+| UEL0001 | ShieldGeneratorField (Back) | 3000M 450000E BT 2000, after Shield | 200.0s: shield 36000 | ok |
+| UEL0001 | T3Engineering (LCH) | 2400M 50000E BT 6000, after AdvancedEngineering | 200.0s: builds T3 (41 entries), build rate 90, +6000 hp, regen +15 hp/s | ok |
+| UEL0001 | TacticalMissile (Back) | 1000M 50000E BT 1000 | 100.0s: missile launcher | ok · gap: bones |
+| UEL0001 | TacticalNukeMissile (Back) | 10800M 630000E BT 3600, after TacticalMissile | 360.0s: missile launcher | ok · gap: bones |
+| UEL0001 | Teleporter (Back) | 15000M 1500000E BT 3000 | 300.0s: teleport | ok · gap: bones |
+| UEL0301 | AdvancedCoolingUpgrade (LCH) | 1000M 45000E BT 5000 | 83.4s: rate of fire | ok |
+| UEL0301 | HighExplosiveOrdnance (RCH) | 1500M 60000E BT 6000 | 100.0s: damage | ok · gap: bones |
+| UEL0301 | Pod (Back) | 120M 2400E BT 2400 | 40.0s | gap: Lua mechanic |
+| UEL0301 | RadarJammer (Back) | 1000M 31250E BT 7500 | 125.0s: jammer / stealth field | ok · gap: bones |
+| UEL0301 | ResourceAllocation (RCH) | 2500M 30000E BT 6000 | 100.0s: +10 mass/s, +900 energy/s | ok · gap: bones |
+| UEL0301 | SensorRangeEnhancer (LCH) | 1000M 20000E BT 5000 | 83.4s: vision 40, omni 72 | ok · gap: bones |
+| UEL0301 | Shield (Back) | 2000M 93750E BT 7500 | 125.0s: shield 32000 | ok · gap: assist regen, bones |
+| UEL0301 | ShieldGeneratorField (Back) | 3000M 210000E BT 9000, after Shield | 150.0s: shield 52000 | ok · gap: bones |
+| URL0001 | AdvancedEngineering (LCH) | 720M 18000E BT 900 | 90.0s: builds T2 (30 entries), build rate 30, +3500 hp, regen +20 hp/s | ok · gap: bones |
+| URL0001 | CloakingGenerator (Back) | 6000M 750000E BT 3000, after StealthGenerator | 300.0s: +15000 hp, stealth / cloak | ok |
+| URL0001 | CoolingUpgrade (LCH) | 800M 24000E BT 800 | 80.0s: range 30, rate of fire | ok · gap: bones |
+| URL0001 | MicrowaveLaserGenerator (RCH) | 4000M 500000E BT 2000 | 200.0s: weapon (2 total) | ok · gap: bones |
+| URL0001 | NaniteTorpedoTube (RCH) | 1500M 37500E BT 1500 | 150.0s: weapon (2 total) | ok · gap: bones |
+| URL0001 | ResourceAllocation (Back) | 5000M 150000E BT 1000 | 100.0s: +12 mass/s, +3500 energy/s | ok · gap: bones |
+| URL0001 | StealthGenerator (Back) | 350M 5250E BT 350 | 35.0s: stealth / cloak | ok · gap: bones |
+| URL0001 | T3Engineering (LCH) | 2400M 50000E BT 6000, after AdvancedEngineering | 200.0s: builds T3 (42 entries), build rate 90, +7000 hp, regen +15 hp/s | ok |
+| URL0001 | Teleporter (Back) | 15000M 1500000E BT 3000 | 300.0s: teleport | ok · gap: bones |
+| URL0301 | CloakingGenerator (Back) | 9000M 1200000E BT 18000, after StealthGenerator | 300.0s: +15000 hp, stealth / cloak | ok |
+| URL0301 | EMPCharge (LCH) | 2250M 90000E BT 9000 | 150.0s | gap: Lua mechanic |
+| URL0301 | FocusConvertor (RCH) | 1000M 45000E BT 5000 | 83.4s: damage | ok |
+| URL0301 | NaniteMissileSystem (Back) | 1000M 30000E BT 7500 | 125.0s: weapon (2 total) | ok |
+| URL0301 | ResourceAllocation (RCH) | 2500M 30000E BT 6000 | 100.0s: +10 mass/s, +900 energy/s | ok |
+| URL0301 | SelfRepairSystem (Back) | 2250M 112500E BT 9000 | 150.0s: regen +400 hp/s | ok |
+| URL0301 | StealthGenerator (Back) | 3000M 112500E BT 9000 | 150.0s: stealth / cloak | ok |
+| URL0301 | Switchback (LCH) | 2100M 75000E BT 9000 | 150.0s: build rate 90 | ok |
+| XSL0001 | AdvancedEngineering (LCH) | 720M 18000E BT 900 | 90.0s: builds T2 (28 entries), build rate 30, +3000 hp, regen +20 hp/s | ok · gap: bones |
+| XSL0001 | AdvancedRegenAura (RCH) | 1500M 31250E BT 1250, after RegenAura | 125.0s: aura field | ok |
+| XSL0001 | BlastAttack (LCH) | 4500M 300000E BT 3000 | 300.0s: damage | ok · gap: bones |
+| XSL0001 | DamageStabilization (Back) | 2000M 90000E BT 2000 | 200.0s: +6000 hp, regen +75 hp/s | ok · gap: bones |
+| XSL0001 | DamageStabilizationAdvanced (Back) | 4500M 450000E BT 3000, after DamageStabilization | 300.0s: +20000 hp, regen +150 hp/s | ok · gap: bones |
+| XSL0001 | Missile (Back) | 1000M 50000E BT 1000 | 100.0s: missile launcher | ok · gap: bones |
+| XSL0001 | RateOfFire (RCH) | 800M 24000E BT 800 | 80.0s: range 30, rate of fire | ok · gap: bones |
+| XSL0001 | RegenAura (RCH) | 600M 4500E BT 600 | 60.0s: aura field | ok · gap: bones |
+| XSL0001 | ResourceAllocation (Back) | 5000M 150000E BT 1000 | 100.0s: +16 mass/s, +3000 energy/s | ok · gap: bones |
+| XSL0001 | ResourceAllocationAdvanced (Back) | 5000M 150000E BT 1000, after ResourceAllocation | 100.0s: +32 mass/s, +6000 energy/s | ok · gap: bones |
+| XSL0001 | T3Engineering (LCH) | 2400M 50000E BT 6000, after AdvancedEngineering | 200.0s: builds T3 (38 entries), build rate 90, +4000 hp, regen +15 hp/s | ok · gap: bones |
+| XSL0001 | Teleporter (Back) | 15000M 1500000E BT 3000 | 300.0s: teleport | ok · gap: bones |
+| XSL0301 | DamageStabilization (LCH) | 1750M 75000E BT 7500 | 125.0s: +14000 hp, regen +250 hp/s | ok · gap: bones |
+| XSL0301 | EngineeringThroughput (LCH) | 2100M 75000E BT 9000 | 150.0s: build rate 90 | ok |
+| XSL0301 | EnhancedSensors (Back) | 1000M 20000E BT 5000 | 83.4s: vision 40, omni 72 | ok · gap: bones |
+| XSL0301 | Missile (Back) | 1000M 50000E BT 6000 | 100.0s: missile launcher | ok · gap: bones |
+| XSL0301 | Overcharge (RCH) | 3500M 270000E BT 15000 | 250.0s | gap: Lua mechanic |
+| XSL0301 | Shield (Back) | 1500M 140625E BT 7500 | 125.0s: shield 25000 | ok · gap: assist regen, bones |
+| XSL0301 | Teleporter (RCH) | 15000M 1500000E BT 18000 | 300.0s: teleport | ok · gap: bones |
+
+**Gaps fixed (sim, rules 35, own commit):**
+- **Rustborn Foreman Overclock.** A negative `NewRegenRate` was dropped by
+  `fa_enhancement_buffs`, so the documented drawback (−5 hp/s, `docs/FACTIONS.md`) never
+  applied. It applies now; total regen stays clamped at 0.
+- **Aeon SCU Stability Suppressant.** `NewDamageRadiusMod` (+4 blast radius, FA Lua
+  `AddDamageRadiusMod`) was not read. It now adds to the primary weapon's damage radius.
+
+**Open (not fixed here):**
+- **Upgrade bones.** Most FA ACU / SCU enhancements show or hide mesh bones. farust's skinned
+  renderer has no bone visibility, so a commander looks the same before and after an upgrade.
+  Whether the upgrade parts are always drawn depends on each mesh; this was not checked visually.
+  - Needs: a per-instance bone mask in the unit renderer, FA's default-hidden upgrade bones
+    (FA hides them from unit Lua `OnCreate`), and the installed set from `u.enh.installed`.
+  - Presentation only. Its own phase.
+- **FA Lua mechanics** (no effect keys in the blueprint):
+  - UEF ACU **LeftPod / RightPod** and UEF SCU **Pod**: engineering drones;
+  - Aeon SCU **Sacrifice**: the SCU gives its mass to a building it dies into;
+  - Cybran SCU **EMPCharge**: EMP on the main gun;
+  - Seraphim SCU **Overcharge**: an SCU overcharge weapon.
+
+  They install, cost what FA charges and can be removed, but do nothing yet. Each needs new sim
+  behaviour, so each is a rules change.
+- **`RegenAssistMult`** (UEF / Aeon / Seraphim shield enhancements): shield regen is not faster
+  while engineers assist. Small sim change, rules bump.
+- **Pre-existing, seen in the UI audit:** the unit view's `STEALTH` status flag
+  (`src/ui_parity.rs` `flags.push("STEALTH")`) is hard-coded English. The Upgrades fixture
+  avoids it. Not touched here, because it belongs to another phase's file.
+
+**AI use of enhancements (report only, nothing changed).** No AI issues `Command::Enhance`:
+not the skirmish AI at any difficulty (legacy / easy / normal / hard / adaptive), not Nemesis, and the same for every
+faction, FA and content alike. `grep` finds no enhancement reference in `src/skirmish_ai*`,
+`src/ai_*.rs` or `src/nemesis*`. Enhancements reach the sim only from the player UI (command
+card, panel, gamepad), map / campaign scripts (`map_script.rs` → `script_apply_enhancement`)
+and the mod-SDK sandbox. The AI commander therefore stays T1-engineering with its stock gun
+all game. This is a real gap against FA, whose AI upgrades its ACU. It is AI build logic, so it
+is out of scope here; it is listed for the AI / Nemesis phases.
+
+**Not verified.**
+- Shift+K focus and K install in a live game on screen. They are covered by
+  `keys_choose_and_install_and_buttons_remove_and_cancel` and the snapshot suite, but the owner
+  was playing on this machine.
+- Gamepad radial on a real pad (unit test only).
+- The FA enhancement icons in the panel. They load from `textures.scd` in the atlas; no render
+  with FA art was committed (no FA assets in git), and the snapshot suite uses pictograms.
+- The FA audit rows on another machine (the FA install is needed).
+- **`perf-budget --check` timing.** It failed on 2026-12-13 with load average 30–55: other
+  agents' test runs and the owner's game were running.
+  - menu_shell load: about 72 ms against the baseline's 27.9 ms, in every run.
+  - render_crowd frame: +9 to +46 %, swinging between runs.
+  - Base `f76e534` built and run under the same conditions fails the same way, with no head–base
+    difference (interleaved runs).
+  - Scene hashes and workloads match the baseline, except menu_shell: +284 vertices from the
+    longer K / Shift+K key descriptions.
+
+  Re-check on an idle machine.

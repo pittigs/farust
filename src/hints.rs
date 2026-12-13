@@ -65,7 +65,7 @@ impl HintId {
                 "You spend more than you earn, so everything builds slower. The economy panel shows the efficiency; pause some production or build more extractors and generators."
             }
             HintId::Enhancement => {
-                "Your commander can install upgrades. Press {key:enhance} to open the enhancement panel and pick a slot; it costs mass and energy over time."
+                "Your commander can get stronger: click Upgrades beside the tech tabs (or press {key:enhance}) for T2 / T3 engineering, weapons, shields and more. Each upgrade costs mass and energy over time."
             }
             HintId::Transport => {
                 "Transports carry land units. Select units and press {key:order_load} on the transport, then use {key:unload} to drop them off."
@@ -93,6 +93,8 @@ pub fn parse_seen(v: &str) -> Vec<HintId> {
 pub const HINT_SECS: f64 = 14.0;
 /// Seconds between two detection passes.
 const CHECK_EVERY: f64 = 0.5;
+/// Phase 198: the enhancement hint waits for three minutes of play.
+const ENHANCEMENT_HINT_TICKS: u64 = 180 * crate::sim::TICK_HZ;
 /// No hint in the first seconds of a match (the opening is busy enough).
 const QUIET_TICKS: u64 = 5 * crate::sim::TICK_HZ;
 
@@ -191,8 +193,10 @@ pub fn detect(session: &PlaySession) -> Vec<HintId> {
         .filter(|u| u.alive && u.army == army)
         .collect();
     let enh_type = |t: &str| cat.get(t).is_some_and(|ty| ty.ext.enhancements.iter().any(|e| !e.is_removal()));
+    // Phase 198: the first time the commander is selected after a few minutes of play the
+    // card points at the Upgrades tab (the HUD outlines it while this hint shows).
     if (session.ui.enh_open && session.enhancement_panel().is_some())
-        || (session.world.tick() >= 120 * crate::sim::TICK_HZ && selected.iter().any(|u| enh_type(&u.type_id)))
+        || (session.world.tick() >= ENHANCEMENT_HINT_TICKS && selected.iter().any(|u| enh_type(&u.type_id)))
     {
         out.push(HintId::Enhancement);
     }
