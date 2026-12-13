@@ -1212,8 +1212,8 @@ struct UnitRenderAssets {
 /// Phase 179: a structure type's idle life resolved against its rig.
 #[derive(Debug, Clone, Default)]
 struct IdleRuntime {
-    /// Seconds each gate (`[Always, Active]`) takes to spin up / down (FA rotator accel).
-    spin_secs: [f32; 2],
+    /// Seconds each gate (`[Always, Active, Stopped]`) takes to spin up / down (FA rotator accel).
+    spin_secs: [f32; crate::sca::IDLE_GATES],
     /// Seconds after which every held slider / turn / open clip has arrived.
     open_secs: f32,
     /// Gate of `rig.hold_open` and of the looping `rig.activate` clip.
@@ -1249,6 +1249,84 @@ pub struct IdleResolve {
     pub clips: (usize, usize),
     /// Effects whose bones resolved (emitter compilation is checked against the library).
     pub effects: (usize, usize),
+}
+
+/// Phase 210: one bone the renderer moves by itself (not from a clip), and the data behind it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcMotion {
+    pub bone: String,
+    /// `spin`, `turn`, `swing`, `slide`, `glide`, `storage` (idle life), or the name rule that
+    /// moves it (`spinner`, `wheel`, `door`, `gear`, `nacelle`).
+    pub kind: &'static str,
+    /// `always`, `active` (paused / unpowered / intel or shield off stops it), `stopped` (only
+    /// while the unit stands still).
+    pub gate: &'static str,
+    /// The FA script file and function, or `Display.IdleLife`; `None`: moved for its name only.
+    pub source: Option<String>,
+}
+
+/// Phase 210: tilts the FA engine bones named by `CreateThrustController` (`(bone, source)`)
+/// with the flight model, the way the Phase 61 VTOL nacelle rule tilts content engines.
+fn set_thrust_bones(rig: &mut crate::sca::UnitRig, bones: &[(String, String)]) {
+    let idx: Vec<usize> = bones
+        .iter()
+        .filter_map(|(b, _)| rig.bones.iter().position(|x| x.name.trim().eq_ignore_ascii_case(b)))
+        .collect();
+    rig.controls.nacelle_bones = idx;
+}
+
+/// Phase 210: every bone `rig` moves by itself, with where it comes from (`life`: the idle life
+/// resolved onto it; `thrust`: FA thrust-controller engine bones).
+pub fn proc_motions(
+    rig: &crate::sca::UnitRig,
+    life: Option<&crate::structure_idle::IdleLife>,
+    thrust: &[(String, String)],
+) -> Vec<ProcMotion> {
+    use crate::sca::IdleMotion;
+    let name = |b: usize| rig.bones.get(b).map_or_else(String::new, |x| x.name.trim().to_string());
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim()) || (a.is_empty() && b.is_empty());
+    let src = |s: Option<&String>| {
+        s.map(|s| if s.is_empty() { "Display.IdleLife".to_string() } else { s.clone() })
+            .or_else(|| life.map(|_| "Display.IdleLife".to_string()))
+    };
+    let mut out = Vec::new();
+    for ib in &rig.controls.idle_bones {
+        let bone = name(ib.bone);
+        let is_root = ib.bone == 0;
+        let hit = |b: &str| same(b, &bone) || (is_root && b.is_empty());
+        let (kind, source) = match ib.motion {
+            IdleMotion::Spin { .. } | IdleMotion::Turn { .. } | IdleMotion::Sweep { .. } => {
+                let kind = match ib.motion {
+                    IdleMotion::Spin { .. } => "spin",
+                    IdleMotion::Turn { .. } => "turn",
+                    _ => "swing",
+                };
+                (kind, src(life.and_then(|l| l.rotators.iter().find(|r| hit(&r.bone))).map(|r| &r.source)))
+            }
+            IdleMotion::Hold { .. } | IdleMotion::PingPong { .. } => {
+                let kind = if matches!(ib.motion, IdleMotion::Hold { .. }) { "slide" } else { "glide" };
+                (kind, src(life.and_then(|l| l.sliders.iter().find(|r| hit(&r.bone))).map(|r| &r.source)))
+            }
+            IdleMotion::Storage { .. } => {
+                ("storage", src(life.and_then(|l| l.storage.iter().find(|r| hit(&r.bone))).map(|r| &r.source)))
+            }
+        };
+        let gate = match ib.gate {
+            0 => "always",
+            1 => "active",
+            _ => "stopped",
+        };
+        out.push(ProcMotion { bone, kind, gate, source });
+    }
+    for (b, rule) in rig.name_motion_bones() {
+        let bone = name(b);
+        let source = (rule == "nacelle")
+            .then(|| thrust.iter().find(|(t, _)| same(t, &bone)).map(|(_, s)| format!("{s} (CreateThrustController)")))
+            .flatten();
+        let kind = if source.is_some() { "thrust" } else { rule };
+        out.push(ProcMotion { bone, kind, gate: "always", source });
+    }
+    out
 }
 
 /// Phase 179: idle emitters the renderer can draw (it has no refraction pass: FA's heat
@@ -1289,7 +1367,7 @@ fn build_idle_runtime(
     clip: &dyn Fn(&str) -> Option<crate::sca::AnimClip>,
     mesh_per_m: f32,
 ) -> (Option<IdleRuntime>, IdleResolve) {
-    use crate::structure_idle::{Gate, Layer, SlideMode};
+    use crate::structure_idle::{Layer, SlideMode};
     let has_bone = |n: &str| n.is_empty() || rig.bones.iter().any(|b| b.name.trim().eq_ignore_ascii_case(n));
     let mut res = IdleResolve {
         rotators: (life.rotators.iter().filter(|r| has_bone(&r.bone)).count(), life.rotators.len()),
@@ -1301,7 +1379,8 @@ fn build_idle_runtime(
         effects: (0, life.effects.len()),
     };
     let resolved = rig.set_idle_bones(life, mesh_per_m);
-    let mut rt = IdleRuntime { spin_secs: [0.4; 2], open_gate: 0, loop_gate: 0, ..IdleRuntime::default() };
+    let mut rt =
+        IdleRuntime { spin_secs: [0.4; crate::sca::IDLE_GATES], open_gate: 0, loop_gate: 0, ..IdleRuntime::default() };
     for r in &life.rotators {
         let g = r.gate.index();
         let secs = if r.accel > 1e-3 { r.speed.abs() / r.accel } else { 0.4 };
@@ -1390,10 +1469,7 @@ fn build_idle_runtime(
             scale: e.scale,
             rate: e.rate,
             water: e.layer.map(|l| l == Layer::Water),
-            gate: match e.gate {
-                Gate::Always => 0,
-                Gate::Active => 1,
-            },
+            gate: e.gate.index() as u8,
         });
         any = true;
     }
@@ -1733,10 +1809,10 @@ struct UnitVis {
     idle_init: bool,
     /// The army's stored `[mass, energy]` fraction as drawn on storage tanks (eased).
     storage_fill: [f32; 2],
-    idle_level: [f32; 2],
-    idle_clock: [f32; 2],
-    idle_open: [f32; 2],
-    idle_fx_t: [f32; 2],
+    idle_level: [f32; crate::sca::IDLE_GATES],
+    idle_clock: [f32; crate::sca::IDLE_GATES],
+    idle_open: [f32; crate::sca::IDLE_GATES],
+    idle_fx_t: [f32; crate::sca::IDLE_GATES],
     // Phase 188: tread scroll phase (pattern periods) of the −X / +X tracks.
     tread_phase: [f32; 2],
 }
@@ -1821,10 +1897,10 @@ impl Default for UnitVis {
             last_inst_frame: 0,
             idle_init: false,
             storage_fill: [1.0; 2],
-            idle_level: [0.0; 2],
-            idle_clock: [0.0; 2],
-            idle_open: [0.0; 2],
-            idle_fx_t: [0.0; 2],
+            idle_level: [0.0; crate::sca::IDLE_GATES],
+            idle_clock: [0.0; crate::sca::IDLE_GATES],
+            idle_open: [0.0; crate::sca::IDLE_GATES],
+            idle_fx_t: [0.0; crate::sca::IDLE_GATES],
             tread_phase: [0.0; 2],
         }
     }
@@ -3318,10 +3394,17 @@ fn update_unit_vis<'a>(
     }
     // Phase 179: structure idle life. Live units are finished (construction is a ghost);
     // gated items run only while the unit is on (FA: paused, unpowered, intel off, stunned).
+    // Phase 210: also while its shield is switched on (UEL0307), and the `Stopped` gate (a mobile
+    // unit's `Display.IdleEffects`) only while it stands still.
     let idle_rt = asset.and_then(|a| a.idle.as_ref());
     if let Some(idle) = idle_rt {
-        let active = !u.build_paused && !u.maint_stalled && !u.enh.stalled && u.intel_off == 0 && u.stunned == 0;
-        let on = [true, active && !is_upgrading];
+        let active = !u.build_paused
+            && !u.maint_stalled
+            && !u.enh.stalled
+            && u.intel_off == 0
+            && u.stunned == 0
+            && (u.shield_max_hp == 0 || u.shield_on);
+        let on = [true, active && !is_upgrading, !u.moving];
         // Fresh units out of construction spin up; units already there when the view opens
         // are drawn running.
         let snap = !st.idle_init && !(is_new_unit && primed);
@@ -3336,7 +3419,7 @@ fn update_unit_vis<'a>(
         if !st.idle_init {
             st.idle_init = true;
             let ph = unit_anim_phase(u.id) * 60.0;
-            st.idle_clock = [ph; 2];
+            st.idle_clock = [ph; crate::sca::IDLE_GATES];
         }
         for g in 0..2 {
             let target = if on[g] { 1.0 } else { 0.0 };
@@ -3355,7 +3438,7 @@ fn update_unit_vis<'a>(
     }
     if let Some(clip) = rig.and_then(|r| r.activate.as_ref()) {
         let dur = clip.duration().max(1e-3);
-        let rate = idle_rt.map_or(1.0, |i| st.idle_level[usize::from(i.loop_gate.min(1))]);
+        let rate = idle_rt.map_or(1.0, |i| st.idle_level[usize::from(i.loop_gate).min(crate::sca::IDLE_GATES - 1)]);
         if !is_upgrading {
             st.activate_t = crate::sca::wrap_anim_time(st.activate_t + dt * rate, dur);
         }
@@ -3373,7 +3456,7 @@ fn update_unit_vis<'a>(
             if f.water.is_some_and(|w| w != in_water) {
                 continue;
             }
-            let g = usize::from(f.gate.min(1));
+            let g = usize::from(f.gate).min(crate::sca::IDLE_GATES - 1);
             let running = st.idle_level[g] > 0.5;
             let list = if running { &f.emitters } else { &f.emitters_off };
             let ems: Vec<&crate::effects::CompiledEmitter> =
@@ -4131,6 +4214,8 @@ fn build_unit_rig_and_fx(
     let is_staging = utype.ext.staging.is_some();
     let is_air = utype.domain == NavDomain::Air;
     let is_mobile = !utype.role.is_structure();
+    // Phase 210: bones move by their name only on content units (FA units: by script / clip).
+    let by_name = utype.ext.content_art.is_some();
     fx.is_factory = is_factory;
     fx.is_builder = is_builder;
     fx.is_transport = is_transport;
@@ -4308,7 +4393,14 @@ fn build_unit_rig_and_fx(
             // production cycle. Content factories keep the heuristic (their art has no FA
             // counterpart to check against).
             let factory_doors = is_factory && utype.ext.content_art.is_some();
-            rig.detect_procedural_bones(is_air, fx.winged, factory_doors, is_transport || is_staging, is_land_vehicle);
+            rig.detect_procedural_bones(
+                is_air,
+                fx.winged,
+                factory_doors,
+                is_transport || is_staging,
+                is_land_vehicle,
+                by_name,
+            );
 
             fx.motion_kind = if !is_mobile {
                 MotionAnimKind::Stationary
@@ -4331,7 +4423,14 @@ fn build_unit_rig_and_fx(
             let is_land_vehicle = is_mobile && !is_air && utype.domain != NavDomain::Naval;
             // Phase 192: same FA factory-door rule as the `Some` branch above.
             let factory_doors = is_factory && utype.ext.content_art.is_some();
-            rig.detect_procedural_bones(is_air, fx.winged, factory_doors, is_transport || is_staging, is_land_vehicle);
+            rig.detect_procedural_bones(
+                is_air,
+                fx.winged,
+                factory_doors,
+                is_transport || is_staging,
+                is_land_vehicle,
+                by_name,
+            );
             fx.motion_kind = if !is_mobile {
                 MotionAnimKind::Stationary
             } else if is_air {
@@ -4347,15 +4446,20 @@ fn build_unit_rig_and_fx(
     (rig, fx, lod_cutoff)
 }
 
-/// Phase 179: FA structure idle life extracted from the unit scripts, plus FA's
-/// `EffectTemplates` (expands `IdleEffect.template`).
+/// Phase 179: FA idle life extracted from the unit scripts, plus FA's `EffectTemplates`
+/// (expands `IdleEffect.template`). Phase 210: every FA unit, mobile ones included (UES0201's
+/// radar swing, URS0103's spinners); what moves on an FA unit is what its script moves.
 #[derive(Debug, Default)]
 struct FaIdle {
     lives: BTreeMap<String, crate::structure_idle::IdleLife>,
-    /// Structures whose FA unit script was read: what moves on them is what the script
-    /// moves, so bone names (`Spinner`, `Radar01`) start no spin of their own.
-    scripted: BTreeSet<String>,
+    /// Engine bones FA tilts in flight (`CreateThrustController`), with their script source.
+    thrust: BTreeMap<String, Vec<(String, String)>>,
     templates: BTreeMap<String, Vec<String>>,
+}
+
+/// Phase 210: the FA unit ids of `catalog` the script extractor reads (every non-content type).
+fn fa_script_ids(catalog: &crate::skirmish::Catalog) -> Vec<String> {
+    catalog.types.iter().filter(|(_, t)| t.ext.content_art.is_none()).map(|(k, _)| k.clone()).collect()
 }
 
 impl FaIdle {
@@ -4363,16 +4467,11 @@ impl FaIdle {
         if !crate::structure_idle::enabled() {
             return Self::default();
         }
-        let ids: Vec<String> = catalog
-            .types
-            .iter()
-            .filter(|(_, t)| t.role.is_structure() && t.ext.content_art.is_none())
-            .map(|(k, _)| k.clone())
-            .collect();
-        let (ex, templates) = crate::structure_idle::extract_fa_full(game_dir, &ids);
-        let scripted = ex.iter().filter(|(_, e)| !e.chain.is_empty()).map(|(k, _)| k.clone()).collect();
+        let (ex, templates) = crate::structure_idle::extract_fa_full(game_dir, &fa_script_ids(catalog));
+        let thrust =
+            ex.iter().filter(|(_, e)| !e.thrust.is_empty()).map(|(k, e)| (k.clone(), e.thrust.clone())).collect();
         let lives = ex.into_iter().filter(|(_, e)| !e.life.is_empty()).map(|(k, e)| (k, e.life)).collect();
-        Self { lives, scripted, templates }
+        Self { lives, thrust, templates }
     }
 
     /// The idle life `utype` draws: its blueprint's `Display.IdleLife`, else the extraction.
@@ -4478,7 +4577,7 @@ fn content_unit_assets(
                 // Wheeled / tracked content units (`wheel_*` bones) roll their wheels from speed and
                 // ride the suspension model; the move clip keeps playing on top.
                 let attach = rig.controls.transport_attach_bones.clone();
-                rig.detect_procedural_bones(false, false, false, false, true);
+                rig.detect_procedural_bones(false, false, false, false, true, true);
                 rig.controls.transport_attach_bones = attach;
                 if !rig.controls.wheel_bones.is_empty() {
                     fx.motion_kind = MotionAnimKind::TrackedWheeled;
@@ -4802,11 +4901,9 @@ impl LivingBattlefield {
                 );
                 // Phase 179: idle rotators / sliders / clips / effects of the structure.
                 let mut rig = rig;
-                // The Cybran radars carry `Spinner` / `Radar01..03` bones their scripts never
-                // turn (only the dishes swing): spinning them by name tipped the mast over.
-                if utype.role.is_structure() && (fa_idle.scripted.contains(id) || fa_idle.life_of(id, utype).is_some())
-                {
-                    rig.controls.spinner_bones.clear();
+                // Phase 210: FA tilts only the engines its script hands a thrust controller.
+                if let Some(bones) = fa_idle.thrust.get(id) {
+                    set_thrust_bones(&mut rig, bones);
                 }
                 let (idle, idle_res) = fa_idle.life_of(id, utype).map_or((None, None), |life| {
                     let inf = infos[i].as_ref();
@@ -7579,8 +7676,8 @@ fn skin_unit(
         door_open: if rig.controls.door_bones.is_empty() { 0.0 } else { st.door_open },
         gear_deploy: if rig.controls.gear_bones.is_empty() { 0.0 } else { st.gear_deploy },
         nacelle_tilt,
-        idle_clock: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_clock },
-        idle_open: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_open },
+        idle_clock: if rig.controls.idle_bones.is_empty() { [0.0; crate::sca::IDLE_GATES] } else { st.idle_clock },
+        idle_open: if rig.controls.idle_bones.is_empty() { [0.0; crate::sca::IDLE_GATES] } else { st.idle_open },
         tread_phase: if rig.controls.tread_bones.is_empty() { [0.0; 2] } else { st.tread_phase },
         storage: rig
             .controls
@@ -7590,7 +7687,7 @@ fn skin_unit(
             .then_some(st.storage_fill),
     };
     let hold_open_t = match (&rig.hold_open, asset.idle.as_ref()) {
-        (Some(_), Some(i)) => st.idle_open[usize::from(i.open_gate.min(1))],
+        (Some(_), Some(i)) => st.idle_open[usize::from(i.open_gate).min(crate::sca::IDLE_GATES - 1)],
         _ => 0.0,
     };
     let (work_w, work_t) = (st.work_w, st.work_t);
@@ -8140,12 +8237,21 @@ pub struct IdleCoverageRow {
     pub fx_drawn: (usize, usize),
     pub notes: Vec<crate::structure_idle::Note>,
     pub waiver: Option<&'static str>,
+    /// Phase 210: every bone the renderer moves by itself on this unit, with its source.
+    pub motions: Vec<ProcMotion>,
+    /// Phase 210: a content unit listed only for its name-moved bones (no idle life to cover).
+    pub lint_only: bool,
 }
 
 impl IdleCoverageRow {
+    /// Phase 210: bones moved only for their name (`None` source).
+    pub fn name_only(&self) -> impl Iterator<Item = &ProcMotion> {
+        self.motions.iter().filter(|m| m.source.is_none())
+    }
+
     /// Why this row is not fully drawn (`None`: drawn, or waived by name).
     pub fn gap(&self) -> Option<String> {
-        if self.waiver.is_some() {
+        if self.waiver.is_some() || self.lint_only {
             return None;
         }
         let mut why = Vec::new();
@@ -8167,6 +8273,12 @@ impl IdleCoverageRow {
         for n in &self.notes {
             if n.kind == crate::structure_idle::NoteKind::Unread {
                 why.push(format!("unread: {}", n.text));
+            }
+        }
+        // Phase 210: an FA unit moves nothing for its bone names alone.
+        if self.source == "fa" {
+            for m in self.name_only() {
+                why.push(format!("{} moved by name only ({})", m.bone, m.kind));
             }
         }
         (!why.is_empty()).then(|| why.join("; "))
@@ -8228,19 +8340,15 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
     };
     let living = LivingBattlefield::load(fa, &catalog);
     let extracted = match fa {
-        Some(g) => {
-            let ids: Vec<String> = catalog
-                .types
-                .iter()
-                .filter(|(_, t)| t.role.is_structure() && t.ext.content_art.is_none())
-                .map(|(k, _)| k.clone())
-                .collect();
-            crate::structure_idle::extract_fa(g, &ids)
-        }
+        Some(g) => crate::structure_idle::extract_fa(g, &fa_script_ids(&catalog)),
         None => BTreeMap::new(),
     };
     let row_for = |id: &str, source: &'static str, life: &crate::structure_idle::IdleLife| {
         let asset = living.asset(id);
+        let thrust = extracted.get(id).map_or(&[][..], |e| e.thrust.as_slice());
+        let motions = asset
+            .and_then(|a| a.rig.as_ref())
+            .map_or_else(Vec::new, |r| proc_motions(r, (!life.is_empty() || source == "bp").then_some(life), thrust));
         let res = asset.and_then(|a| a.idle_res);
         let fx_drawn = asset.and_then(|a| a.idle.as_ref()).map_or((0, 0), |rt| {
             let drawn = rt
@@ -8263,14 +8371,16 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
             fx_drawn,
             notes: Vec::new(),
             waiver: crate::structure_idle::waiver(id),
+            motions,
+            lint_only: false,
         }
     };
     let mut rows = Vec::new();
     for (id, ex) in &extracted {
-        if ex.life.is_empty() && ex.notes.is_empty() {
+        let mut row = row_for(id, "fa", &ex.life);
+        if ex.life.is_empty() && ex.notes.is_empty() && row.motions.is_empty() {
             continue;
         }
-        let mut row = row_for(id, "fa", &ex.life);
         if ex.life.is_empty() {
             row.res = Some(IdleResolve::default());
         }
@@ -8292,7 +8402,13 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
                 row.res = Some(IdleResolve::default());
                 rows.push(row);
             }
-            None => {}
+            None => {
+                // Phase 210: content units that move bones by name only (lint).
+                let row = row_for(id, "bp", &crate::structure_idle::IdleLife::default());
+                if !row.motions.is_empty() {
+                    rows.push(IdleCoverageRow { lint_only: true, ..row });
+                }
+            }
         }
     }
     rows.sort_by(|a, b| a.faction.cmp(&b.faction).then_with(|| a.id.cmp(&b.id)));
@@ -8302,8 +8418,17 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
 fn cmd_idle_coverage(args: &[String], rows: &[IdleCoverageRow], detail: bool, json: bool) {
     let only_fac =
         args.iter().position(|a| a == "--faction").and_then(|i| args.get(i + 1)).map(|s| s.to_ascii_lowercase());
-    let rows: Vec<&IdleCoverageRow> =
+    let all: Vec<&IdleCoverageRow> =
         rows.iter().filter(|r| only_fac.as_ref().is_none_or(|f| r.faction.starts_with(f.as_str()))).collect();
+    let rows: Vec<&IdleCoverageRow> = all.iter().copied().filter(|r| !r.lint_only).collect();
+    // Phase 210: procedural motions (FA: each with its script source; content: name-moved bones).
+    let fa_moving: Vec<&IdleCoverageRow> =
+        all.iter().copied().filter(|r| r.source == "fa" && !r.motions.is_empty()).collect();
+    let fa_bones: usize = fa_moving.iter().map(|r| r.motions.len()).sum();
+    let fa_name_only: usize = fa_moving.iter().map(|r| r.name_only().count()).sum();
+    let content_named: Vec<&IdleCoverageRow> =
+        all.iter().copied().filter(|r| r.source == "bp" && r.name_only().next().is_some()).collect();
+    let content_name_only: usize = content_named.iter().map(|r| r.name_only().count()).sum();
     let gaps: Vec<(&IdleCoverageRow, String)> = rows.iter().filter_map(|r| Some((*r, r.gap()?))).collect();
     let waived = rows.iter().filter(|r| r.waiver.is_some()).count();
     let drawn = rows.len() - gaps.len() - waived;
@@ -8323,16 +8448,18 @@ fn cmd_idle_coverage(args: &[String], rows: &[IdleCoverageRow], detail: bool, js
             .map(|(f, (n, d, w))| format!("\"{f}\":{{\"rows\":{n},\"drawn\":{d},\"waived\":{w}}}"))
             .collect();
         println!(
-            "{{\"idle_life\":{{\"rows\":{},\"drawn\":{drawn},\"waived\":{waived},\"gaps\":{},\"factions\":{{{}}}}}}}",
+            "{{\"idle_life\":{{\"rows\":{},\"drawn\":{drawn},\"waived\":{waived},\"gaps\":{},\"factions\":{{{}}}}},\"motions\":{{\"fa_units\":{},\"fa_bones\":{fa_bones},\"fa_name_only\":{fa_name_only},\"content_units_name_only\":{},\"content_name_only\":{content_name_only}}}}}",
             rows.len(),
             gaps.len(),
-            fac_json.join(",")
+            fac_json.join(","),
+            fa_moving.len(),
+            content_named.len()
         );
         return;
     }
     let pct = if rows.is_empty() { 100.0 } else { (drawn + waived) as f64 * 100.0 / rows.len() as f64 };
     println!(
-        "  structure idle life (Phase 179): {} units, drawn {drawn}, waived {waived}, gaps {} ({pct:.1}% drawn or waived)",
+        "  idle life (Phase 179, FA mobile units since Phase 210): {} units, drawn {drawn}, waived {waived}, gaps {} ({pct:.1}% drawn or waived)",
         rows.len(),
         gaps.len()
     );
@@ -8368,6 +8495,34 @@ fn cmd_idle_coverage(args: &[String], rows: &[IdleCoverageRow], detail: bool, js
             for n in &r.notes {
                 println!("        {}: {}", n.kind.name(), n.text);
             }
+        }
+    }
+    println!(
+        "  procedural motions (Phase 210): {fa_bones} bones on {} FA units, {fa_name_only} moved by name only; content: {content_name_only} bones on {} units moved by name only",
+        fa_moving.len(),
+        content_named.len()
+    );
+    // The exit list of Phase 210: per FA unit, every procedural motion and where it comes from.
+    {
+        for r in &fa_moving {
+            for m in &r.motions {
+                println!(
+                    "    {:<8} {:<26} {:<7} {:<6} {}",
+                    r.id,
+                    m.bone,
+                    m.kind,
+                    m.gate,
+                    m.source.as_deref().unwrap_or("NONE: moved by name only")
+                );
+            }
+        }
+    }
+    for r in &content_named {
+        for m in r.name_only() {
+            println!(
+                "    LINT {:<28} bone '{}' moves by name ({}): declare it in Display.IdleLife",
+                r.id, m.bone, m.kind
+            );
         }
     }
 }
@@ -8944,6 +9099,27 @@ pub fn cmd_anim_snapshots(
 mod tests {
     use super::*;
     use crate::sim::SCALE;
+
+    /// Phase 210: the idle emitters of every FA unit (mobile ones and shield generators
+    /// included) still find a sprite layer in the 256-layer VFX array.
+    #[test]
+    fn fa_idle_emitters_all_get_a_sprite_layer() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::structure_idle::enabled() || !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let catalog = crate::skirmish::Catalog::load(&game_dir).unwrap();
+        let idle = FaIdle::load(&game_dir, &catalog);
+        let paths = idle.emitter_paths(&catalog);
+        let ids: Vec<String> = catalog.types.keys().cloned().collect();
+        let lib = crate::effects::load_effect_library_with(&game_dir, &ids, &paths);
+        let layers = lib.texture_array.as_ref().map_or(0, |t| t.layers.len());
+        let untextured: Vec<&String> =
+            paths.iter().filter(|p| lib.idle_emitter(p).is_some_and(|e| !e.has_texture)).collect();
+        eprintln!("idle emitters {} compiled {} layers {layers}", paths.len(), lib.idle.len());
+        assert!(untextured.is_empty(), "{untextured:?}");
+        assert!(layers <= crate::effects::MAX_VFX_TEX_LAYERS);
+    }
 
     /// Phase 193: artillery barrels elevate to FA's ballistic launch angle.
     #[test]

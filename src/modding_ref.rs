@@ -482,7 +482,7 @@ pub const BP_EXTENSIONS: &[(&str, &[BpKey])] = &[
                 "Display.IdleLife",
                 "idle-life table",
                 "skirmish.rs",
-                "Presentation-only idle motion and ambient effects (Phase 179): bone rotators and sliders, the art's idle / open / loop clips and particle effects, drawn while the unit is finished; `When = 'Active'` items stop while it is paused, unpowered, intel-off or stunned. Never read by the simulation. Schema: [Living structures](../idle-life.md).",
+                "Presentation-only idle motion and ambient effects (Phase 179): bone rotators and sliders, the art's idle / open / loop clips and particle effects, drawn while the unit is finished; `When = 'Active'` items stop while it is paused, unpowered, intel- or shield-off or stunned, `When = 'Stopped'` items while it moves. Never read by the simulation. Schema: [Living structures](../idle-life.md).",
             ),
         ],
     ),

@@ -36,9 +36,12 @@ pub enum Gate {
     /// While the unit exists (FA: power generators, storage).
     #[default]
     Always,
-    /// Only while the unit works: not paused, not short of energy, intel on (FA stops these in
-    /// `OnProductionPaused` / `OnIntelDisabled` / `OnInActive`).
+    /// Only while the unit works: not paused, not short of energy, intel / shield on (FA stops
+    /// these in `OnProductionPaused` / `OnIntelDisabled` / `OnInActive` / `OnShieldDisabled`).
     Active,
+    /// Only while a mobile unit stands still (Phase 210: FA creates a mobile unit's
+    /// `Display.IdleEffects` when its motion becomes `Stopped` and destroys them when it moves).
+    Stopped,
 }
 
 impl Gate {
@@ -46,6 +49,7 @@ impl Gate {
         match self {
             Gate::Always => 0,
             Gate::Active => 1,
+            Gate::Stopped => 2,
         }
     }
 
@@ -53,6 +57,7 @@ impl Gate {
         match s.to_ascii_lowercase().as_str() {
             "always" => Some(Gate::Always),
             "active" => Some(Gate::Active),
+            "stopped" => Some(Gate::Stopped),
             _ => None,
         }
     }
@@ -61,6 +66,7 @@ impl Gate {
         match self {
             Gate::Always => "Always",
             Gate::Active => "Active",
+            Gate::Stopped => "Stopped",
         }
     }
 }
@@ -108,6 +114,9 @@ pub struct Rotator {
     /// the Cybran radar dishes).
     pub sweep: Option<f32>,
     pub gate: Gate,
+    /// Where it comes from (Phase 210): the FA script file and function that create it
+    /// (`UES0201_script.lua: UES0201.RadarThread`); empty for `Display.IdleLife`.
+    pub source: String,
 }
 
 /// How a slider moves.
@@ -129,6 +138,8 @@ pub struct Slider {
     pub speed: f32,
     pub mode: SlideMode,
     pub gate: Gate,
+    /// Where it comes from (see [`Rotator::source`]).
+    pub source: String,
 }
 
 /// A bone that follows the army's stored mass or energy (FA `CreateStorageManip`): the
@@ -141,6 +152,8 @@ pub struct StorageSlide {
     /// Bone-local offset in metres with empty / full stores.
     pub empty: [f32; 3],
     pub full: [f32; 3],
+    /// Where it comes from (see [`Rotator::source`]).
+    pub source: String,
 }
 
 /// Procedural particle looks (no FA data needed; content factions and fallbacks).
@@ -443,6 +456,7 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
             goal: r.get_f64("Goal").map(|g| fin(g, 0.0).clamp(-3600.0, 3600.0)),
             sweep: r.get_f64("Sweep").map(|g| fin(g, 0.0).clamp(-360.0, 360.0)).filter(|g| g.abs() > 1e-3),
             gate: gate_of(r, &what, &mut errs),
+            source: String::new(),
         });
     }
     for (i, s) in t.get("Sliders").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
@@ -467,7 +481,14 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
             }
         };
         let speed = fin(s.get_f64("Speed").unwrap_or(1.0), 1.0).abs().clamp(1e-3, 1000.0);
-        life.sliders.push(Slider { bone: bone.to_string(), goal, speed, mode, gate: gate_of(s, &what, &mut errs) });
+        life.sliders.push(Slider {
+            bone: bone.to_string(),
+            goal,
+            speed,
+            mode,
+            gate: gate_of(s, &what, &mut errs),
+            source: String::new(),
+        });
     }
     for (i, s) in t.get("Storage").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
         let what = format!("IdleLife.Storage[{}]", i + 1);
@@ -490,7 +511,7 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
             errs.push(format!("{what}: Empty and Full are the same offset"));
             continue;
         }
-        life.storage.push(StorageSlide { bone: bone.to_string(), energy, empty, full });
+        life.storage.push(StorageSlide { bone: bone.to_string(), energy, empty, full, source: String::new() });
     }
     for (i, f) in t.get("Effects").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
         let what = format!("IdleLife.Effects[{}]", i + 1);
@@ -1028,15 +1049,20 @@ impl ClassSet {
         Self { files: Vec::new(), classes: HashMap::new() }
     }
 
-    /// Adds the classes of one source file; returns their names in file order.
-    fn add(&mut self, src: &str) -> Vec<String> {
+    /// Adds the classes of one source file; returns `(name, lookup key)` in file order. A
+    /// name already taken (XES0307's script defines `UES0302 = Class(TSeaUnit)`) is kept under
+    /// `name#file`, so the script's own class is its unit's leaf while the first definition
+    /// stays the one other classes inherit from.
+    fn add(&mut self, src: &str) -> Vec<(String, String)> {
         let toks = tokenize(src);
         let idx = self.files.len();
         let defs = parse_classes(&toks, idx);
         self.files.push(toks);
-        let names = defs.iter().map(|d| d.name.clone()).collect();
+        let mut names = Vec::new();
         for d in defs {
-            self.classes.entry(d.name.clone()).or_insert(d);
+            let key = if self.classes.contains_key(&d.name) { format!("{}#{idx}", d.name) } else { d.name.clone() };
+            names.push((d.name.clone(), key.clone()));
+            self.classes.entry(key).or_insert(d);
         }
         names
     }
@@ -1137,6 +1163,10 @@ pub struct UnitExtract {
     pub chain: Vec<String>,
     pub life: IdleLife,
     pub notes: Vec<Note>,
+    /// Phase 210: engine bones FA tilts with the unit's flight (`CreateThrustController` on
+    /// `EngineRotateBones`: UEA0107, UEA0203, ...), with their source. Not idle life: the
+    /// renderer tilts them with the flight model.
+    pub thrust: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1144,6 +1174,8 @@ enum MKind {
     Rotator,
     Slider,
     Emitter,
+    /// `CreateThrustController(unit, 'thruster', bone)` (Phase 210).
+    Thrust,
 }
 
 /// One `Create*` call.
@@ -1171,6 +1203,8 @@ struct Analyzer<'a> {
     set: &'a ClassSet,
     chain: Vec<&'a ClassDef>,
     data: &'a FaData,
+    /// The unit's blueprint (`if not bp.Display.X then return end` guards).
+    bp: Option<&'a Value>,
     visited: BTreeSet<(usize, String, u8)>,
     creations: Vec<Creation>,
     /// `(name, method, args, ctx)` of `name:Method(...)` calls.
@@ -1240,6 +1274,22 @@ impl<'a> Analyzer<'a> {
         let mut k = a;
         while k < b {
             let x = &t[k];
+            // `if not bp.Display.AnimationOpen then return end` with the key missing from the
+            // unit's blueprint: FA leaves the function there (AShieldStructureUnit on UAB4202).
+            if x.is_id("if")
+                && t.get(k + 1).is_some_and(|y| y.is_id("not"))
+                && let Some(th) = (k + 2..b.min(k + 12)).find(|&j| t[j].is_id("then"))
+                && t.get(th + 1).is_some_and(|y| y.is_id("return"))
+            {
+                let missing = match self.eval(ci, t, k + 2, th, a, b, 0) {
+                    SV::Nil => true,
+                    SV::Bp(key) => self.bp.and_then(|v| v.get("Display")).is_some_and(|d| d.get(&key).is_none()),
+                    _ => false,
+                };
+                if missing {
+                    break;
+                }
+            }
             if ctx == Ctx::Stop
                 && let Tok::Id(n) = x
             {
@@ -1313,6 +1363,7 @@ impl<'a> Analyzer<'a> {
                 let kind = match f.as_str() {
                     "CreateRotator" => Some(MKind::Rotator),
                     "CreateSlider" => Some(MKind::Slider),
+                    "CreateThrustController" => Some(MKind::Thrust),
                     f if EMITTER_FNS.contains(&f) => Some(MKind::Emitter),
                     _ => None,
                 };
@@ -1787,7 +1838,7 @@ fn bp_bone(t: &Value, k: &str) -> Vec<String> {
 
 /// Handlers the reader starts from: idle (start-up), idle-gated (restart handlers), stop and
 /// damage handlers.
-const ROOTS: [(&str, Ctx); 11] = [
+const ROOTS: [(&str, Ctx); 13] = [
     ("OnCreate", Ctx::Idle { gated: false }),
     ("OnStopBeingBuilt", Ctx::Idle { gated: false }),
     ("PlayActiveAnimation", Ctx::Idle { gated: false }),
@@ -1795,9 +1846,13 @@ const ROOTS: [(&str, Ctx); 11] = [
     ("OnIntelEnabled", Ctx::Idle { gated: true }),
     ("OnProductionUnpaused", Ctx::Idle { gated: true }),
     ("OnActive", Ctx::Idle { gated: true }),
+    // Phase 210: FA's `Shield` calls these when the shield is switched on / off (not when it
+    // is knocked down: `lua/shield.lua` `OffState`); UEL0307 spins its dish only then.
+    ("OnShieldEnabled", Ctx::Idle { gated: true }),
     ("OnIntelDisabled", Ctx::Stop),
     ("OnProductionPaused", Ctx::Stop),
     ("OnInActive", Ctx::Stop),
+    ("OnShieldDisabled", Ctx::Stop),
     ("OnDamage", Ctx::Damage),
 ];
 
@@ -1808,6 +1863,7 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
         set,
         chain: chain.clone(),
         data,
+        bp,
         visited: BTreeSet::new(),
         creations: Vec::new(),
         methods: Vec::new(),
@@ -1857,6 +1913,16 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
             _ => Vec::new(),
         }
     };
+    // Phase 210: the script file and function each manipulator comes from.
+    let leaf_name = chain.first().map(|c| c.name.clone()).unwrap_or_default();
+    let source_of = |c: &Creation| {
+        let file = if c.func.split('.').next() == Some(leaf_name.as_str()) {
+            format!("{id}_script.lua")
+        } else {
+            "lua base class".to_string()
+        };
+        format!("{file}: {}", c.func)
+    };
     let mut damage_reacts = false;
     for c in &an.creations {
         let gate = if matches!(c.ctx, Ctx::Idle { gated: true }) || gated_by_name(&c.name) {
@@ -1879,6 +1945,22 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
             }
         }
         let chained = |m: &str| c.chained.iter().filter(|(x, _)| x == m).map(|(_, a)| a).collect::<Vec<_>>();
+        if c.kind == MKind::Thrust {
+            match bone_list(c.args.get(2)) {
+                Some(bones) if !bones.is_empty() => {
+                    for b in bones {
+                        if !out.thrust.iter().any(|(x, _)| *x == b) {
+                            out.thrust.push((b, source_of(c)));
+                        }
+                    }
+                }
+                _ => notes.push(Note {
+                    kind: NoteKind::Unread,
+                    text: format!("{}: thrust controller on a bone it cannot name", c.func),
+                }),
+            }
+            continue;
+        }
         let Some(bones) = bone_list(c.args.get(1)) else {
             notes.push(Note {
                 kind: NoteKind::Unread,
@@ -1899,8 +1981,9 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                 for a in chained("SetTargetSpeed") {
                     target = a.first().and_then(SV::num).map(|v| v as f32);
                 }
-                // Target speeds of both signs: the script swings the bone back and forth.
-                let mut swing: Option<f32> = None;
+                // Target speeds of both signs: the script swings the bone back and forth. The
+                // created target speed comes first (UES0201: -90, then +90 / -90 in a loop).
+                let mut swing: Option<f32> = arg(6).filter(|v| v.abs() > 1e-6);
                 let mut both_signs = false;
                 for a in idle_calls(&c.name, "SetTargetSpeed") {
                     if let Some(v) = a.first().and_then(SV::num).filter(|v| v.abs() > 1e-6) {
@@ -1942,6 +2025,11 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                     v
                 } else if goal.is_some() {
                     speed_set.filter(|s| s.abs() > 1e-6).unwrap_or(1000.0)
+                } else if let Some(s) = speed_set.filter(|s| accel.abs() <= 1e-3 && s.abs() > 1e-6) {
+                    // Without an acceleration the rotator keeps the speed it was created with:
+                    // FA's spinners are `(nil, speed, 0, 0)` (URS0103), so the target speed
+                    // never takes over (UES0103 `(nil, 360, 0, 180)` spins at 360).
+                    s
                 } else {
                     match target.filter(|s| s.abs() > 1e-6).or(arg(6).filter(|s| s.abs() > 1e-6)) {
                         Some(s) => s,
@@ -1981,9 +2069,10 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                         goal,
                         sweep,
                         gate,
+                        source: source_of(c),
                     };
                     // Created again on every restart (`OnIntelEnabled`): one is enough.
-                    if !out.life.rotators.contains(&r) {
+                    if !out.life.rotators.iter().any(|x| Rotator { source: r.source.clone(), ..x.clone() } == r) {
                         out.life.rotators.push(r);
                     }
                 }
@@ -2032,9 +2121,11 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                         speed: speed.unwrap_or(10.0).abs().clamp(1e-3, 1000.0),
                         mode,
                         gate,
+                        source: source_of(c),
                     });
                 }
             }
+            MKind::Thrust => {}
             MKind::Emitter => {
                 let paths = match c.args.get(3) {
                     Some(SV::Strs(s)) => s.clone(),
@@ -2078,7 +2169,21 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
     // Clips started from scripts (`SetRate(0 | -1)` in a stop handler freezes / reverses them).
     let stops = an.methods.iter().any(|(_, m, _, c)| m == "SetRate" && *c == Ctx::Stop);
     let clip_gate = if stops { Gate::Active } else { Gate::Always };
-    for (key, looping, _) in &an.anims {
+    // Phase 210: a mobile unit's clips started at creation are its walk / water / flight /
+    // weapon clips, which the rig plays from the unit's state (`AnimationLand`, UEL0001's
+    // idle, URS0201's transform); only switched ones (UEL0307's shield) are idle life.
+    let mobile = bp.and_then(|b| b.get("Categories")).is_some_and(|c| {
+        let cats = c.string_list();
+        cats.iter().any(|x| x == "MOBILE") && !cats.iter().any(|x| x == "STRUCTURE")
+    });
+    for (key, looping, ctx) in &an.anims {
+        if mobile && *ctx != (Ctx::Idle { gated: true }) {
+            notes.push(Note {
+                kind: NoteKind::NotIdle,
+                text: format!("{key}: a mobile unit's clip, played by its own clip states"),
+            });
+            continue;
+        }
         if *looping && key == "AnimationIdle" {
             out.life.idle_clip = true;
         } else if *looping {
@@ -2140,7 +2245,13 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                         scale: g.get_f64("Scale").map_or(1.0, |v| fin(v, 1.0).clamp(0.05, 20.0)),
                         offset: vec3(g.get("Offset"), [0.0; 3]),
                         layer: Some(l),
-                        gate: if an.idle_effects_destroyed { Gate::Active } else { Gate::Always },
+                        gate: if mobile {
+                            Gate::Stopped
+                        } else if an.idle_effects_destroyed {
+                            Gate::Active
+                        } else {
+                            Gate::Always
+                        },
                         ..IdleEffect::default()
                     });
                 }
@@ -2255,7 +2366,9 @@ pub fn extract_sources(
             .rev()
             .find(|w| w[0].is_id("TypeClass") && w[1].is_sym("="))
             .and_then(|w| w[2].id().map(str::to_string));
-        let leaf = type_class.or_else(|| names.last().cloned());
+        let key_of =
+            |n: &str| names.iter().rev().find(|(x, _)| x == n).map_or_else(|| n.to_string(), |(_, k)| k.clone());
+        let leaf = type_class.map(|n| key_of(&n)).or_else(|| names.last().map(|(_, k)| k.clone()));
         leaves.push((id.clone(), leaf));
     }
     let mut out = BTreeMap::new();
@@ -2294,9 +2407,18 @@ pub fn extract_sources(
 /// calls of a unit script: the bone sits at min with empty stores and at max with full ones.
 pub fn storage_manips(src: &str) -> Vec<StorageSlide> {
     let mut out = Vec::new();
+    // The enclosing `Name = function` (Phase 210 motion sources).
+    let mut func: Option<String> = None;
     for line in src.lines() {
         let code = line.split("--").next().unwrap_or("");
         let code = code.split('#').next().unwrap_or("");
+        if let Some((name, rest)) = code.split_once('=')
+            && rest.trim_start().starts_with("function")
+            && let Some(n) =
+                name.split_whitespace().last().filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        {
+            func = Some(n.to_string());
+        }
         let Some(at) = code.find("CreateStorageManip(") else { continue };
         let rest = &code[at + "CreateStorageManip(".len()..];
         let Some(end) = rest.find(')') else { continue };
@@ -2316,7 +2438,13 @@ pub fn storage_manips(src: &str) -> Vec<StorageSlide> {
         }
         let (empty, full) = ([nums[0], nums[1], nums[2]], [nums[3], nums[4], nums[5]]);
         if empty != full {
-            out.push(StorageSlide { bone: args[1].to_string(), energy, empty, full });
+            out.push(StorageSlide {
+                bone: args[1].to_string(),
+                energy,
+                empty,
+                full,
+                source: format!("CreateStorageManip in {}", func.as_deref().unwrap_or("the unit script")),
+            });
         }
     }
     out
@@ -2412,6 +2540,31 @@ pub const WAIVERS: &[(&str, &str)] = &[
         "XSB2401",
         "Display.AnimationOpen borrows UAB2305's clip, whose bones the Seraphim mesh lacks (FA poses \
          nothing visible); the missile slider loads a computed bone while building a missile (not idle)",
+    ),
+    // Phase 210: FA units the extractor now reads beyond the structures.
+    (
+        "UAB4202",
+        "AShieldStructureUnit.OnShieldEnabled plays Display.AnimationOpen = uab4202_aopen.sca, which \
+         units.scd does not ship; the orb and pod rotators after it are drawn (not verified whether FA \
+         stops the handler at the missing clip)",
+    ),
+    ("UAB4301", "borrows UAB4202's missing uab4202_aopen.sca (see UAB4202); its rotators are drawn"),
+    (
+        "UEA0104",
+        "OnCreate folds the cargo bones Char01-04 in while being built; ExpandThread slides them back \
+         to rest when finished and destroys the sliders: no motion on a finished unit",
+    ),
+    ("UEA0107", "OnCreate folds Head / Tail in while being built, back to rest when finished (see UEA0104)"),
+    (
+        "UEL0401",
+        "the build attach point slider lifts the unit being built (not idle); Display.IdleEffects.Land \
+         names 'SeaIdle02', which FA's default terrain type defines only for water",
+    ),
+    ("UAS0302", "OnCreate poses each Weapon[i].AnimationOpen (gun hatches): weapon clips, not idle life"),
+    (
+        "UES0401",
+        "OnCreate prepares ues0401_aopen01..06 and plays them by layer (surfaced / submerged): layer \
+         clips, not idle life",
     ),
 ];
 
@@ -2573,6 +2726,79 @@ EnergyCreationUnit = Class(StructureUnit) {
         extract_sources(&scripts, &bps, &[BASE.to_string()], &data()).remove(id).unwrap()
     }
 
+    /// Phase 210: what an FA mobile unit's script creates (UES0103 / UES0201 / UEL0307 /
+    /// UEA0107 patterns), and nothing else.
+    #[test]
+    fn mobile_unit_scripts_give_spins_swings_shield_gates_and_thrust_engines() {
+        let ship = r#"
+MobileUnit = Class(Unit) {}
+SeaUnit = Class(MobileUnit) {}
+XES1 = Class(SeaUnit) {
+    EngineRotateBones = { 'Jet_Front', 'Jet_Back', },
+    RadarThread = function(self)
+        local spinner = CreateRotator(self, 'Mast', 'x', nil, 0, 90, -90)
+        while true do
+            WaitFor(spinner)
+            spinner:SetTargetSpeed(90)
+            WaitFor(spinner)
+            spinner:SetTargetSpeed(-90)
+        end
+    end,
+    OnStopBeingBuilt = function(self, builder, layer)
+        SeaUnit.OnStopBeingBuilt(self, builder, layer)
+        self.Trash:Add(CreateRotator(self, 'Spinner01', 'y', nil, 360, 0, 180))
+        self:ForkThread(self.RadarThread)
+        self.Land = CreateAnimator(self)
+        self.Land:PlayAnim(self:GetBlueprint().Display.AnimationLand)
+        for k, v in self.EngineRotateBones do
+            table.insert(self.Engines, CreateThrustController(self, "thruster", v))
+        end
+    end,
+    OnShieldEnabled = function(self)
+        if not self.Dish then
+            self.Dish = CreateRotator(self, 'Dish', 'y')
+        end
+        self.Dish:SetAccel(5)
+        self.Dish:SetTargetSpeed(30)
+    end,
+    OnShieldDisabled = function(self)
+        self.Dish:SetTargetSpeed(0)
+    end,
+}
+TypeClass = XES1
+"#;
+        let bp = "UnitBlueprint { Categories = { 'MOBILE', 'NAVAL' }, Display = { \
+                  IdleEffects = { Land = { Effects = { { Bones = { 'Hull' }, Type = 'Radar01' } } } } } }";
+        let ex = extract("XES1", ship, Some(bp));
+        let l = &ex.life;
+        // No acceleration: the created speed, not the target speed.
+        let spin = l.rotators.iter().find(|r| r.bone == "Spinner01").expect("spinner");
+        assert_eq!((spin.speed, spin.sweep, spin.gate), (360.0, None, Gate::Always));
+        assert_eq!(spin.source, "XES1_script.lua: XES1.OnStopBeingBuilt");
+        // -90 / +90 at 90°/s²: swings between 0 and -90° (the created target speed is first).
+        let mast = l.rotators.iter().find(|r| r.bone == "Mast").expect("mast swing");
+        assert_eq!(
+            (mast.axis, mast.sweep, mast.source.as_str()),
+            (Axis::X, Some(-90.0), "XES1_script.lua: XES1.RadarThread")
+        );
+        // Spins only while the shield is switched on.
+        let dish = l.rotators.iter().find(|r| r.bone == "Dish").expect("shield dish");
+        assert_eq!((dish.speed, dish.accel, dish.gate), (30.0, 5.0, Gate::Active));
+        assert_eq!(ex.thrust.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(), ["Jet_Front", "Jet_Back"]);
+        // The landing clip is the flight model's, the idle effects run while standing still.
+        assert_eq!((l.open_clip.as_deref(), l.loop_clip.as_deref()), (None, None));
+        assert!(ex.notes.iter().any(|n| n.kind == NoteKind::NotIdle && n.text.starts_with("AnimationLand")));
+        assert_eq!(l.effects.iter().map(|e| e.gate).collect::<Vec<_>>(), [Gate::Stopped]);
+        // A script reusing another unit's class name (XES0307 defines `UES0302`) reads its own.
+        let twin = "UES9 = Class(Unit) { OnStopBeingBuilt = function(self) \
+                    CreateRotator(self, 'Other', 'y', nil, 10, 0, 0) end, }\nTypeClass = UES9";
+        let mine = "UES9 = Class(Unit) {}\nTypeClass = UES9";
+        let scripts = BTreeMap::from([("UES9".to_string(), twin.to_string()), ("XES9".to_string(), mine.to_string())]);
+        let out = extract_sources(&scripts, &BTreeMap::new(), &[BASE.to_string()], &data());
+        assert_eq!(out["UES9"].life.rotators.len(), 1);
+        assert!(out["XES9"].life.rotators.is_empty(), "{:?}", out["XES9"].life);
+    }
+
     #[test]
     fn storage_manips_are_read_and_round_trip() {
         let ex = extract(
@@ -2590,15 +2816,31 @@ TypeClass = XEB5
 "#,
             None,
         );
+        let src = "CreateStorageManip in OnStopBeingBuilt".to_string();
         assert_eq!(
             ex.life.storage,
             vec![
-                StorageSlide { bone: "B01".into(), energy: true, empty: [0.0, 0.0, -0.6], full: [0.0; 3] },
-                StorageSlide { bone: "Lift".into(), energy: false, empty: [0.0; 3], full: [0.0, 0.8, 0.0] },
+                StorageSlide {
+                    bone: "B01".into(),
+                    energy: true,
+                    empty: [0.0, 0.0, -0.6],
+                    full: [0.0; 3],
+                    source: src.clone(),
+                },
+                StorageSlide {
+                    bone: "Lift".into(),
+                    energy: false,
+                    empty: [0.0; 3],
+                    full: [0.0, 0.8, 0.0],
+                    source: src
+                },
             ]
         );
+        // The blueprint schema carries no source.
         let back = from_blueprint(&bp(&to_lua(&ex.life))).expect("life");
-        assert_eq!(back.storage, ex.life.storage);
+        let unsourced: Vec<StorageSlide> =
+            ex.life.storage.iter().map(|s| StorageSlide { source: String::new(), ..s.clone() }).collect();
+        assert_eq!(back.storage, unsourced);
     }
 
     #[test]
@@ -2646,8 +2888,11 @@ TypeClass = XRB3
         let r = ex.life.rotators.iter().find(|r| r.bone == "Dish01").expect("dish rotator");
         // 15°/s reached and left at 5°/s²: 45° each way, starting towards the negative side.
         assert_eq!((r.axis, r.speed, r.accel, r.goal, r.sweep), (Axis::X, -15.0, 5.0, None, Some(-45.0)), "{:?}", ex);
+        assert_eq!(r.source, "XRB3_script.lua: XRB3.Dish1Behavior");
         let back = from_blueprint(&bp(&to_lua(&ex.life)));
-        assert_eq!(back.map(|l| l.rotators), Some(ex.life.rotators.clone()));
+        let unsourced: Vec<Rotator> =
+            ex.life.rotators.iter().map(|r| Rotator { source: String::new(), ..r.clone() }).collect();
+        assert_eq!(back.map(|l| l.rotators), Some(unsourced));
     }
 
     #[test]
@@ -2666,6 +2911,7 @@ TypeClass = XRB3
                 goal: None,
                 sweep: None,
                 gate: Gate::Active,
+                source: String::new(),
             }],
             sliders: vec![Slider {
                 bone: "Piston".into(),
@@ -2673,8 +2919,15 @@ TypeClass = XRB3
                 speed: 0.03,
                 mode: SlideMode::PingPong,
                 gate: Gate::Always,
+                source: String::new(),
             }],
-            storage: vec![StorageSlide { bone: "Tank".into(), energy: false, empty: [0.0, -0.5, 0.0], full: [0.0; 3] }],
+            storage: vec![StorageSlide {
+                bone: "Tank".into(),
+                energy: false,
+                empty: [0.0, -0.5, 0.0],
+                full: [0.0; 3],
+                source: String::new(),
+            }],
             effects: vec![IdleEffect {
                 bones: vec!["Stack".into()],
                 kind: Some(ProcKind::Smoke),
@@ -2854,7 +3107,7 @@ TypeClass = XSB9
     }
 
     #[test]
-    fn fa_structures_are_drawn_or_waived() {
+    fn fa_units_are_drawn_or_waived() {
         let game_dir = crate::scd::default_game_dir();
         if !enabled() || !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
             return;
@@ -2866,6 +3119,30 @@ TypeClass = XSB9
         for (id, _) in WAIVERS {
             assert!(rows.iter().any(|r| r.id == *id && r.waiver.is_some()), "stale waiver {id}");
         }
+        // Phase 210: no FA unit moves a bone for its name; the eleven mobile units the Phase 61
+        // name rule spun move what their scripts move.
+        let named: Vec<String> = rows
+            .iter()
+            .filter(|r| r.source == "fa")
+            .flat_map(|r| r.name_only().map(move |m| format!("{} {}", r.id, m.bone)))
+            .collect();
+        assert!(named.is_empty(), "{named:?}");
+        let moves = |id: &str| -> Vec<(String, &str, &str)> {
+            rows.iter()
+                .find(|r| r.id == id)
+                .map(|r| r.motions.iter().map(|m| (m.bone.clone(), m.kind, m.gate)).collect())
+                .unwrap_or_default()
+        };
+        for still in ["UAL0208", "UAL0309", "UES0203", "XRS0205"] {
+            assert!(moves(still).is_empty(), "{still}: {:?}", moves(still));
+        }
+        let m = |b: &str, k: &'static str, g: &'static str| (b.to_string(), k, g);
+        assert_eq!(moves("UES0201"), [m("Spinner01", "spin", "always"), m("Spinner02", "swing", "always")]);
+        assert_eq!(moves("UEL0307"), [m("Spinner", "spin", "active")]);
+        assert_eq!(moves("URL0101"), [m("Spinner", "spin", "always")]);
+        assert_eq!(moves("URS0103").len(), 3);
+        assert!(moves("UES0202").contains(&m("Spinner04", "swing", "always")));
+        assert_eq!(moves("UEA0107").iter().filter(|x| x.1 == "thrust").count(), 4);
         let ex = extract_fa(&game_dir, &["XSB1301".into(), "URB3101".into(), "UAB1104".into()]);
         let orb = &ex["XSB1301"].life;
         assert!(orb.rotators.iter().any(|r| r.bone == "Orb") && !orb.effects.is_empty(), "{orb:?}");

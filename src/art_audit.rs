@@ -189,6 +189,31 @@ pub struct ArtRow {
     pub weapon_share: Option<f32>,
     pub anim: AnimCoverage,
     pub look: LookMetrics,
+    /// Phase 210: content bones the renderer moves only for their name (`(bone, rule)`), not
+    /// declared in the blueprint's `Display.IdleLife` (a lint: declare them). Empty for FA.
+    pub name_moved: Vec<(String, &'static str)>,
+}
+
+/// Phase 210: bones of a content rig moved by the name rules (`sca::detect_procedural_bones`)
+/// and not taken over by the blueprint's `Display.IdleLife`. The renderer's flags are read
+/// from the blueprint here (`farust anim --coverage` lists the exact runtime set).
+pub fn name_moved_bones(rig: &crate::sca::UnitRig, bp: &Value, traits: &Traits) -> Vec<(String, &'static str)> {
+    let mut rig = rig.clone();
+    let cats: BTreeSet<String> =
+        bp.get("Categories").map(|c| c.string_list()).unwrap_or_default().into_iter().collect();
+    let is_air = traits.bucket == Bucket::Air;
+    let winged = bp.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
+    let transport = cats.contains("TRANSPORTATION") || cats.contains("AIRSTAGINGPLATFORM");
+    let hover = bp.get("Physics").and_then(|p| p.get_str("MotionType")) == Some("RULEUMT_Hover");
+    let land_vehicle = traits.mobile && traits.bucket == Bucket::Land && rig.walk.is_none() && !hover;
+    rig.detect_procedural_bones(is_air, winged, traits.factory, transport, land_vehicle, true);
+    if let Some(life) = crate::structure_idle::from_blueprint(bp) {
+        rig.set_idle_bones(&life, 1.0);
+    }
+    rig.name_motion_bones()
+        .into_iter()
+        .map(|(b, rule)| (rig.bones.get(b).map_or_else(String::new, |x| x.name.trim().to_string()), rule))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -865,6 +890,7 @@ pub fn audit_content_unit(pkg: &Path, id: &str, art: &str, bp: &Value) -> Result
         bone_tri_share(scm, &set)
     });
     let rig = cu.rig();
+    let name_moved = name_moved_bones(&rig, bp, &traits);
     let clip = |n: &str| cu.clips.iter().any(|(c, _, _)| c == n || c.starts_with(&format!("{n}.")));
     let move_amp = traits.mobile.then(|| rig.walk.as_ref().map_or(0.0, |c| clip_amplitude(scm, &rig, c)));
     let anim = AnimCoverage {
@@ -891,6 +917,7 @@ pub fn audit_content_unit(pkg: &Path, id: &str, art: &str, bp: &Value) -> Result
             &cu.albedo_team,
             f32::from_bits(CONTENT_RIM.load(std::sync::atomic::Ordering::Relaxed)),
         ),
+        name_moved,
     })
 }
 
@@ -1029,6 +1056,7 @@ pub fn audit_fa(game_dir: &Path, only: Option<&BTreeSet<String>>) -> Result<Vec<
             weapon_share: traits.armed.then(|| bone_tri_share(&scm, &weapon_bones)),
             anim,
             look,
+            name_moved: Vec::new(),
         })
     });
     Ok(rows.into_iter().flatten().collect())
@@ -1377,7 +1405,7 @@ fn row_json(r: &ArtRow, fails: &[String]) -> String {
     let opt = |v: Option<f32>| v.map_or("null".to_string(), |x| format!("{}", r4(x)));
     let ob = |v: Option<bool>| v.map_or("null".to_string(), |x| x.to_string());
     format!(
-        "{{\"id\":\"{}\",\"source\":\"{}\",\"faction\":\"{}\",\"bucket\":\"{}\",\"tier\":{},\"tris\":{},\"hard_edge\":{},\"crease\":{},\"silhouette\":{},\"tex_size\":{},\"tex_detail\":{},\"normal_detail\":{},\"weapon_share\":{},\"anim\":{{\"move\":{},\"move_amp\":{},\"aim\":{},\"fire\":{},\"build\":{},\"death\":{}}},\"look\":{{\"lum_p10\":{},\"lum_p50\":{},\"lum_p90\":{},\"dark\":{},\"blown\":{},\"chroma\":{},\"team\":{},\"team_chroma\":{},\"play_detail\":{},\"ground_contrast\":{}}},\"pass\":{},\"fails\":[{}]}}",
+        "{{\"id\":\"{}\",\"source\":\"{}\",\"faction\":\"{}\",\"bucket\":\"{}\",\"tier\":{},\"tris\":{},\"hard_edge\":{},\"crease\":{},\"silhouette\":{},\"tex_size\":{},\"tex_detail\":{},\"normal_detail\":{},\"weapon_share\":{},\"anim\":{{\"move\":{},\"move_amp\":{},\"aim\":{},\"fire\":{},\"build\":{},\"death\":{}}},\"look\":{{\"lum_p10\":{},\"lum_p50\":{},\"lum_p90\":{},\"dark\":{},\"blown\":{},\"chroma\":{},\"team\":{},\"team_chroma\":{},\"play_detail\":{},\"ground_contrast\":{}}},\"pass\":{},\"fails\":[{}],\"name_moved\":[{}]}}",
         r.id,
         r.source,
         r.faction,
@@ -1408,7 +1436,8 @@ fn row_json(r: &ArtRow, fails: &[String]) -> String {
         r4(r.look.play_detail),
         r4(r.look.ground_contrast),
         fails.is_empty(),
-        fails.iter().map(|f| format!("\"{}\"", f.replace('"', "'"))).collect::<Vec<_>>().join(",")
+        fails.iter().map(|f| format!("\"{}\"", f.replace('"', "'"))).collect::<Vec<_>>().join(","),
+        r.name_moved.iter().map(|(b, k)| format!("\"{}:{k}\"", b.replace('"', "'"))).collect::<Vec<_>>().join(",")
     )
 }
 
@@ -1710,6 +1739,12 @@ pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
         println!("{HEADER}");
         for (r, f) in &results {
             println!("{}", row_line(r, f));
+        }
+        // Phase 210: name-moved bones are a lint, not a failure.
+        for r in &content {
+            for (bone, rule) in &r.name_moved {
+                println!("LINT {:<28} bone '{bone}' moves by its name ({rule}): declare it in Display.IdleLife", r.id);
+            }
         }
         let content_pass = content.len() - content_fails;
         println!("content: {content_pass}/{} pass", content.len());

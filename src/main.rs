@@ -275,7 +275,7 @@ pub const USAGE: &[&str] = &[
     "  farust textures [FILE.scd] [--limit N] [--check]",
     "  farust dds <PATH> [FILE.scd] [--png OUT.png]",
     "  farust effects [GAME_DIR] [--check] [--coverage] | effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png]  (FA blueprints, coverage, Phase 144 frame strips)",
-    "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
+    "  farust anim <list|UNIT_ID|--coverage [--idle]|--idle-dump ID,..|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
     "  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)",
     "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)",
     "  farust presentation --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--json]   (Phase 128 voice / icon / tooltip / tutorial coverage per faction)",
@@ -1041,6 +1041,37 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
     if has_flag(args, "--coverage") || args.get(2).is_some_and(|a| a.eq_ignore_ascii_case("coverage")) {
         return render_prep::cmd_anim_coverage(args);
     }
+    // Phase 210: what the script extractor reads for some FA units (`--idle-dump A,B`).
+    if let Some(ids) = flag_str(args, "--idle-dump") {
+        let ids: Vec<String> =
+            ids.split(',').map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()).collect();
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--") && args.get(i.saturating_sub(1)).map(String::as_str) != Some("--idle-dump")
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        for (id, ex) in structure_idle::extract_fa(&game_dir, &ids) {
+            println!("-- {id} ({})", ex.chain.join(" < "));
+            print!("{}", structure_idle::to_lua(&ex.life));
+            for r in &ex.life.rotators {
+                println!("   rotator {} from {}", r.bone, r.source);
+            }
+            for s in &ex.life.sliders {
+                println!("   slider {} from {}", s.bone, s.source);
+            }
+            for (b, src) in &ex.thrust {
+                println!("   thrust {b} from {src}");
+            }
+            for n in &ex.notes {
+                println!("   {}: {}", n.kind.name(), n.text);
+            }
+        }
+        return Ok(());
+    }
     // Phase 179: structure idle life snapshots / timing.
     if flag_str(args, "--idle-snapshots").is_some() || has_flag(args, "--idle-bench") {
         let game_dir = args
@@ -1083,7 +1114,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
         return render_prep::cmd_anim_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
     }
     if args.len() < 3 {
-        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle]|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
+        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle]|--idle-dump ID,..|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
     }
     let target = args[2].as_str();
     let check = has_flag(args, "--check");
