@@ -223,7 +223,7 @@ pub struct Billboard {
 
 impl Particle {
     #[allow(clippy::too_many_arguments)]
-    fn from_two_colors(
+    pub(crate) fn from_two_colors(
         pos: [f32; 3],
         vel: [f32; 3],
         gravity: f32,
@@ -477,6 +477,11 @@ impl VfxSystem {
     /// budget age out, new low-priority requests are dropped and bursts evict until it fits.
     pub fn set_budget_scale(&mut self, s: f32) {
         self.budget_scale = if s.is_finite() { s.clamp(0.05, 1.0) } else { 1.0 };
+    }
+
+    /// Phase 207: the burst class budget in use (the nuke stages size themselves to it).
+    pub fn burst_budget(&self) -> u32 {
+        self.soft_budget(FxClass::Burst as usize)
     }
 
     /// Class budget in use (see [`Self::set_budget_scale`]).
@@ -1213,6 +1218,115 @@ impl VfxSystem {
                 ),
                 true,
             );
+        }
+    }
+
+    /// Phase 207: one particle of a staged strategic-nuke effect ([`crate::nuke_fx`]): burst
+    /// class, high priority (evicts the oldest burst particle when the class is full).
+    pub fn push_nuke(&mut self, p: Particle) {
+        self.class = FxClass::Burst;
+        self.push_particle(p, true);
+    }
+
+    /// Phase 207: `n` particles of FA emitter `em` at emitter tick `x`, in FA's own units:
+    /// `StartSize` / `EndSize` are the half width of FA's `-1..1` particle quad
+    /// (`particle.fx` `ParticleVS`), so the drawn width is twice the curve value times `scale`
+    /// (`ScaleEmitter`); `LifetimeCurve` is in ticks (10 per second), velocity and acceleration
+    /// per tick. No size / life clamps of [`Self::spawn_emitter`] apart from a 400 m width and
+    /// a 60 s life. `carrier_vel` is added (emitters riding FA effect projectiles).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_emitter_fa_metric(
+        &mut self,
+        em: &CompiledEmitter,
+        pos: [f32; 3],
+        carrier_vel: [f32; 3],
+        x: f32,
+        scale: f32,
+        n: usize,
+        tint: Option<[f32; 4]>,
+        edge: crate::effects::SpriteEdge,
+    ) {
+        use crate::effects::SpriteEdge;
+        self.class = FxClass::Burst;
+        let bp = &em.bp;
+        let s = scale.clamp(0.05, 20.0);
+        let strips = bp.texture_strip_count.max(1);
+        let frames = bp.texture_frame_count.max(1);
+        // Mode 10: additive masked by the texture's alpha (FA `SrcAlpha, One`), for sprites
+        // whose shape lives in alpha; mode 5 lifts by the brightest channel (alpha-less art).
+        // An alpha-blended sprite on an opaque black border would draw a black square: it
+        // draws additively (its black adds nothing).
+        let mode = if em.has_texture {
+            match (bp.blend_mode.is_additive(), edge) {
+                (true, SpriteEdge::AlphaShape) => 10.0,
+                (true, _) | (false, SpriteEdge::BlackOpaque) => 5.0,
+                (false, _) => 4.0,
+            }
+        } else if bp.blend_mode.is_additive() {
+            0.0
+        } else {
+            1.0
+        };
+        let tps = MOHO_TICK_HZ;
+        for _ in 0..n {
+            let mut r = || self.rand_signed();
+            let life_ticks = bp.lifetime_curve.sample(x, r()).abs();
+            let lifetime = (life_ticks / tps).clamp(0.1, 60.0);
+            let speed = bp.velocity.sample(x, r()) * tps * s;
+            let d = [bp.x_dir.sample(x, r()), bp.y_dir.sample(x, r()), bp.z_dir.sample(x, r())];
+            let vel = [d[0] * speed + carrier_vel[0], d[1] * speed + carrier_vel[1], d[2] * speed + carrier_vel[2]];
+            let off = [bp.x_pos.sample(x, r()) * s, bp.y_pos.sample(x, r()) * s, bp.z_pos.sample(x, r()) * s];
+            let mut accel =
+                [bp.x_accel.sample(x, r()) * tps, bp.y_accel.sample(x, r()) * tps, bp.z_accel.sample(x, r()) * tps];
+            if bp.gravity {
+                accel[1] -= 9.8;
+            }
+            let (a0, a1, a2) =
+                (bp.start_size.sample(x, r()).abs(), bp.end_size.sample(x, r()).abs(), bp.size.sample(x, r()).abs());
+            let (h0, h1) = if a0 > 1e-4 || a1 > 1e-4 { (a0, a1) } else { (a2, a2) };
+            let size_start = (2.0 * h0 * s).clamp(0.05, 400.0);
+            let size_end = (2.0 * h1 * s).clamp(0.0, 400.0);
+            let rotation = bp.init_rot.sample(x, r()).to_radians();
+            let rot_rate = (bp.rot_rate.sample(x, r()) * tps * 0.25).to_radians();
+            let uv_rect = if strips > 1 || frames > 1 {
+                let sel = bp.tex_select.sample(x, r()).abs().floor() as u32;
+                let (si, fi) = (sel % strips, (sel / strips) % frames);
+                let (du, dv) = (1.0 / frames as f32, 1.0 / strips as f32);
+                [fi as f32 * du, si as f32 * dv, (fi + 1) as f32 * du, (si + 1) as f32 * dv]
+            } else {
+                [0.0, 0.0, 1.0, 1.0]
+            };
+            let mut ramp = em.ramp;
+            if let Some(t) = tint {
+                for stop in &mut ramp.stops {
+                    for c in 0..4 {
+                        stop[c] = (stop[c] * t[c]).clamp(0.0, 1.5);
+                    }
+                }
+            }
+            if bp.blend_mode == crate::effects::BlendMode::Refract {
+                for stop in &mut ramp.stops {
+                    stop[3] *= 0.45;
+                }
+            }
+            let p = Particle {
+                pos: [pos[0] + off[0], pos[1] + off[1] + if bp.flat { 0.2 } else { 0.0 }, pos[2] + off[2]],
+                vel,
+                accel: accel.map(|a| a.clamp(-60.0, 60.0)),
+                drag: 0.0,
+                size_start,
+                size_end,
+                ramp,
+                age: 0.0,
+                lifetime,
+                rotation,
+                rot_rate,
+                mode,
+                tex_layer: if em.has_texture { em.tex_layer } else { 0 },
+                uv_rect,
+                flat: bp.flat,
+            };
+            self.push_particle(p, true);
         }
     }
 

@@ -40,6 +40,34 @@ pub struct FaWeapon {
     pub projectile: Option<String>,
     /// `MuzzleVelocity` (m/s).
     pub muzzle_velocity: f32,
+    /// Phase 214: FA muzzle emitters (`FxMuzzleFlash`, plus the beam's `FxBeamStartPoint`).
+    pub muzzle: Vec<String>,
+    /// Phase 214: FA impact emitters (the projectile's `FxImpact*`, or the beam's
+    /// `FxBeamEndPoint`).
+    pub impact: Vec<String>,
+    /// Phase 214: FA trail emitters of the projectile (`FxTrails`).
+    pub trail: Vec<String>,
+    /// Phase 214: FA beam textures (every `FxBeam` layer).
+    pub beam_tex: Vec<String>,
+    /// Phase 214: FA's `[muzzle, impact, beam layer]` counts before the Phase 181 budget caps
+    /// (the lists above are what the effect library keeps: at most 3 / 4 / 2).
+    pub fa_counts: [usize; 3],
+}
+
+/// Phase 181 per-weapon budget caps the effect library applies: `[muzzle, impact, beam layers]`.
+pub const FX_CAPS: [usize; 3] = [3, 4, 2];
+
+/// Phase 214: a named waiver for a row that is green only up to the Phase 181 emitter budget
+/// (FA lists more muzzle / impact emitters or beam layers than the library keeps).
+pub fn budget_waiver(fa: &FaWeapon) -> Option<String> {
+    // The impact count is the union of the weapon's FA impact types (`FxImpactUnit`,
+    // `FxImpactLand`, `FxImpactWater`, ..); FA plays one type per hit, farust one set for all.
+    let names = ["muzzle", "impact union", "beam layers"];
+    let over: Vec<String> = (0..3)
+        .filter(|&i| fa.fa_counts[i] > FX_CAPS[i])
+        .map(|i| format!("{} {}→{}", names[i], fa.fa_counts[i], FX_CAPS[i]))
+        .collect();
+    (!over.is_empty()).then(|| format!("waiver: Phase 181 budget ({})", over.join(", ")))
 }
 
 /// What farust draws for one shot of the weapon.
@@ -56,6 +84,14 @@ pub struct Drawn {
     pub aa_shot: bool,
     /// Projectile mesh key a shell of this weapon gets.
     pub shell_mesh: Option<String>,
+    /// Phase 214: weapon effects spawned on the frame of the shot (muzzle, beam end).
+    pub shot_fx: Vec<crate::render_prep::FxAuditRecord>,
+    /// Phase 214: FA beam textures drawn.
+    pub beam_tex: Vec<String>,
+    /// Phase 214: trail emitters a shell of this weapon carries.
+    pub shell_trail: Vec<String>,
+    /// Phase 214: impact emitters a shell of this weapon spawns.
+    pub shell_impact: Vec<String>,
 }
 
 /// One parity row.
@@ -92,6 +128,15 @@ pub fn verdict(fa: &FaWeapon, reset_ticks: u32, d: &Drawn) -> Option<String> {
         if d.beam_ticks != want {
             return Some(format!("beam ticks: FA {want} / drawn {}", d.beam_ticks));
         }
+        let mut want_tex = fa.beam_tex.clone();
+        let mut got_tex = d.beam_tex.clone();
+        want_tex.sort();
+        want_tex.dedup();
+        got_tex.sort();
+        got_tex.dedup();
+        if want_tex != got_tex {
+            return Some(format!("beam texture: FA {} / drawn {}", want_tex.join("+"), got_tex.join("+")));
+        }
     } else if let Some(p) = &fa.projectile {
         let name = p.rsplit('/').next().unwrap_or("").trim_end_matches("_proj.bp").to_ascii_lowercase();
         if let Some(k) = &d.shell_mesh
@@ -99,8 +144,49 @@ pub fn verdict(fa: &FaWeapon, reset_ticks: u32, d: &Drawn) -> Option<String> {
         {
             return Some(format!("shell mesh: FA {name} / drawn {k}"));
         }
+        // Phase 214: the shell's trail and impact are its own weapon's (a hitscan AA shot has
+        // no sim shell; its procedural bolt is the Phase 181 waiver).
+        if !d.aa_shot {
+            if d.shell_trail != fa.trail {
+                return Some(format!("shell trail: FA {} / drawn {}", n_fx(&fa.trail), n_fx(&d.shell_trail)));
+            }
+            if d.shell_impact != fa.impact {
+                return Some(format!("shell impact: FA {} / drawn {}", n_fx(&fa.impact), n_fx(&d.shell_impact)));
+            }
+        }
+    }
+    // Phase 214: the effects spawned on the frame of the shot are FA's muzzle emitters (none for
+    // a weapon whose FA class has none) and, for a beam, its end-point emitters; nothing generic.
+    use crate::render_prep::FxAuditRecord as A;
+    for r in &d.shot_fx {
+        match r {
+            A::GenericFlash => return Some("muzzle: generic flash, not FA's".into()),
+            A::GenericExplosion => return Some("beam end: generic explosion, not FA's".into()),
+            A::Emitters(ids) if *ids != fa.muzzle && !(fa.beam && *ids == fa.impact) => {
+                return Some(format!("shot effects: FA muzzle {} / drawn {}", n_fx(&fa.muzzle), n_fx(ids)));
+            }
+            A::Emitters(_) => {}
+        }
+    }
+    let drew = |want: &Vec<String>| d.shot_fx.iter().any(|r| matches!(r, A::Emitters(ids) if ids == want));
+    if !fa.muzzle.is_empty() && !drew(&fa.muzzle) {
+        return Some(format!("muzzle: FA {} / none drawn", n_fx(&fa.muzzle)));
+    }
+    if fa.beam && !fa.impact.is_empty() && !drew(&fa.impact) {
+        return Some(format!("beam end: FA {} / none drawn", n_fx(&fa.impact)));
     }
     None
+}
+
+/// Phase 214: a short label of an emitter list (`n fx: first`).
+fn n_fx(v: &[String]) -> String {
+    match v.first() {
+        None => "none".into(),
+        Some(f) => {
+            let stem = f.rsplit('/').next().unwrap_or(f).trim_end_matches("_emit.bp");
+            format!("{} fx ({stem}{})", v.len(), if v.len() > 1 { ",.." } else { "" })
+        }
+    }
 }
 
 fn kind_fa(fa: &FaWeapon) -> &'static str {
@@ -138,6 +224,9 @@ pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary
             let slot = u8::try_from(i).ok()?;
             let fx = lib.weapon_slot_fx(unit_id, slot);
             let beam = fx.and_then(|f| f.beam.as_ref());
+            let ids = |v: Option<&Vec<crate::effects::CompiledEmitter>>| -> Vec<String> {
+                v.map(|v| v.iter().map(|e| e.bp.id.clone()).collect()).unwrap_or_default()
+            };
             Some(FaWeapon {
                 unit: unit_id.to_string(),
                 slot,
@@ -147,6 +236,13 @@ pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary
                 beam_lifetime: w.get_f64("BeamLifetime").unwrap_or(0.0).max(0.0) as f32,
                 projectile: w.get_str("ProjectileId").map(crate::effects::norm_asset_path).filter(|s| !s.is_empty()),
                 muzzle_velocity: w.get_f64("MuzzleVelocity").unwrap_or(0.0) as f32,
+                muzzle: ids(fx.map(|f| &f.muzzle)),
+                impact: ids(fx.map(|f| &f.impact)),
+                trail: ids(fx.map(|f| &f.trail_emitters)),
+                beam_tex: fx
+                    .map(|f| f.beam.iter().chain(&f.extra_beams).map(|b| b.bp.texture.clone()).collect())
+                    .unwrap_or_default(),
+                fa_counts: lib.weapon_slot_fa_counts(unit_id, slot).unwrap_or_default(),
             })
         })
         .collect()
@@ -257,7 +353,8 @@ fn measure_slot(
         let mut d = Drawn::default();
         let shot_tick = w.tick() + 1;
         let span = reset.max(1) + 4;
-        for k in 0..span.min(60) {
+        // Long enough for the longest FA beam window (Novax `BeamLifetime` 8 s = 80 ticks).
+        for k in 0..span.min(120) {
             interp.capture_before_step(w);
             w.step();
             for &(id, pos) in hold {
@@ -275,8 +372,10 @@ fn measure_slot(
             let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
             let shots_before = living.audit_visual_shot_count();
             living.begin_frame(w, &alive, interp, scmap, None, 1.0);
-            if k == 0 && living.audit_visual_shot_count() > shots_before {
-                d.aa_shot = true;
+            let fx = living.take_fx_audit();
+            if k == 0 {
+                d.aa_shot = living.audit_visual_shot_count() > shots_before;
+                d.shot_fx = fx;
             }
             let beams = living.audit_weapon_beams();
             if !beams.is_empty() {
@@ -285,6 +384,9 @@ fn measure_slot(
                 for b in &beams {
                     d.beam_width = d.beam_width.max(b.width_m);
                     d.procedural |= b.procedural;
+                    if !b.procedural && !d.beam_tex.contains(&b.texture) {
+                        d.beam_tex.push(b.texture.clone());
+                    }
                 }
             }
         }
@@ -320,6 +422,9 @@ fn measure_slot(
             weapon_slot: slot,
         };
         d.shell_mesh = living.projectile_mesh_key(w, &p);
+        if let Some(u) = w.unit(me) {
+            (d.shell_trail, d.shell_impact) = living.shell_fx_ids(&u.type_id, slot);
+        }
         out.insert(slot, (d, reset, aa));
         // Let the beam window run out before the next weapon.
         if let Some(u) = w.bench_unit_mut(me) {
@@ -340,17 +445,17 @@ fn measure_slot(
 
 /// The parity table for every unit of `faction` (FA unit ids) that fires a sim weapon.
 ///
-/// `with_before` also measures the Phase 181 look (per-weapon effects switched off for that pass,
-/// so only for a process that renders nothing else meanwhile, the CLI); otherwise `before` stays
-/// empty.
+/// `with_before` also measures the Phase 181 look (per-weapon effects switched off for this
+/// faction in that pass, so only for a process that renders nothing else meanwhile, the CLI);
+/// otherwise `before` stays empty.
 pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_before: bool) -> Result<Vec<Row>, String> {
     let cat = Catalog::load(game_dir)?;
     let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
-    let prefix = match faction {
-        "cybran" => 'R',
-        "uef" => 'E',
-        "aeon" => 'A',
-        "seraphim" => 'S',
+    let (prefix, fac) = match faction {
+        "cybran" => ('R', crate::effects::Faction::Cybran),
+        "uef" => ('E', crate::effects::Faction::Uef),
+        "aeon" => ('A', crate::effects::Faction::Aeon),
+        "seraphim" => ('S', crate::effects::Faction::Seraphim),
         _ => return Err(format!("weapon-fire parity: FA factions only, not {faction}")),
     };
     let _ = fi;
@@ -389,15 +494,18 @@ pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_bef
     let scmap = crate::ground_audit::synthetic_scmap(0.0);
     let mut measured: [BTreeMap<String, SlotDraws>; 2] = Default::default();
     let mut fa_lib = None;
-    let was_on = crate::effects::per_weapon_fx_enabled();
+    // Phase 214: "before" is the per-unit look of this faction (its bit off, the other factions
+    // as configured); "now" is its per-weapon look (its bit on, also for a faction that is not
+    // yet in [`crate::effects::PER_WEAPON_FX_FACTIONS`], so Phases 215 / 216 can measure first).
+    let was = crate::effects::per_weapon_fx_mask();
+    let bit = crate::effects::per_weapon_fx_bit(fac);
     for (k, on) in [false, true].into_iter().enumerate() {
         if !on && !with_before {
             continue;
         }
-        if with_before {
-            crate::effects::set_per_weapon_fx_enabled(on);
-        }
+        crate::effects::set_per_weapon_fx_factions(if on { was | bit } else { was & !bit });
         let living = crate::render_prep::LivingBattlefield::load(Some(game_dir), &cat);
+        living.set_fx_audit(true);
         for id in &ids {
             measured[k].insert(id.clone(), measure_unit(&cat, &living, &scmap, id));
         }
@@ -405,7 +513,7 @@ pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_bef
             fa_lib = Some(crate::effects::load_effect_library(game_dir, &ids));
         }
     }
-    crate::effects::set_per_weapon_fx_enabled(was_on);
+    crate::effects::set_per_weapon_fx_factions(was);
     let lib = fa_lib.ok_or("effect library")?;
     let mut rows = Vec::new();
     for id in &ids {
@@ -434,7 +542,7 @@ fn fmt_drawn(d: &Drawn) -> String {
 /// The table as text (one row per weapon, then the totals).
 pub fn format_rows(rows: &[Row]) -> String {
     let mut s = String::new();
-    s.push_str("unit     slot label                 FA kind     FA width  FA life   reset | before                      | now                         | verdict\n");
+    s.push_str("unit     slot label                 FA kind     FA width  FA life   reset FA fx (muzzle/impact/trail; beam texture) | before                      | now                         | verdict\n");
     for r in rows {
         let life = if !r.fa.beam {
             "-".to_string()
@@ -444,8 +552,14 @@ pub fn format_rows(rows: &[Row]) -> String {
             "contin.".into()
         };
         let width = if r.fa.beam { format!("{:.3} m", r.fa.beam_width) } else { "-".into() };
+        let tex =
+            r.fa.beam_tex
+                .first()
+                .map(|t| t.rsplit('/').next().unwrap_or(t).trim_end_matches(".dds").to_string())
+                .unwrap_or_default();
+        let fx = format!("m{} i{} t{} {}", r.fa.fa_counts[0], r.fa.fa_counts[1], r.fa.trail.len(), tex);
         s.push_str(&format!(
-            "{:<8} {:>4} {:<21} {:<11} {:<9} {:<9} {:>4}t | {:<27} | {:<27} | {}\n",
+            "{:<8} {:>4} {:<21} {:<11} {:<9} {:<9} {:>4}t {:<41} | {:<27} | {:<27} | {}\n",
             r.fa.unit,
             r.fa.slot,
             r.fa.label.chars().take(21).collect::<String>(),
@@ -453,14 +567,27 @@ pub fn format_rows(rows: &[Row]) -> String {
             width,
             life,
             r.reset_ticks,
+            fx,
             fmt_drawn(&r.before),
             fmt_drawn(&r.now),
-            r.verdict.as_deref().unwrap_or("ok"),
+            {
+                let w = budget_waiver(&r.fa).map(|w| format!("; {w}")).unwrap_or_default();
+                match (&r.verdict, verdict(&r.fa, r.reset_ticks, &r.before)) {
+                    (Some(v), _) => v.clone(),
+                    (None, Some(b)) => format!("ok{w} (before: {b})"),
+                    (None, None) => format!("ok{w}"),
+                }
+            },
         ));
     }
     let green = rows.iter().filter(|r| r.verdict.is_none()).count();
+    let waived = rows.iter().filter(|r| r.verdict.is_none() && budget_waiver(&r.fa).is_some()).count();
     let before_green = rows.iter().filter(|r| verdict(&r.fa, r.reset_ticks, &r.before).is_none()).count();
-    s.push_str(&format!("{green} of {} rows within (before: {before_green} of {})\n", rows.len(), rows.len()));
+    s.push_str(&format!(
+        "{green} of {} rows within, {waived} of them on the Phase 181 emitter budget waiver (before: {before_green} of {})\n",
+        rows.len(),
+        rows.len()
+    ));
     s
 }
 
@@ -487,20 +614,21 @@ fn default_units(faction: &str) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
-/// Builds the firing line: each shooter (army 0) with a held, non-firing UEF T1 tank (army 1)
+/// Builds the firing line: each shooter (army 0) with a held, non-firing UEF T1 tank (army 1; a UEF frigate for ships)
 /// in front of it at 70 % of its shortest surface weapon reach (so every gun fires).
 fn fire_line(
     cat: &Catalog,
     map: &crate::skirmish::MapContext,
     faction: &str,
     units: &[String],
+    centre: Option<(i64, i64)>,
 ) -> Result<(Skirmish, Holds, (i64, i64)), String> {
     let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
     let fe = cat.faction_index("uef").unwrap_or(0);
     let mut w = Skirmish::on_map(cat.clone(), map, &[(0, fi), (1, fe)], 7)?;
     w.remove_initial_commander(0);
     w.remove_initial_commander(1);
-    let centre = (map.size.0 / 2, map.size.1 / 2);
+    let centre = centre.unwrap_or((map.size.0 / 2, map.size.1 / 2));
     let mut hold = Vec::new();
     let n = units.len() as i64;
     for (i, ty) in units.iter().enumerate() {
@@ -517,7 +645,9 @@ fn fire_line(
         let a = (x, centre.1 - d / 2);
         let b = (x, centre.1 + d / 2);
         let me = w.spawn_unit(0, ty, a).ok_or_else(|| format!("cannot place {ty}"))?;
-        let tgt = w.spawn_unit(1, "UEL0201", b).ok_or("cannot place target")?;
+        // Phase 214: ships fire at a held UEF frigate (a tank cannot stand in open water).
+        let tgt_ty = if t.domain == crate::flowfield::NavDomain::Naval { "UES0103" } else { "UEL0201" };
+        let tgt = w.spawn_unit(1, tgt_ty, b).ok_or("cannot place target")?;
         if let Some(u) = w.bench_unit_mut(tgt) {
             // A target no gun kills inside one tick (the hold refills it every tick).
             u.fire_state = FireState::HoldFire;
@@ -532,7 +662,7 @@ fn fire_line(
 }
 
 /// Frames side by side with a 4 px gap.
-fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
+pub(crate) fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
     let read = |p: &PathBuf| -> Result<(u32, u32, Vec<u8>), String> {
         let f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
         let mut dec = png::Decoder::new(std::io::BufReader::new(f));
@@ -570,6 +700,40 @@ fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
     wr.write_image_data(&px).map_err(|e| format!("png write: {e}"))
 }
 
+/// Phase 214: the open-water point nearest the map centre where a firing line of `n` units
+/// fits (terrain at least 4 m under the water over ±25 m along the line and ±7 m per unit
+/// across it), for ships (`weapon-fire snapshot --water`).
+fn water_centre(map: &crate::skirmish::MapContext, n: usize) -> Option<(i64, i64)> {
+    let w = &map.scmap.water;
+    if !w.has_water {
+        return None;
+    }
+    let (sx, sz) = (map.size.0 as f32 / SCALE as f32, map.size.1 as f32 / SCALE as f32);
+    let half = 7.0 * n as f32 + 10.0;
+    let deep = |x: f32, z: f32| {
+        x > 0.0
+            && z > 0.0
+            && x < sx
+            && z < sz
+            && crate::scene::sample_terrain_mesh_height(&map.scmap, x, z) < w.elevation - 4.0
+    };
+    let mut best: Option<(f32, (f32, f32))> = None;
+    let mut z = 30.0;
+    while z < sz - 30.0 {
+        let mut x = 30.0;
+        while x < sx - 30.0 {
+            let fits = [-half, 0.0, half].iter().all(|&dx| [-25.0, 0.0, 25.0].iter().all(|&dz| deep(x + dx, z + dz)));
+            let d = (x - sx / 2.0).powi(2) + (z - sz / 2.0).powi(2);
+            if fits && best.is_none_or(|b| d < b.0) {
+                best = Some((d, (x, z)));
+            }
+            x += 8.0;
+        }
+        z += 8.0;
+    }
+    best.map(|(_, (x, z))| ((x * SCALE as f32) as i64, (z * SCALE as f32) as i64))
+}
+
 fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     let game_dir = game_dir_arg(args);
     let faction = flag(args, "--faction").unwrap_or_else(|| "cybran".into()).to_ascii_lowercase();
@@ -591,7 +755,17 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     let cat = Catalog::load(&game_dir)?;
     let map = crate::skirmish::MapContext::load(&game_dir, &map_id)?;
     let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &cat);
-    let (mut w, hold, centre) = fire_line(&cat, &map, &faction, &units)?;
+    // Phase 214: `--water` puts the line on open water (ships), `--centre X,Z` (m) anywhere.
+    let at = if args.iter().any(|a| a == "--water") {
+        Some(water_centre(&map, units.len()).ok_or_else(|| format!("{map_id}: no open water for the line"))?)
+    } else {
+        flag(args, "--centre").and_then(|s| {
+            let (x, z) = s.split_once(',')?;
+            let m = |v: &str| v.trim().parse::<f32>().ok().map(|v| (v * SCALE as f32) as i64);
+            Some((m(x)?, m(z)?))
+        })
+    };
+    let (mut w, hold, centre) = fire_line(&cat, &map, &faction, &units, at)?;
     let face = |w: &Skirmish, id: u32| -> Option<(i64, i64)> {
         let me = w.unit(id)?;
         w.units()
@@ -657,7 +831,9 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
     let rows = parity(&game_dir, &faction, units.as_deref(), true)?;
     let mut text = format_rows(&rows);
     // Sprite budget: per-weapon sprites only get a texture layer while the array has room.
-    crate::effects::set_per_weapon_fx_enabled(true);
+    crate::effects::set_per_weapon_fx_factions(
+        crate::effects::per_weapon_fx_mask() | crate::effects::parse_per_weapon_fx(Some(&faction)),
+    );
     let ids: Vec<String> = rows.iter().map(|r| r.fa.unit.clone()).collect();
     let lib = crate::effects::load_effect_library(&game_dir, &ids);
     let layers = lib.texture_array.as_ref().map_or(0, |t| t.layers.len());
@@ -694,7 +870,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         Some("parity") => cmd_parity(args),
         _ => Err("usage: farust weapon-fire parity [GAME_DIR] [--faction F] [--units A,B] [--out FILE] [--check] | \
                   weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B] [--out DIR] [--tag T] [--size WxH] \
-                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M]"
+                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z]"
             .into()),
     }
 }
@@ -713,6 +889,11 @@ mod tests {
             beam_lifetime: life,
             projectile: (!beam).then(|| "projectiles/cdfbolter02/cdfbolter02_proj.bp".into()),
             muzzle_velocity: 30.0,
+            muzzle: Vec::new(),
+            impact: Vec::new(),
+            trail: Vec::new(),
+            beam_tex: Vec::new(),
+            fa_counts: [0; 3],
         }
     }
 
@@ -789,17 +970,144 @@ mod tests {
         assert!(saw, "the Loyalist never fired");
     }
 
+    /// Phase 214: every UEF weapon the sim fires is drawn as FA's data says (kind, beam width,
+    /// beam ticks, beam texture, shell mesh, shell trail and impact, muzzle and beam-end
+    /// emitters); the bombers and the Battlecruiser no longer draw the procedural beam, its Hiro
+    /// cannon is its FA beam, and the Fatboy's riot guns / AA / torpedo keep their own shells.
     #[test]
-    fn per_weapon_fx_is_fa_cybran_ids_only() {
+    fn phase214_uef_weapon_fire_matches_fa_on_fa_data() {
+        let Some(g) = fa_game_dir() else {
+            return;
+        };
         if !crate::effects::per_weapon_fx_enabled() {
             return;
         }
-        for id in ["URL0303", "url0402", "XRB2308", "DRA0202", "URS0202"] {
+        let rows = parity(&g, "uef", None, false).expect("parity");
+        assert!(rows.len() >= 90, "{} rows", rows.len());
+        let red: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.verdict.as_ref().map(|v| format!("{} {} {}: {v}", r.fa.unit, r.fa.slot, r.fa.label)))
+            .collect();
+        assert!(red.is_empty(), "red rows:\n{}", red.join("\n"));
+        let row = |u: &str, l: &str| rows.iter().find(|r| r.fa.unit == u && r.fa.label == l).expect(l);
+        for (u, l) in [("UEA0103", "Bomb"), ("UEA0304", "Bomb"), ("UEA0304", "LinkedRailGun1"), ("DEA0202", "Bomb")] {
+            let d = &row(u, l).now;
+            assert!(!d.beam && !d.procedural, "{u} {l} drew a beam");
+        }
+        for l in ["HiroCannonFront", "HiroCannonBack"] {
+            let r = row("XES0307", l);
+            assert!(r.fa.beam, "FA's Hiro cannon is a collision beam");
+            assert!(
+                r.now.beam && !r.now.procedural && (r.now.beam_width - 0.66).abs() < 1e-3 && r.now.beam_ticks == 10
+            );
+        }
+        let novax = row("XEA0002", "OrbitalDeathLaserWeapon");
+        assert!(novax.now.beam && (novax.now.beam_width - 0.8).abs() < 1e-3 && novax.now.beam_ticks == 80);
+        // FA's riot-gun shell has no mesh (trail only): no stand-in mesh (it was the Fatboy's
+        // gauss shell before).
+        assert_eq!(row("UEL0401", "RightRiotgun").now.shell_mesh, None);
+        for (l, mesh) in [("RightAAGun", "taarailgun01"), ("Torpedo", "tananglertorpedo02")] {
+            let k = row("UEL0401", l).now.shell_mesh.clone().unwrap_or_default().to_ascii_lowercase();
+            assert!(k.is_empty() || k.ends_with(mesh), "Fatboy {l}: {k}");
+        }
+        // The ACU's gun is its own (5 FA muzzle emitters, 3 kept by the Phase 181 budget).
+        let acu = row("UEL0001", "RightZephyr");
+        assert_eq!(acu.fa.fa_counts[0], 5);
+        assert!(budget_waiver(&acu.fa).is_some());
+        assert!(acu.fa.muzzle.iter().all(|m| m.contains("terran_commander_cannon_flash")), "{:?}", acu.fa.muzzle);
+    }
+
+    #[test]
+    fn per_weapon_fx_is_fa_ids_of_the_listed_factions_only() {
+        if crate::effects::per_weapon_fx_mask() != crate::effects::parse_per_weapon_fx(None) {
+            return;
+        }
+        for id in ["URL0303", "url0402", "XRB2308", "DRA0202", "URS0202", "UEL0201", "XES0307", "DEA0202", "uel0001"] {
             assert!(crate::effects::per_weapon_fx(id), "{id}");
         }
-        for id in ["UEL0201", "UAL0401", "XSL0303", "drone_pod", "rustborn_rail_tripod", "URL03030"] {
+        // Aeon and Seraphim keep the Phase 181 look until Phases 215 / 216; content units always.
+        for id in ["UAL0401", "XAL0203", "XSL0303", "drone_pod", "rustborn_rail_tripod", "URL03030", "UEL02010"] {
             assert!(!crate::effects::per_weapon_fx(id), "{id}");
         }
+    }
+
+    #[test]
+    fn per_weapon_fx_switch_parses_faction_lists() {
+        use crate::effects::{Faction, parse_per_weapon_fx, per_weapon_fx_bit};
+        let (u, a, c, s) = (
+            per_weapon_fx_bit(Faction::Uef),
+            per_weapon_fx_bit(Faction::Aeon),
+            per_weapon_fx_bit(Faction::Cybran),
+            per_weapon_fx_bit(Faction::Seraphim),
+        );
+        assert_eq!(parse_per_weapon_fx(None), c | u);
+        assert_eq!(parse_per_weapon_fx(Some("1")), c | u);
+        assert_eq!(parse_per_weapon_fx(Some("")), c | u);
+        assert_eq!(parse_per_weapon_fx(Some("0")), 0);
+        // The look before Phase 214 (Cybran only) and a Phase 215 preview.
+        assert_eq!(parse_per_weapon_fx(Some("cybran")), c);
+        assert_eq!(parse_per_weapon_fx(Some(" Cybran , UEF,aeon ")), c | u | a);
+        assert_eq!(parse_per_weapon_fx(Some("all")), u | a | c | s);
+        assert_eq!(parse_per_weapon_fx(Some("bogus")), 0);
+    }
+
+    #[test]
+    fn verdict_checks_muzzle_impact_trail_and_texture() {
+        use crate::render_prep::FxAuditRecord as A;
+        let mut p = fa(false, 0.0, 0.0);
+        p.muzzle = vec!["m1".into(), "m2".into()];
+        p.impact = vec!["i1".into()];
+        p.trail = vec!["t1".into()];
+        let ok = Drawn {
+            shot_fx: vec![A::Emitters(p.muzzle.clone())],
+            shell_trail: p.trail.clone(),
+            shell_impact: p.impact.clone(),
+            ..Drawn::default()
+        };
+        assert!(verdict(&p, 5, &ok).is_none());
+        // Another weapon's muzzle (the Phase 181 per-unit look), a generic flash, or none.
+        assert!(verdict(&p, 5, &Drawn { shot_fx: vec![A::Emitters(vec!["x".into()])], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shot_fx: vec![A::GenericFlash], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shot_fx: vec![], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shell_trail: vec![], ..ok.clone() }).is_some());
+        assert!(verdict(&p, 5, &Drawn { shell_impact: vec!["x".into()], ..ok.clone() }).is_some());
+        // A hitscan AA shot has no sim shell: its shell effects are not compared.
+        assert!(verdict(&p, 5, &Drawn { aa_shot: true, shell_trail: vec![], ..ok.clone() }).is_none());
+        // FA lists no muzzle emitters: nothing may be drawn at the muzzle.
+        let mut q = p.clone();
+        q.muzzle.clear();
+        assert!(verdict(&q, 5, &Drawn { shot_fx: vec![], ..ok.clone() }).is_none());
+        assert!(verdict(&q, 5, &ok).is_some());
+        // A beam: its end-point emitters and its textures.
+        let mut b = fa(true, 0.66, 1.0);
+        b.muzzle = vec!["m".into()];
+        b.impact = vec!["hit".into()];
+        b.beam_tex = vec!["hiro.dds".into()];
+        let beam = Drawn {
+            beam: true,
+            beam_width: 0.66,
+            beam_ticks: 10,
+            beam_tex: vec!["hiro.dds".into()],
+            shot_fx: vec![A::Emitters(vec!["m".into()]), A::Emitters(vec!["hit".into()])],
+            ..Drawn::default()
+        };
+        assert!(verdict(&b, 67, &beam).is_none());
+        assert!(verdict(&b, 67, &Drawn { beam_tex: vec!["other.dds".into()], ..beam.clone() }).is_some());
+        assert!(verdict(&b, 67, &Drawn { shot_fx: vec![A::Emitters(vec!["m".into()])], ..beam.clone() }).is_some());
+        assert!(
+            verdict(&b, 67, &Drawn { shot_fx: vec![A::Emitters(vec!["m".into()]), A::GenericExplosion], ..beam })
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn budget_waiver_names_what_the_library_drops() {
+        let mut f = fa(false, 0.0, 0.0);
+        f.fa_counts = [3, 4, 0];
+        assert!(budget_waiver(&f).is_none());
+        f.fa_counts = [5, 14, 0];
+        let w = budget_waiver(&f).expect("waiver");
+        assert!(w.contains("muzzle 5→3") && w.contains("impact union 14→4"), "{w}");
     }
 
     #[test]

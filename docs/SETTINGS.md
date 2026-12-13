@@ -64,8 +64,10 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_IDLE_LIFE` | =0 turns off structure idle motion and ambient effects (Phase 179 before / after timings) |
 | `FARUST_CONTENT_NAME_RULES` | =1 moves content bones by their name again (wheels, rotors, doors; Phase 212 before / after) |
 | `FARUST_PER_WEAPON_FX` | =0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots) |
+| `FARUST_NUKE_FX` | =0 draws nukes as the Phase 144 burst (Phase 207 before / after shots) |
 | `FARUST_AEON_POOL` | =0 turns off the Aeon build mercury pool (Phase 159 before / after shots) |
 | `FARUST_BUILD_LOOKS` | =0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots) |
+| `FARUST_TARMACS` | =0 turns off FA's tarmac pads under structures (Phase 219 before / after shots) |
 | `FARUST_CONSTRUCTION_STYLES` | =0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement) |
 | `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
 | `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |

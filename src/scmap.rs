@@ -253,6 +253,9 @@ pub struct TerrainTextures {
     /// inside [`ScMap::tail_bytes`], enabling prop edits while keeping all other
     /// tail bytes verbatim.
     pub props_tail_range: Option<(usize, usize)>,
+    /// Phase 219: byte range of the full-resolution terrain-type grid (one `TerrainTypes.lua`
+    /// `TypeCode` per heightmap cell, row-major) inside [`ScMap::tail_bytes`].
+    pub terrain_type_tail_range: Option<(usize, usize)>,
     /// Set when `props` has been modified so [`ScMap::write`] re-serializes the
     /// prop slice instead of emitting `tail_bytes` verbatim.
     pub props_dirty: bool,
@@ -540,9 +543,9 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
         Vec::new()
     };
 
-    let (props, props_tail_range, skybox) = match parse_props_tail(&mut r, hm_w, hm_h) {
-        Some((p, range, sky)) => (p, Some(range), sky),
-        None => (Vec::new(), None, None),
+    let (props, props_tail_range, skybox, terrain_type_tail_range) = match parse_props_tail(&mut r, hm_w, hm_h) {
+        Some((p, range, sky, types)) => (p, Some(range), sky, Some(types)),
+        None => (Vec::new(), None, None, None),
     };
 
     let defaults = ScMapWaterParams::default();
@@ -571,6 +574,7 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
         water_params,
         props,
         props_tail_range,
+        terrain_type_tail_range,
         props_dirty: false,
         skybox,
         wave_generators,
@@ -636,7 +640,7 @@ fn parse_skybox(r: &mut Reader<'_>) -> Option<ScMapSkyBox> {
     })
 }
 
-type PropsTail = (Vec<ScMapProp>, (usize, usize), Option<ScMapSkyBox>);
+type PropsTail = (Vec<ScMapProp>, (usize, usize), Option<ScMapSkyBox>, (usize, usize));
 
 fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<PropsTail> {
     // Unknown v60 u32 (usually 1) + watermap DDS length/payload
@@ -646,8 +650,11 @@ fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<PropsTai
 
     // Half-res water foam/flatness/depthbias + full-res terrain-type bytes
     let half = ((hm_w as usize) / 2).checked_mul((hm_h as usize) / 2)?;
-    let terrain_masks_len = half.checked_mul(3)?.checked_add((hm_w as usize).checked_mul(hm_h as usize)?)?;
-    r.skip(terrain_masks_len).ok()?;
+    let types_len = (hm_w as usize).checked_mul(hm_h as usize)?;
+    r.skip(half.checked_mul(3)?).ok()?;
+    let types_start = r.pos;
+    r.skip(types_len).ok()?;
+    let types_range = (types_start, types_start + types_len);
 
     // SkyBox + Planets + Cirrus layers (v2.60)
     let skybox = parse_skybox(r)?;
@@ -674,7 +681,7 @@ fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<PropsTai
         });
     }
     let props_end = r.pos;
-    Some((props, (props_start, props_end), Some(skybox)))
+    Some((props, (props_start, props_end), Some(skybox), types_range))
 }
 
 impl ScMap {
@@ -806,6 +813,34 @@ impl ScMap {
             cubemaps_raw,
             tail_bytes,
         })
+    }
+
+    /// Phase 219: the map's terrain type (`TerrainTypes.lua` `TypeCode`) under world `(x, z)`,
+    /// what FA's `GetTerrainType(x, z)` reads: the heightmap cell `(floor x, floor z)`.
+    /// `None` outside the map or when the grid could not be read.
+    pub fn terrain_type_at(&self, x: f32, z: f32) -> Option<u8> {
+        let (start, end) = self.terrain_textures.as_ref()?.terrain_type_tail_range?;
+        let (w, h) = (self.heightmap_width as usize, self.heightmap_height as usize);
+        if !x.is_finite() || !z.is_finite() || x < 0.0 || z < 0.0 {
+            return None;
+        }
+        let (cx, cz) = (x as usize, z as usize);
+        if cx >= w || cz >= h || end > self.tail_bytes.len() {
+            return None;
+        }
+        self.tail_bytes.get(start + cz * w + cx).copied()
+    }
+
+    /// Phase 219: every terrain type code on the map (empty without a readable grid).
+    pub fn terrain_type_codes(&self) -> std::collections::BTreeSet<u8> {
+        let Some((start, end)) = self.terrain_textures.as_ref().and_then(|t| t.terrain_type_tail_range) else {
+            return Default::default();
+        };
+        let mut seen = [false; 256];
+        for &b in self.tail_bytes.get(start..end).unwrap_or(&[]) {
+            seen[b as usize] = true;
+        }
+        (0..=255u8).filter(|&c| seen[c as usize]).collect()
     }
 
     /// Serializes back to `.scmap` bytes. The structured header is rewritten

@@ -5816,6 +5816,29 @@ impl Skirmish {
         self.bench_exact_aim = on;
     }
 
+    /// Phase 207 (nuke look bench): launches a strategic missile of `army` from `from` at `to`
+    /// with FA's UEB2305 `NukeMissiles` numbers (70000 to 30 m, 500 to 40 m), as a launcher
+    /// would. Returns the projectile id. Never used by normal play.
+    pub fn bench_spawn_nuke(&mut self, army: ArmyId, from: (i64, i64), to: (i64, i64)) -> u32 {
+        let id = self.next_projectile_id;
+        self.spawn_projectile_full(
+            army,
+            Vec2 { x: from.0, y: from.1 },
+            Vec2 { x: to.0, y: to.1 },
+            8 * SCALE / TICK_HZ as i64,
+            70_000 * SCALE,
+            30 * SCALE,
+            false,
+            true,
+            true,
+            false,
+        );
+        if let Some(p) = self.projectiles.get_mut(&id) {
+            p.outer = (500 * SCALE, 40 * SCALE);
+        }
+        id
+    }
+
     /// Phase 97 (balance-parity bench): direct mutable access to a unit (fire state, test
     /// set-up). Never used by normal play.
     pub fn bench_unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
@@ -16736,6 +16759,19 @@ pub(crate) mod tests {
         w.units.get_mut(&acu).unwrap().hp = 0;
         w.step();
         decals.observe(&w);
+        if crate::nuke_fx::enabled() {
+            // Phase 207: FA's death weapon runs the faction's nuke controller; its permanent
+            // decals land after the controller's delay (0.5–0.8 s; Seraphim 5 s).
+            for _ in 0..60 {
+                w.step();
+                decals.observe(&w);
+            }
+            let nuke = &decals.marks[crate::decals::NUKE_BASE..];
+            // The smallest FA nuke mark is Cybran's 28 m `nuke_scorch_001`.
+            assert!(nuke.iter().any(|q| q.iter().any(|m| m.radius >= 14.0)), "nuke mark after ACU death: {nuke:?}");
+            assert!(crate::decals::LIFE_TICKS[crate::decals::NUKE_BASE..].iter().all(|&l| l == 0), "permanent");
+            return;
+        }
         assert!(
             decals.marks[crate::decals::SCORCH].iter().any(|m| m.radius >= 25.0),
             "large scorch after ACU death: {:?}",

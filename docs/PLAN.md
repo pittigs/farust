@@ -15287,7 +15287,7 @@ to 205 change its ground (tiered builders, power, air), so re-measure after them
 **Exit.** The owner plays one match against it and calls it a fortress; it holds its
 Phase 199 result against `hard` and does not lose to `normal` more often than `hard` does.
 
-### Phase 207 — Nuke that looks like one (planned; presentation only)
+### Phase 207 — Nuke that looks like one (done in code; owner look check open; presentation only)
 
 **Report (owner, 2026-12-13).** "nukes are also underwhellming", with a screenshot: a pale
 ring and a dark patch, a few units wide.
@@ -15302,6 +15302,177 @@ check the drawn radius against the damage rings (inner / outer `NukeInnerRingRad
 **Exit.** A frame strip (`farust effects strip NUKE`) at 0 / 1 / 3 / 6 / 12 s next to the
 FA stages; the owner's look check in a match; render and audio only; performance gates
 pass with two nukes on screen.
+
+**Status (2026-12-13).** Done in code on branch `t3/phase-207-nuke-look`. Not watched in a
+live match (see "Not verified"). `RULES_VERSION` (39), protocol, golden pins and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) are unchanged.
+
+**Units used.** One world unit = one sim metre = one FA unit. FA particle sizes are the half
+width of the `-1..1` quad (`particle.fx` `ParticleVS`), so the drawn width is 2 × size ×
+`ScaleEmitter`. `LifetimeCurve` / `Lifetime` are ticks (10 per s); velocity is per tick.
+Acceleration is taken as ×10 per s (an assumption). `Sphere01` has radius 0.5.
+
+**Damage rings (FA data against the sim).** All four FA launchers (UEB / UAB / URB / XSB2305):
+inner 70000 to 30 m (`NukeInnerRingTicks` 24), outer 500 to 40 m (`NukeOuterRingTicks` 20),
+both with `TotalTime` 0, so FA applies both rings at once. The sim does the same (instant
+inner ring + `missile_outer`): already right. The drawn stages are sized against these
+rings: UEF dome 8.5 → 18.7 m, `ring_01` to 76 m in 1 s; Aeon rings to ≈36 m, closing ring
+18–44 m; Cybran concussion ring 44 m; Seraphim ring from r 30 m.
+
+**FA stages per faction against what farust drew before.** Before (all factions alike): the
+vanished-projectile path with `r >= 18` spawned `lib.nuke` (`TNukeRings01`,
+`TNukeHeadEffects01`, `TNukeBaseEffects01`, `TNukeFlavorPlume01` at scale 2.5, at most 96 m
+wide, ≤ 15 s, ≤ 14 particles per emitter) plus `spawn_acu_nuke`: 68 particles at peak, a pale
+grey ring and grey puffs (the owner's shot). A shot-down missile drew the same full nuke in
+mid-air. Sound: `UEF_Nuke_Impact` for every faction. Decal: a 60 m splash scorch for 3 min.
+
+| faction (controller) | time | FA stage | now drawn |
+|---|---|---|---|
+| UEF (`UEFNukeEffectController01`; ACU death: same) | 0 s | light r 35 / 4 ticks (`ramp_red_02`) | yes |
+| | 0.25 s | light r 80 / 20 ticks (`ramp_fire_06`); dome (Sphere ×17, 8.5 → 18.7 m over 4 s, rises 3 m/s, flattens, shrinks from 9 s, 45 s); `TNukeRings01` (`ring_01` 1 → 76 m in 1 s, `ring_02` 15 → 90 m in 15 s); 12 `Shockwave01` + 32 `Shockwave02` carriers; 10 head-convection spinners (fire, smoke after 6 s); 8 flavour plumes; `nuke_plume_01` from 4 s | yes, as carriers / emitters; the dome mesh as procedural fire puffs sized from the mesh bounds × the script's scale curve |
+| | 0.8 s | light r 300 / 250 ticks (`ramp_nuke_04`); decals `Crater01` 50 m + `nuke_scorch_003` 60 m, permanent | yes |
+| | 9.8 s | `nuke_mist_01` + 8 × `nuke_base05` (ground convection) | yes |
+| | — | no `ShakeCamera`; sound `UEF_Nuke_Impact` (projectile) + `Cybran_Nuke_Impact` (controller bp) | no shake; both cues |
+| Aeon (`AIFQuantumWarhead02`; ACU death: same) | 0 s | light r 200 / 200 ticks; `quantum_warhead_01` rings to ≈36 m; shake (75, 3, 0, 10) | yes |
+| | 0–5 s | 50 cloud flares (`quantum_warhead_02` / `04`, 4 m), a small light every 11th | yes |
+| | 0.5 s / 2.5 s | decal `Crater01` 50 m; shakes (105, 10, 0, 2) and (75, 1, 0, 15) | yes |
+| | ≈5 s | closing ring `quantum_warhead_ring_01` (18–44 m); distortion sphere 4.3 → 13.2 m over 17 s | ring yes; the sphere mesh as a soft procedural glow ring of the same size |
+| | — | sound `Aeon_Nuke_Impact` | yes |
+| Cybran (`CIFEMPFluxWarhead02`; ACU death: same) | 0 s | light r 200 / 200 ticks (`ramp_red_09`); shake (75, 3, 0, 20); concussion ring 44 m; `fallout_01` | yes |
+| | 0–24 s | 3 rising plume spheres (to ≈66 m) carrying `empfluxwarhead_concussion_ring_02`, `_01`, `_02`, `_03`; 5 star-cloud dispersals (`_04`) | emitters yes, as carriers; the sphere meshes as procedural puffs |
+| | 0.5 s | decal `nuke_scorch_001` 28 m | yes |
+| | — | sound `Cybran_Nuke_Impact` | yes |
+| Seraphim (`InainoEffectController01`; ACU death: same) | 0 s | `SIFInainoHit01`; 5 ground fingers (v 15) | yes |
+| | 1.75 s / 2 s | 5 inward fingers from r 25; `SIFInainoHit02` | yes |
+| | 5 s | light r 160 / 14 ticks; decal `Scorch_012` 80 m; `SIFInainoDetonate01` (11 emitters); shake (55, 10, 0, 2.5) | yes |
+| | 5.3 s | plume (v 10 up, −0.35, 5.35 s) and 16-carrier ring from r 30 (v 10, 12 s) | yes |
+| | — | sound `XSB2305_Impact` | yes |
+
+What was already right: the damage rings and their timing; Phase 159's rule that a shot
+hidden in the fog draws no impact; the ACU death using the faction's nuke (FA's death weapons
+run the same four controllers).
+
+**Interception.** FA spawns no nuke controller when the missile hits a projectile; the
+interceptor's own `FxImpactProjectile` plays: UEF `TMissileHit01` × 5, Aeon `ASaintImpact01`,
+Cybran `TMissileHit01` × 1, Seraphim `SKhuAntiNukeHit` (9 emitters; its tendril projectiles
+are not modelled). farust now plays the defender's burst at the last position when a nuke
+vanishes before 80 % of its flight (the renderer's existing "reached" rule); the defender is
+the nearest enemy strategic-defence structure (the sim's intercept event names none). Peaks:
+UEF 20, Aeon 40, Cybran 20, Seraphim 45 particles; a few metres wide, ≈1–2 s.
+
+**Content factions (own looks, procedural, for the owner's check).** Bloom
+(`bloom_rot_seed_silo`, 60000 to 26 m): a sap-green flash and 6 s ground light, a spore
+burst thrown up and out, then a purple-brown rot cloud that settles and lingers. Lattice
+(`lattice_cascade_silo`, CascadeEMP 14000 to 40 m): a short cyan-white flash, a light pillar
+of thin glows and crystal glints, gone in ≈3 s. Rustborn (`rustborn_dirty_bomb_silo`, 60000
+to 26 m): an orange flash, a dirty fireball, stem and brown cap with a toxic green cast. Each
+has a scorch (52 / 40 / 52 m, after 0.5 / 0.3 / 0.5 s) and a short shake.
+
+**What was done.**
+- `src/nuke_fx.rs`: per-faction stage lists with FA's times, emitters and carriers
+  (`NukeSequence`, emitters run tick by tick from their own `EmitRateCurve`, capped per stage);
+  shakes, decals, `NukeLook::of_army` (faction key, else its FA effect style, else UEF).
+  `FARUST_NUKE_FX=0` restores the Phase 144 burst.
+- `vfx::spawn_emitter_fa_metric`: FA-metric emitters (no size clamp below 400 m, life ≤ 60 s).
+  Sprites whose shape is only in alpha (`ring_white_04`, `cloud_smoke_alpha_12` / `_17`,
+  `glow_02`) drew as full squares through the additive "brightest channel" lift; they now
+  use FA's `SrcAlpha, One` blend (new particle mode 10, `effects::sprite_edge`). Alpha sprites
+  on an opaque black border (`bubble_02`) draw additively.
+- Budget: nuke particles are burst class, high priority. A small pool (CPU fallback 1,536
+  burst slots or the low-end budget scale) thins every stage by burst budget / 3,000.
+- Decals: 4 permanent kinds (`crater01`, `nuke_scorch_003`, `nuke_scorch_001`, `Scorch_012`),
+  stamped at FA's delay when a missile lands (not when shot down) and for ACU deaths; drawn
+  under the other marks. When the deciding ACU death ends the game, pending marks stamp at
+  once (the sim tick stops).
+- Camera: FA's `ShakeCamera` falloff (max at the epicentre to min at `radius` around the
+  camera focus), held for FA's interval (`SmoothCamera::hold_shake`). FA's magnitude has no
+  world unit: 10 maps to ≈1 % of the view distance (clamped).
+- Sound: the launcher's faction cues (above); content factions their bank's nuke cue.
+- CLI: `farust nuke-fx snapshot [--faction F] [--two] [--distances 80,700]` (real renderer,
+  frames before impact and at 0 / 1 / 3 / 6 / 12 s, pixel coverage); `farust nuke-fx budget`
+  (peaks, evictions, emitters without a texture); `farust effects strip NUKE [--faction F]
+  [--intercept]`.
+
+**Measured.** Peak live particles over 40 s on the GPU budgets (burst class 53,248), no
+evictions:
+
+| look | one nuke | two nukes |
+|---|---|---|
+| UEF | 944 | 1,885 |
+| Aeon | 34 | 68 |
+| Cybran | 460 | 920 |
+| Seraphim | 438 | 875 |
+| Bloom | 82 | 164 |
+| Lattice | 61 | 122 |
+| Rustborn | 58 | 116 |
+
+Before: 68 (CPU strip), 313 in the real snapshot (the scene's other effects included). Real
+snapshot, UEF two nukes 60 m apart: 899 live particles at peak in the first 12 s.
+
+Pixel coverage, real renderer (`nuke-fx snapshot`, 960×600 = 576,000 px, SCMP_001 centre,
+pitch 0.95; changed = any channel > 24 levels off the frame 3 ticks before impact). Before
+is look-independent (UEF shown):
+
+| look | camera | 0 s | 0.9 s | 2.9 s | 5.9 s | 11.9 s |
+|---|---|---|---|---|---|---|
+| before | 80 m | 140,203 | 157,952 | 202,748 | 270,255 | 263,130 |
+| before | 700 m | 1,922 | 2,105 | 2,426 | 3,227 | 4,210 |
+| UEF | 80 m | 153,389 | 423,943 | 383,014 | 471,218 | 407,084 |
+| UEF | 700 m | 2,421 | 53,881 | 55,572 | 63,734 | 55,457 |
+| Aeon | 80 m | 288,357 | 326,592 | 338,107 | 338,584 | 345,559 |
+| Aeon | 700 m | 6,590 | 9,662 | 17,707 | 31,335 | 34,866 |
+| Cybran | 80 m | 338,506 | 336,744 | 337,581 | 360,365 | 338,338 |
+| Cybran | 700 m | 15,195 | 16,231 | 18,478 | 23,728 | 37,399 |
+| Seraphim | 80 m | 276,647 | 198,249 | 238,217 | 500,469 | 262,509 |
+| Seraphim | 700 m | 3,375 | 2,727 | 2,882 | 31,721 | 6,534 |
+| Bloom | 700 m | 11,004 | 9,629 | 10,350 | 2,563 | 2,096 |
+| Lattice | 700 m | 13,936 | 13,612 | 1,238 | 990 | 1,018 |
+| Rustborn | 700 m | 12,613 | 10,906 | 10,759 | 9,991 | 1,581 |
+
+At 700 m (strategic zoom) the frames show, by look: UEF a white flash, then a fireball with a
+ring spreading over the island; Aeon a flash and a growing pale ring; Cybran a flash, a ring
+and a red wash; Seraphim a small blue flash and fingers, then the bright ring at 5 s (FA's
+delayed main blast). Evidence frames stay in the agent's temp folder (they contain FA art).
+
+**Tests.** `nuke_fx::tests` (stage times per FA script, every stage fires at its time, shake
+falloff, content looks, two nukes within the budget on FA data incl. the CPU fallback);
+`decals::tests::phase207_landed_nuke_leaves_fa_decals_and_intercepted_none`;
+`render_prep::tests::phase207_nuke_in_the_fog_plays_nothing_for_that_viewer`;
+`camera::tests::phase207_held_shake_lasts_its_interval_then_settles`;
+`effects::tests::phase207_sprite_edge_classes`; Phase 144's ACU decal test follows the new
+marks.
+
+**Sim deltas for a rules phase (not changed here).**
+- Flight: the sim flies 8 m/s with total ticks capped at 400 and a 95 m arc. FA: a launch phase
+  of ≈9.5 s, then `MaxSpeed` 30 m/s (UEF) / 40 m/s (others) with acceleration 3. So the
+  time from launch to impact differs from FA.
+- The sim's intercept event names no defender (the renderer guesses the nearest enemy
+  strategic defence).
+- Damage rings and their timing match FA (no delta).
+
+**Not verified.**
+- No live match was watched; the look follows FA's data as read, not FA on screen.
+- FA blend modes: additive is taken as `SrcAlpha, One`, blend 1 as alpha. Particle size =
+  half width and acceleration ×10 per s are readings of `particle.fx` / the blueprints.
+- FA lights (`CreateLightParticle`) are dynamic terrain lights; farust draws a flat additive
+  ground disc (+ a billboard for the big ones). Cybran's r 200 / 20 s light washes the ground
+  pale for 20 s and hides the 28 m scorch in the frames; the decals were not seen in a frame.
+- Fog: FA passes the army to every emitter, light and decal; the engine-side visibility rule
+  is not readable from Lua. farust keeps Phase 159's rule (hidden shot = no effect). Decals
+  are not fog-checked (as before for all marks).
+- FA's emitters have `LODCutoff` 500: past 500 m camera distance FA hides most of them.
+  farust draws them at any zoom (the owner asked to see a nuke at strategic zoom).
+- Shake magnitude mapping, the UEF double impact sound, the content looks.
+- Mode 10 is used only by the nuke emitters; other FA effects with alpha-shaped additive
+  sprites probably show the same square edges (a follow-up).
+- Found, not changed: the viewer draws only dynamic decal kinds 0–3 and the nuke kinds; the
+  Phase 159 tarmac kinds (4–15) are never drawn.
+
+**Open points for the owner.** (1) Look check in a match, all four factions plus Bloom,
+Lattice and Rustborn, at close and strategic zoom. (2) Is the long pale light wash of the
+Aeon / Cybran nukes (FA r 200, 20 s) too strong? (3) Seraphim keeps FA's 5 s delay before
+its main blast: fine at strategic zoom? (4) UEF plays both FA cues; keep? (5) Follow FA's
+`LODCutoff` 500 (less at strategic zoom) or keep drawing?
 
 ### Phase 208 — Cybran weapon fire against FA (done in code; owner look check open; presentation only)
 
@@ -15956,7 +16127,233 @@ noise. The content package hash changes (sha256 `abffe795…`): only the faction
   presentation deltas separately.
 - Exit: one test per system on a half-built unit; the table in the phase notes.
 
-### Phase 214 — UEF weapon fire against FA (planned; presentation only)
+### Phase 214 — UEF weapon fire against FA (done 2026-12-13 on `t3/phase-214-uef-weapon-fire`; presentation only; owner look check open)
+
+**Status.** Done in code. Presentation only: `RULES_VERSION`, protocol and golden pins are
+unchanged, and `farust sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2`. The owner's
+look check of a UEF fight is open.
+
+**Measured first (trunk `40bee89d`).** `farust weapon-fire parity --faction uef` on the trunk
+gave **58 of 92** rows within. That table could not show FA's side of the two UEF beam weapons:
+the per-weapon effects were compiled for Cybran only, so the Battlecruiser's Hiro cannons and
+the Novax laser read as "FA: none". The red rows had the Phase 208 causes:
+- One weapon look per unit and `any(w.beam)` per unit: the T1 bomber (UEA0103), the strategic
+  bomber (UEA0304: bomb and both AA guns), the Janus fighter-bomber DEA0202 (all three
+  weapons) and the Battlecruiser XES0307 (both Hiro cannons and the torpedo) drew the 0.85 m
+  procedural beam for 3 ticks. The bombs have `MuzzleVelocity 0`.
+- The unit's "primary" shell mesh on every weapon: the Fatboy's riot guns, AA guns and torpedo
+  flew the gauss shell (`tdfgauss04`); destroyer / cruiser / battleship / Atlantis AA and
+  torpedoes flew the main gun's or the cruise missile's mesh; the Strategic Missile Sub
+  (UES0304) cruise missiles flew the nuke mesh; the Continental transport's (XEA0306) plasma
+  guns flew an AA missile.
+- Phase 181 beam width `Thickness × 4.8`: the Novax beam was 1.92 m for 3 ticks (FA: 0.80 m for
+  its 8 s `BeamLifetime`).
+
+Already right before this phase, with evidence (rows within on the trunk and pixel-identical
+strips below): single-weapon direct-fire and artillery units — Mech Marine, Striker, Lobo,
+Pillar, Titan, Percival, the T1 / T2 point defences, the T2 / T3 artillery structures, the
+Riptide, the Cooper, the Valiant's and the Summit's main guns.
+
+**Harness extended (all factions).** Phase 208's rows checked kind, beam width, beam ticks and
+shell mesh. Each row now also checks, per weapon, against the weapon's own FA effects read
+through the Phase 181 Lua loader:
+- the emitters spawned on the frame of the shot (FA's `FxMuzzleFlash` plus, for a beam,
+  `FxBeamStartPoint` / `FxBeamEndPoint`; a generic flash or explosion is red),
+- the beam textures of every `FxBeam` layer,
+- the trail and impact emitters a shell of this weapon carries (`FxTrails`, `FxImpact*`).
+
+The render records the spawned weapon effects only when the harness asks
+(`LivingBattlefield::set_fx_audit`; off in play). The table also lists FA's emitter counts per
+weapon. With these stricter checks the trunk scores **53 of 92** for UEF and Cybran's trunk
+look scores 45 of 91. The full table is `docs/balance/phase214_uef_weapon_fire_parity.txt`
+(text only, no FA art).
+
+**Result: 92 of 92 UEF rows within** (Cybran stays 91 of 91 under the stricter checks). Rows
+that changed:
+
+| unit / weapon | FA | farust before | farust now |
+|---|---|---|---|
+| UEA0103 Bomb, UEA0304 Bomb, DEA0202 Bomb | projectile bomb (`MuzzleVelocity 0`) | procedural beam 0.85 m, 3 t | no beam |
+| UEA0304 LinkedRailGun ×2, DEA0202 Left/RightBeam | AA projectiles | procedural beam 0.85 m, 3 t | AA bolt |
+| XES0307 HiroCannonFront / Back | collision beam `TDFHiroCollisionBeam`, `FxBeam = EffectTemplate.TDFHiroGeneratorBeam`, 0.66 m, `BeamLifetime` 1 s | procedural beam 0.85 m, 3 t | FA beam 0.66 m, 10 t, `beam_uef_hiro_01` |
+| XES0307 TorpedoLeft01 | projectile | procedural beam 0.85 m | no beam |
+| XEA0002 Novax OrbitalDeathLaser | beam 0.80 m, `BeamLifetime` 8 s | beam 1.92 m, 3 t | beam 0.80 m, 80 t |
+| UEL0401 Fatboy riot guns, AA, torpedo | own projectiles (`tdfriot02` has no mesh, `taarailgun01`, `tananglertorpedo02`) | gauss shell `tdfgauss04` | own mesh, none for the riot guns |
+| UES0103 / UES0201 / UES0302 AA, UES0201 torpedo, UES0202 gun and AA, UES0203 plasma gun, UES0401 AA ×4, UES0304 cruise missiles, XEA0306 plasma ×2, DEL0204 gatling | own projectiles | another weapon's mesh | own mesh |
+| UEL0001 ACU RightZephyr | `TLaserMuzzleFlash`, trail `terran_commander_cannon_fxtrail_01` | missile trail `missile_munition_trail_01` (primary weapon = an enhancement launcher) | its own muzzle and trail |
+| UEA0104 riot guns, UES0401 torpedo | own trails | none / the SAM trail | own trail |
+| UEA0305 Broadsword AAGun | muzzle `muzzle_flash_01` | the plasma cannon's 3 muzzle emitters | its own |
+
+**Root cause, and what was done.**
+- `effects::per_weapon_fx` is now one switch for all FA factions: a faction set
+  (`PER_WEAPON_FX_FACTIONS` = Cybran, UEF) instead of `== Cybran`. The draw path is Phase
+  208's, unchanged and faction-agnostic.
+  - `FARUST_PER_WEAPON_FX`: unset / `1` = the set; `0` = no faction (all per-unit, the Phase
+    181 look); a faction list picks factions (`cybran` = the look before Phase 214;
+    `cybran,uef,aeon` = a preview of Phase 215; `all`).
+  - `weapon-fire parity --faction F` measures F with its bit on ("now") and off ("before"),
+    whatever the default set says, so Phases 215 / 216 can measure before they switch.
+- **Phases 215 / 216 only need to add `Faction::Aeon` / `Faction::Seraphim` to
+  `PER_WEAPON_FX_FACTIONS`** (and fix what their tables show). Measured today with the bit on:
+  - Aeon 75 of 76 within: the CZAR `QuantumBeamGeneratorWeapon` is FA 6.0 m wide, the Phase
+    181 cap draws 4.0 m.
+  - Seraphim 69 of 69.
+
+  After Phase 216 the per-unit path is left only for `FARUST_PER_WEAPON_FX=0` and can be
+  removed.
+- `FxBeam = EffectTemplate.X` (a template name, not a quoted path) was not read: that is why
+  FA's Hiro cannon had no beam in farust. The Lua loader now reads it.
+  - It applies for per-weapon units only (`map_weapon(.., template_beams)`), so the other
+    factions keep today's mapping and pixels.
+  - Seraphim's Ythotha phason beam, the Ultrachromatic beam and Othuy lightning, and the
+    Aeon CZAR tractor beam use the same form. They get their FA beam when Phases 215 / 216
+    switch their faction on.
+- Shell effects go through one helper (`render_prep::shell_weapon_fx`). The draw code and
+  the harness use the same choice.
+- `weapon-fire snapshot --water` (or `--centre X,Z`) places the firing line on open water. A
+  ship fires at a held UEF frigate there.
+
+**Proof that Cybran, Aeon, Seraphim and the content factions look the same.**
+- Method: Phase 208's, with `FARUST_FIXED_TIME=1`, trunk binary (`40bee89d`) against branch
+  binary.
+- Scene: `weapon-fire snapshot --faction F` (no commanders; the targets are held, non-firing
+  UEF tanks, so no UEF weapon fires in it).
+  - Default 6-unit lines, 4 frames, 3 runs per binary: Cybran and Seraphim are **byte-identical
+    in all 6 runs**. Aeon: one branch run is byte-identical to a trunk run. The other runs
+    differ only inside one 237 × 23 px HUD block (y 32–54), which also differs between two trunk
+    runs.
+  - 12-unit lines per faction (ACU, T1–T3 land, experimentals, T1 / T2 point defence, T2 air),
+    1280×720, 3 frames, 2 runs per binary:
+    - Cybran: trunk 1 = trunk 2 = branch 2, byte-identical.
+    - Seraphim: trunk 1 = branch 2, byte-identical.
+    - Aeon: every pair differs only in a ≤ 3 px wide HUD column (x 1420–1422 or 2704–2706,
+      y 14–55, 30–60 px). Two trunk runs differ by the same amount.
+- `bench-render --showcase` is not a clean scene for this: it keeps both armies' commanders,
+  so the UEF ACU fires in every scene and shifts the shared particle RNG. With
+  `FARUST_PER_WEAPON_FX=cybran` (the trunk look) the branch matches trunk outputs byte for byte
+  in some runs; the UEF-only showcase matched in every run. The HUD energy readout differs
+  between runs of the same binary.
+- Content factions: `effects strip projectile:<id> --mod content/farust-content` is
+  byte-identical, trunk against branch, for all 6 units checked:
+  - `bloom_lancer_beetle`, `bloom_ironwood_mortar`
+  - `lattice_prism_drone`, `lattice_conduit`, `lattice_flak_drone`
+  - `rustborn_rail_tripod`
+
+  `per_weapon_fx` stays false for every non-FA id (test).
+
+**Before / after strips (scratch, not committed; FA art).**
+- Command: `weapon-fire snapshot --faction uef --units <id> --frames 4 --size 640x400`, camera
+  20–70 m. "Before" is `FARUST_PER_WEAPON_FX=cybran` (the trunk look). Ships use `--water`.
+- Measured on the scene crop (HUD cut off), per frame: pixels changed by ≥ 16 levels / bright
+  pixels (mean > 200), before → after.
+
+| unit | frames 0–3 | what changed |
+|---|---|---|
+| UEL0001 ACU | 0, 1934, 553, 634 changed; bright 102 → 166 at the shot | the yellow missile-trail shot is now FA's blue commander-cannon bolt and trail |
+| UEL0106 Mech Marine | 290 / 0 / 0 / 274; bright 122 → 64 | the generic muzzle glow is gone (FA flash emitters only) |
+| UEL0201 Striker | 0 / 244 / 0 / 0; bright 109 → 55 | generic muzzle glow gone |
+| UEL0103 Lobo (shell in flight) | 0 / 0 / 0 / 0 | identical: same mesh, same trail |
+| UEL0202 Pillar | 277 / 0 / 0 / 0; bright 123 → 80 | generic muzzle glow gone |
+| UEL0303 Titan | 250 / 0 / 0 / 263; bright 256 → 186 | generic muzzle glow gone |
+| XEL0305 Percival | 0 / 0 / 0 / 0 at ≥ 16; bright 214 → 199 in frame 1 | small: the muzzle glow under the FA flash |
+| UEB2101 T1 PD | 185 / 0 / 0 / 227; bright 102 → 65 | generic muzzle glow gone |
+| UEB2301 T2 PD | 0 / 0 / 0 / 0 | identical (no shot fired inside the 4 frames; shell in flight the same) |
+| UEA0305 Broadsword | 0 / 0 / 0 / 0 at ≥ 16 (45 px at ≥ 1 in the full frame) | AA muzzle; nearly invisible at this zoom |
+| UES0201 Valiant destroyer (water) | 48 / 47 / 50 / 51; bright 8 → 13 | AA and torpedo shells with their own meshes and trails |
+| UEA0103 T1 bomber (extra) | 0 / 25614 / 25777 / 25661; bright 2802 → 76 | the vertical white procedural beam (full frame height, a burst at its foot) is gone |
+| XES0307 Battlecruiser (extra, water) | frames at the volley: the 0.85 m white procedural beam with a large glow (≈ 280 bright px at 320×200) | two thin blue FA Hiro beams |
+
+- The common change on single-weapon guns is that Phase 181's generic additive muzzle glow
+  (`style.muzzle`, 0.9 m, 4.5 px floor) is gone. FA draws only the weapon's `FxMuzzleFlash`
+  emitters. This is the same rule Phase 208 set for Cybran.
+
+**Owner question from Phase 208 (2 px beam floor; the floor was not changed).** UEF has two
+beam weapons:
+- At 1080p and the 45° camera, the floor is 0.00153 m per metre of camera distance.
+- The Hiro cannon (0.66 m) sits on the 2 px floor beyond about 430 m camera distance.
+- The Novax laser (0.80 m) sits on it beyond about 520 m.
+- At the default play camera of 220 m, both are above the floor (Hiro about 4.3 px). No UEF
+  weapon sits on the floor at normal zoom.
+
+**Tests.**
+- `weapon_fire::tests::phase214_uef_weapon_fire_matches_fa_on_fa_data` (all UEF rows within,
+  plus the rows above by name)
+- `per_weapon_fx_is_fa_ids_of_the_listed_factions_only` (replaces the Cybran-only test)
+- `per_weapon_fx_switch_parses_faction_lists`
+- `verdict_checks_muzzle_impact_trail_and_texture`
+- `budget_waiver_names_what_the_library_drops`
+- The Phase 208 Cybran test still passes under the stricter verdict.
+
+**Checks (2026-12-13).**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: **1558 passed, 0 failed, 21 ignored**.
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+- Perf gate (`taskset -c 0`, machine loaded by other agents, load average 13–28):
+  - The first branch run was a **PASS**:
+    - `sim_battle` +4.9%
+    - `render_crowd` +2.0%
+    - `content_factions` +8.4%
+    - `menu_shell` +0.3%
+  - Then two back-to-back trunk / branch pairs both FAILed on the same frame metrics by
+    similar margins, so this is load, not the branch:
+
+    | binary | `sim_battle` | `render_crowd` | `content_factions` |
+    |---|---|---|---|
+    | trunk | +11.0%, +12.7% | +19.2%, +21.1% | +16.9%, +20.3% |
+    | branch | +12.4%, +10.0% | +21.7%, +15.0% | +19.3%, +16.7% |
+
+  - Heap is unchanged.
+
+**What is waived, with the reason.** 73 of the 92 green rows carry the **Phase 181 emitter
+budget waiver**:
+- The effect library keeps at most 3 muzzle emitters, 4 impact emitters and 2 beam layers per
+  weapon.
+- FA's own counts are in the table. Examples: the ACU's `TLaserMuzzleFlash` has 5 muzzle
+  emitters and 3 are drawn; the gauss and plasma flashes have 4 and 3 are drawn.
+- The impact count is a union. farust merges every FA impact type (`FxImpactUnit`, `Land`,
+  `Water`, `Air`, `Shield`, ...) into one list and draws its first 4 on every hit. FA plays one
+  type's template per hit.
+- Changing either rule touches every faction (Cybran's pixels too) and the particle budget, so
+  it is left for an owner / perf decision.
+
+**SIM deltas found (not fixed; for a rules phase).**
+1. XES0307 Hiro cannons (`DamageRadius 1`) and XEA0002 Novax (`DamageRadius 1`) are FA
+   collision beams that the sim flies as area shells, as Phase 208 found for the Monkeylord.
+   - Their damage per volley already counts the beam pulses (Phase 97).
+   - What differs is the timing: one hit when the shell lands, not pulses along a 1 s / 8 s
+     beam.
+   - The render hides the shell and draws the beam.
+2. Bombs with `MuzzleVelocity 0` are flagged `beam` in the sim: UEA0103, UEA0304, DEA0202
+   (Phase 208 item 3).
+3. AA is hitscan in the sim (known). The UEF AA rows draw the Phase 181 AA bolt.
+4. The UEF ACU's `TacMissile` / `TacNukeMissile` fire through the manual launch path, whose
+   shells carry no weapon slot (`weapon_slot = NO_BP_SLOT`, `skirmish.rs` missile launch). A
+   per-weapon ACU missile therefore keeps the ACU's primary-weapon trail and impact, as before.
+   Recording the slot is a sim-file change (not in the hash); it was left out because Phase 203
+   is changing the sim in parallel.
+
+**Not verified.**
+- The live look in a real match: only headless frames and the harness.
+- Beam colour and alpha: the Phase 181 alpha floor is unchanged.
+- The Overcharge look.
+- Whether dropping the generic muzzle glow reads well at game zoom. FA has none; the owner
+  should judge.
+- That the Lua loader's FA column is right for every weapon. Spot-checked against the raw
+  Lua:
+  - ACU `TDFZephyrCannonWeapon` → `TLaserMuzzleFlash`, 5 emitters
+  - `TDFGaussCannonWeapon` → `TGaussCannonFlash`, 4
+  - `TDFHeavyPlasmaCannonWeapon` → `TPlasmaCannonHeavyMuzzleFlash`, 4
+  - Hiro → `TDFHiroCollisionBeam`
+- The Lobo and T2 PD strips caught a shell in flight but no fresh shot.
+- Air and naval units were shown on one map only (SCMP_001; its lake for the ships).
+
+**Open points.**
+- Owner look check of a UEF fight: Battlecruiser, bombers, ACU, Fatboy, a T1 / T2 gun line.
+- Owner / perf decision on the emitter budget (muzzle 3, impact union 4).
+- The ACU missile slot (SIM delta 4).
+- Phases 215 / 216: add the faction to `PER_WEAPON_FX_FACTIONS`; Aeon's CZAR beam width cap
+  (6.0 m in FA against the 4.0 m cap).
+
 ### Phase 215 — Aeon weapon fire against FA (planned; presentation only)
 ### Phase 216 — Seraphim weapon fire against FA (planned; presentation only)
 - Same method as Phase 208 (Cybran), one faction each so the owner can check a faction in
@@ -15981,12 +16378,100 @@ noise. The content package hash changes (sha256 `abffe795…`): only the faction
   `AnimationOpen`, `AnimationActivate`, …) is either played at the right moment or waived
   by name in `anim --coverage`.
 
-### Phase 219 — Tarmac pads under structures (planned; presentation only)
-- Open since Phase 159: FA's `Display.Tarmacs` decals (12 textures on 226 units, terrain
-  variants in `tarmacs.lua`, random quarter turns, fade-in after the build, left behind on
-  death). The wrong pad was removed; the right one is not drawn.
+### Phase 219 — Tarmac pads under structures (done 2026-12-13 on `t3/phase-219-tarmac-pads`; presentation only; look awaits the owner's base shots)
+- Open since Phase 159: FA's `Display.Tarmacs` decals (12 textures, terrain variants in
+  `tarmacs.lua`, random quarter turns, left behind on death). The wrong pad was removed; the
+  right one is not drawn.
 - Exit: pads under every FA structure that declares one, against the owner's base shots;
   decal cost inside the Phase 154 budget with a 200-structure base.
+
+**Cause.** Phase 159 (`b958ffb`) tracked FA pads as 12 dynamic decal kinds (first blueprint
+entry, from a generated `data/tarmacs.txt`), but `encode_draw` only draws kinds `[3, 2, 1, 0]`:
+the pads were tracked and their 12 textures uploaded (~36 MiB), and nothing was drawn.
+
+**Measured: what FA does** (install read-only: `lua.scd` `lua/defaultunits.lua`
+`StructureUnit.CreateTarmac` / `DestroyTarmac` / `OnKilled` / `UpgradingState`,
+`lua/sim/Unit.lua` `OnStartBuild`, `lua/EffectUtilities.lua` `CreateSeraphimBuildBaseThread`,
+`lua/tarmacs.lua`, `lua/TerrainTypes.lua`, `lua/aibrain.lua`; `mohodata.scd`
+`lua/sim/ScenarioUtilities.lua`; all `units.scd` `*_unit.bp`; `env.scd` `env/Common/decals/Tarmacs/`):
+
+| | FA | farust before | farust now |
+|---|---|---|---|
+| Which units | 226 blueprints mention tarmacs: 221 `Display.Tarmacs` entries, 9 without texture (XSC8013–8020 `Albedo = ' '`, XRC2201 none), 5 only `General.TarmacDecal` (UAB3102/3202, UAS0305, XSB3102/3202; never read by `CreateTarmac`). Every call site needs `Physics.FlattenSkirt`: **211 structures** draw a pad (OPE6001 is mobile). T1 PD and T1 AA (e.g. UEB2101, UEB2104) have none | 209 rows of `data/tarmacs.txt`, not drawn | the extractor (`tarmacs::parse_tarmacs`) on the install's blueprints: the same 211 (test) |
+| Entry | `Display.Tarmacs[Random(1, n)]`; every FA unit has one entry | first entry | hash pick over all entries |
+| Textures | 12 albedos `Tar6x/8x/12x_[aeon_/cybran_/seraphim_]01_albedo` (6x 512², 8x/12x 1024²), each with a `_normals`; no `Glow`, no `Albedo2` on any unit | 12 albedos | the albedo + terrain suffix; normals not drawn (open point) |
+| Size | `Width` (X) × `Length` (Z): 12.8 × 12.8 on most; 6.4 (6x and a few 8x); 8 × 8 UEB2305, UEB4301, URB4203; 6 × 6 UAB5204; 7.8 XSC2201; 25.8 XSC1901; 42 OPE6006; 12 × 12.8 XRB3301. The `Tar6x/8x/12x` name is not the size (Tar8x textures lie at 12.8 m on 73 units) | square of `Length` | `Width` × `Length` |
+| Orientation | `Orientations[Random(1, m)] × 0.01745`: {0, 90, 180, 270} on 205 entries, {0} on 7 (T3 land factories `xx0301`, concrete `xx5204`) | id mod list | hash of position + type over the list, FA's 0.01745 |
+| Terrain variant | `Albedo .. GetTarmacType(faction, GetTerrainType(x, z).Name)`, faction from the unit id's 2nd letter (`e a r s`). Only the Seraphim table has entries: `_Evergreen`, `_RedRock`, `_Desert`, `_Tropical`, `_Tundra`, `_Lava`, `_Geothermal` (Dirt01/03, Vegetation01, Rocky01, Concrete01 → none). The UEF / Aeon / Cybran variant files in `env.scd` are never selected | none | the same; the map's terrain-type grid is now read (`ScMap::terrain_type_at`) |
+| Layer | only `GetCurrentLayer() == 'Land'` (mexes / hydros may sit on the seabed, AA / TMD on water) | all | terrain at or above the water line |
+| When it appears | `Unit.OnStartBuild`: the builder starts a `FlattenSkirt` unit without a pad → at **build start**, full alpha (no fade in the Lua; the engine side is not readable). Map-placed units on creation | at completion | at build start (first frame of the build job) |
+| Upgrade | `OnStartBuild` runs before `UpgradingState` destroys the old pad and hands the old entry + heading on: the pad is unchanged across the upgrade | — | kept |
+| Seraphim | `CreateSeraphimBuildBaseThread` (structures, not upgrades) calls `CreateTarmac` again at completion: a second pad, fresh rolls, on top | — | the same (second layer) |
+| Cancelled build | `OnFailedToBeBuilt` → `DestroyTarmac` | — | removed |
+| Death | `OnKilled`: all pads destroyed, one created again with the stored entry and heading, `lifeTime = DeathLifetime or 300` s (300 on 162, 200 on XSB1201, absent on 49). `RemoveWhenDead` false on all 212 | kept forever | one pad for `DeathLifetime`, fading like the other timed marks |
+| Distance | `FadeOut` is the decal's LOD parameter: 150 on all but UEB5204 (300) | none | faded out over `FadeOut` ± 10 % of eye distance (unit LOD band) |
+
+**Done.**
+- `src/tarmacs.rs` (new): extractor, `tarmacs.lua` / `TerrainTypes.lua` readers, `TarmacRules`
+  (built from the loaded unit assets), FA's two `Random` rolls as a hash of the structure's
+  position and type (`roll_key`, layer 1 = the Seraphim second roll) — same on every peer and
+  replay, no sim RNG; `PadTracker` (build jobs → pad at build start, structure → kept,
+  upgrade → kept, failed site → gone, structure gone → death pad), map resolve (land check,
+  suffix), camera fade, terrain-draped grid (≤ 1.6 m steps).
+- `src/scmap.rs`: the full-resolution terrain-type grid after the water masks
+  (`terrain_type_at`, `terrain_type_codes`); the writer is unchanged (tail verbatim).
+- `src/viewer.rs` / `src/play.rs`: pad textures with full mip chains (decoded and mipped in
+  parallel, one pass over `env.scd`), preloaded on the first frame for the match's factions and
+  the map's terrain variants, others on first use; pads drawn with the decal pipeline over the
+  map decals and under the contact shadows / marks; geometry rebuilt only when pads or their
+  quantised camera fade change. Decal alpha × 1 / 0.9 cancels the pinned shader's 0.9.
+- `src/decals.rs`: the Phase 159 tarmac kinds and `data/tarmacs.txt` are gone (no FA-derived
+  table in the repo any more).
+- Kill switch `FARUST_TARMACS=0`; `bench-render --structures FACTION[:N]` (a finished base).
+
+**Tests.** `tarmacs::tests`: extractor (entries, blank albedo, defaults, `FlattenSkirt` gate,
+display info), terrain variants (`tarmacs.lua` / `TerrainTypes.lua` shapes, suffix by faction
+and code, texture path, faction letter), choice (stable, all four quarter turns, FA's
+constant, per-layer roll, entry spread, distance fade), lifecycle in the test world (pad at
+build start before the structure exists, same pad at completion, kill → one pad with the
+stored heading for `DeathLifetime`, fading, gone; cancelled build → nothing; upgrade keeps the
+pad; Seraphim second layer; seek reset), and on the install: 211 padded units, the stock maps'
+terrain codes all named, every texture they can draw present in `env.scd` (SCMP_016 →
+`_desert`, SCMP_026 → `_redrock`, SCMP_001/009 → `_evergreen`).
+
+**Unchanged (checked).** `RULES_VERSION` 39, no sim / protocol file touched,
+`farust sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, shader pins unchanged.
+
+**Performance** (`bench-render SCMP_009 --structures F:200 --units 1 --frames 300 --no-sim
+--camera-dist 110 --size 1920x1080`, cores 0–3, load average 20–37; off → on, two rounds each):
+200 structures, 160 with pads (320 layers for Seraphim). GPU p50: UEF 1.16 → 1.18, Aeon
+1.06–1.07 → 1.09, Cybran 1.07 → 1.10, Seraphim 1.01 → 1.06 ms. CPU prep p50 within noise
+(0.96–1.09 → 1.02–1.14 ms). Steady-state `render.tarmacs` ≈ 0 ms; the first frame (part of
+loading) decodes the match's textures: 14–47 ms on this loaded machine. Texture memory with
+mips: 5.6 MiB per 8x / 12x, 1.4 MiB per 6x texture (all four factions on SCMP_009: 15 textures
+≈ 63 MiB; one faction: 3–6). Perf gate pinned (`taskset -c 0`): branch PASS twice (frame
+−0.6 … +9.9 %); the trunk binary back to back FAILED on the same machine (render_crowd
++15.3 %, content_factions +14.5 %): load noise.
+
+**Evidence.** Before / after stills of a 200-structure base per FA faction (FA art: kept out of
+the repo, `/tmp/phase219/stills/<faction>_base_{before,after}.png`).
+
+**Not verified.** No live match was watched. The engine's decal behaviour is C++, not
+readable: whether `FadeOut` is a plain eye distance (assumed, like the mesh `LODCutoff`),
+whether timed decals fade over their whole life (farust: `(1 − age)^0.7` like its other
+marks) and the draw order of overlapping pads. Pads drape on the unflattened terrain.
+
+**Open points for the owner.**
+- FA's `Alpha Normals` pad decal (relief of the concrete) is not drawn: farust has no normal
+  decal path (map normal decals are skipped too). A shader change re-pins the decal shader.
+- A structure that disappears without dying in FA (`Destroy`, e.g. reclaimed alive) keeps its
+  pad forever; farust cannot tell that from a kill and gives every vanished structure the
+  death pad.
+- Content factions (Bloom, Rustborn, Lattice) declare no `Display.Tarmacs`: no pads (not
+  invented here).
+- After a replay seek, a structure's pad is rolled for its current type (FA keeps the type it
+  was first built as across upgrades), and complete Seraphim structures get the second roll
+  unless their upgrade was seen.
 
 ### Phase 220 — Shields that look and behave like FA's (planned; presentation first)
 - Bubble mesh and shader per faction (`ImpactMesh`, `Mesh`, `MeshZ`), impact ripples at the

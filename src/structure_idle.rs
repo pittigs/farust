@@ -708,7 +708,7 @@ pub fn to_lua(life: &IdleLife) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+pub(crate) enum Tok {
     Id(String),
     Num(f64),
     Str(String),
@@ -716,10 +716,10 @@ enum Tok {
 }
 
 impl Tok {
-    fn is_id(&self, s: &str) -> bool {
+    pub(crate) fn is_id(&self, s: &str) -> bool {
         matches!(self, Tok::Id(x) if x == s)
     }
-    fn is_sym(&self, s: &str) -> bool {
+    pub(crate) fn is_sym(&self, s: &str) -> bool {
         matches!(self, Tok::Sym(x) if *x == s)
     }
     fn id(&self) -> Option<&str> {
@@ -747,7 +747,7 @@ const SYMS2: [&str; 6] = ["..", "==", "~=", "!=", "<=", ">="];
 const SYMS1: [&str; 19] =
     ["(", ")", "{", "}", "[", "]", ",", ".", ":", "=", "+", "-", "*", "/", "<", ">", ";", "%", "^"];
 
-fn tokenize(src: &str) -> Vec<Tok> {
+pub(crate) fn tokenize(src: &str) -> Vec<Tok> {
     let clean = crate::effects::strip_lua_comments(src);
     let b = clean.as_bytes();
     let mut out = Vec::new();
@@ -805,7 +805,7 @@ fn tokenize(src: &str) -> Vec<Tok> {
 }
 
 /// Index of the token closing the bracket opened at `open` (`(`, `{`, `[`).
-fn close_of(t: &[Tok], open: usize) -> usize {
+pub(crate) fn close_of(t: &[Tok], open: usize) -> usize {
     let (o, c) = match &t[open] {
         Tok::Sym("(") => ("(", ")"),
         Tok::Sym("{") => ("{", "}"),
