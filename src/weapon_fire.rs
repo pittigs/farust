@@ -1206,6 +1206,50 @@ mod tests {
         assert!(rows.iter().filter(|r| r.fa.charge_timed && !r.fa.charge.is_empty()).count() >= 8);
     }
 
+    /// Phase 216: every Seraphim weapon the sim fires is drawn as FA's data says; the
+    /// Ultrachromatic beams (Shield-defence PD and destroyer) as their FA template beam, the
+    /// bombers and air AA without the procedural beam, the Ythotha's phason eye as the
+    /// projectile FA fires (with its 2.5 s charge), and the Othuy's template beam is read.
+    #[test]
+    fn phase216_seraphim_weapon_fire_matches_fa_on_fa_data() {
+        let Some(g) = fa_game_dir() else {
+            return;
+        };
+        if !crate::effects::per_weapon_fx_enabled() {
+            return;
+        }
+        let rows = parity(&g, "seraphim", None, false).expect("parity");
+        assert!(rows.len() >= 65, "{} rows", rows.len());
+        let red: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.verdict.as_ref().map(|v| format!("{} {} {}: {v}", r.fa.unit, r.fa.slot, r.fa.label)))
+            .collect();
+        assert!(red.is_empty(), "red rows:\n{}", red.join("\n"));
+        let row = |u: &str, l: &str| rows.iter().find(|r| r.fa.unit == u && r.fa.label == l).expect(l);
+        for (u, l, ticks) in [("XSB2301", "MainGun", 9), ("XSS0201", "FrontTurret", 10), ("XSS0201", "BackTurret", 10)]
+        {
+            let r = row(u, l);
+            assert!(r.fa.beam && r.now.beam && !r.now.procedural, "{u} {l}");
+            assert!((r.now.beam_width - 0.66).abs() < 1e-3 && r.now.beam_ticks == ticks, "{u} {l}: {:?}", r.now);
+            assert!(r.now.beam_tex.iter().any(|t| t.contains("beam_ultrachrom_01")), "{:?}", r.now.beam_tex);
+        }
+        for (u, l) in [("XSA0103", "Bomb"), ("XSA0402", "Bomb"), ("XSA0202", "ShleoAAGun01"), ("XSS0201", "Torpedo1")] {
+            let d = &row(u, l).now;
+            assert!(!d.beam && !d.procedural, "{u} {l} drew a beam");
+        }
+        // FA's Ythotha eye is `SDFExperimentalPhasonProj`, a projectile (FA's
+        // `SDFExperimentalPhasonLaser` beam class is used by no unit).
+        let eye = row("XSL0401", "EyeWeapon");
+        assert!(!eye.fa.beam && !eye.now.beam && eye.fa.charge_lead == 25);
+        assert_eq!(eye.now.charge.as_ref().map(|c| c.0), Some(25));
+        // The Othuy (XSL0402) is not in the sim (the Ythotha's death does not spawn it), but
+        // its `FxBeam = EffectTemplate.OthuyElectricityStrikeBeam` beam is read.
+        let lib = crate::effects::load_effect_library(&g, &["XSL0402".to_string()]);
+        let othuy = lib.weapon_slot_fx("XSL0402", 0).and_then(|w| w.beam.as_ref()).expect("Othuy beam");
+        assert!(othuy.bp.texture.contains("electricity_beam_02"), "{}", othuy.bp.texture);
+        assert!((othuy.bp.thickness * crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS - 5.0).abs() < 1e-3);
+    }
+
     #[test]
     fn verdict_checks_the_timed_charge() {
         use crate::render_prep::FxAuditRecord as A;
@@ -1269,17 +1313,19 @@ mod tests {
         }
         for id in [
             "URL0303", "url0402", "XRB2308", "DRA0202", "URS0202", "UEL0201", "XES0307", "DEA0202", "uel0001",
-            "UAL0401", "XAL0203", "uaa0310", "DAL0310",
+            "UAL0401", "XAL0203", "uaa0310", "DAL0310", "XSL0303", "XSL0401", "xss0201",
         ] {
             assert!(crate::effects::per_weapon_fx(id), "{id}");
         }
-        // Seraphim keeps the Phase 181 look until Phase 216; content units always.
-        for id in ["XSL0303", "XSL0401", "drone_pod", "rustborn_rail_tripod", "URL03030", "UEL02010", "UAL04010"] {
+        // Content units keep their own looks.
+        for id in ["drone_pod", "rustborn_rail_tripod", "bloom_lancer_beetle", "URL03030", "UEL02010", "UAL04010"] {
             assert!(!crate::effects::per_weapon_fx(id), "{id}");
         }
         // Phase 215: the timed charge flash is Aeon / Seraphim only (Cybran / UEF stay merged).
-        assert!(crate::effects::charge_timed_fx("UAS0201") && crate::effects::charge_timed_fx("XAL0305"));
-        for id in ["URL0303", "UEL0201", "XSL0401", "bloom_lancer_beetle"] {
+        for id in ["UAS0201", "XAL0305", "XSL0401", "XSL0001"] {
+            assert!(crate::effects::charge_timed_fx(id), "{id}");
+        }
+        for id in ["URL0303", "UEL0201", "bloom_lancer_beetle"] {
             assert!(!crate::effects::charge_timed_fx(id), "{id}");
         }
     }
@@ -1293,9 +1339,9 @@ mod tests {
             per_weapon_fx_bit(Faction::Cybran),
             per_weapon_fx_bit(Faction::Seraphim),
         );
-        assert_eq!(parse_per_weapon_fx(None), c | u | a);
-        assert_eq!(parse_per_weapon_fx(Some("1")), c | u | a);
-        assert_eq!(parse_per_weapon_fx(Some("")), c | u | a);
+        assert_eq!(parse_per_weapon_fx(None), c | u | a | s);
+        assert_eq!(parse_per_weapon_fx(Some("1")), c | u | a | s);
+        assert_eq!(parse_per_weapon_fx(Some("")), c | u | a | s);
         assert_eq!(parse_per_weapon_fx(Some("0")), 0);
         // The look before Phase 214 (Cybran only) and a Phase 215 preview.
         assert_eq!(parse_per_weapon_fx(Some("cybran")), c);

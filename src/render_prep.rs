@@ -3218,7 +3218,8 @@ fn update_unit_vis<'a>(
             // Phase 208: per-weapon units ([`crate::effects::per_weapon_fx`]) draw the FA
             // effects of the weapon that fired (`last_shot_slot`): a beam only for a weapon whose
             // FA class has a `BeamType`, for its `BeamLifetime`, at FA width. Every other unit
-            // keeps the Phase 181 unit-wide look (Phases 214–216).
+            // keeps the Phase 181 unit-wide look: content units, and since Phase 216 FA units
+            // only when `FARUST_PER_WEAPON_FX` leaves their faction out.
             let per_weapon = crate::effects::per_weapon_fx(&u.type_id) && effects.by_slot.contains_key(&u.type_id);
             let fired_slot = (u.last_shot_slot != crate::skirmish::NO_BP_SLOT).then_some(usize::from(u.last_shot_slot));
             let slot_fx = if per_weapon {

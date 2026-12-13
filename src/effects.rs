@@ -1370,10 +1370,10 @@ impl CoverageReport {
 }
 
 /// Phase 214: the FA factions whose units draw per-weapon fire ([`per_weapon_fx`]) by default.
-/// Phase 208 checked Cybran, Phase 214 UEF and Phase 215 Aeon against FA (`farust weapon-fire
-/// parity`); Phase 216 adds Seraphim here once its table is green. The draw path itself is the
-/// same for every faction.
-pub const PER_WEAPON_FX_FACTIONS: &[Faction] = &[Faction::Cybran, Faction::Uef, Faction::Aeon];
+/// Phase 208 checked Cybran, Phase 214 UEF, Phase 215 Aeon and Phase 216 Seraphim against FA
+/// (`farust weapon-fire parity`): every FA faction. The per-unit (Phase 181) look is left only
+/// for `FARUST_PER_WEAPON_FX=0` / a faction list. The draw path is the same for every faction.
+pub const PER_WEAPON_FX_FACTIONS: &[Faction] = &[Faction::Cybran, Faction::Uef, Faction::Aeon, Faction::Seraphim];
 
 /// Phase 214: bit of `f` in the [`PER_WEAPON_FX`] faction mask.
 const fn faction_bit(f: Faction) -> u8 {
