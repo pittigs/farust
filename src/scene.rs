@@ -435,6 +435,9 @@ pub struct WeaponDisplayInfo {
     pub recoil_return_speed: f32,
     /// `TurretPitchRange` in degrees (`90` when absent).
     pub pitch_range_deg: f32,
+    /// `TurretPitch` in degrees (`0` when absent): the centre of the pitch range, so the
+    /// barrel reaches `TurretPitch + TurretPitchRange` (Phase 193).
+    pub pitch_center_deg: f32,
     /// `TurretYawSpeed` / `TurretPitchSpeed` in degrees per second.
     pub yaw_speed_deg: f32,
     pub pitch_speed_deg: f32,
@@ -608,6 +611,7 @@ pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
                 recoil_distance: f("RackRecoilDistance", 0.0),
                 recoil_return_speed: f("RackRecoilReturnSpeed", 0.0).abs(),
                 pitch_range_deg: f("TurretPitchRange", 90.0).abs(),
+                pitch_center_deg: f("TurretPitch", 0.0),
                 yaw_speed_deg: f("TurretYawSpeed", 90.0).abs(),
                 pitch_speed_deg: f("TurretPitchSpeed", 60.0).abs(),
                 projectile_id: s("ProjectileId").and_then(|p| norm_asset_path(&p)).map(|p| p.to_ascii_lowercase()),

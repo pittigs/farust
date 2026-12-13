@@ -2470,6 +2470,11 @@ impl ProjStripClass {
             if u.weapons.iter().any(|w| w.anti_air && !w.anti_surface) {
                 return Self::AntiAir;
             }
+            // Phase 193: any FA ballistic artillery weapon (the T3 mobile artillery fell
+            // through to DirectFire).
+            if u.weapons.iter().any(|w| w.fire.arty.is_some()) {
+                return Self::Artillery;
+            }
             if u.weapons.iter().any(|w| w.splash_radius > 0 && w.muzzle_velocity > 0)
                 && (lower.contains("0103")
                     || lower.contains("2303")
@@ -2530,6 +2535,7 @@ impl ProjStripClass {
             return Self::Missile;
         }
         if lower.contains("0103")
+            || lower.contains("l0304")
             || lower.contains("2303")
             || lower.contains("mortar")
             || lower.contains("arty")
@@ -3489,6 +3495,7 @@ SDFAireauBolter01 = Class(import('/lua/seraphimprojectiles.lua').SOhCannon) {
         for (uid, cls) in [
             ("UEL0201", ProjStripClass::DirectFire),
             ("URL0103", ProjStripClass::Artillery),
+            ("XSL0304", ProjStripClass::Artillery),
             ("UAL0111", ProjStripClass::Missile),
             ("XSL0104", ProjStripClass::AntiAir),
             ("XES0307", ProjStripClass::Beam),
@@ -3496,6 +3503,7 @@ SDFAireauBolter01 = Class(import('/lua/seraphimprojectiles.lua').SOhCannon) {
             ("lattice_conduit", ProjStripClass::Beam),
             ("rustborn_slag_mortar", ProjStripClass::Artillery),
         ] {
+            assert_eq!(ProjStripClass::classify(uid, &lib, None), cls, "{uid}");
             let r = render_strip(&lib, &StripKind::Projectile(uid.into(), cls), 2.0);
             assert_eq!(r.image.width, STRIP_FRAME_W * STRIP_FRAMES as u32);
             assert_eq!(r.image.height, STRIP_FRAME_H);

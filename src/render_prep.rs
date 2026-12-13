@@ -1067,6 +1067,40 @@ struct UnitFxInfo {
     build_rate: f32,
 }
 
+/// Barrel pitch toward a target `dist` m away and `dy` m higher. Phase 193: a sim artillery
+/// weapon (`FireModel::arty`) elevates to FA's ballistic launch angle (gravity 4.9 m/s²,
+/// `MuzzleVelocity` scaled below `MuzzleVelocityReduceDistance`, high or low arc), the same
+/// solution the sim's shells fly; other area weapons keep the generic lob.
+fn indirect_pitch(u: &crate::skirmish::Unit, fx: &UnitFxInfo, air: bool, dist: f32, dy: f32) -> f32 {
+    let lo = -0.26f32;
+    if !air && let Some(a) = u.weapons.iter().find_map(|w| w.fire.arty) {
+        return fa_launch_pitch(&a, dist, dy).clamp(lo.min(fx.max_pitch), fx.max_pitch);
+    }
+    let arc = if fx.indirect && !air { (dist / 4.0).min(18.0) } else { 0.0 };
+    crate::sca::aim_pitch(dist, dy, arc, lo, fx.max_pitch)
+}
+
+/// FA's launch angle (radians) for an artillery shell over `d` m with `dy` m rise (f32 mirror
+/// of [`crate::skirmish::artillery_flight`]; out of reach → 45°).
+fn fa_launch_pitch(a: &crate::skirmish::ArtySpec, d: f32, dy: f32) -> f32 {
+    let g = crate::skirmish::FA_GRAVITY_MILLI as f32 / 1000.0;
+    let d = d.max(0.1);
+    let mut v = a.velocity as f32 / 1000.0;
+    let rd = a.reduce_dist as f32 / 1000.0;
+    if rd > 0.0 && d < rd {
+        v *= (d / rd).sqrt();
+    }
+    let v2 = v * v;
+    let disc = v2 * v2 - g * (g * d * d + 2.0 * dy * v2);
+    if disc < 0.0 {
+        return std::f32::consts::FRAC_PI_4;
+    }
+    let s = disc.sqrt();
+    let n = if a.high_arc { v2 + s } else { (v2 - s).max(0.0) };
+    let p = (n / (g * d)).atan();
+    if p.is_finite() { p } else { std::f32::consts::FRAC_PI_4 }
+}
+
 impl Default for UnitFxInfo {
     fn default() -> Self {
         Self {
@@ -2830,8 +2864,7 @@ fn update_unit_vis<'a>(
             let dist_xz = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
             if shot_tick + TURRET_HOLD_TICKS >= tick {
                 engaging = true;
-                let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist_xz / 4.0).min(18.0) } else { 0.0 };
-                let pitch = crate::sca::aim_pitch(dist_xz, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
+                let pitch = indirect_pitch(u, fx, tgt.domain == NavDomain::Air, dist_xz, tp[1] - pos[1]);
                 st.aim_target = Some((uvis.turret_yaw, pitch));
             }
             let dir = [tp[0] - pos[0], tp[1] - pos[1], tp[2] - pos[2]];
@@ -3005,8 +3038,7 @@ fn update_unit_vis<'a>(
         let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
         let dist = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
         if dist <= (u.max_range + tgt.radius) as f32 / scale + 2.0 {
-            let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist / 4.0).min(18.0) } else { 0.0 };
-            let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
+            let pitch = indirect_pitch(u, fx, tgt.domain == NavDomain::Air, dist, tp[1] - pos[1]);
             st.aim_target = Some((uvis.turret_yaw, pitch));
         }
     }
@@ -4006,7 +4038,10 @@ fn build_unit_rig_and_fx(
             let deg_max = |f: fn(&crate::scene::WeaponDisplayInfo) -> f32, d: f32| {
                 ws.iter().map(f).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v)))).unwrap_or(d)
             };
-            fx.max_pitch = deg_max(|w| w.pitch_range_deg, 70.0).clamp(5.0, 89.0).to_radians();
+            // Phase 193: FA turrets pitch over `TurretPitch ± TurretPitchRange` (T3 artillery
+            // 30 ± 45 reaches 75°, not 45°).
+            fx.max_pitch =
+                deg_max(|w| w.pitch_center_deg.max(0.0) + w.pitch_range_deg, 70.0).clamp(5.0, 89.0).to_radians();
             fx.yaw_speed = deg_max(|w| w.yaw_speed_deg, 90.0).clamp(30.0, 360.0).to_radians();
             fx.pitch_speed = deg_max(|w| w.pitch_speed_deg, 60.0).clamp(20.0, 360.0).to_radians();
             fx.indirect = ws.iter().any(|w| w.splash);
@@ -8433,6 +8468,31 @@ pub fn cmd_anim_snapshots(
 mod tests {
     use super::*;
     use crate::sim::SCALE;
+
+    /// Phase 193: artillery barrels elevate to FA's ballistic launch angle.
+    #[test]
+    fn artillery_barrel_pitch_is_the_fa_launch_angle() {
+        let lobo = crate::skirmish::ArtySpec {
+            high_arc: true,
+            velocity: 14_000,
+            reduce_dist: 28_000,
+            randomness_milli: 500,
+            fragments: 0,
+            fragment_center: false,
+            fragment_ring: 0,
+        };
+        let deg = |p: f32| p.to_degrees();
+        // 28 m: tan θ = (v² + sqrt(v⁴ - g² d²)) / (g d) = 2.449 → 67.8° (old lob: 45°).
+        assert!((deg(fa_launch_pitch(&lobo, 28.0, 0.0)) - 67.8).abs() < 0.2);
+        // Below MuzzleVelocityReduceDistance the angle of 28 m is kept.
+        assert!((deg(fa_launch_pitch(&lobo, 10.0, 0.0)) - 67.8).abs() < 0.2);
+        let t3 = crate::skirmish::ArtySpec { velocity: 22_000, reduce_dist: 85_000, ..lobo };
+        assert!((deg(fa_launch_pitch(&t3, 86.0, 0.0)) - 59.7).abs() < 0.3);
+        // Out of reach: 45°.
+        assert!((deg(fa_launch_pitch(&t3, 200.0, 0.0)) - 45.0).abs() < 0.01);
+        let low = crate::skirmish::ArtySpec { high_arc: false, ..t3 };
+        assert!(deg(fa_launch_pitch(&low, 86.0, 0.0)) < 31.0);
+    }
 
     fn make_unit(id: u32, wx: f32, wz: f32, hp: i64, max_hp: i64) -> SimUnitSnapshot {
         SimUnitSnapshot {
