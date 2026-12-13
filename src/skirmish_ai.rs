@@ -6259,9 +6259,8 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
         // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
-        // (team_share, team_share_pct).
+        // (team_share, team_share_pct), +1 in Phase 196 (power_tech).
         assert_eq!(Profile::KNOBS.len(), 75);
-        assert_eq!(Profile::KNOBS.len(), 73); // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +1 in Phase 196 (power_tech)
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
