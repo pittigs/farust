@@ -1,6 +1,6 @@
 unit     slot label                 FA kind     FA width  FA life   reset FA fx (muzzle/impact/trail; beam texture) | before                      | now                         | verdict
 DAA0206     0 Suicide               projectile  -         -          101t m1 i4 t1                                  | no beam                     | no beam                     | ok
-DAL0310     0 MainGun               projectile  -         -           20t m1 i1 t1                                  | no beam                     | no beam                     | ok
+DAL0310     0 MainGun               projectile  -         -           20t m4 i1 t1 c2@5t                            | no beam                     | no beam                     | ok; waiver: Phase 181 budget (muzzle 4→3, first shot flash+charge 5→3) (before: shot effects: FA muzzle 3 fx (disruptor_cannon_muzzle_03,..) / drawn 1 fx (disruptor_cannon_muzzle_01))
 UAA0102     0 SonicPulseBattery1    projectile AA -         -           10t m1 i2 t0                                  | AA bolt                     | AA bolt                     | ok
 UAA0102     1 SonicPulseBattery2    projectile AA -         -           10t m1 i2 t0                                  | AA bolt                     | AA bolt                     | ok
 UAA0103     0 Bomb                  projectile  -         -           20t m4 i5 t0                                  | procedural beam 0.850 m 3t  | no beam                     | ok; waiver: Phase 181 budget (muzzle 4→3, impact union 5→4) (before: kind: FA projectile / drawn procedural beam)
@@ -62,7 +62,7 @@ UAS0302     2 BackTurret            projectile  -         -           59t m0 i4 
 UAS0303     0 AntiAirMissiles01     projectile AA -         -           10t m3 i4 t0                                  | AA bolt                     | AA bolt                     | ok
 UAS0303     1 AntiAirMissiles01     projectile AA -         -           10t m3 i4 t0                                  | AA bolt                     | AA bolt                     | ok
 UAS0304     0 CruiseMissiles        projectile  -         -          200t m1 i4 t0                                  | no beam                     | no beam                     | ok
-UAS0401     0 MainGun               projectile  -         -          100t m0 i4 t1 c3@25t                           | no beam                     | no beam                     | ok (before: shell mesh: FA adfoblivioncannon04 / drawn proj#aimantitorpedo02)
+UAS0401     0 MainGun               projectile  -         -          100t m4 i4 t1 c3@25t                           | no beam                     | no beam                     | ok; waiver: Phase 181 budget (muzzle 4→3, first shot flash+charge 6→3) (before: shell mesh: FA adfoblivioncannon04 / drawn proj#aimantitorpedo02)
 UAS0401     1 Torpedo01             projectile  -         -           40t m3 i2 t1                                  | no beam                     | no beam                     | ok (before: shell mesh: FA aantorpedo01 / drawn proj#aimantitorpedo02)
 XAA0202     0 AutoCannon1           projectile AA -         -           10t m1 i4 t0                                  | AA bolt                     | AA bolt                     | ok
 XAA0305     0 Turret                projectile  -         -            9t m1 i3 t0                                  | no beam                     | no beam                     | ok (before: shell mesh: FA adfquadlaserlight01 / drawn proj#aaazealotmissile02)
@@ -75,6 +75,6 @@ XAL0305     0 MainGun               projectile  -         -          100t m6 i10
 XAS0204     0 Torpedo01             projectile  -         -           40t m3 i2 t1                                  | no beam                     | no beam                     | ok (before: shell mesh: FA aantorpedo01 / drawn proj#aimantitorpedo02)
 XAS0306     0 MissileRackFront      projectile  -         -          200t m3 i4 t0                                  | no beam                     | no beam                     | ok
 XAS0306     1 MissileRackBack       projectile  -         -          200t m3 i4 t0                                  | no beam                     | no beam                     | ok
-76 of 76 rows within, 16 of them on the Phase 181 emitter budget waiver (before: 45 of 76)
-charge flash (FxChargeMuzzleFlash, MuzzleChargeDelay > 0): 8 rows drawn ahead of the shot, 0 rows on the merged-charge waiver
-texture layers 124 of 256; per-weapon emitters with their FA sprite 663, on the fallback sprite 0
+76 of 76 rows within, 18 of them on the Phase 181 emitter budget waiver (before: 44 of 76)
+charge flash (FxChargeMuzzleFlash, MuzzleChargeDelay > 0): 9 rows drawn ahead of the shot, 0 rows on the merged-charge waiver
+texture layers 127 of 256; per-weapon emitters with their FA sprite 672, on the fallback sprite 0

@@ -2193,6 +2193,34 @@ struct LuaEffectIndex {
     proj_classes: HashMap<String, LuaClassFx>,
     proj_scripts: HashMap<String, LuaClassFx>,
     unit_script_weapons: HashMap<(String, String), String>,
+    /// Phase 215: the same with the script's `local Alias = module.Class` lines resolved (the
+    /// Tempest's `ADFCannonOblivionWeapon` is `ADFCannonOblivionWeapon02`), for
+    /// [`charge_timed_fx`] units; the other units keep the unresolved map and their look.
+    unit_script_weapons_fa: HashMap<(String, String), String>,
+}
+
+/// Phase 215: a unit script's `local Alias = <module>.Class` lines (`Alias != Class`), e.g.
+/// `local CDFLaserDisintegratorWeapon = cWeapons.CDFLaserDisintegratorWeapon01`.
+fn parse_unit_script_aliases(lua_text: &str) -> HashMap<String, String> {
+    let clean = strip_lua_comments(lua_text);
+    let mut out = HashMap::new();
+    for line in clean.lines() {
+        let Some(rest) = line.trim().strip_prefix("local ") else {
+            continue;
+        };
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        let (alias, rhs) = (lhs.trim(), rhs.trim().trim_end_matches(';').trim());
+        if !is_ident(alias) || rhs.starts_with("Class") || !rhs.contains('.') {
+            continue;
+        }
+        let class = rhs.rsplit('.').next().unwrap_or("").trim();
+        if is_ident(class) && class != alias {
+            out.insert(alias.to_string(), class.to_string());
+        }
+    }
+    out
 }
 
 fn load_lua_effect_index(game_dir: &Path) -> LuaEffectIndex {
@@ -2262,18 +2290,30 @@ fn load_lua_effect_index(game_dir: &Path) -> LuaEffectIndex {
     }
 
     let mut unit_script_weapons = HashMap::new();
+    let mut unit_script_weapons_fa = HashMap::new();
     for (name, bytes) in unit_scripts {
         let file = norm_asset_path(&name);
         let fname = file.rsplit('/').next().unwrap_or(&file);
         if let Some(uid) = fname.strip_suffix("_script.lua") {
             let text = String::from_utf8_lossy(&bytes);
+            let aliases = parse_unit_script_aliases(&text);
             for (lbl, cls) in parse_unit_script_weapons(&text) {
+                let real = aliases.get(&cls).filter(|c| weapon_classes.contains_key(*c)).unwrap_or(&cls).clone();
+                unit_script_weapons_fa.insert((uid.to_string(), lbl.clone()), real);
                 unit_script_weapons.insert((uid.to_string(), lbl), cls);
             }
         }
     }
 
-    LuaEffectIndex { templates, weapon_classes, beam_classes, proj_classes, proj_scripts, unit_script_weapons }
+    LuaEffectIndex {
+        templates,
+        weapon_classes,
+        beam_classes,
+        proj_classes,
+        proj_scripts,
+        unit_script_weapons,
+        unit_script_weapons_fa,
+    }
 }
 
 /// Loads and compiles the FA `EffectLibrary` for every unit in `unit_ids` (plus global
@@ -2318,6 +2358,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
                 proj_classes: HashMap::new(),
                 proj_scripts: HashMap::new(),
                 unit_script_weapons: HashMap::new(),
+                unit_script_weapons_fa: HashMap::new(),
             }),
             j_units.join().unwrap_or_default(),
             j_eff.join().unwrap_or_default(),
@@ -2371,7 +2412,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
             let map = |w: &WeaponSpec| {
                 map_weapon(
                     w,
-                    &lua_idx.unit_script_weapons,
+                    if charge_timed_fx(&uid) { &lua_idx.unit_script_weapons_fa } else { &lua_idx.unit_script_weapons },
                     &lua_idx.weapon_classes,
                     &lua_idx.beam_classes,
                     &lua_idx.proj_scripts,
@@ -3904,6 +3945,38 @@ pub fn cmd_effects(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 215: a unit script's local class aliases resolve to the real weapon class, and
+    /// FA's charge flash is read apart from the muzzle flash (per-field inheritance).
+    #[test]
+    fn unit_script_aliases_and_charge_flash_parse_apart() {
+        let a = parse_unit_script_aliases(
+            "local AWeapons = import('/lua/aeonweapons.lua')\n\
+             local ADFCannonOblivionWeapon = AWeapons.ADFCannonOblivionWeapon02\n\
+             local CDFLaserDisintegratorWeapon = import('/lua/cybranweapons.lua').CDFLaserDisintegratorWeapon01\n\
+             local Same = x.Same\n\
+             local U = Class(Base) {}\n",
+        );
+        assert_eq!(a.get("ADFCannonOblivionWeapon").map(String::as_str), Some("ADFCannonOblivionWeapon02"));
+        assert_eq!(a.get("CDFLaserDisintegratorWeapon").map(String::as_str), Some("CDFLaserDisintegratorWeapon01"));
+        assert!(!a.contains_key("AWeapons") && !a.contains_key("Same") && !a.contains_key("U"));
+        let mut classes = HashMap::new();
+        parse_lua_class_fx(
+            "Base = Class(W) {\n    FxMuzzleFlash = {'/e/base_flash_emit.bp'},\n    FxChargeMuzzleFlash = EffectTemplate.BaseCharge,\n}\n\
+             Kid = Class(Base) {\n    FxChargeMuzzleFlash = {},\n}\n\
+             Gun = Class(Base) {\n    FxChargeMuzzleFlash = {\n        '/e/c1_emit.bp',\n        '/e/c2_emit.bp',\n    },\n}\n",
+            &mut classes,
+        );
+        let gun = resolve_class_fx("Gun", &classes);
+        assert_eq!(gun.direct_bp_charge.len(), 2);
+        assert_eq!(gun.direct_bp_flash.len(), 1, "the flash is inherited from Base");
+        // `{}` overrides the parent's charge flash (FA class tables), the flash stays inherited.
+        let kid = resolve_class_fx("Kid", &classes);
+        assert!(kid.charge_set && kid.charge.is_empty() && kid.direct_bp_charge.is_empty());
+        assert_eq!(kid.direct_bp_flash.len(), 1);
+        let base = resolve_class_fx("Base", &classes);
+        assert_eq!(base.charge, vec!["BaseCharge".to_string()]);
+    }
 
     #[test]
     fn phase207_sprite_edge_classes() {

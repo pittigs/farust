@@ -1200,6 +1200,10 @@ mod tests {
         assert!(obl.fa.muzzle.is_empty() && obl.fa.charge.len() == 3 && obl.fa.charge_lead == 25);
         assert_eq!(obl.now.charge.as_ref().map(|c| c.0), Some(25));
         assert!(obl.now.after_charge_fx.is_empty(), "{:?}", obl.now.after_charge_fx);
+        // The Tempest's script aliases `ADFCannonOblivionWeapon` to `..02`: its own flash and
+        // charge (Phase 215 resolves the alias), not the PD's charge-only class.
+        let tempest_ship = row("UAS0401", "MainGun");
+        assert!(!tempest_ship.fa.muzzle.is_empty() && tempest_ship.fa.charge_lead == 25, "{:?}", tempest_ship.fa);
         let tempest = row("XAL0305", "MainGun");
         assert_eq!(tempest.now.charge.as_ref().map(|c| c.0), Some(10));
         // Phase 214's Aeon measurement had 75 of 76; FA's charge flashes are now checked too.
