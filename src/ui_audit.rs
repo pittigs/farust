@@ -1053,6 +1053,8 @@ enum HudScenario {
     TeamShareObserver,
     /// Phase 195: panel closed, the cursor on the economy bar's share badge (OUT / IN tooltip).
     TeamShareBadge,
+    /// Phase 197: a ranked economy building selected (rank pips + progress line).
+    EcoRank,
     /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
     PadRadial,
     /// Phase 111: the gamepad controls overlay (opt-in).
@@ -1060,7 +1062,7 @@ enum HudScenario {
 }
 
 impl HudScenario {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -1077,6 +1079,7 @@ impl HudScenario {
         Self::TeamShare,
         Self::TeamShareObserver,
         Self::TeamShareBadge,
+        Self::EcoRank,
     ];
 
     /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
@@ -1102,6 +1105,7 @@ impl HudScenario {
             Self::TeamShare => "TeamShare",
             Self::TeamShareObserver => "TeamShareObserver",
             Self::TeamShareBadge => "TeamShareBadge",
+            Self::EcoRank => "EcoRank",
         }
     }
 }
@@ -1192,6 +1196,18 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
                 }
                 s.ui.enh_focus =
                     s.enhancement_panel().and_then(|(_, rows)| rows.iter().position(|r| r.name == "XenoRigT3"));
+            }
+        }
+        HudScenario::EcoRank => {
+            // Phase 197: rank option on, a rank-2 generator half-way to rank 3 selected.
+            s.world.set_options(crate::skirmish::GameOptions { eco_ranks: true, ..s.world.options() });
+            let base_pos = s.world.commander_of(0).map(|u| (u.pos.x, u.pos.y)).unwrap_or((50 * SCALE, 50 * SCALE));
+            if let Some(g) = s.world.spawn_unit(0, "RP", (base_pos.0 + 14 * SCALE, base_pos.1)) {
+                if let Some(u) = s.world.bench_unit_mut(g) {
+                    u.eco_rank = 2;
+                    u.eco_progress = 3_600_000;
+                }
+                s.selected = vec![g];
             }
         }
         HudScenario::Overlays => {
@@ -1975,7 +1991,7 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "fallback");
-        assert_eq!(rep1.states.len(), 32, "16 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 34, "17 scenarios x 2 themes: {:?}", rep1.states);
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Upgrades"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
@@ -1990,7 +2006,7 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShare"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/TeamShareObserver"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShareBadge"));
-        assert_eq!(rep1.drawn, 32 * 2 * 4, "32 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.drawn, 34 * 2 * 4, "34 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);

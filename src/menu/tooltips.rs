@@ -156,7 +156,7 @@ impl MenuState {
             Action::CycleAiDiff => {
                 Some((format!("{}: {}", ai_level_label(self.ai_difficulty), self.ai_difficulty.describe()), arrows))
             }
-            a @ (Action::CycleMode | Action::CycleUnitCap | Action::CycleShare) => {
+            a @ (Action::CycleMode | Action::CycleUnitCap | Action::CycleShare | Action::CycleEcoRanks) => {
                 self.skirmish_tooltip(&a).map(|t| (t, arrows))
             }
 
@@ -182,6 +182,7 @@ impl MenuState {
             Action::MpHostCycleMode
             | Action::MpHostCycleUnitCap
             | Action::MpHostCycleShare
+            | Action::MpHostCycleEcoRanks
             | Action::MpHostCycleKind(_)
             | Action::MpHostCycleTeam(_) => Some((t(CYCLE), arrows)),
             Action::MpHostCycleFaction(_) | Action::MpClientCycleFaction => {

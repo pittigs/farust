@@ -308,9 +308,9 @@ pub const USAGE: &[&str] = &[
     "  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]",
     "  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]",
     "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]",
-    "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
+    "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
     "  farust team-share-bench [GAME_DIR] --teams 1-4 --share off|on|team0 [--maps M1,M2] [--seeds 1-100] [--max-ticks N] [--threads K] [--out FILE.json]  (Phase 195)",
-    "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]",
+    "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--eco-ranks on|off] [--eco-curve FILE] [--threads K] [--json [FILE]]",
     "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick] [--gameplay] [--artillery]   (Phase 193: --artillery = shell flight, spread, lead, MinRadius, unpack table)",
     "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
     "  farust balance-patch run PATCH_DIR [GAME_DIR] [--synthetic] [--out DIR] [--threads N] [--seeds S] [--ai-seeds S] [--maps M]   (Phase 118: validate -> parity harness -> self-play tuner check -> release notes)",
@@ -337,7 +337,7 @@ pub const USAGE: &[&str] = &[
     "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)",
     "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
-    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
@@ -1729,6 +1729,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--victory"
             || a == "--mode"
             || a == "--share"
+            || a == "--eco-ranks"
             || a == "--unit-cap"
             || a == "--max-ticks"
             || a == "--speed"
@@ -1882,6 +1883,15 @@ fn parse_game_options(args: &[String]) -> Result<skirmish::GameOptions, String> 
     }
     if let Some(cap_s) = flag_str(args, "--unit-cap") {
         opts.unit_cap = cap_s.parse::<u32>().map_err(|_| format!("invalid --unit-cap '{cap_s}'"))?;
+    }
+    // Phase 197: headless tools default to ranks off (original rules); `--eco-ranks on`
+    // opts in. The graphical lobby defaults on instead.
+    if let Some(s) = flag_str(args, "--eco-ranks") {
+        opts.eco_ranks = match s.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" => true,
+            "off" | "false" | "0" => false,
+            _ => return Err(format!("unknown --eco-ranks '{s}' (on, off)")),
+        };
     }
     Ok(opts)
 }
@@ -3821,6 +3831,7 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
     let mut threads: usize = jobs::default_thread_count().max(1);
     let mut json_stdout = false;
     let mut json_file: Option<PathBuf> = None;
+    let mut eco_curve_file: Option<PathBuf> = None;
 
     let mut i = 2usize;
     while i < args.len() {
@@ -3851,12 +3862,16 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                 let v = args.get(i).ok_or("--threads needs value")?;
                 threads = v.parse::<usize>().map_err(|_| format!("invalid --threads '{v}'"))?.max(1);
             }
-            "--victory" | "--unit-cap" | "--share" | "--mode" => {
+            "--victory" | "--unit-cap" | "--share" | "--mode" | "--eco-ranks" => {
                 i += 1;
             }
             "--out" => {
                 i += 1;
                 json_file = Some(PathBuf::from(args.get(i).ok_or("--out needs path")?));
+            }
+            "--eco-curve" => {
+                i += 1;
+                eco_curve_file = Some(PathBuf::from(args.get(i).ok_or("--eco-curve needs path")?));
             }
             "--json" => {
                 if let Some(next) = args.get(i + 1)
@@ -3950,6 +3965,11 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
         hash: String,
         kills0: u32,
         kills1: u32,
+        /// Phase 197: cumulative rank-bonus gains per army `[m0, e0, m1, e1]` (milli).
+        rank_gains: [i64; 4],
+        /// Phase 197: `--eco-curve` samples `(tick, army, income m/tick, income e/tick,
+        /// gain mass, gain energy)` every 600 ticks.
+        curve: Vec<(u64, usize, i64, i64, i64, i64)>,
     }
 
     let mut jobs = Vec::new();
@@ -3978,10 +3998,23 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                             .with_options(options);
                         let mut ai0 = skirmish_ai::ScriptedAi::with_difficulty(0, job.d0);
                         let mut ai1 = skirmish_ai::ScriptedAi::with_difficulty(1, job.d1);
+                        let mut curve = Vec::new();
                         while w.tick() < max_ticks && w.result().is_none() {
                             ai0.think(&mut w);
                             ai1.think(&mut w);
                             w.step();
+                            if eco_curve_file.is_some() && w.tick().is_multiple_of(600) {
+                                for (ai, a) in w.armies().iter().enumerate() {
+                                    curve.push((
+                                        w.tick(),
+                                        ai,
+                                        a.income_mass,
+                                        a.income_energy,
+                                        a.eco_rank_gain_mass,
+                                        a.eco_rank_gain_energy,
+                                    ));
+                                }
+                            }
                         }
                         let winner = match w.result() {
                             Some(skirmish::GameResult::Victory(a)) => Some(a),
@@ -3998,6 +4031,13 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                             hash: w.hash_hex(),
                             kills0: w.armies()[0].kills,
                             kills1: w.armies()[1].kills,
+                            rank_gains: [
+                                w.armies()[0].eco_rank_gain_mass,
+                                w.armies()[0].eco_rank_gain_energy,
+                                w.armies()[1].eco_rank_gain_mass,
+                                w.armies()[1].eco_rank_gain_energy,
+                            ],
+                            curve,
                         })
                     })();
                     results.lock().unwrap().push(res);
@@ -4041,8 +4081,19 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                 None => "null".to_string(),
             };
             format!(
-                "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{w_str},\"ticks\":{},\"kills\":[{},{}],\"hash\":\"{}\"}}",
-                o.map, o.seed, o.d0.name(), o.d1.name(), o.ticks, o.kills0, o.kills1, o.hash
+                "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{w_str},\"ticks\":{},\"kills\":[{},{}],\"hash\":\"{}\",\"rank_gain\":[[{},{}],[{},{}]]}}",
+                o.map,
+                o.seed,
+                o.d0.name(),
+                o.d1.name(),
+                o.ticks,
+                o.kills0,
+                o.kills1,
+                o.hash,
+                o.rank_gains[0] / 1000,
+                o.rank_gains[1] / 1000,
+                o.rank_gains[2] / 1000,
+                o.rank_gains[3] / 1000
             )
         })
         .collect();
@@ -4059,6 +4110,31 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
             std::fs::create_dir_all(p).map_err(|e| format!("create dir {}: {e}", p.display()))?;
         }
         std::fs::write(path, &json_body).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    // Phase 197: per-minute economy samples (`game,tick,army,mass/s,energy/s,gain m,gain e`).
+    if let Some(ref path) = eco_curve_file {
+        let mut body = String::from("game,seed,tick,army,income_mass_s,income_energy_s,gain_mass,gain_energy\n");
+        for o in &outcomes {
+            for &(tick, army, im, ie, gm, ge) in &o.curve {
+                body.push_str(&format!(
+                    "{},{},{},{},{:.2},{:.2},{},{}\n",
+                    o.idx,
+                    o.seed,
+                    tick,
+                    army,
+                    im as f64 * 10.0 / 1000.0,
+                    ie as f64 * 10.0 / 1000.0,
+                    gm / 1000,
+                    ge / 1000
+                ));
+            }
+        }
+        if let Some(p) = path.parent()
+            && !p.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(p).map_err(|e| format!("create dir {}: {e}", p.display()))?;
+        }
+        std::fs::write(path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     if json_stdout {
         print!("{json_body}");

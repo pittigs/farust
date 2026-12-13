@@ -247,7 +247,9 @@ impl NetLobbyState {
             map_bytes: 0,
             map_pool: Vec::new(),
             map_dir: None,
-            options: crate::skirmish::GameOptions::default(),
+            // Phase 197: the lobby defaults economy ranks on (headless tools and
+            // tests keep `GameOptions::default()`, ranks off).
+            options: crate::skirmish::GameOptions { eco_ranks: true, ..Default::default() },
             mode_id: "assassination".into(),
             mode_name: "Assassination".into(),
             mode_source: None,
@@ -808,6 +810,8 @@ pub(crate) fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
     out.push(s.options.victory.code());
     out.extend_from_slice(&s.options.unit_cap.to_le_bytes());
     out.push(s.options.share.code());
+    // Protocol v33 (Phase 197): economy-rank option.
+    out.push(s.options.eco_ranks as u8);
     write_str(out, &s.mode_id);
     write_str(out, &s.mode_name);
 }
@@ -900,10 +904,11 @@ pub(crate) fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, S
     let unit_cap = read_u32(d, pos)?;
     let sc = read_u8(d, pos)?;
     let share = crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("bad share condition {sc}"))?;
+    let eco_ranks = read_u8(d, pos)? != 0;
     let mode_id = read_str(d, pos)?;
     let mode_name = read_str(d, pos)?;
     Ok(NetLobbyState {
-        options: crate::skirmish::GameOptions { victory, unit_cap, share },
+        options: crate::skirmish::GameOptions { victory, unit_cap, share, eco_ranks },
         mode_id,
         mode_name,
         mode_source: None,

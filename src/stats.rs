@@ -56,6 +56,9 @@ pub struct ScoreRow {
     /// counters (`Skirmish::team_shares`), so replays and observers see the same numbers.
     pub shared_given: [i64; 2],
     pub shared_received: [i64; 2],
+    /// Phase 197: whole resources credited by economy rank bonuses this match.
+    pub rank_gain_mass: i64,
+    pub rank_gain_energy: i64,
 }
 
 impl ScoreRow {
@@ -231,6 +234,8 @@ impl ScoreSampler {
                     apm: t.actions as f64 / minutes,
                     shared_given: [gm / SCALE, ge / SCALE],
                     shared_received: [rm / SCALE, re / SCALE],
+                    rank_gain_mass: a.eco_rank_gain_mass / SCALE,
+                    rank_gain_energy: a.eco_rank_gain_energy / SCALE,
                 }
             })
             .collect()
