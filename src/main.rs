@@ -314,6 +314,7 @@ pub const USAGE: &[&str] = &[
     "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D|mirrors] [--spread] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
     "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..|mirrors] [--spread] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
     "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
+    "  farust ai-tune power [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--armies N] [--ai hard|FILE] [--max-ticks N] [--threads K]  (Phase 196: energy tech-up probe)",
     "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)",
     "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
     "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)",

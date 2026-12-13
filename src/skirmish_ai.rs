@@ -27,6 +27,7 @@ mod air;
 pub mod engage;
 mod fields;
 mod navy;
+pub mod power_probe;
 mod salvage;
 mod strategic;
 pub use navy::sea_report;
