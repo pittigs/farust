@@ -15272,3 +15272,324 @@ unit (ACUs, SACUs, the amphibious tanks and experimentals).
 **Exit.** A Monkeylord and an ACU crossing a lake are drawn on the bed in a before / after
 pair; the motion-type table is in the phase notes; the layer rules either match FA or are
 waived by the owner.
+
+## Roadmap — Phases 210–249: true to FA in play, a believable opponent, shippable (planned 2026-12-13)
+
+Why this roadmap. Nearly every feature phase is marked done, yet the owner's play sessions
+keep finding things the audits passed: parts that move by a bone's name, one build look for
+four factions, an AI that breaks the tech rules, a walker on top of the water. Three causes
+repeat: (1) presentation guessed instead of read from FA's scripts and blueprints; (2) rules
+the player's UI enforces but the sim and the AI do not; (3) checks that have only ever run on
+one machine. The five arcs below go after those causes, then the release.
+
+Rules for every phase here:
+- Measure first: each phase starts with a table of what FA does against what farust does,
+  from the install's data, and says what was already right. An item that turns out fine is
+  struck with the evidence, not "fixed".
+- FA parity before new content (owner, standing). Balance exits are bands for the AI; the
+  final word on balance is the playerbase (owner, standing).
+- Sim changes bump `RULES_VERSION`, re-pin the goldens and report AI win rates before and
+  after. Presentation phases keep rules, protocol and the `sim-run` hash.
+- Phases inside one arc touch the same files: run them one after another. Arcs AF, AH and
+  AJ can run side by side in separate worktrees; AG follows the AF phases it names; AI
+  follows AG and AH.
+
+Suggested order: 228 (the AI test bed must be readable before anything moves it) → 210,
+211, 203 → the rest of AF and AG → AH → AI → AJ, with 240 (first CI run) as early as the
+owner allows a push.
+
+| Arc | Phases | Aim |
+|---|---|---|
+| AF | 210–221 | What is drawn comes from FA's data, not from guesses |
+| AG | 222–227 | The sim enforces FA's rules for everyone, the AI included |
+| AH | 228–236 | An opponent that plays the whole game, at every level |
+| AI | 237–239 | Balance after the rule changes, and a way for players to steer it |
+| AJ | 240–249 | Proof on other machines, install, release candidate |
+
+### Arc AF — Presentation by FA data (210–221)
+
+### Phase 210 — No motion by bone name (planned; presentation only)
+- Source: Phases 192 and 201 (factory doors, Cybran radar, bulldozer blade) were all the
+  Phase 61 name rules. Eleven FA mobile units still spin `Spinner` / `Radar` bones by name
+  (list in Phase 201).
+- Run the Phase 179 script extractor over mobile units; draw what the script creates
+  (rotators, swings, sliders) and nothing else. Remove the name rules for FA units: spinner,
+  wheel, gear, nacelle, door. Content units keep them only where their blueprint declares
+  nothing, with a lint line telling the author to declare it.
+- Exit: `farust anim --coverage` lists, per FA unit, every procedural motion with its
+  script line; zero motions without one; the eleven units before / after.
+
+### Phase 211 — Slider and rotator units against FA (planned; presentation only)
+- Source: found while doing the storage tanks (Phase 201): FA's `CreateStorageManip`
+  offsets are metres, but Phase 179 applies `CreateSlider` goals as raw mesh units, 7 to
+  10 times smaller on a typical structure. Not confirmed for sliders.
+- Check FA's slider semantics (`SetWorldUnits`, default units, axis frame) against three
+  units whose motion is known from play (an extractor's arm, a radar mast, a factory
+  lifter). Fix the unit conversion once in `sca`; re-run the Phase 179 snapshots.
+- Exit: per-unit table of slider travel in metres, FA against farust, within 10 %.
+
+### Phase 212 — Content turrets turn their turret (planned; presentation only)
+- Source: 76 content blueprints carry `TurretBoneYaw = 'body'` (generator default), the
+  bulldozer among them although its rig has `turret` and `turret_pitch` bones.
+- Check what turns in game for each; set the yaw / pitch bones from the authored rig's
+  tags in the three unit generators; add an `art-audit` row: an armed unit with a `turret`
+  bone must aim with it.
+- Exit: `art-audit` reports 0 armed units whose hull slews to aim unless the design says so.
+
+### Phase 213 — What an unfinished unit may do (planned; may need a rules bump)
+- Source: the owner's shot of a T2 shield under construction with a bubble around it
+  (not yet checked: it may be a neighbour's).
+- Table of every per-unit system against "is being built": shield, intel, weapons, upkeep
+  and production, adjacency, storage, collision and targeting, selection, idle life,
+  effects. FA: none of them until `OnStopBeingBuilt`. Fix sim deltas (rules bump) and
+  presentation deltas separately.
+- Exit: one test per system on a half-built unit; the table in the phase notes.
+
+### Phase 214 — UEF weapon fire against FA (planned; presentation only)
+### Phase 215 — Aeon weapon fire against FA (planned; presentation only)
+### Phase 216 — Seraphim weapon fire against FA (planned; presentation only)
+- Same method as Phase 208 (Cybran), one faction each so the owner can check a faction in
+  one sitting: every direct-fire, beam, anti-air and torpedo weapon in the parity harness
+  with beam or bolt, width, lifetime, colour, muzzle and impact from the blueprint and
+  emitter files; fix by data.
+- Exit per faction: harness rows for all its weapons; frame strips of the ten most common
+  ones; the owner's look check.
+
+### Phase 217 — Deaths and wrecks by FA data (planned; presentation only)
+- Phase 197 audited death explosions; check what is left against FA per unit class:
+  `DestructionEffects`, death animation choice, sinking and crashing aircraft, wreck mesh
+  and scorch, debris, experimental death sequences, ACU explosion.
+- Exit: table per class; strips for a T1 tank, a T3 bot, a bomber, a destroyer, a
+  structure, an experimental and an ACU.
+
+### Phase 218 — Upgrades, deploys and unpacking (planned; presentation only)
+- Structure upgrades (the upgrade clip, the old unit hiding, FA's upgrade effects), units
+  that deploy or unpack before firing (mobile artillery, missile launchers: Phase 193 did
+  the sim side), open / close clips of anti-air and point defence, landing platforms.
+- Exit: every blueprint animation key (`AnimationUpgrade`, `AnimationDeploy`,
+  `AnimationOpen`, `AnimationActivate`, …) is either played at the right moment or waived
+  by name in `anim --coverage`.
+
+### Phase 219 — Tarmac pads under structures (planned; presentation only)
+- Open since Phase 159: FA's `Display.Tarmacs` decals (12 textures on 226 units, terrain
+  variants in `tarmacs.lua`, random quarter turns, fade-in after the build, left behind on
+  death). The wrong pad was removed; the right one is not drawn.
+- Exit: pads under every FA structure that declares one, against the owner's base shots;
+  decal cost inside the Phase 154 budget with a 200-structure base.
+
+### Phase 220 — Shields that look and behave like FA's (planned; presentation first)
+- Bubble mesh and shader per faction (`ImpactMesh`, `Mesh`, `MeshZ`), impact ripples at the
+  hit point, the down / recharge states, personal shields on units, the on / off toggle
+  clip. Check the sim side (regen start delay, recharge time, spill-over between
+  overlapping shields) and list deltas for Arc AG.
+- Exit: before / after of each faction's T2 and T3 shield taking fire; sim deltas listed.
+
+### Phase 221 — Sound in play, second pass (planned; audio only)
+- Phase 150 awaits the owner's listening review. Add to it: per-weapon fire and impact
+  sounds from the blueprint `Audio` tables (coverage number per faction), construction
+  loops per faction, movement loops by unit class, the nuke launch and impact sequence,
+  ambient map sound, voice lines that fire too often.
+- Exit: `farust audio --coverage` per faction at 100 % or waived by name; the owner's
+  listening session notes closed.
+
+### Arc AG — FA's rules for everyone (222–227)
+
+### Phase 222 — Layers: land, water, seabed, sub, air (planned; rules bump; after 209)
+- Phase 209 draws seabed walkers on the bed. This phase does the rules: which layer each
+  unit is on, `FireTargetLayerCapsTable` and `CollideFriendly` per weapon, what a weapon
+  on a submerged unit may fire, sonar against radar for seeing them, transports picking up
+  amphibious units, pathing cost of water for amphibious and hover units.
+- Exit: a layer × weapon matrix test over every FA weapon; the AI on Seton's and two other
+  naval maps does not lose more than the agreed band against its pre-change self.
+
+### Phase 223 — Building rules sweep (planned; rules bump; after 203)
+- After "who may build what" (203): build range and `MaxBuildDistance`, assist and
+  build-rate stacking, repair cost, reclaim value and time, capture, upgrade cost carry
+  over, the build-site footprint and skirt rules, what blocks a site, factory rally and
+  roll-off. Each against FA's numbers in the Phase 97 harness.
+- Exit: harness rows green or waived; no path left where the AI does what the player's
+  build card refuses (a test compares the two for every builder and target).
+
+### Phase 224 — Intel rules sweep (planned; rules bump)
+- Radar, sonar, omni, vision and water vision radii; stealth and cloak fields and their
+  counters; radar blips of remembered units and how they jam; scouting planes; what the
+  AI is allowed to know (`hard` reads its own intel only: keep that true after changes).
+- Exit: matrix test of sensor × counter-intel over FA's units; fog-of-war snapshots of the
+  same scene for each case.
+
+### Phase 225 — Economy rules sweep (planned; rules bump)
+- Stall behaviour (who slows down first when mass or energy runs out, FA's proportional
+  slowdown), storage overflow, upkeep of shields / radar / fabricators and what switches
+  off, adjacency bonuses per pair and size, paused units, mass fabricators' energy drain,
+  reclaim flow. The owner's top-bar numbers must match a hand calculation.
+- Exit: scripted economy scenarios with FA's expected numbers; the readout (Phase 180)
+  agrees with the sim to the last digit shown.
+
+### Phase 226 — Transports, drops and ferries (planned; rules bump if deltas)
+- Capacity by `TransportClass` and attach points, loading and unloading time, units
+  firing from transports, shot-down transports and their cargo, ferry routes, the AI's use
+  of drops beyond islands.
+- Exit: harness rows per transport; a clip of a twelve-unit drop under fire.
+
+### Phase 227 — Orders the way FA players expect (planned; UI and sim)
+- A sweep of order semantics rather than new orders: attack-move against structures,
+  patrol with engineers (auto-repair, reclaim, assist), guard and assist chains, queued
+  orders on factories passing to units, hold fire and return fire, formation move speed,
+  what Stop cancels. Compare with FA by scripted scenario; fix what differs.
+- Exit: one scenario test per order × unit class with FA's outcome written beside it.
+
+### Arc AH — A believable opponent (228–236)
+
+### Phase 228 — A readable AI test bed (planned; tests and data only; do this first)
+- Two Nemesis tests and one balance-patch gate are red on the trunk since the Phase 190
+  merge and were left for the owner. Phases 203 to 205 will move them again.
+- Decide with the owner: a new stand-in habit for Nemesis to learn, or new pins. Split
+  AI gates into "plays by the rules" (hard fail) and "strength bands" (re-pinned with a
+  recorded reason). One command prints every level's win-rate matrix on a fixed seed set.
+- Exit: the suite is green on the trunk; the matrix command exists and its output is
+  stored per rules version.
+
+### Phase 229 — Easy and normal that feel like people (planned; AI only)
+- Phase 196 fixed power for `hard` only. Easy and normal should lose in human ways (slow
+  expansion, late tech, small armies), not in broken ways (sixty T1 generators, idle
+  factories, no anti-air against air).
+- Per level, a short written profile of how it plays, then knobs to match; the "plays by
+  the rules" gates from 228 apply to every level.
+- Exit: a new player beats easy on the first try and loses to hard (owner or a friend
+  plays); no level shows any of the named broken habits in the probe games.
+
+### Phase 230 — AI base layout (planned; AI only; with 204)
+- Templates instead of first-free-spot: power rows at factory sides, storage around
+  extractors, factories with free roll-off lanes, defences facing the approach, shields
+  over what matters, space left for T3 and experimentals, no blocking of its own paths.
+- Exit: layout metrics per faction (adjacency share, blocked exits, lane width) and a
+  top-down shot of each faction's base at 10 and 25 minutes.
+
+### Phase 231 — AI scouting and reacting (planned; AI only)
+- Scout early and keep scouting; remember what was seen; choose army composition and
+  defences from it (anti-air when air is seen, torpedo defence on water, artillery
+  against a turtle); retreat and regroup instead of feeding units one by one.
+- Exit: scenario games where the enemy opens air, navy, rush or turtle: the AI's first
+  counter appears within an agreed time of the first sighting.
+
+### Phase 232 — AI navy and amphibious play (planned; AI only; after 222)
+- On water maps: naval factories at sensible shores, fleet composition by tier, shore
+  bombardment, submarines against navy, amphibious and hover pushes, protecting its own
+  extractors on islands.
+- Exit: on three naval maps every level from normal up builds a navy by 10 minutes and
+  wins or loses the water in a way the replay shows.
+
+### Phase 233 — AI in team games (planned; AI only)
+- 4v4 on Seton's is the owner's test game. Roles by start position (front, air, navy,
+  economy), sharing resources and units through Phase 195, answering an ally's call,
+  not all attacking the same lane, taking over a defeated ally's ground.
+- Exit: 4v4 AI games show different roles per slot; with a human on the team the AI
+  answers pings and shares when the human stalls.
+
+### Phase 234 — AI late game (planned; AI only)
+- T3 and experimental timing, nukes with scouting for anti-nuke first, building its own
+  anti-nuke when a silo is seen (Phase 81: nukes are rarely intercepted), T3 artillery,
+  game-enders, finishing a won game instead of idling.
+- Exit: games past 30 minutes end by a kill, not by the tick limit, in at least an agreed
+  share; an AI with a silo in sight has anti-nuke in time in an agreed share.
+
+### Phase 235 — The new factions' AI to its exits (planned; AI only)
+- Phases 125, 126, 127 and 138 are partial: win-rate bands missed on some pairings,
+  Nemesis start criterion failing for six factions. After 203 to 205 re-measure, then
+  close what is left per faction or record a waiver with the owner.
+- Exit: every content pairing in band on held-out seeds, or waived by name.
+
+### Phase 236 — AI cost at eight armies (planned; performance)
+- Think time per army per tick at 4v4 with the new layers (fortress, scouting memory,
+  templates); budget against the sim tick; spread thinking over ticks deterministically.
+- Exit: 8-army game at 40 minutes keeps the Phase 154 frame and tick budgets on the
+  reference machine and on the Windows-on-ARM laptop at MEDIUM.
+
+### Arc AI — Balance (237–239)
+
+### Phase 237 — FA four-faction balance after the rule changes (planned; data only)
+- Rules 35 to 39 moved FA-against-FA win rates a lot (Phase 193: fragments); 203, 222 to
+  226 will move them again. Stored memory: Cybran and Aeon well ahead, UEF last under
+  hard AI. Re-measure all pairings and map sizes; fix by FA's own numbers first (a parity
+  bug is not a balance problem), reactive AI levers second, blueprint values never.
+- Exit: every FA pairing in the agreed AI band, or the remaining gap explained by a named
+  parity gap.
+
+### Phase 238 — Content factions against FA after the rule changes (planned; data only)
+- The same for Bloom, Lattice and Rustborn against each FA faction and each other, after
+  235. Blueprint values of content units may change; the reasons go into the balance
+  patch notes.
+- Exit: bands on held-out seeds; a balance patch built with the Phase 118 pipeline.
+
+### Phase 239 — Balance by the playerbase (planned; tooling)
+- Owner, standing: real players tune the balance over time. Wire the Phase 118 ladder
+  arms into the matchmaker, add an in-game "this felt unfair" note tied to the replay
+  (Phase 147 capture), a per-patch win-rate page from opt-in telemetry (Phase 117), and a
+  patch-proposal format a player can submit.
+- Exit: a test patch goes from proposal to a ladder arm to a measured result to a
+  published patch without a code change.
+
+### Arc AJ — Proof and release (240–249)
+
+### Phase 240 — First CI run, green (planned; needs the owner's go for the push)
+- Phases 57, 58, 114, 119 and 120 wrote workflows that have never run on a remote. Push,
+  watch every workflow once, fix what only shows there (runners, caches, timeouts, the
+  FA-less test set), and record wall times against the estimates.
+- Exit: every workflow green on the trunk twice in a row; the times are in the plan.
+
+### Phase 241 — A live match across three operating systems (planned)
+- Phases 63 / 114 / 157 proved replay equivalence, not a live game. Linux desktop,
+  the Windows-on-ARM laptop and the friend's server over Tailscale (macOS when a Mac
+  exists): one full 30-minute game with a rejoin and a host migration, no desync.
+- Exit: the three state-hash logs match to the last tick; the session is in
+  `two-machines-logs/`.
+
+### Phase 242 — Windows from installer to match (planned; owner's hands needed)
+- Open ends of 167 and 177: the elevated MSI install on the laptop, upgrade over an older
+  install, uninstall, first-run finding the FA install, a skirmish at MEDIUM on battery
+  and on AC.
+- Exit: the checklist in `docs/RELEASE.md` ticked on the laptop by the owner.
+
+### Phase 243 — macOS build that runs (planned; when a Mac is available)
+- The cross-build compiles; nothing has run. First run, Metal backend, input, the app
+  bundle and notarisation path, performance at MEDIUM.
+- Exit: the tutorial and one skirmish played on a Mac; the same replay hash as Linux.
+
+### Phase 244 — Steam, for real (planned; needs the owner's Steam decisions)
+- Phase 86 runs on test App ID 480. Two-machine play over Steam's relay, lobbies, invites,
+  rich presence, achievements, cloud saves, the overlay; a real App ID when the owner has
+  one.
+- Exit: a match between two Steam accounts started from a friend invite.
+
+### Phase 245 — The rendezvous server as a hosted container (planned; owner request)
+- Standing owner wish (Phase 113): matchmaking in Docker. The image has only been built
+  in CI plans. Build it, run it on the shared host (touch only farust there), version it
+  with the game build, add a health page and an update procedure that refuses a client of
+  another build with a clear message.
+- Exit: two clients on different networks find each other through the hosted server; a
+  mismatched client gets the message, not a hang.
+
+### Phase 246 — Packages submitted (planned; outward-facing, owner decides each)
+- Phase 112 generated packages and submitted nothing: AUR, Flatpak, winget or others the
+  owner picks; signing; clean-VM installs of each.
+- Exit: per chosen channel, an install from the channel on a clean machine.
+
+### Phase 247 — Performance on machines that are not the dev box (planned)
+- Open exits of 94, 154 and 178: a real integrated GPU, the laptop on battery, an older
+  quad-core, 4v4 at 40 minutes, memory over a two-hour session. Fix the worst three
+  findings; publish minimum and recommended specs from measurements.
+- Exit: the spec table in the README comes from logged runs.
+
+### Phase 248 — The owner's sign-off, made easy (planned; tooling, then the session)
+- Dozens of phases wait for the owner's look. Build one in-game checklist from them
+  (grouped by faction and by screen, each row with its reference shot, a pass / fail key
+  and an F9 note), so one evening closes many. This is Phase 158's tool; 158 stays the
+  sweep itself.
+- Exit: every "awaiting the owner" row is pass, fail-with-note or waived; fails become
+  one follow-up phase.
+
+### Phase 249 — Release candidate and a closed playtest (planned; before 121 and 66)
+- Freeze, version `1.0.0-rc1`, installers for the proven platforms, five to ten invited
+  players for two weeks with telemetry and the feedback capture on, a daily triage, fixes
+  only. No tag `v1.0.0` without the owner's explicit go (standing).
+- Exit: no open blocker from the playtest; the launch review (121) can start.
