@@ -14731,3 +14731,33 @@ showed `PING` of about 100 ms. The owner: "this looks so much off".
 - A Steam (SDR) match, and a match over the hosted relay.
 - The HUD colours and the score-pod column on screen. No UI snapshot covers a networked
   session, so no snapshot changed.
+
+**Perf** (the baseline file was not re-baselined).
+- **Method.** Alternating A/B, 6 pairs, `taskset -c 0`, `perf-budget --rounds 1`. A is base
+  `39fc06c9`, B is head; separate binaries, same machine. Frame ms:
+
+  | scene | A min | A median | B min | B median | Δ min | Δ median | hash |
+  |---|---|---|---|---|---|---|---|
+  | `sim_battle` | 1.128 | 1.157 | 1.138 | 1.158 | +0.9 % | +0.1 % | same |
+  | `render_crowd` | 1.254 | 1.269 | 1.258 | 1.271 | +0.3 % | +0.2 % | same |
+  | `content_factions` | 0.977 | 1.000 | 0.992 | 1.014 | +1.6 % | +1.3 % | same |
+  | `menu_shell` | 4.409 | 4.603 | 4.612 | 4.663 | +4.6 % | +1.3 % | same |
+
+- **Gate.** `perf-budget --compare` passes. Peak heap is unchanged (−210 bytes at most). No
+  scene runs a networked session. The `menu_shell` minimum is a single fast base run; the
+  medians are within 1.3 %.
+
+**Checks** (all run in the foreground on the final tree):
+- `cargo fmt --all --check`: ok.
+- `cargo clippy --release --all-targets --locked -- -D warnings`: ok.
+- `FA_PATH=/nonexistent cargo test --release --locked`: 1 522 passed, 0 failed, 13 ignored.
+- `cargo build --release --locked`: ok. `cargo check --release --locked --features steam`:
+  ok.
+- With `FA_PATH=/nonexistent`:
+  - `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+  - `loc-lint --strict --max 0`: 0.
+  - `loc-coverage --min 100`: 100 % in every language.
+  - `modding-ref --check`: up to date.
+  - `ui-audit --baseline docs/ui-audit/baseline.json`: no count above it.
+  - `ui-snapshots --check`: 486 within tolerance.
+  - `platform-proof run`: ok.
