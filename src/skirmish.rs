@@ -1261,11 +1261,10 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 41 = Phase 204 AI power (AI only, no sim rule changed): the menu levels (easy, normal,
 ///      hard and what builds on it: Nemesis, Fortress) site every generator flush against a
 ///      land / air factory side while one is free, then in compact rows against their other
-///      generators, never in a factory's roll-off lane (`power_site`); `normal` builds power
-///      at its generator tier (Phase 196's `power_tech`, from 90 s of income instead of
-///      hard's 120 s, `power_afford`); with both, an idle T1 engineer reclaims a T1
-///      generator that touches no adjacency partner once T2 / T3 power carries the drain.
-///      Changes every game with one of those AIs.
+///      generators, never in a factory's roll-off lane (`power_site`); `normal` stops adding
+///      T1 generators at 20 once T2 / T3 power stands (`power_t1_cap`); an idle T1 engineer
+///      reclaims a T1 generator that touches no adjacency partner once T2 / T3 power carries
+///      the drain. Changes every game with one of those AIs.
 pub const RULES_VERSION: u32 = 41;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.

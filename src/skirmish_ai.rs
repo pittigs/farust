@@ -529,24 +529,28 @@ pub struct Profile {
     ///   Well check (`fields.rs`), so Wells never outgrow the generators.
     ///
     /// Off in every built-in profile except the tuned `hard` (`data/ai/hard.profile`) and,
-    /// since Phase 204, `normal` (with its own `power_afford`).
+    /// Phase 204 measured it on `normal` too and kept it off there (normal lost to its
+    /// pre-change self, 42.7 % over 240 games); normal caps its T1 generators instead
+    /// (`power_t1_cap`).
     pub power_tech: bool,
     /// Phase 204: where generators stand (`power_site`; rules in `power_site`):
     /// - every generator tier goes flush against a land / air factory side while one is
     ///   free (FA adjacency: cheaper production), then flush against the army's other
     ///   generators and energy storages (compact rows), only then on the old ring search;
     /// - never into a factory's roll-off lane (`exit_lanes`);
-    /// - with `power_tech`, an idle T1 engineer reclaims a T1 generator that touches no
-    ///   adjacency partner once the energy income covers the army's target without it.
+    /// - an idle T1 engineer reclaims a T1 generator that touches no adjacency partner once
+    ///   T2 / T3 power carries the drain and the income covers the army's target without it
+    ///   (`lone_pgens`).
     ///
     /// On for the menu levels (easy, normal, the tuned hard and what builds on it); off for
     /// the benchmarks and stand-ins (`hard52`, `hard19`, stand-ins, adaptive floor, the coach
     /// suite), which keep the old siting.
     pub power_site: bool,
-    /// Phase 204: with `power_tech`, a generator tier is built once this many seconds of
-    /// mass and energy income pay for one generator of it (Phase 196's `POWER_AFFORD_S`,
-    /// 120 s, for the tuned hard; the menu's normal waits for a bigger economy, 90 s).
-    pub power_afford: i64,
+    /// Phase 204: without `power_tech`, the most T1 generators the army keeps building once
+    /// it has a T2 / T3 generator standing or under way (0: no cap). Further shortfalls go to
+    /// its T2 / T3 builders (an energy emergency still gets a T1 generator). The menu's
+    /// normal: 20 (it used to reach 30-45 T1 generators by 30 minutes).
+    pub power_t1_cap: i64,
 }
 
 impl Profile {
@@ -628,7 +632,7 @@ impl Profile {
             team_share_pct: 25,
             power_tech: false,
             power_site: false,
-            power_afford: POWER_AFFORD_S,
+            power_t1_cap: 0,
         };
         match d {
             Difficulty::Easy => Self {
@@ -722,7 +726,7 @@ impl Profile {
             // Phase 204: the menu's normal sites its generators at the factories.
             // Phase 204: the menu's normal sites its generators at the factories and builds
             // power at its tier (Phase 196's rules), the tier from a bigger economy than hard.
-            Difficulty::Normal => Self { power_site: true, power_tech: true, power_afford: 90, ..normal },
+            Difficulty::Normal => Self { power_site: true, power_t1_cap: 20, ..normal },
             Difficulty::Adaptive | Difficulty::Legacy => normal,
         }
     }
@@ -899,7 +903,7 @@ profile_knobs!(
     team_share_pct,
     power_tech,
     power_site,
-    power_afford,
+    power_t1_cap,
 );
 
 impl Profile {
@@ -939,12 +943,10 @@ impl Profile {
         Ok(p)
     }
 
-    /// Phase 204: this profile without Phase 204's power changes — `power_site` off, and the
-    /// power tiers of a profile that only gained them in Phase 204 (normal's: `power_tech`
-    /// with a `power_afford` other than hard's) off too.
+    /// Phase 204: this profile without Phase 204's power changes (`power_site` off, no T1
+    /// generator cap).
     pub fn before_phase204(self) -> Self {
-        let tiers_new = self.power_tech && self.power_afford != POWER_AFFORD_S;
-        Self { power_site: false, power_tech: self.power_tech && !tiers_new, power_afford: POWER_AFFORD_S, ..self }
+        Self { power_site: false, power_t1_cap: 0, ..self }
     }
 
     /// Profile file listing every key over `base`; keys that differ from it are marked.
@@ -3596,8 +3598,7 @@ impl Smart {
 
     /// Phase 196: the generator tier the army should build now — the highest tier whose
     /// generator exists in the roster, that a living builder of at least that tech tier
-    /// can build, and that `power_afford` (Phase 204; `POWER_AFFORD_S` for hard) seconds of
-    /// mass and energy income pay for.
+    /// can build, and that `POWER_AFFORD_S` seconds of mass and energy income pay for.
     fn power_tier(&self, v: &View) -> u8 {
         let (w, f) = (v.w, v.f);
         let inc = v.inc_m_s();
@@ -3606,8 +3607,8 @@ impl Smart {
             // Mass and energy: a T3 generator's 57 600 energy started on a small energy
             // income stalls everything for minutes.
             if t.role != Role::Generator
-                || inc * v.p.power_afford * 1000 < t.cost_mass
-                || v.inc_e * TICK_HZ as i64 * v.p.power_afford < t.cost_energy
+                || inc * POWER_AFFORD_S * 1000 < t.cost_mass
+                || v.inc_e * TICK_HZ as i64 * POWER_AFFORD_S < t.cost_energy
             {
                 continue;
             }
@@ -3842,7 +3843,7 @@ impl Smart {
         best.map(|b| b.2)
     }
 
-    /// Phase 204 (`power_site` with `power_tech`): T1 generators that touch no adjacency
+    /// Phase 204 (`power_site`): T1 generators that touch no adjacency
     /// partner (the sim's contact rule; a partner is a structure FA's adjacency table pairs
     /// with the generator either way), worth reclaiming now. Empty unless:
     /// - no generator is wanted, no energy emergency, storage at least half full;
@@ -3908,6 +3909,20 @@ impl Smart {
             })
             .map(|g| pos(g))
             .collect()
+    }
+
+    /// Phase 204: the army has a T2 / T3 generator standing or under way and at least
+    /// `power_t1_cap` T1 generators (standing or under way).
+    fn t1_capped(&self, v: &View) -> bool {
+        let (mut t1, mut hi) = (v.planned_gen[1] as i64, v.planned_gen[2] + v.planned_gen[3] > 0);
+        for u in v.w.units().filter(|u| u.army == self.army && u.alive && u.role == Role::Generator) {
+            if u.tier >= 2 {
+                hi = true;
+            } else if v.w.catalog().get(&u.type_id).is_some_and(|t| !t.is_fabricator()) {
+                t1 += 1;
+            }
+        }
+        hi && t1 >= v.p.power_t1_cap
     }
 
     fn pgen_anchor(&self, v: &View) -> (i64, i64) {
@@ -4177,7 +4192,10 @@ impl Smart {
                 } else {
                     f.generator.clone()
                 };
-                if has(w, &ty) {
+                // Phase 204 (`power_t1_cap`): enough T1 generators once T2 / T3 power stands or
+                // is under way; the shortfall waits for a T2 / T3 builder (not in an emergency).
+                let capped = !t2 && !t3 && v.p.power_t1_cap > 0 && !v.energy_emergency() && self.t1_capped(v);
+                if has(w, &ty) && !capped {
                     let a = self.pgen_anchor(v);
                     if let Some(s) = self.power_site(v, &ty, a) {
                         v.want.pgens -= if t3 {
@@ -5270,7 +5288,7 @@ impl Smart {
         let mut assist: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
         let mut reclaimed = false;
         // Phase 204: lone T1 generators to reclaim once T2 / T3 power carries the drain.
-        let lone = if p.power_site && p.power_tech { self.lone_pgens(v) } else { Vec::new() };
+        let lone = if p.power_site { self.lone_pgens(v) } else { Vec::new() };
         for e in engs {
             if self.lent.contains_key(&e.id) {
                 continue;
@@ -5341,11 +5359,15 @@ impl Smart {
                         assist.entry(t).or_default().push(e.id);
                     }
                 }
-                None if p.power_tech
+                None if (p.power_tech || p.power_site)
                     && idle
                     && !reclaimed
                     && e.tier <= 1
-                    && let Some(g) = self.obsolete_pgen(v, pos(e)).or_else(|| nearest_of(&lone, pos(e))) =>
+                    && let Some(g) = p
+                        .power_tech
+                        .then(|| self.obsolete_pgen(v, pos(e)))
+                        .flatten()
+                        .or_else(|| nearest_of(&lone, pos(e))) =>
                 {
                     // Phase 196: at the unit cap, an idle T1 engineer reclaims an obsolete
                     // T1 generator (one per think). Phase 204: so it does a lone one
@@ -6630,10 +6652,7 @@ mod tests {
         assert!(e.sloppy_opening && !n.sloppy_opening);
         // Phase 204: the menu's normal gained the power siting and tiers; the adaptive base
         // keeps the plain normal.
-        assert_eq!(
-            Profile::of(Difficulty::Adaptive),
-            Profile { power_site: false, power_tech: false, power_afford: POWER_AFFORD_S, ..n }
-        );
+        assert_eq!(Profile::of(Difficulty::Adaptive), Profile { power_site: false, power_t1_cap: 0, ..n });
     }
 
     #[test]
@@ -6702,7 +6721,7 @@ mod tests {
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
         // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
         // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-        // (power_site, power_afford).
+        // (power_site, power_t1_cap).
         assert_eq!(Profile::KNOBS.len(), 77);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
@@ -6750,7 +6769,7 @@ mod tests {
             assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
             // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
             // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-            // (power_site, power_afford).
+            // (power_site, power_t1_cap).
             assert_eq!(Profile::KNOBS.len(), 77);
         }
         let normal = Profile::of(Difficulty::Normal);
@@ -6758,16 +6777,16 @@ mod tests {
         // Phase 183: hard keeps the Phase 155 opponent and also expands through mass stalls.
         let hard = Profile::of(Difficulty::Hard);
         assert!(hard.react && hard.stall_expand && hard.tech_afford, "tuned hard (data/ai/hard.profile)");
-        // Phase 196: power follows tech in hard; Phase 204: in normal too, from a bigger
-        // economy; every menu level sites its generators at the factories.
-        assert!(hard.power_tech && normal.power_tech, "power follows tech in hard and normal");
-        assert!(normal.power_afford < hard.power_afford, "normal's T2 / T3 power waits for a bigger economy");
+        // Phase 196: power follows tech in hard only; Phase 204: normal caps its T1 generators
+        // once T2 power stands, and every menu level sites its generators at the factories.
+        assert!(hard.power_tech && !normal.power_tech, "Phase 196: power follows tech in hard only");
+        assert!(normal.power_t1_cap > 0 && hard.power_t1_cap == 0, "Phase 204: normal's T1 cap");
         for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Fortress, Difficulty::Nemesis] {
             assert!(Profile::of(d).power_site, "{d}: Phase 204 siting is on for the menu levels");
         }
         for d in [Difficulty::Hard19, Difficulty::Hard52, Difficulty::StandinWeak, Difficulty::StandinStrong] {
             let p = Profile::of(d);
-            assert!(!p.power_site && !p.power_tech, "{d}: benchmarks keep the old power");
+            assert!(!p.power_site && !p.power_tech && p.power_t1_cap == 0, "{d}: benchmarks keep the old power");
         }
         assert!(!adaptive::floor().power_site, "adaptive floor stays frozen");
         let floor = adaptive::floor();
@@ -6936,6 +6955,80 @@ mod tests {
         assert_eq!(crate::skirmish_ai::power_probe::sealed_exits(&w, 0), (0, 1), "units still leave the factory");
         let (_, fb, old) = place(false);
         assert_eq!(old.iter().filter(|g| g.touches_edge(&fb)).count(), 0, "knob off: the old gapped ring search");
+    }
+
+    /// Phase 204: normal (`power_t1_cap`) stops adding T1 generators at its cap once a T2
+    /// generator stands; below the cap, without T2 power, or in an energy emergency it still
+    /// builds one.
+    #[test]
+    fn normal_caps_its_t1_generators_once_t2_power_stands() {
+        use crate::skirmish::tests::{test_catalog, ty};
+        let mut cat = test_catalog();
+        let mut g2 = ty("RP2", Role::Generator, 900, 0, 0, 0);
+        g2.tier = 2;
+        g2.energy_per_tick = 50_000;
+        cat.types.insert("RP2".into(), g2);
+        cat.factions[0].t2_pgen = "RP2".into();
+        let world = |t1: i64, t2: bool| {
+            let mut w = Skirmish::new(
+                cat.clone(),
+                crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+                (256 * SCALE, 256 * SCALE),
+                vec![(40 * SCALE, 40 * SCALE), (60 * SCALE, 40 * SCALE), (210 * SCALE, 210 * SCALE)],
+                &[
+                    crate::skirmish::ArmySetup {
+                        name: "A".into(),
+                        faction: 0,
+                        start: (50 * SCALE, 50 * SCALE),
+                        team: 0,
+                    },
+                    crate::skirmish::ArmySetup {
+                        name: "B".into(),
+                        faction: 1,
+                        start: (200 * SCALE, 200 * SCALE),
+                        team: 1,
+                    },
+                ],
+                7,
+            )
+            .unwrap();
+            w.spawn_unit(0, "RM", (40 * U, 40 * U)).unwrap();
+            w.spawn_unit(0, "RM", (60 * U, 40 * U)).unwrap();
+            for i in 0..t1 {
+                w.spawn_unit(0, "RP", (100 * U + (i % 10) * 2 * U, 100 * U + (i / 10) * 2 * U)).unwrap();
+            }
+            if t2 {
+                w.spawn_unit(0, "RP2", (140 * U, 60 * U)).unwrap();
+            }
+            let eng = w.spawn_unit(0, "RENG", (50 * U, 62 * U)).unwrap();
+            w.rebuild_spatial();
+            (w, eng)
+        };
+        let job = |t1: i64, t2: bool, emergency: bool| -> Option<String> {
+            let (w, eng) = world(t1, t2);
+            let p = Profile::of(Difficulty::Normal);
+            let mut ai = ScriptedAi::with_profile(0, p);
+            let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+            s.initialize(&w);
+            let f = w.faction(0).expect("faction").clone();
+            let mut v = s.view(&w, &f, p);
+            v.inc_m = 2_000;
+            v.inc_e = 30_000;
+            v.dem_e = 60_000;
+            v.energy_cap = 5_000 * U;
+            v.energy = if emergency { 0 } else { v.energy_cap / 2 };
+            s.compute_wants(&mut v);
+            assert!(v.want.pgens > 0, "a shortfall to answer");
+            match s.pick_job(&mut v, w.unit(eng).unwrap(), false) {
+                Some(Work::Build(items)) => items.first().map(|(ty, _)| ty.clone()),
+                _ => None,
+            }
+        };
+        let cap = Profile::of(Difficulty::Normal).power_t1_cap;
+        assert_eq!(job(cap, true, false).as_deref().filter(|t| *t == "RP"), None, "at the cap with T2 power: no T1");
+        assert_eq!(job(cap - 1, true, false).as_deref(), Some("RP"), "below the cap");
+        assert_eq!(job(cap, false, false).as_deref(), Some("RP"), "no T2 power yet");
+        assert_eq!(job(cap, true, true).as_deref(), Some("RP"), "an emergency still gets one");
     }
 
     /// Phase 204: a T1 generator that touches no adjacency partner is reclaimed only once
