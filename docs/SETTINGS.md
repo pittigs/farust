@@ -18,7 +18,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 |---|---|---|---|---|
 | `FARUST_LANG` | `language` | Interface → Language | `fr` → `fr` | UI language code (us, de, fr, ...) |
 | `FARUST_UI_THEME` | `ui_theme` | Interface → UI Theme | `classic` → `classic` | modern or classic (FA console layout) |
-| `FARUST_HUD_FINISH` | `hud_finish` | Interface → HUD Finish | `solid` → `solid` | solid, liquid-glass or frosted-ice (Phase 261) |
+| `FARUST_HUD_FINISH` | `hud_finish` | Interface → HUD Finish | `solid` → `solid` | solid, liquid-glass, frosted-ice or clean (Phase 261/263; clean = neutral tint over backdrop blur, solid fallback at LOW) |
 | `FARUST_UI_SCALE` | `ui_scale` | Accessibility → UI Scale | `150` → `150` | auto or 75..200 percent |
 | `FARUST_SHADOWS` | `shadow_quality` | Graphics → Shadows | `low` → `low` | off, low or high |
 | `FARUST_WATER` | `water_quality` | Graphics → Water | `off` → `off` | off, low or high |

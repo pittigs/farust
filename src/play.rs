@@ -3304,6 +3304,7 @@ pub(crate) fn upload_frame_resources(
     );
     let _hu = crate::profiler::scope("render.hud_upload");
     resources.set_hud(device, &g.mm_v, &g.mm_i, &g.bg_v, &g.bg_i, &g.ic_v, &g.ic_i, &g.fg_v, &g.fg_i);
+    resources.set_hud_blur(device, &g.blur_v, &g.blur_i);
     resources.set_hud_dots(device, &g.dots);
     resources.set_hud_ttf(device, &g.ttf_v, &g.ttf_i);
     // U-35: fallback-font glyphs (CJK, ...) and the glyph cache they sample.
@@ -3621,6 +3622,7 @@ pub fn render_skirmish_snapshot_fixed(
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
+    crate::settings::set_panel_blur_supported(viewer::panel_blur_supported(&adapter, format));
     let mut resources = GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
     if fixed_time.is_some() {
         resources.set_fixed_time(fixed_time);
@@ -4136,6 +4138,7 @@ impl PlayApp {
         let clear_color = terrain_scene.clear_color;
 
         let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
+        crate::settings::set_panel_blur_supported(viewer::panel_blur_supported(&adapter, format));
         let mut resources =
             GpuSceneResources::new(&device, &queue, &terrain_scene, format, width, height, msaa4_ok, &camera);
         resources.enable_gpu_timer(&device, &queue);

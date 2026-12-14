@@ -10,6 +10,18 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v44 — current (protocol v35, replay header v11, save v3, settings schema 20)
 
+- **Phase 263: real translucency — blur behind panels** (presentation only; sim hash and
+  `RULES_VERSION` unchanged).
+  - New HUD finish `clean` (Options -> Interface -> HUD Finish, `FARUST_HUD_FINISH=clean`):
+    the Clean design language's neutral tint over a real backdrop blur (quarter-resolution
+    separable Gaussian, 18 px design radius) with a hairline edge. `liquid-glass` and
+    `frosted-ice` use the same blur; `solid` and the Classic theme are unchanged. The
+    default finish stays `liquid-glass` until the owner picks.
+  - At the LOW/MINIMUM preset or on adapters that cannot filter the target, the same
+    panels draw solid with the same tint, so text contrast holds (measured 6.25:1 on the
+    brightest still, 7.53:1 on the darkest; analytic worst case 7.8:1). GPU cost at
+    1920x1080 is about 0.0-0.02 ms (target was 0.3 ms). Stills in `docs/phase263/`.
+
 - **Phase 259: bombs fall like bombs** (rules bump; replays of rules 43 play in the archived
   build `50b8728`).
   - Bombs leave the bomber at its height, keep its speed and fall under FA gravity onto the

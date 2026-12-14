@@ -19587,7 +19587,7 @@ against solid (fallback and LOW). Recommendation: accent A and translucent-where
 `docs/signoff/checklist.toml`: the accent, the finish, the dock shape, the team strip, and
 the light theme. Still open: the owner's picks, then 263 builds the blur these mockups mark.
 
-#### Phase 263 — Real translucency: blur behind panels (planned; render)
+#### Phase 263 — Real translucency: blur behind panels (implemented 2026-12-14; owner look check open)
 - A backdrop blur pass for panels (downsampled, two-pass), with a tint and a hairline edge;
   solid fallback at LOW and on adapters without the features (Phase "shader backend
   compatibility" table).
@@ -19595,6 +19595,48 @@ the light theme. Still open: the owner's picks, then 263 builds the blur these m
 - Exit: text contrast at least 4.5 : 1 over the brightest and darkest map in the bench set;
   cost at most 0.3 ms at 1080p on the reference machine; perf gate passes; stills before and
   after.
+
+**Phase 263 as delivered.** New finish `clean` (`HudFinish::Clean`, key `clean`;
+`hud_finish` in `settings.ini`, `FARUST_HUD_FINISH`, Options -> Interface -> HUD Finish,
+loc `ui.opt.finish_clean` in 11 languages). The default finish stays `liquid-glass`: the
+owner has not picked the variant yet, so the roadmap line "Clean becomes the default" is
+deferred to that pick. `liquid-glass` and `frosted-ice` use the blur too (their tints sit
+over the blurred field instead of the raw scene, which reads closer to their names);
+`solid` stays solid, and Classic is unchanged. Only the Modern theme blurs.
+- *The pass* (`src/viewer.rs`, `PANEL_BLUR_SHADER_WGSL`; decisions and maths in
+  `src/panel_blur.rs`). When a panel that goes through `HudBufs::panel` /
+  `hud_parity::Draw::panel` is drawn with a blur finish, its fill is routed to a new
+  `HudGeometry.blur_*` layer. The tonemap (or FXAA) then writes an owned LDR copy of the
+  scene, which is downsampled to quarter resolution and blurred with a separable 9-tap
+  Gaussian (sigma 2.25 chain px, the Clean 18 px radius at quarter size), copied to the
+  target, and the panel layer tints that blurred backdrop (`fs_panel_blur`: tint mixed at
+  the fill alpha, hairline outline and top highlight as before). The blur source is the
+  scene before the HUD pass, so the HUD never blurs itself and the minimap keeps its own
+  order under the panels. With no blur panel the frame is exactly the old path.
+- *Fallbacks* (`settings::panel_blur_active`, `panel_blur::fallback_reason`): at the LOW
+  or MINIMUM preset, in Classic, for `solid`, or when the adapter cannot filter the LDR
+  target format (`viewer::panel_blur_supported`, checked where the match adapter is
+  created), panels draw with `solid_fallback_colors`: the same tint at alpha 1, so text
+  contrast holds exactly as on a solid panel.
+- *Frame cost at 1920x1080* (RTX 5080, `farust bench-render SCMP_008 --units 100
+  --frames 120`, GPU p50, 3 alternating pairs, machine load 59-85 from other agents):
+  `clean` 0.70 / 0.70 / 0.70 ms against `solid` 0.68 / 0.84 / 0.68 ms, so the blur chain
+  adds about 0.0-0.02 ms, inside the 0.3 ms target. The CPU perf gate
+  (`perf-budget --check`, `taskset -c 0`, 3 rounds) passes; its scene hashes differ from
+  the pinned baseline JSON, as they already did on trunk.
+- *Contrast.* Analytic (WCAG, `panel_blur::tests`): Clean text `#F2F3F5` on the tint
+  `#17191C` at 0.78 over a pure white backdrop is 7.8 : 1, over black 16.7 : 1. Measured
+  in the stills (most common panel colour against the brightest text pixel in the economy
+  panel): 6.25 : 1 on SCMP_008 (bright), 7.53 : 1 on SCMP_011 (dark). Both pass 4.5 : 1.
+- *Stills* in `docs/phase263/` (see its README): before `solid` and after `clean` on
+  SCMP_008 and SCMP_011 at 1280x720 and 1920x1080 with a unit selected, plus
+  `liquid-glass` with blur. Looked at: no banding or edge halo at this chain size; the
+  dock tiles and score graph keep their current fills because they do not go through
+  `panel()` (Phase 264 restyles them from the tokens).
+- *Open:* owner look check (signoff row `p263-clean-blur`); pick the default finish
+  (this also settles roadmap exit "Clean becomes the default"); sliding panels
+  (enhancements, match menu) keep their fill in place while their content slides,
+  because the blur layer is not part of the slide capture.
 
 #### Phase 264 — The in-match HUD in Clean (planned; UI)
 - Top bar, dock, minimap frame, selection and unit view, score table and graphs redrawn from

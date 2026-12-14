@@ -570,6 +570,10 @@ pub struct HudGeometry {
     /// with [`hud_glyph_fonts`]' glyph cache and drawn after the TrueType layer.
     pub gl_v: Vec<HudVertex>,
     pub gl_i: Vec<u32>,
+    /// Phase 263: panel fills drawn over the blurred backdrop (empty unless
+    /// backdrop blur is active; the renderer draws this layer first).
+    pub blur_v: Vec<HudVertex>,
+    pub blur_i: Vec<u32>,
     /// U-35: while auditing, `(text, characters)` the HUD drew as `?`.
     pub missing_glyphs: Vec<(String, Vec<char>)>,
     /// Phase 74: minimap dot layers kept out of `fg_*` (render path only, see
@@ -2023,6 +2027,7 @@ fn build_hud_geometry_layers(
     theme: crate::settings::UiTheme,
     split_dots: bool,
 ) -> HudGeometry {
+    let _ = take_blur_panels();
     let _p_hud = crate::profiler::scope("hud.build");
     let ttf_fonts = active_fonts();
     bind_text_cache_fonts(ttf_fonts.as_ref());
@@ -3362,13 +3367,28 @@ fn build_hud_geometry_layers(
             ttf_i.len(),
         ])
     });
-    HudGeometry::new([mm_v, v, ic_v, fg_v, ttf_v], [mm_i, i, ic_i, fg_i, ttf_i], dots)
+    let mut geo = HudGeometry::new([mm_v, v, ic_v, fg_v, ttf_v], [mm_i, i, ic_i, fg_i, ttf_i], dots);
+    for (r, fill) in take_blur_panels() {
+        push_rect(&mut geo.blur_v, &mut geo.blur_i, r[0], r[1], r[2], r[3], fill, w, h);
+    }
+    geo
 }
 
 thread_local! {
     /// Perf: the HUD layer sizes (`[mm, bg, ic, fg, ttf]` vertices, then indices) of the last
     /// full HUD built on this thread: the next frame's buffers start at that capacity.
     static HUD_LAYER_CAP: std::cell::Cell<[usize; 10]> = const { std::cell::Cell::new([0; 10]) };
+    /// Phase 263: panel fills routed to the blurred-backdrop layer this build.
+    static BLUR_PANELS: std::cell::RefCell<Vec<([f32; 4], [f32; 4])>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Phase 263: records a panel fill for the blurred-backdrop layer.
+pub(crate) fn record_blur_panel(r: [f32; 4], fill: [f32; 4]) {
+    BLUR_PANELS.with(|c| c.borrow_mut().push((r, fill)));
+}
+
+fn take_blur_panels() -> Vec<([f32; 4], [f32; 4])> {
+    BLUR_PANELS.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
 impl HudGeometry {
@@ -3397,6 +3417,8 @@ impl HudGeometry {
             ttf_i,
             gl_v,
             gl_i,
+            blur_v: Vec::new(),
+            blur_i: Vec::new(),
             missing_glyphs: Vec::new(),
             dots,
         }
@@ -3827,12 +3849,30 @@ impl HudBufs<'_> {
                 self.outline(r, 1.5, p.border_outer);
             }
         } else {
-            // Phase 261: Modern finish (solid / liquid-glass / frosted-ice).
-            let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
-            self.bg(r, fill);
-            self.outline(r, 1.2, brd);
-            if hi[3] > 0.0 {
-                self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+            // Phase 261/263: Modern finish. With backdrop blur the fill goes
+            // to the blur layer; without it the same tint draws solid.
+            let finish = crate::settings::hud_finish();
+            if crate::settings::panel_blur_active(false) {
+                let (fill, brd, hi) = finish.panel_colors();
+                record_blur_panel(r, fill);
+                self.outline(r, 1.2, brd);
+                if hi[3] > 0.0 {
+                    self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                }
+            } else if finish.uses_blur() {
+                let (fill, brd, hi) = finish.solid_fallback_colors();
+                self.bg(r, fill);
+                self.outline(r, 1.2, brd);
+                if hi[3] > 0.0 {
+                    self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                }
+            } else {
+                let (fill, brd, hi) = finish.panel_colors();
+                self.bg(r, fill);
+                self.outline(r, 1.2, brd);
+                if hi[3] > 0.0 {
+                    self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                }
             }
         }
     }
