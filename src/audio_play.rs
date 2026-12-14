@@ -94,10 +94,10 @@ const UI_ORDER_ENHANCE: &str = "UI_Enhancements_Click";
 const UI_MODE_TOGGLE: &str = "UI_Tab_Click_01";
 const UI_TOGGLE: &str = "UI_Menu_Select_01";
 const UI_VOLUME: &str = "UI_Menu_Rollover_Sml";
-const WEAPON_EXCLUDE: &[&str] = &["_charge", "_loop", "_stop", "_start", "_rof", "_flight", "_water", "_oc"];
+pub(crate) const WEAPON_EXCLUDE: &[&str] = &["_charge", "_loop", "_stop", "_start", "_rof", "_flight", "_water", "_oc"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fac {
+pub(crate) enum Fac {
     Uef,
     Cybran,
     Aeon,
@@ -105,10 +105,10 @@ enum Fac {
 }
 
 impl Fac {
-    const ALL: [Fac; 4] = [Fac::Uef, Fac::Cybran, Fac::Aeon, Fac::Seraphim];
+    pub(crate) const ALL: [Fac; 4] = [Fac::Uef, Fac::Cybran, Fac::Aeon, Fac::Seraphim];
 
     #[cfg(test)]
-    fn from_key(key: &str) -> Self {
+    pub(crate) fn from_key(key: &str) -> Self {
         let k = key.to_ascii_lowercase();
         if k.contains("cyb") {
             Fac::Cybran
@@ -121,7 +121,7 @@ impl Fac {
         }
     }
 
-    fn prefix(self) -> &'static str {
+    pub(crate) fn prefix(self) -> &'static str {
         match self {
             Fac::Uef => "UE",
             Fac::Cybran => "UR",
@@ -131,7 +131,7 @@ impl Fac {
     }
 
     /// Phase 152: small land impact (`Impacts` bank).
-    fn impact_land(self) -> &'static str {
+    pub(crate) fn impact_land(self) -> &'static str {
         match self {
             Fac::Uef => "Impact_Land_Gen_UEF",
             Fac::Cybran => "Impact_Land_Gen_CYBRAN",
@@ -141,7 +141,7 @@ impl Fac {
     }
 
     /// Phase 152: water splash (`Impacts` bank; Seraphim has none of its own).
-    fn impact_water(self) -> &'static str {
+    pub(crate) fn impact_water(self) -> &'static str {
         match self {
             Fac::Uef | Fac::Seraphim => "Impact_Water_Splash_UEF",
             Fac::Cybran => "Impact_Water_Splash_CYBRAN",
@@ -150,7 +150,7 @@ impl Fac {
     }
 
     /// Phase 152: medium explosive impact (Overcharge hits).
-    fn impact_medium(self) -> &'static str {
+    pub(crate) fn impact_medium(self) -> &'static str {
         match self {
             Fac::Uef => "UEF_Expl_Med_Impact",
             Fac::Cybran => "CYB_Expl_Med_Impact",
@@ -160,7 +160,7 @@ impl Fac {
     }
 
     /// Phase 152: naval explosion (`Impacts` bank).
-    fn naval_explosion(self, big: bool) -> &'static str {
+    pub(crate) fn naval_explosion(self, big: bool) -> &'static str {
         match (self, big) {
             (Fac::Uef | Fac::Seraphim, false) => "UEF_Expl_Sml_Naval",
             (Fac::Uef | Fac::Seraphim, true) => "UEF_Expl_Lrg_Naval",
@@ -172,7 +172,7 @@ impl Fac {
     }
 
     /// Phase 152: tactical silo launch cue (FA T2 silo `Audio.Fire`).
-    fn tactical_launch(self) -> &'static str {
+    pub(crate) fn tactical_launch(self) -> &'static str {
         match self {
             Fac::Uef => "UEB2108_Missile_Cruise",
             Fac::Cybran => "URB2108_Missile_Cruise",
@@ -182,7 +182,7 @@ impl Fac {
     }
 
     /// Phase 152: strategic launcher cue (FA T3 silo `Audio.Fire`; UEB2305 uses URB2305's).
-    fn nuke_launch(self) -> &'static str {
+    pub(crate) fn nuke_launch(self) -> &'static str {
         match self {
             Fac::Uef | Fac::Cybran => "URB2305_Missile_Cruise",
             Fac::Aeon => "UAB2305_Missile_Quantum",
@@ -190,7 +190,7 @@ impl Fac {
         }
     }
 
-    fn select_name(self) -> &'static str {
+    pub(crate) fn select_name(self) -> &'static str {
         match self {
             Fac::Uef => "UEF",
             Fac::Cybran => "Cybran",
@@ -200,7 +200,7 @@ impl Fac {
     }
 
     /// Generic faction weapon when the firing unit type has no own weapon cue.
-    fn weapon(self, heavy: bool, anti_air: bool) -> &'static str {
+    pub(crate) fn weapon(self, heavy: bool, anti_air: bool) -> &'static str {
         match (self, anti_air, heavy) {
             (Fac::Uef, true, _) => "UEL0104_Railgun",
             (Fac::Uef, false, true) => "UEL0202_Cannon_Dbl",
@@ -217,7 +217,7 @@ impl Fac {
         }
     }
 
-    fn nuke_impact(self) -> &'static str {
+    pub(crate) fn nuke_impact(self) -> &'static str {
         match self {
             Fac::Uef => "UEF_Nuke_Impact",
             Fac::Cybran => "Cybran_Nuke_Impact",
@@ -228,7 +228,7 @@ impl Fac {
     /// Phase 207: the strategic missile's impact cues per FA data: the projectile's
     /// `OnImpact` sound plus, for UEF, its effect controller's blueprint `Audio` (FA plays
     /// `Cybran_Nuke_Impact` there). Aeon, Cybran and Seraphim play one cue.
-    fn strategic_impact(self) -> &'static [&'static str] {
+    pub(crate) fn strategic_impact(self) -> &'static [&'static str] {
         match self {
             Fac::Uef => &["UEF_Nuke_Impact", "Cybran_Nuke_Impact"],
             Fac::Aeon => &["Aeon_Nuke_Impact"],
@@ -237,7 +237,7 @@ impl Fac {
         }
     }
 
-    fn destroy(self, structure: bool, tier: u8) -> &'static str {
+    pub(crate) fn destroy(self, structure: bool, tier: u8) -> &'static str {
         match (self, structure, tier) {
             (Fac::Uef, true, _) => "UEB_Destroy_Med_Land",
             (Fac::Uef, false, 4..) => "UEL_Destroy_Huge",
@@ -257,7 +257,7 @@ impl Fac {
     }
 
     /// ACU warp-in (Seraphim has none of its own; Aeon/Cybran reuse UEF's as well).
-    fn gate_in(self) -> &'static str {
+    pub(crate) fn gate_in(self) -> &'static str {
         match self {
             Fac::Uef | Fac::Seraphim => "UEL0001_Gate_In",
             Fac::Cybran => "URL0001_Gate_In",
@@ -265,7 +265,7 @@ impl Fac {
         }
     }
 
-    fn builder_fallbacks(self) -> [String; 2] {
+    pub(crate) fn builder_fallbacks(self) -> [String; 2] {
         let p = self.prefix();
         [format!("{p}L0105_Construct_Start"), format!("{p}L0001_Construct_Start")]
     }

@@ -30,6 +30,8 @@ mod artillery_parity;
 mod asset_import;
 mod asset_view;
 mod atmosphere;
+mod audio_bp;
+mod audio_coverage;
 mod audio_play;
 mod balance_parity;
 mod balance_patch;
@@ -1375,9 +1377,24 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
 /// Phase 14 audio tooling: decode coverage, cue mapping, headless skirmish mixdown.
 fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
     match args[2].as_str() {
+        // Phase 221: `--keys` (implied by `--faction` / `--check` / `--items`) measures the
+        // blueprint `Audio` keys per faction; plain `coverage` is the Phase 14 decode check.
         "coverage" => {
-            let game_dir = positional_after(args, 3).unwrap_or_else(scd::default_game_dir);
-            audio_play::print_decode_coverage(&game_dir.join("sounds"))
+            let pos: Vec<String> = args
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| *a != "--faction" && (*i == 0 || args[i - 1] != "--faction"))
+                .map(|(_, a)| a.clone())
+                .collect();
+            let game_dir = positional_after(&pos, 3).unwrap_or_else(scd::default_game_dir);
+            let faction = flag_str(args, "--faction");
+            let keys =
+                has_flag(args, "--keys") || has_flag(args, "--check") || has_flag(args, "--items") || faction.is_some();
+            if keys {
+                audio_coverage::run(&game_dir, faction, has_flag(args, "--items"), has_flag(args, "--check"))
+            } else {
+                audio_play::print_decode_coverage(&game_dir.join("sounds"))
+            }
         }
         "play-cue" => {
             let cue =
