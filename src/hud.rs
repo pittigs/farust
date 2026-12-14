@@ -2626,6 +2626,10 @@ fn build_hud_geometry_layers(
         hud_audit_set_bounds(Some(Rect::new(18.0, iy, 548.0, 22.0)));
         draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, [1.0, 0.92, 0.55, 1.0], w, h);
     }
+    // Phase 248: the owner's sign-off panel (only in `farust signoff play`).
+    if let Some(ref so) = session.signoff {
+        draw_signoff_panel(&mut fg_v, &mut fg_i, so, w, h);
+    }
 
     // 6. Phase 21 save-load progress bar (blocking sim while re-simulating)
     if let Some((cur_t, target_t)) = session.load_progress() {
@@ -4435,6 +4439,38 @@ fn mode_hud_line(session: &PlaySession) -> Option<String> {
         .or_else(|| session.world.map_script().and_then(|s| s.status_line()).map(|s| s.to_uppercase()))
         // Phase 126: a control-field army's supply meter (`NET used/cap`, splits, offline drones).
         .or_else(|| session.world.field_hud_line(session.human_army))
+}
+
+/// Phase 248: the sign-off panel, top centre under the top bar: the row's header, what to look
+/// at, how to get there, the options of a decision, the reference and the key legend.
+fn draw_signoff_panel(fg_v: &mut Vec<HudVertex>, fg_i: &mut Vec<u32>, so: &crate::signoff::Overlay, w: f32, h: f32) {
+    const SCALE: f32 = 1.5;
+    const LINE: f32 = 12.0;
+    let pw = (w - 24.0).clamp(240.0, 760.0);
+    let px = ((w - pw) * 0.5).round();
+    // Below the economy panel's corner (FA layout: about 80 px tall at the top left).
+    let py = 86.0;
+    let lines = crate::signoff::panel_lines(so, |t| text_w(t, SCALE), pw - 24.0);
+    let ph = 14.0 + lines.len() as f32 * LINE;
+    push_rect(fg_v, fg_i, px, py, pw, ph, [0.03, 0.06, 0.10, 0.90], w, h);
+    let edge = match so.state {
+        crate::signoff::State::Pass => [0.40, 0.90, 0.45, 0.95],
+        crate::signoff::State::Fail => [0.98, 0.40, 0.35, 0.95],
+        crate::signoff::State::Waived => [0.70, 0.70, 0.75, 0.95],
+        crate::signoff::State::Open => [0.98, 0.80, 0.30, 0.95],
+    };
+    push_rect_outline(fg_v, fg_i, px, py, pw, ph, 1.2, edge, w, h);
+    for (k, (text, tone)) in lines.iter().enumerate() {
+        let col = match tone {
+            crate::signoff::Tone::Header => [1.0, 0.92, 0.55, 1.0],
+            crate::signoff::Tone::Body => [0.95, 0.97, 1.0, 1.0],
+            crate::signoff::Tone::Dim => [0.72, 0.80, 0.88, 1.0],
+            crate::signoff::Tone::Keys => [0.55, 0.85, 0.98, 1.0],
+            crate::signoff::Tone::Alert => [1.0, 0.62, 0.45, 1.0],
+        };
+        hud_audit_set_bounds(Some(Rect::new(px + 12.0, py, pw - 24.0, ph)));
+        draw_text(fg_v, fg_i, px + 12.0, py + 8.0 + k as f32 * LINE, SCALE, text, col, w, h);
+    }
 }
 
 pub(crate) fn text_w(s: &str, scale: f32) -> f32 {

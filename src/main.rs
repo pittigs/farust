@@ -30,6 +30,8 @@ mod artillery_parity;
 mod asset_import;
 mod asset_view;
 mod atmosphere;
+mod audio_bp;
+mod audio_coverage;
 mod audio_play;
 mod balance_parity;
 mod balance_patch;
@@ -173,6 +175,7 @@ mod settings_migrate;
 mod sha256;
 mod shadows;
 mod shore_waves;
+mod signoff;
 mod sim;
 mod sim_data;
 mod sim_profile;
@@ -296,7 +299,7 @@ pub const USAGE: &[&str] = &[
     "  farust asset install DIR|FILE.farc [--sha256 HEX] [--mods-dir DIR] [--enable]   (hash-verified install)",
     "  farust asset view DIR UNIT_ID [--distance D] [--anim CLIP] [--anim-time T] [--armies '#RRGGBB,..'] [--telephoto] --snapshot OUT.png",
     "  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]",
-    "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--out WAV]",
+    "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP [--battle UNITS]> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--battle UNITS] [--out WAV] | audio coverage --keys [--faction F] [--items] [--check]",
     "  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]",
     "  farust view-map <NAME> [GAME_DIR] [--size WxH] [--snapshot OUT.png]",
     "  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]",
@@ -700,6 +703,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "playtest" => playtest::cmd_playtest(args),
+        "signoff" => signoff::cmd_signoff(args),
         "playthrough" => menu::cmd_playthrough(args),
         "side-by-side" => reference::cmd_side_by_side(args),
         "replay" => cmd_replay(args),
@@ -1378,9 +1382,24 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
 /// Phase 14 audio tooling: decode coverage, cue mapping, headless skirmish mixdown.
 fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
     match args[2].as_str() {
+        // Phase 221: `--keys` (implied by `--faction` / `--check` / `--items`) measures the
+        // blueprint `Audio` keys per faction; plain `coverage` is the Phase 14 decode check.
         "coverage" => {
-            let game_dir = positional_after(args, 3).unwrap_or_else(scd::default_game_dir);
-            audio_play::print_decode_coverage(&game_dir.join("sounds"))
+            let pos: Vec<String> = args
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| *a != "--faction" && (*i == 0 || args[i - 1] != "--faction"))
+                .map(|(_, a)| a.clone())
+                .collect();
+            let game_dir = positional_after(&pos, 3).unwrap_or_else(scd::default_game_dir);
+            let faction = flag_str(args, "--faction");
+            let keys =
+                has_flag(args, "--keys") || has_flag(args, "--check") || has_flag(args, "--items") || faction.is_some();
+            if keys {
+                audio_coverage::run(&game_dir, faction, has_flag(args, "--items"), has_flag(args, "--check"))
+            } else {
+                audio_play::print_decode_coverage(&game_dir.join("sounds"))
+            }
         }
         "play-cue" => {
             let cue =
@@ -1412,8 +1431,14 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
             } else if let Some(map_name) = flag_str(args, "--skirmish") {
                 let catalog = skirmish::Catalog::load(&game_dir)?;
                 let map = skirmish::MapContext::load(&game_dir, map_name)?;
-                let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
-                let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?;
+                // Phase 221: `--battle N` traces an N-unit 2v2 fight (as `mix-check --battle`).
+                let world = match flag_usize(args, "--battle") {
+                    Some(n) => perf_cmds::spawn_team_battle(&catalog, &map, n, None)?,
+                    None => {
+                        let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
+                        skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?
+                    }
+                };
                 let scmap = map.scmap.clone();
                 (play::PlaySession::new(world, 0, true, 1), scmap)
             } else {
@@ -1442,8 +1467,15 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
             let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
             let catalog = skirmish::Catalog::load(&game_dir)?;
             let map = skirmish::MapContext::load(&game_dir, map_name)?;
-            let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
-            let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?;
+            // Phase 221: `--battle N` mixes an N-unit 2v2 fight of the four FA factions
+            // (the `bench-render --teams 2v2` layout) instead of an AI match.
+            let world = match flag_usize(args, "--battle") {
+                Some(n) => perf_cmds::spawn_team_battle(&catalog, &map, n, None)?,
+                None => {
+                    let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
+                    skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?
+                }
+            };
             let session = play::PlaySession::new(world, 0, true, 1);
             match audio_play::mix_check(&game_dir, session, &map.scmap, ticks, out_wav.as_deref()) {
                 Ok(report) => {
@@ -1833,6 +1865,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--maps"
             || a == "--matchups"
             || a == "--units"
+            || a == "--battle"
             || a == "--headless-ticks"
             || a == "--players"
             || a == "--observers"

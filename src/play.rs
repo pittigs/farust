@@ -792,6 +792,9 @@ pub struct PlaySession {
     pub top_bar: crate::hud_alerts::TopBarState,
     /// Phase 172: unified notification feed (combat, stall, idle, experimental, objective).
     pub alerts: crate::hud_alerts::AlertFeed,
+    /// Phase 248: the owner's sign-off panel (`farust signoff play` only; `None` in every
+    /// normal match, so nothing here changes match UI or input).
+    pub signoff: Option<crate::signoff::Overlay>,
 }
 
 impl PlaySession {
@@ -830,6 +833,7 @@ impl PlaySession {
             toasts: Vec::new(),
             toast_seen: 0,
             playtest: Default::default(),
+            signoff: None,
             top_bar: Default::default(),
             alerts,
             world,
@@ -888,6 +892,7 @@ impl PlaySession {
             toasts: Vec::new(),
             toast_seen: 0,
             playtest: Default::default(),
+            signoff: None,
             top_bar: Default::default(),
             alerts: Default::default(),
             world,
@@ -4027,6 +4032,11 @@ impl PlayApp {
         &self.session
     }
 
+    /// Phase 248: the sign-off host runs its row's timed scene actions and reads the verdict.
+    pub(crate) fn session_mut(&mut self) -> &mut PlaySession {
+        &mut self.session
+    }
+
     pub(crate) fn take_init_err(&mut self) -> Option<String> {
         self.init_err.take()
     }
@@ -4082,7 +4092,11 @@ impl PlayApp {
         surface.configure(&device, &config);
 
         let aspect = width as f32 / height as f32;
-        let camera = initial_army_camera(&self.session.world, &self.map.scmap, self.session.human_army, aspect);
+        let mut camera = initial_army_camera(&self.session.world, &self.map.scmap, self.session.human_army, aspect);
+        // Phase 248: a sign-off row frames its scene (centre, distance, pitch).
+        if let Some(view) = self.session.signoff.as_ref().and_then(|o| o.camera) {
+            crate::signoff::apply_camera(&mut camera, &self.map.scmap, view);
+        }
         let (terrain_scene, minimap_img) =
             build_terrain_loaded_scene(self.game_dir.as_deref(), &self.map, camera.clone());
         let clear_color = terrain_scene.clear_color;
@@ -6066,9 +6080,19 @@ impl ApplicationHandler for PlayApp {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {
                             self.session.playtest.cancel();
+                            // Phase 248: Esc in the note drops a pending sign-off verdict.
+                            if let Some(so) = self.session.signoff.as_mut() {
+                                so.note_cancelled();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
                             if let Some(note) = self.session.playtest.submit() {
+                                // Phase 248: the note completes a pending sign-off verdict; the
+                                // report keeps the row id in front of the note.
+                                let note = match self.session.signoff.as_mut() {
+                                    Some(so) => so.note_filed(note),
+                                    None => note,
+                                };
                                 Self::capture_playtest(
                                     st,
                                     &mut self.session,
@@ -6088,6 +6112,17 @@ impl ApplicationHandler for PlayApp {
                             }
                         }
                     }
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
+                // Phase 248: in sign-off mode the panel keys (F5-F8, Page Up / Down, Home) come
+                // first; every other key plays the match as usual.
+                if !self.session.chat.is_typing()
+                    && let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(so) = self.session.signoff.as_mut()
+                    && so.key(code, &mut self.session.playtest)
+                {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                     return;

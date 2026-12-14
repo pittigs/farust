@@ -17096,13 +17096,368 @@ marks) and the draw order of overlapping pads. Pads drape on the unflattened ter
   overlapping shields) and list deltas for Arc AG.
 - Exit: before / after of each faction's T2 and T3 shield taking fire; sim deltas listed.
 
-### Phase 221 — Sound in play, second pass (planned; audio only)
-- Phase 150 awaits the owner's listening review. Add to it: per-weapon fire and impact
-  sounds from the blueprint `Audio` tables (coverage number per faction), construction
-  loops per faction, movement loops by unit class, the nuke launch and impact sequence,
-  ambient map sound, voice lines that fire too often.
-- Exit: `farust audio --coverage` per faction at 100 % or waived by name; the owner's
-  listening session notes closed.
+### Phase 221 — Sound in play, second pass (done 2026-12-14 on `t3/phase-221-sound-second-pass`; audio only; nothing listened to, awaiting the owner's listening session)
+- Scope: play every FA blueprint `Audio` key (unit, weapon, projectile) at the moment FA's
+  scripts play it, from the unit's own tables. This covers per-weapon fire and impact,
+  beam loops, construction loops, movement start / loop / stop by layer, the nuke sequence
+  and VO rate limits. The voice count must stay bounded. The sim is untouched:
+  `RULES_VERSION` 40, protocol and golden pins unchanged, and `farust sim-run --ticks 10000
+  --hash` = `35db8f2bd7a6faf2`. Sounds read no sim RNG; the timing draws come from a hash
+  of the unit.
+- **Nothing was listened to.** Every result below comes from code, traces, offline mixes
+  and tests. The listening list at the end is for the owner.
+- Exit (met, by measurement): `farust audio coverage --keys --check` is at 100 % for all
+  seven factions (right or a named approximation, every other item waived by name with
+  its reason). The same gate runs as the test
+  `audio_coverage::tests::audio_key_coverage_check_passes_on_fa_data`. The owner's
+  listening notes are still open.
+- New command: `farust audio coverage --keys [--faction F] [--items] [--check]`. Plain
+  `audio coverage` stays the Phase 14 decode check. For every unit of every faction
+  roster and every key in the unit's, its weapons' and their projectiles' `Audio` tables
+  (content factions: every `<art>_<key>` WAV), it states:
+  - whether the cue resolves in the install's banks;
+  - what the trunk mapping played ("before"): right, wrong cue, wrong moment or nothing;
+  - what the new runtime plays ("after").
+  "Before" is a model of the trunk code paths (`audio_coverage::before_verdict`), not a
+  recording. The traces below are the recorded comparison.
+- FA rules used (read from the install: `lua.scd` `lua/sim/Unit.lua`, `defaultunits.lua`,
+  `defaultexplosions.lua`, `shield.lua`, `aibrain.lua`, `selection.lua`; `mohodata.scd`
+  `defaultweapons.lua`):
+  - Motion: `OnMotionHorzEventChange` plays `StartMove<Layer>` else `StartMove`. The
+    ambient loop is `AmbientMoveWater` on water / seabed, `AmbientMoveSub`,
+    `AmbientMoveLand`, else `AmbientMove`. Stopping plays `StopMove<Layer>` else
+    `StopMove`. Trunk played `<ID>_Move_Start` once at rollout and never `StopMove`.
+  - Death: `OnKilled` plays `HoverKilledOnWater` (Hover on water) and then
+    `AmphibiousFloatingKilledOnLand` (AmphibiousFloating on land) or `Killed`.
+    `Destroyed` follows after `DeathThreadDestructionWaitTime` (ships 5 s, subs 10 s).
+    `AirUnitWaterImpact` plays when a crashing aircraft hits water.
+  - Structure death: `StructureUnit.CreateDestructionEffects` →
+    `CreateTimedStuctureUnitExplosion`. FA's Lua `(bp.SizeX or 0 + bp.SizeZ or 0) * 0.5`
+    reads as `SizeX * 0.5`, so only structures with `SizeX >= 2` play `DeathExplosion`,
+    `floor(SizeX × 0.333 × rand 2..5) + 1` times, 0.2–0.7 s apart.
+  - Weapons: `Fire`, or `FireUnderWater` on the water layer. `MuzzleChargeStart` only if
+    `MuzzleChargeDelay > 0`. `ChargeStart`. `BeamStart` with `BeamLoop` held on the beam
+    and `BeamStop` at its end. `BarrelStart` / `BarrelLoop` / `BarrelStop` on start / stop
+    tracking. The weapon unpack plays the unit's `Activate` / `Open` and the weapon's
+    `Unpack`; packing plays `Close`.
+  - Projectiles: `Impact<TargetType>` else `Impact` (Terrain, Water, Unit, UnitAir, Shield,
+    …); `ExistLoop` while alive. FA shields have no sound of their own. Trunk played an
+    invented `Impact_Land_Gen_AEON` on every shield hit.
+  - Shields: `OnShieldEnabled` → `ShieldOn` (including when a collapsed shield comes back
+    from `shield.lua`'s recharge), `OnShieldDisabled` → `ShieldOff`.
+  - Other unit keys: `Construct` / `ConstructLoop` / `ConstructStop`, `DoneBeingBuilt` +
+    `ActiveLoop`, `Load` / `Unload`, `Landing` / `TakeOff`, `Refueling`,
+    `TransitionLand` / `TransitionWater`, `EnhanceStart` / `Loop` / `End` / `Fail`,
+    `StartReclaim` / `ReclaimLoop`, `NukeCharge`, `CommanderArrival`.
+  - Selection: `UISelection` of the selected unit (`selection.lua`).
+  - Nuke launch: the launcher's `NuclearLaunchDetected` handed to enemy brains.
+  - Keys no FA script reads: `Thruster`, `Pack`, unit `Unpack`, unit `EnterWater`,
+    `NukeExplosion`.
+  - Map ambient: FA's maps have none. `SCMP_*_script.lua` only carry a commented-out
+    `Amb_Planet_Wind_01`. Tree props have `BurnStart` / `BurnLoop` / `TreeFall`. farust's
+    Phase 43 biome ambience is farust's own and unchanged.
+- Coverage per faction (items = keys × units; "right" includes named approximations;
+  the percentage is right / items not waived):
+
+  | Faction | Items | Before right / wrong / missing (%) | After right / approx / waived / unresolved (%) |
+  |---|---|---|---|
+  | UEF | 1022 | 380 / 272 / 370 (37.2 %) | 768 / 168 / 86 / 8 (100 %) |
+  | Cybran | 1051 | 355 / 302 / 394 (33.8 %) | 775 / 178 / 98 / 2 (100 %) |
+  | Aeon | 967 | 340 / 249 / 378 (35.2 %) | 690 / 177 / 100 / 1 (100 %) |
+  | Seraphim | 904 | 284 / 308 / 312 (31.4 %) | 679 / 148 / 77 / 3 (100 %) |
+  | Bloom (content) | 98 | 83 / 0 / 15 (84.7 %) | 98 / 0 / 0 / 0 (100 %) |
+  | Lattice (content) | 89 | 82 / 0 / 7 (92.1 %) | 89 / 0 / 0 / 0 (100 %) |
+  | Rustborn (content) | 106 | 92 / 0 / 14 (86.8 %) | 106 / 0 / 0 / 0 (100 %) |
+
+  "Unresolved" counts cues the blueprint names that are missing from FA's own banks. They
+  are FA data gaps that FA cannot play either: `UEA0101/0102/0103_Move_Loop`,
+  `UEA0103_Move_Stop`, `UEL0101_Move_Loop`, `UEA0104_Move_Land`, `UES0201_Depth_Charge`,
+  `UES0305_Destroy`, `URA0203_Move_Thruster`, `URA_Destroy_Med` (XRA0305),
+  `UAL0301_Move_UW_Step`, `XSL0001_Capture_Start`, `XSL0301_Capture_Loop`,
+  `XSL0301_Move_UW_Step`.
+- Coverage per key (the four FA factions summed; content factions as `content`):
+
+  | Context | Key | Items | Before right / wrong / missing | After right / approx / waived / unresolved |
+  |---|---|---|---|---|
+  | proj | `ImpactWater` | 365 | 168 / 72 / 125 | 323 / 0 / 42 / 0 |
+  | proj | `Impact` | 356 | 23 / 208 / 125 | 313 / 0 / 43 / 0 |
+  | proj | `ImpactTerrain` | 309 | 135 / 51 / 123 | 289 / 0 / 20 / 0 |
+  | proj | `NukeExplosion` | 13 | 0 / 0 / 13 | 0 / 0 / 13 / 0 |
+  | proj | `EnterWater` | 8 | 0 / 0 / 8 | 0 / 0 / 8 / 0 |
+  | proj | `ExistLoop` | 8 | 0 / 0 / 8 | 8 / 0 / 0 / 0 |
+  | unit | `UISelection` | 374 | 264 / 110 / 0 | 374 / 0 / 0 / 0 |
+  | unit | `Destroyed` | 319 | 96 / 222 / 0 | 0 / 318 / 0 / 1 |
+  | unit | `DoneBeingBuilt` | 186 | 181 / 5 / 0 | 186 / 0 / 0 / 0 |
+  | unit | `StartMove` | 175 | 0 / 164 / 11 | 175 / 0 / 0 / 0 |
+  | unit | `StopMove` | 175 | 0 / 0 / 174 | 174 / 0 / 0 / 1 |
+  | unit | `AmbientMove` | 162 | 147 / 0 / 11 | 158 / 0 / 0 / 4 |
+  | unit | `Killed` | 144 | 0 / 139 / 4 | 143 / 0 / 0 / 1 |
+  | unit | `DeathExplosion` | 86 | 0 / 0 / 86 | 0 / 74 / 12 / 0 |
+  | unit | `Construct` | 75 | 65 / 0 / 10 | 75 / 0 / 0 / 0 |
+  | unit | `ConstructLoop` | 75 | 65 / 0 / 10 | 75 / 0 / 0 / 0 |
+  | unit | `ActiveLoop` | 54 | 0 / 0 / 54 | 54 / 0 / 0 / 0 |
+  | unit | `AirUnitWaterImpact` | 54 | 0 / 0 / 54 | 54 / 0 / 0 / 0 |
+  | unit | `Landing` | 53 | 0 / 0 / 52 | 0 / 52 / 0 / 1 |
+  | unit | `Thruster` | 53 | 0 / 0 / 52 | 0 / 0 / 52 / 1 |
+  | unit | `Refueling` | 45 | 0 / 0 / 45 | 0 / 45 / 0 / 0 |
+  | unit | `ReclaimLoop` | 24 | 0 / 0 / 24 | 0 / 24 / 0 / 0 |
+  | unit | `StartCapture` | 24 | 0 / 0 / 23 | 0 / 0 / 23 / 1 |
+  | unit | `StartReclaim` | 24 | 0 / 0 / 24 | 0 / 24 / 0 / 0 |
+  | unit | `CaptureLoop` | 23 | 0 / 0 / 22 | 0 / 0 / 22 / 1 |
+  | unit | `HoverKilledOnWater` | 20 | 0 / 0 / 20 | 11 / 0 / 9 / 0 |
+  | unit | `Close` | 19 | 0 / 0 / 19 | 0 / 19 / 0 / 0 |
+  | unit | `Open` | 19 | 0 / 0 / 19 | 0 / 19 / 0 / 0 |
+  | unit | `ShieldOff` | 18 | 0 / 0 / 18 | 18 / 0 / 0 / 0 |
+  | unit | `ShieldOn` | 18 | 0 / 0 / 18 | 18 / 0 / 0 / 0 |
+  | unit | `AmbientMoveSub` | 13 | 10 / 2 / 1 | 13 / 0 / 0 / 0 |
+  | unit | `StartMoveSub` | 13 | 0 / 12 / 1 | 13 / 0 / 0 / 0 |
+  | unit | `StopMoveSub` | 13 | 0 / 0 / 13 | 13 / 0 / 0 / 0 |
+  | unit | `SubmergeStart` | 13 | 0 / 0 / 13 | 0 / 0 / 13 / 0 |
+  | unit | `SurfaceStart` | 13 | 0 / 0 / 13 | 0 / 0 / 13 / 0 |
+  | unit | `FootFallGeneric` | 12 | 0 / 0 / 12 | 0 / 0 / 12 / 0 |
+  | unit | `FootFallGenericSeabed` | 12 | 0 / 0 / 10 | 0 / 0 / 10 / 2 |
+  | unit | `NuclearLaunchDetected` | 9 | 9 / 0 / 0 | 9 / 0 / 0 / 0 |
+  | unit | `EnhanceEnd` | 8 | 0 / 0 / 8 | 8 / 0 / 0 / 0 |
+  | unit | `EnhanceFail` | 8 | 0 / 0 / 8 | 0 / 8 / 0 / 0 |
+  | unit | `EnhanceLoop` | 8 | 0 / 0 / 8 | 8 / 0 / 0 / 0 |
+  | unit | `EnhanceStart` | 8 | 0 / 0 / 8 | 8 / 0 / 0 / 0 |
+  | unit | `Unload` | 7 | 0 / 0 / 7 | 7 / 0 / 0 / 0 |
+  | unit | `Unpack` | 7 | 0 / 0 / 7 | 0 / 0 / 7 / 0 |
+  | unit | `Load` | 6 | 0 / 0 / 6 | 6 / 0 / 0 / 0 |
+  | unit | `AmbientMoveWater` | 5 | 2 / 3 / 0 | 5 / 0 / 0 / 0 |
+  | unit | `Activate` | 4 | 0 / 0 / 4 | 0 / 4 / 0 / 0 |
+  | unit | `CommanderArrival` | 4 | 3 / 1 / 0 | 4 / 0 / 0 / 0 |
+  | unit | `Pack` | 4 | 0 / 0 / 4 | 0 / 0 / 4 / 0 |
+  | unit | `AmbientMoveLand` | 4 | 3 / 1 / 0 | 4 / 0 / 0 / 0 |
+  | unit | `EggOpen` | 4 | 0 / 0 / 4 | 0 / 0 / 4 / 0 |
+  | unit | `EggSink` | 4 | 0 / 0 / 4 | 0 / 0 / 4 / 0 |
+  | unit | `TransitionWater` | 4 | 0 / 0 / 4 | 4 / 0 / 0 / 0 |
+  | unit | `EnterWater` | 3 | 0 / 0 / 3 | 0 / 0 / 3 / 0 |
+  | unit | `NukeCharge` | 3 | 0 / 0 / 3 | 0 / 3 / 0 / 0 |
+  | unit | `TransitionLand` | 2 | 0 / 0 / 2 | 2 / 0 / 0 / 0 |
+  | unit | `AmphibiousFloatingKilledOnLand` | 1 | 0 / 0 / 1 | 1 / 0 / 0 / 0 |
+  | unit | `StartMoveLand` | 1 | 0 / 1 / 0 | 1 / 0 / 0 / 0 |
+  | unit | `StartMoveWater` | 1 | 0 / 1 / 0 | 1 / 0 / 0 / 0 |
+  | unit | `StopMoveLand` | 1 | 0 / 0 / 1 | 1 / 0 / 0 / 0 |
+  | unit | `StopMoveWater` | 1 | 0 / 0 / 1 | 1 / 0 / 0 / 0 |
+  | unit | `ConstructStop` | 1 | 0 / 0 / 1 | 1 / 0 / 0 / 0 |
+  | unit | `LaunchSat` | 1 | 0 / 0 / 1 | 0 / 0 / 1 / 0 |
+  | unit | `MoveArms` | 1 | 0 / 0 / 1 | 0 / 0 / 1 / 0 |
+  | weapon | `Fire` | 367 | 188 / 137 / 41 | 325 / 0 / 41 / 1 |
+  | weapon | `BarrelLoop` | 31 | 0 / 0 / 31 | 0 / 31 / 0 / 0 |
+  | weapon | `BarrelStart` | 31 | 0 / 0 / 31 | 0 / 31 / 0 / 0 |
+  | weapon | `MuzzleChargeStart` | 16 | 0 / 0 / 16 | 0 / 15 / 1 / 0 |
+  | weapon | `BeamLoop` | 8 | 0 / 0 / 8 | 8 / 0 / 0 / 0 |
+  | weapon | `BeamStart` | 8 | 0 / 0 / 8 | 8 / 0 / 0 / 0 |
+  | weapon | `BeamStop` | 7 | 0 / 0 / 7 | 7 / 0 / 0 / 0 |
+  | weapon | `Unpack` | 4 | 0 / 0 / 4 | 4 / 0 / 0 / 0 |
+  | weapon | `Open` | 3 | 0 / 0 / 3 | 0 / 0 / 3 / 0 |
+  | weapon | `BarrelStop` | 3 | 0 / 0 / 3 | 0 / 3 / 0 / 0 |
+  | weapon | `FireUnderWater` | 2 | 0 / 2 / 0 | 2 / 0 / 0 / 0 |
+  | weapon | `ChargeStart` | 1 | 0 / 0 / 1 | 0 / 1 / 0 / 0 |
+  | content | `select` | 190 | 190 / 0 / 0 | 190 / 0 / 0 / 0 |
+  | content | `move` | 28 | 28 / 0 / 0 | 28 / 0 / 0 / 0 |
+  | content | `build` | 25 | 25 / 0 / 0 | 25 / 0 / 0 / 0 |
+  | content | `ambient` | 23 | 0 / 0 / 23 | 23 / 0 / 0 / 0 |
+  | content | `fire` | 14 | 14 / 0 / 0 | 14 / 0 / 0 / 0 |
+  | content | `deploy` | 13 | 0 / 0 / 13 | 13 / 0 / 0 / 0 |
+
+- Named approximations (after): `Destroyed` plays at death (ships +5 s, subs +10 s as
+  FA; FA also waits for the death animation). `DeathExplosion` uses FA's count and
+  spacing, starting at death. `Landing` / `TakeOff` follow the aircraft's altitude
+  reaching or leaving the ground. `Refueling` plays on docking at a staging platform.
+  `StartReclaim` / `ReclaimLoop` play for an engineer holding a reclaim order while not
+  moving. `EnhanceFail` plays when an enhancement order is dropped unfinished. `Activate` /
+  `Open` play when a weapon starts to unpack, `Close` when it has packed up. `NukeCharge`
+  loops while the silo's missile progress grows. `Barrel*` start at the first shot after
+  idle and stop 1 s after the last (FA: target tracked / lost). `MuzzleChargeStart` /
+  `ChargeStart` play at the shot (FA: the charge delay earlier).
+- Waived by name (after): no capture order in the sim (`StartCapture`, `CaptureLoop`). No
+  dive / surface (`SubmergeStart`, `SurfaceStart`; layers are Phase 222). No foot-plant
+  events (`FootFallGeneric*`). No projectile water entry (`EnterWater`). Keys no FA script
+  reads (see above). Weapons the sim never fires (death, dummy, defence: their `Fire` and
+  projectile impacts). `HoverKilledOnWater` on non-hover units and `DeathExplosion` on
+  mobile or small units, which FA's own rules never play. `MuzzleChargeStart` without a
+  charge delay. A weapon's own `Open` (FA reads the unit's). Unit-script moments
+  (`EggOpen`, `EggSink`, `LaunchSat`, `MoveArms`).
+- What was done:
+  - `src/audio_bp.rs`: the blueprint `Audio` loader for units, weapons and projectiles,
+    plus content WAV stems. It holds FA's key precedence (`start_move` / `ambient_move` /
+    `stop_move` / `killed` / `transition` by layer, `fire`, `impact_cue`), the beam
+    window, and the structure death-explosion count. In play it loads on a background
+    thread; offline runs load it synchronously.
+  - `src/audio_coverage.rs`: the measurement and the `--check` gate.
+  - `src/audio_play.rs`, at runtime:
+    - per-unit sound state diffed frame to frame. Motion has a 1 s stop hysteresis: the
+      sim's `moving` flag drops between path legs and while crowds jostle, and with a
+      0.3 s hysteresis a fight produced start/stop pairs every few ticks;
+    - per-weapon fire from the shooter's blueprint slot;
+    - per-projectile impact matched to the projectile that ended (same army, within
+      12 m). The target type comes from the impact layer and whether an enemy unit
+      stands there. Hit-scan AA plays the projectile's `ImpactUnitAir` / `Impact` at the
+      target. A unit's death blast no longer also plays a terrain impact;
+    - silo missiles (the sim records no shooter) take their launcher from
+      `MissileLaunched`, for `Fire`, `ExistLoop` and `Impact*`;
+    - beam and barrel loops, held per unit weapon. A continuous beam bridges a retarget
+      with reload + 0.6 s (farust's choice);
+    - all the unit moments listed above;
+    - content structures loop their `<art>_ambient`; content units play `<art>_deploy`.
+    An unresolved blueprint cue falls back to the Phase 152 mapping. A weapon without a
+    `Fire` key stays silent, as in FA. Content-faction units keep their original-only
+    cues (never an FA cue).
+  - `farust audio mix-check [MAP] --battle N` and `farust audio trace --skirmish MAP
+    --battle N` run an N-unit 2v2 fight of the four FA factions (`spawn_team_battle`).
+  - `MixStats.peak_voices` now counts the 40-voice pool only. Music / ambient streams made
+    trunk's AI match read 39/40, which turned into 41/40 once the extra cues were added.
+    `peak_loops` is new.
+- Voices — budget and priority:
+  - Unchanged pools: 40 one-shot voices (loops included), 8 loops, 6 streams.
+  - Loops are split into three books so they never steal from each other: units 5
+    (`Construct` > `Enhance` > `Reclaim` > `Move` > `Active`, closest first,
+    `ActiveLoop` −20 m, +40 to keep a playing loop), weapons 2 (beam / barrel) and
+    projectiles 1 (`ExistLoop`).
+  - One-shots: per-cue cooldown and instance cap, then stealing by
+    (left + right gain) × priority.
+  - Per-unit motion / shield / unpack one-shots are culled beyond the loop range from the
+    eye (as FA's LOD cutoff).
+  - 200-unit 2v2 fight (`mix-check SCMP_009 --battle 200 --ticks 900`): peak 40/40
+    one-shot and 8/8 loop voices, peak −0.3 dBFS, clipped 0, limiter at least 0.78. 1986
+    triggered, 1111 cooldown-dropped, 1110 dropped at the voice limit, 775 stolen.
+    Hash identical with and without audio.
+  - AI match (SCMP_009 UEF–Cybran, 9000 ticks): after, peak 38/40, loops 8/8, −0.8 dBFS,
+    clipped 0. Before, peak 39/40 counted with streams, −0.7 dBFS, clipped 0.
+- VO rate limits, measured in recorded AI matches (SCMP_009, seed 0xFA57; announcer lines
+  of the focus army; before → after):
+  - UEF–Cybran (13 485 ticks): shield down 7 → 5 (smallest gap 26 s → 79 s); energy
+    storage low 4 → 4 and empty 4 → 1. The "low" and "empty" pairs came 7–9 s apart.
+    Base under attack 1, mass low 1, mass empty 1.
+  - Aeon–Seraphim (14 043 ticks): shield down 18 → 11 (smallest gap 25 s → 60 s); energy
+    empty 3 → 0; mass empty 1 → 0. Base under attack 5 (gap ≥ 73 s) and structure lost 4
+    are unchanged.
+  - Selection plays once per selection event (unchanged; FA has no limit).
+  - Cooldowns (s), trunk → now:
+
+  | Event | FA `VOReplayTime` | Before | Now |
+  |---|---|---|---|
+  | Strategic launch detected | `NuclearLaunchDetected` 1 | 10 | 1 |
+  | Commander under attack | `OnCommanderUnderAttackVO` 15 | 20 | 15 |
+  | Experimental detected | `ExperimentalDetected` 60 | 45 | 60 |
+  | Base under attack | `BaseUnderAttack` 30 | 30 | 30 |
+  | Unit cap reached | `OnUnitCapLimitReached` 60 | 60 | 60 |
+  | Transport full | `OnTransportFull` 1 | 20 | 1 |
+  | Shield down | — (not an FA line) | 25 | 60 (proposal) |
+  | Energy / mass storage low + empty | — (FA's are engine-side, not in its Lua) | 40 each | 40, shared by low and empty of one resource (proposal) |
+  | Enemy nuke inbound, missile destroyed, structure lost, storage full | — | 20 / 10 / 25 / 60 | unchanged (farust's own) |
+- Recorded AI match, cue events before → after (`farust audio trace --skirmish SCMP_009`;
+  same world hash before and after):
+  - UEF–Cybran (hash `53fe4f4a623fcd57`): 10 397 → 12 142 cues, 0 missing.
+    - Rollout no longer plays `Move_Start` (unit-complete 730 → 199). Move start 973 and
+      stop 1543 are new.
+    - Impacts 1236 → 929. Unit hits now play `*_Expl_Med_Impact` (149). Death blasts no
+      longer add a terrain impact.
+    - The Titan plays its `UEL0303_Plasma_Cannon` (trunk: `UEL0303_Missile_Flayer` 389×).
+    - The Loyalist adds its `URL0303_Disintegrator_Charge`.
+  - Aeon–Seraphim (hash `4332e6eecbc6dfd6`): 9 292 → 9 961 cues.
+    - 411 invented shield-hit cues are gone.
+    - `XSL0303_Cannon_Thau` replaces the wrong `XSL0303_Bolter` (228 → 4).
+    - Reclaim starts 15 and structure death explosions 4 are new.
+- Tests (new):
+  - `audio_coverage::tests::audio_key_coverage_check_passes_on_fa_data` (the exit gate)
+    and `wrong_motion_kill_keys_are_waived_not_counted`;
+  - `audio_bp::tests::{unit_and_weapon_keys_follow_fa_precedence,
+    impact_key_falls_back_to_impact, content_wav_paths_become_their_stem_cue,
+    structure_death_explosions_follow_fa_lua}`;
+  - `audio_play::tests::blueprint_cues_follow_fa_moments_on_fa_data`: AI match; world
+    hash with audio = without; motion cues on motion, not at rollout; per-weapon `Fire`;
+    unit-hit and terrain impacts;
+  - `beam_loop_starts_and_stops_with_the_beam_on_fa_data`: a Monkeylord against four
+    tanks gives one `BeamStart` → `BeamLoop` → `BeamStop`;
+  - `nuke_launch_flight_and_impact_sequence_on_fa_data`: UEB2305 launcher `Fire` →
+    `UEF_Nuke_Flight` `ExistLoop` → strategic impact;
+  - `two_hundred_unit_fight_stays_in_the_voice_budget_on_fa_data`;
+  - `announcer_cooldowns_follow_fa_and_econ_warnings_share_a_clock`.
+  The FA-data tests return early without an install.
+- Checks (branch head, foreground):
+  - `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+  - `cargo build --release`: OK.
+  - `cargo test --release --no-fail-fast`: 1606 passed, 0 failed, 21 ignored. One
+    earlier full run failed `net::tests::link_frames_never_reach_the_turn_stream`
+    ("loopback round trip 67.10 ms", machine load ~50). Net code is untouched; it passed
+    3/3 alone and in the next two full runs.
+  - `farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+  - Perf gate, `taskset -c 0 … perf-budget --check tests/perf-budget-baseline.json` in
+    alternating trunk / branch pairs:
+    - At load ~13: all four runs PASS. sim_battle 1.195 / 1.200 / 1.199 / 1.203 ms,
+      render_crowd 1.269 / 1.279 / 1.279 / 1.267, content_factions 1.078 / 1.076 /
+      1.063 / 1.072, menu_shell 4.629 / 4.590 / 4.645 / 4.570 (trunk / branch /
+      trunk / branch).
+    - At load ~50 earlier: all four runs FAIL alike against the absolute baseline, with
+      trunk and branch within noise of each other.
+    - The perf scenes run no audio. An AI-match trace of 6000 ticks (sim + audio,
+      `taskset -c 0`, best of 3) took 2.75 s on trunk and 2.99 s on the branch. That
+      includes the one-off synchronous blueprint load of offline runs (in play it loads
+      on a thread), so it bounds the per-tick audio cost at ≤ 0.04 ms.
+- Evidence (outside the repo; FA sounds are never committed), under `/tmp/farust-phase221/`:
+  - `trace_{before,after}_scmp009.txt` and `trace_{before,after}_scmp009_aeon_seraphim.txt`:
+    cue logs, before = trunk binary;
+  - `trace_after_battle200.txt`;
+  - `fight_{before,after}_scmp009_t3500-4700.wav`: the first fight, 2 min;
+  - `ai_match_{before,after}_scmp009.wav`: 15 min;
+  - `battle200_after.wav`: a 90 s 200-unit fight;
+  - `mixcheck_*.txt`, `coverage_after.txt`.
+- NOT verified:
+  - Nothing was listened to: loudness balance, whether the new loops are pleasant, and
+    whether `ActiveLoop` hums are too present.
+  - No trace exercised `ShieldOn` / `ShieldOff`, `Load` / `Unload`, `Landing` /
+    `TakeOff`, `Refueling`, `Barrel*`, `FireUnderWater`, `NukeCharge` or
+    `NuclearLaunchDetected`. They follow the code paths only.
+  - Beam (Monkeylord) and nuke (UEB2305) were checked in one scene each.
+  - The content-faction `ambient` / `deploy` cues are judged by name, not by a trace.
+- Listening list for the owner (play or spectate, camera close):
+  - UEF:
+    - a Titan group fighting: plasma cannon, not missiles;
+    - tanks starting and stopping: a start, a running loop and a stop, not a start per
+      order;
+    - shells on tanks vs on the ground: different impacts;
+    - a structure dying (factory): 2–6 spaced blasts;
+    - a T2 shield generator toggled and broken: on / off, and on again after the
+      recharge;
+    - a nuke launch: launcher, flight whoosh following the missile, impact.
+  - Cybran:
+    - Monkeylord sweeping several targets: one beam that holds and stops once;
+    - Loyalist: charge then shot;
+    - hover / amphibious units onto water and back: transition sounds;
+    - a T3 engineer reclaiming: start then loop.
+  - Aeon:
+    - Harbinger and shield-hits: shells on shields sound like their own impact (no
+      generic Aeon hit);
+    - aircraft landing on a staging platform: landing and refuel;
+    - an ACU enhancement: start, loop, end.
+  - Seraphim:
+    - Othuum (`XSL0303`) Thau cannon;
+    - energy and shield structures humming (`ActiveLoop`), and whether it is too much;
+    - an experimental (Ythotha) dying.
+  - Content factions (bloom, lattice, rustborn):
+    - a finished nursery / spire / tap root: its own ambient loop;
+    - the rustborn tripod deploying: its deploy cue;
+    - no FA sound anywhere.
+  - All:
+    - a 200-unit fight (`farust audio mix-check SCMP_009 --battle 200 --out
+      /tmp/x.wav`): dense but not mush, no clicks;
+    - the announcer no longer repeats "shield down" every half minute or "storage low"
+      followed by "empty".
+- Open points for the owner:
+  - The two VO proposals (shield down 60 s; storage low / empty share one clock) are
+    farust's choice, since FA has neither line in its Lua. Keep or change?
+  - Map ambient: FA has none, while farust keeps its Phase 43 biome loops. Keep, or go
+    silent like FA? Tree burn / fall sounds stay unhooked; trees are presentation only
+    (Phase 153).
+  - `ActiveLoop` on completed structures (power generators, mass extractors, shields)
+    competes for the 5 unit loops at −20 m. Too present or too quiet needs an ear.
+  - The beam retarget bridge (0.6 s) and the 1 s motion-stop hysteresis are farust
+    numbers.
+  - Phase 207's UEF nuke impact plays `UEF_Nuke_Impact` and `Cybran_Nuke_Impact`
+    together. That is untouched here; flagging it in case it was not meant.
 
 ### Arc AG — FA's rules for everyone (222–227)
 
@@ -17443,13 +17798,93 @@ was followed.
   findings; publish minimum and recommended specs from measurements.
 - Exit: the spec table in the README comes from logged runs.
 
-### Phase 248 — The owner's sign-off, made easy (planned; tooling, then the session)
+### Phase 248 — The owner's sign-off, made easy (tooling done 2026-12-14 on `t3/phase-248-signoff-checklist`; the owner's session is open)
 - Dozens of phases wait for the owner's look. Build one in-game checklist from them
   (grouped by faction and by screen, each row with its reference shot, a pass / fail key
   and an F9 note), so one evening closes many. This is Phase 158's tool; 158 stays the
   sweep itself.
 - Exit: every "awaiting the owner" row is pass, fail-with-note or waived; fails become
   one follow-up phase.
+
+**Status.** Tooling done; the session itself is the owner's. UI and tooling only:
+`RULES_VERSION`, protocol, golden pins and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) unchanged; match UI and input change only while `signoff play` runs (the
+session carries `signoff: None` everywhere else). Owner guide: `docs/signoff/README.md`.
+
+**How to run the session.**
+1. `farust signoff status` (counts) and `farust signoff next` (the first open row in full).
+2. `farust signoff play [--group cybran|nukes|decision|207|...]`: each open row with a scene
+   opens in the real game window with the panel; F5 pass, F6 fail (F9 note box), F7 waive
+   (reason), F8 restart, Page Up / Down previous / next, Home opens the reference image.
+3. Rows without a scene: `farust signoff set ID pass|fail|waive --note TEXT`.
+4. `farust signoff report --out docs/signoff/report.md`: fails, decisions and waivers, the
+   input of the follow-up phase.
+5. `farust signoff merge` when the verdicts should go into git.
+
+**What was built.**
+- `docs/signoff/checklist.toml` (the repo's TOML subset, read by `content_pack::parse_toml`):
+  one `[[item]]` per open owner row: id, phase, faction, area, kind (look / decision with
+  options / listening / play / task), what to look at, how, a scene, the phase's own headless
+  tool (`weapon-fire snapshot`, `nuke-fx snapshot`, `death-fx snapshot`, `build-looks
+  snapshot`, `aeon-pool snapshot`, `adjacency snapshot`, `anim --clip-strips`, ...), the
+  original reference image (content art only), the quoted PLAN source, state and note. Every
+  row ships `open`; only the owner changes them.
+- Verdicts are appended to `<user data dir>/signoff/results.tsv` (stamp, id, state, note; the
+  last line wins), not to the repo file: a session can stop and resume, two checkouts share
+  it, and the checklist stays clean in git until the owner runs `merge`.
+- `farust signoff list|status|next|show|set|report|check|merge|play` (`src/signoff.rs`).
+  `check` fails when a `### Phase N` heading's status reads as awaiting the owner (owner,
+  look check, awaiting, listening review, strips await; `planned` phases excluded) and no row
+  or `[[exempt]]` names it; the same rule is the test
+  `signoff::tests::checklist_covers_the_plan`.
+- Scenes (`map`, `armies`, `skirmish`, `ai`, `line`, `water`, `spawn`, `build`, `nuke`,
+  `kill`, `select`, `at`, `camera`, `fog`) are built from the snapshot tools' bench helpers
+  (`weapon_fire::fire_line`, `bench_spawn_nuke`, `script_kill_unit`, `snap_build_pos`) in a
+  sandbox match on FA's own maps; a row whose scene fails to load is printed and skipped. The
+  live mode is one window per row on one event loop (`PlayApp` embedded, as the menu shell
+  does). Fail / waive / a decision's pick go through the existing F9 note box and also file a
+  normal playtest report with `[signoff ID state]` in front of the note.
+- Panel: `hud::draw_signoff_panel`, 21 new strings in all 11 languages (CJK wording chosen
+  from the bundled glyph subset). The row text itself is data (English, like the U-25 content
+  text). New UI-audit / snapshot state `HUD/{Modern,Classic}/Signoff` (a fixture decision
+  row): audit 0 findings in 11 languages × 3 sizes, 12 approved thumbnails added
+  (`ui-snapshots --check`: 498 within tolerance).
+
+**Counts.** 108 rows from 63 phases: 52 look, 30 decision, 17 play, 8 task, 1 listening;
+by faction all 73, Cybran 7, UEF 6, Aeon 6, Seraphim 6, Rustborn 4, Bloom 3, Lattice 3; by
+area combat 13, menus 13, units 13, motion 11, nukes 10, build 8, ai 7, deaths 5, hud 5,
+campaign 4, controls 4, sound 3, water 3, feedback 2, release 2, server 2, modding 1,
+network 1, terrain 1. 71 rows have an in-game scene; all 71 build on the FA install
+(`signoff::tests::every_checklist_scene_builds_on_fa_data`, ignored without FA) and render
+headless with the panel (`farust signoff play --snapshot DIR`, 71 rendered, 0 skipped; the
+frames show FA terrain, so they stay under `/tmp`). Not listed on purpose: decisions already
+taken in "Owner decisions, 2026-12-12" (136 backstep, 112 ids at release, 178 macOS later),
+211 (no owner item), and planned phases 240–247 (future work, not sign-off rows); 206 is
+planned but asks the owner a question, so it has a row.
+
+**Checks.** `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean;
+`cargo test --release --no-fail-fast` 1628 passed, 0 failed, 22 ignored (no flake tripped);
+`farust signoff check` passes; `loc-lint --strict` 0; `ui-audit` 0 findings on
+`HUD/*/Signoff`; `ui-snapshots --check` 498 within tolerance (12 new approved Signoff
+thumbnails, us/de × 3 sizes × 2 themes, no FA art); `sim-run --ticks 10000 --hash`
+`35db8f2bd7a6faf2`; perf gate, 3 alternating pinned trunk/branch pairs: PASS on all four
+scenes in every run, branch within the trunk's own run-to-run spread.
+
+**Not verified.**
+- Nobody pressed the keys in a live window: the key handling, the note hand-off and the
+  panel are unit-tested and drawn headless; the switch from one row's window to the next,
+  the timed kill / nuke actions in a live run, Home opening an image with the system viewer
+  and Esc ending the session were not exercised on screen.
+- Headless frames are single renders: particles born in that frame do not show (the known
+  snapshot limit of Phases 214 / 215), so the nuke and death rows show their end state.
+- Windows and macOS: not run.
+- The row text is English in every language (data, not UI strings).
+
+**Open points.**
+- The session itself (the exit above), then the follow-up phase from `signoff report`.
+- `cargo clippy --release --all-targets` stops on a pre-existing `items_after_test_module`
+  in `src/render_prep.rs` (`nearest_anti_nuke_look` after its test module; on the trunk, not
+  touched here); the plain `cargo clippy --release -- -D warnings` gate is clean.
 
 ### Phase 249 — Release candidate and a closed playtest (planned; before 121 and 66)
 - Freeze, version `1.0.0-rc1`, installers for the proven platforms, five to ten invited
