@@ -820,6 +820,10 @@ pub struct ProjectileDisplayInfo {
     pub uniform_scale: f32,
     pub mesh_blueprint: Option<String>,
     pub missile: bool,
+    /// The blueprint names a mesh (`Display.Mesh` or `Display.MeshBlueprint`). FA's Aeon flak
+    /// round (`AAAFizz01`) ships an unused `_lod0.scm` next to a blueprint that names none:
+    /// it is emitters only and must not be drawn as a mesh.
+    pub has_mesh: bool,
 }
 
 /// Parses a `ProjectileBlueprint { ... }` file (same pure-data grammar as unit blueprints).
@@ -841,7 +845,8 @@ pub fn parse_projectile_display_info(bp: &Value) -> ProjectileDisplayInfo {
         .unwrap_or_default()
         .iter()
         .any(|c| c.eq_ignore_ascii_case("MISSILE"));
-    ProjectileDisplayInfo { uniform_scale, mesh_blueprint, missile }
+    let has_mesh = mesh_blueprint.is_some() || display.is_some_and(|d| d.get("Mesh").is_some());
+    ProjectileDisplayInfo { uniform_scale, mesh_blueprint, missile, has_mesh }
 }
 
 /// Like [`load_unit_scene`] but CPU-poses the mesh with a skeletal clip: `anim` is `walk`, `idle`,

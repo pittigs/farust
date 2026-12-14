@@ -2238,6 +2238,8 @@ struct PrevProj {
     /// blueprint slot of the weapon that dropped it.
     bomb: bool,
     slot: u8,
+    /// A flak shell aimed at an aircraft: bursts in the air with its own weapon's FA impact.
+    air_burst: bool,
 }
 
 /// Phase 259: a bomb's drawn position and direction at flight fraction `t` (`0..=1`): it falls
@@ -2258,6 +2260,28 @@ pub fn bomb_fall_pose(
     let pos = [start[0] + (land[0] - start[0]) * t, top - fall * t * t, start[1] + (land[1] - start[1]) * t];
     let dir = normalize3([land[0] - start[0], -2.0 * fall * t, land[1] - start[1]]);
     (pos, dir)
+}
+
+/// Height above the ground a flak shell bursts at when no aircraft is left at its aim point.
+const FLAK_DEFAULT_BURST_ALT: f32 = 18.0;
+
+/// A flak shell's drawn position, direction, burst point and path length: a straight line from
+/// the muzzle `sp` up to the burst point `tp` in the air. The sim flies the shell in 2D from
+/// `start` (shooter centre) towards `tp`'s ground point and reports `cur` on that line, so the
+/// height follows the share of the ground distance covered (`t` when the shot is vertical).
+pub fn flak_shell_pose(
+    sp: [f32; 3],
+    start: [f32; 2],
+    tp: [f32; 3],
+    cur: [f32; 2],
+    t: f32,
+) -> ([f32; 3], [f32; 3], [f32; 3], f32) {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let ground = (tp[0] - start[0]).hypot(tp[2] - start[1]);
+    let k = if ground > 0.5 { ((cur[0] - start[0]).hypot(cur[1] - start[1]) / ground).clamp(0.0, 1.0) } else { t };
+    let seg = sub3(tp, sp);
+    let tot = dot3(seg, seg).sqrt().max(0.1);
+    (add_scaled(sp, seg, k), normalize3(seg), tp, tot)
 }
 
 /// Phase 181: short-lived render-only visual shot for hitscan AA weapons (`t_air`, no sim projectile).
@@ -2340,6 +2364,8 @@ struct LivingFrame {
     /// Phase 181: remembered shooter muzzle pos per freshly fired projectile so direct shots
     /// visually emerge right from the gun barrel tip.
     proj_muzzle: U32Map<[f32; 3]>,
+    /// World height a flak shell aimed at an aircraft bursts at (the sim flies it in 2D).
+    proj_air_y: U32Map<f32>,
     prev_proj: U32Map<PrevProj>,
     /// Phase 159: live enemy projectiles outside the viewer's vision this frame (not drawn; no
     /// impact burst when they vanish there).
@@ -4397,6 +4423,10 @@ fn load_projectile_meshes(game_dir: &Path, ids: &BTreeSet<String>, threads: usiz
         }
         if let Some(ref mp) = mbp_path {
             mesh_bp_wanted.insert(mp.clone());
+        }
+        // A mesh file beside a blueprint that names no mesh is not drawn (FA: `AAAFizz01`).
+        if info.as_ref().is_some_and(|i| !i.has_mesh) {
+            continue;
         }
         specs.push(ProjSpec { name, scale, direct_stem, mbp_stem, mbp_path });
     }
@@ -6459,6 +6489,7 @@ impl LivingBattlefield {
             f.proj_kind.clear();
             f.proj_shooter.clear();
             f.proj_muzzle.clear();
+            f.proj_air_y.clear();
             f.visual_shots.clear();
             f.shield_fx = Default::default();
             f.primed = false;
@@ -7103,6 +7134,23 @@ impl LivingBattlefield {
                         f.proj_muzzle.insert(p.id, mp);
                     }
                 }
+                // A flak shell flies up to the aircraft it was fired at, not along the ground
+                // to the point under it: the height of the nearest enemy aircraft at its aim
+                // point when it appears (a usual flight height when none is there any more).
+                if p.target_air && !p.direct && p.drop_alt == 0 {
+                    let (tx, tz) = (p.target.x as f32 / scale, p.target.y as f32 / scale);
+                    let alt = world
+                        .units()
+                        .filter(|o| o.alive && o.army != p.army && o.domain == NavDomain::Air && o.altitude > 0)
+                        .map(|o| {
+                            let (dx, dz) = (o.pos.x as f32 / scale - tx, o.pos.y as f32 / scale - tz);
+                            (dx * dx + dz * dz, o.altitude as f32 / scale)
+                        })
+                        .filter(|&(d2, _)| d2 <= 40.0 * 40.0)
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map_or(FLAK_DEFAULT_BURST_ALT, |(_, a)| a);
+                    f.proj_air_y.insert(p.id, crate::play::sample_terrain_y(scmap, tx, tz) + alt);
+                }
             }
         }
         struct ProjOut<'e> {
@@ -7124,6 +7172,7 @@ impl LivingBattlefield {
             prev_trail_tail: Option<[f32; 3]>,
         }
         let (proj_kind, proj_shooter, proj_muzzle) = (&f.proj_kind, &f.proj_shooter, &f.proj_muzzle);
+        let proj_air_y = &f.proj_air_y;
         let proj_outs: Vec<Vec<ProjOut<'_>>> = {
             let prev_proj = &f.prev_proj;
             let (effects, proj_meshes): (&crate::effects::EffectLibrary, &BTreeMap<String, ProjMesh>) =
@@ -7170,6 +7219,14 @@ impl LivingBattlefield {
                     let seg = sub3(tp, [sx, sy, sz]);
                     let tot = dot3(seg, seg).sqrt().max(0.1);
                     (raw_pos, normalize3(seg), sp, tp, tot)
+                } else if let Some(&air_y) = proj_air_y.get(&p.id) {
+                    let sp = proj_muzzle.get(&p.id).copied().unwrap_or([
+                        sx,
+                        crate::play::sample_terrain_y(scmap, sx, sz) + 1.2,
+                        sz,
+                    ]);
+                    let (pos, dir, tp, tot) = flak_shell_pose(sp, [sx, sz], [tx, air_y, tz], pvis.xz, pvis.t_frac);
+                    (pos, dir, sp, tp, tot)
                 } else if p.drop_alt > 0 {
                     // Phase 259: a bomb falls from the bomber's height onto its point.
                     let g0 = crate::play::sample_terrain_y(scmap, sx, sz);
@@ -7285,6 +7342,7 @@ impl LivingBattlefield {
                         frame_no,
                         bomb: p.drop_alt > 0,
                         slot: p.weapon_slot,
+                        air_burst: p.target_air && !p.direct && p.drop_alt == 0,
                     },
                 );
                 continue;
@@ -7525,7 +7583,12 @@ impl LivingBattlefield {
                     (0.55, 4.5, 1.9)
                 };
                 // Phase 259: a bomb with its FA mesh shows the mesh alone (no head glow).
-                if !(is_bomb && key.is_some()) {
+                // A flak shell is a small round: its FA mesh alone, or a faint point without one
+                // (the full head glow drew every shell of a salvo as a white blob).
+                let is_flak = p.target_air && !p.direct && !is_bomb;
+                if is_flak && key.is_none() {
+                    f.glows.push((pos, glow_base * 0.5, 2.5, 0.7, glow_col));
+                } else if !((is_bomb || is_flak) && key.is_some()) {
                     f.glows.push((pos, glow_base, glow_px, glow_max, glow_col));
                 }
 
@@ -7578,6 +7641,7 @@ impl LivingBattlefield {
                     frame_no,
                     bomb: p.drop_alt > 0,
                     slot: p.weapon_slot,
+                    air_burst: p.target_air && !p.direct && p.drop_alt == 0,
                 },
             );
             if key.is_some() {
@@ -7592,6 +7656,7 @@ impl LivingBattlefield {
             for (id, pp) in vanished_proj {
                 f.prev_proj.remove(&id);
                 f.proj_muzzle.remove(&id);
+                f.proj_air_y.remove(&id);
                 let shooter_tid = f.proj_shooter.remove(&id);
                 // Phase 159: no impact burst for a shot that vanished in the fog.
                 let hidden = f.proj_hidden.remove(&id).is_some();
@@ -7620,16 +7685,16 @@ impl LivingBattlefield {
                     // Phase 259: a bomb bursts with its own weapon's FA impact emitters at FA's
                     // scale (`FxLandHitScale`), never the size-by-radius stand-in or the nuke
                     // look (the Ahwassa's 20 m bomb drew the ACU nuke).
-                    let bomb_fx = pp
-                        .bomb
+                    let bomb_fx = (pp.bomb || pp.air_burst)
                         .then(|| shooter_tid.as_deref().and_then(|tid| shell_weapon_fx(&self.effects, tid, pp.slot)))
                         .flatten()
                         .filter(|w| !w.impact.is_empty());
-                    let shielded = shields.iter().any(|s| {
-                        let dx = hit_pos[0] - s.1[0];
-                        let dz = hit_pos[2] - s.1[2];
-                        dx * dx + dz * dz <= s.2 * s.2
-                    });
+                    let shielded = !pp.air_burst
+                        && shields.iter().any(|s| {
+                            let dx = hit_pos[0] - s.1[0];
+                            let dz = hit_pos[2] - s.1[2];
+                            dx * dx + dz * dz <= s.2 * s.2
+                        });
                     if let Some(w) = bomb_fx.filter(|_| !shielded) {
                         f.vfx.spawn_emitters(
                             &w.impact,
@@ -7710,6 +7775,9 @@ impl LivingBattlefield {
         }
         if f.proj_muzzle.len() > proj_count {
             f.proj_muzzle.retain(|id, _| f.prev_proj.contains_key(id));
+        }
+        if f.proj_air_y.len() > proj_count {
+            f.proj_air_y.retain(|id, _| f.prev_proj.contains_key(id));
         }
         if f.proj_hidden.len() > proj_count {
             f.proj_hidden.retain(|id, _| f.prev_proj.contains_key(id));
@@ -10662,6 +10730,24 @@ mod tests {
         // Lands on lower ground: falls the extra height.
         let (pl, _) = bomb_fall_pose([0.0, 0.0], [27.0, 0.0], 10.0, 6.0, 18.0, 1.0);
         assert!((pl[1] - 6.0).abs() < 1e-4);
+    }
+
+    /// A flak shell climbs on a straight line from the muzzle to the aircraft's height.
+    #[test]
+    fn flak_shell_climbs_from_the_muzzle_to_the_aircraft() {
+        let sp = [0.0, 3.0, 0.0];
+        let tp = [30.0, 21.0, 0.0];
+        let (p0, d, _, tot) = flak_shell_pose(sp, [0.0, 0.0], tp, [0.0, 0.0], 0.0);
+        assert!(dist3(p0, sp) < 1e-4, "leaves the muzzle: {p0:?}");
+        assert!(d[1] > 0.4 && d[0] > 0.8, "points up at the aircraft: {d:?}");
+        assert!((tot - dist3(sp, tp)).abs() < 1e-3);
+        let (ph, ..) = flak_shell_pose(sp, [0.0, 0.0], tp, [15.0, 0.0], 0.5);
+        assert!((ph[1] - 12.0).abs() < 1e-3 && (ph[0] - 15.0).abs() < 1e-3, "half way up: {ph:?}");
+        let (p1, ..) = flak_shell_pose(sp, [0.0, 0.0], tp, [30.0, 0.0], 1.0);
+        assert!(dist3(p1, tp) < 1e-3, "bursts at the aircraft, not on the ground: {p1:?}");
+        // Straight up (aircraft overhead): the height follows the flight fraction.
+        let (pv, ..) = flak_shell_pose(sp, [0.0, 0.0], [0.0, 21.0, 0.0], [0.0, 0.0], 0.5);
+        assert!((pv[1] - 12.0).abs() < 1e-3);
     }
 
     /// Phase 209: a unit that died on the seabed (or a submerged sub) sinks from where it was
