@@ -1619,6 +1619,32 @@ source = "Phase 177, Open: the elevated MSI smoke test on the laptop (UAC prompt
 state = "open"
 note = ""
 
+[[item]]
+id = "p213-sim-deltas"
+phase = 213
+faction = "all"
+area = "build"
+kind = "decision"
+look = "Should units under construction become units in the sim (can be shot, outlive their builder, leave a wreck at their fraction, see their vision radius), as FA does?"
+how = "Read the Phase 213 table and its ordered list of sim deltas in docs/PLAN.md."
+options = ["take deltas 1-4 into the next rules phase, as one change", "take only some of them (say which)", "keep construction as a site on the builder"]
+source = "Phase 213, open points for the owner: whether deltas 1-3 (and 4) go into the next rules phase."
+state = "open"
+note = ""
+
+[[item]]
+id = "p213-upgrade-hum"
+phase = 213
+faction = "uef"
+area = "sound"
+kind = "listening"
+look = "A T1 mass extractor upgrading to T2 keeps its hum for the whole upgrade, and a half-built one hums nowhere."
+how = "In a skirmish, build an extractor, upgrade it, and keep the camera on it while it upgrades."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+source = "Phase 213, open points for the owner: listen to an extractor upgrading to T2."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]
