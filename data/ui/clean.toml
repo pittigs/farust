@@ -1,0 +1,110 @@
+# Phase 262 proposal — theme "clean" tokens. NOT loaded by the game yet.
+# A later phase wires this in beside UiTheme/HudFinish (src/settings.rs).
+# Every value comes from docs/ui-mockups/clean/README.md. Colours are sRGB
+# hex; alpha is separate so the Phase 263 blur pass can own translucency.
+
+[meta]
+name = "clean"
+font_family = "Noto Sans"
+sentence_case = true
+
+[space] # 4 px grid; use only these steps
+xs = 4
+s = 8
+m = 12
+l = 16
+xl = 24
+xxl = 32
+
+[radius] # two radii only
+panel = 10
+control = 6
+
+[text] # three sizes, two weights (400 / 600)
+title_px = 15
+body_px = 13
+small_px = 11
+weight_regular = 400
+weight_semibold = 600
+line_height = 1.35
+
+[icon]
+size_px = 20
+tile_px = 40
+stroke_px = 1.5
+# Icons are drawn in text_primary; colour only for state (see [state]).
+
+[dark.surface]
+app = "#0E0F11"        # behind menus
+panel = "#17191C"      # surface 1, solid panels
+raised = "#1E2023"     # surface 2, popovers / cards
+hover = "#26282C"      # surface 3, hover / selected row fill
+field = "#101214"      # text fields, wells
+border = "#FFFFFF"     # used at border_alpha
+border_alpha = 0.09
+text_primary = "#F2F3F5"    # 15.9:1 on panel
+text_secondary = "#B9BEC6"  # 9.4:1 on panel
+text_tertiary = "#969CA6"   # 6.4:1 on panel; never below small_px
+
+[dark.translucent] # needs the Phase 263 backdrop blur pass; solid fallback = [dark.surface]
+panel_alpha = 0.78
+raised_alpha = 0.82
+blur_radius_px = 18
+tint = "#17191C"
+
+[light.surface]
+app = "#ECEEF0"
+panel = "#F7F8F9"
+raised = "#FFFFFF"
+hover = "#E8EAED"
+field = "#FFFFFF"
+border = "#101214"
+border_alpha = 0.10
+text_primary = "#17191C"
+text_secondary = "#3F454D"
+text_tertiary = "#5A616B"
+
+[light.translucent]
+panel_alpha = 0.75
+raised_alpha = 0.80
+blur_radius_px = 18
+tint = "#F7F8F9"
+
+# ONE accent. [accent_a] is the mockup variant A, [accent_b] variant B.
+# The owner picks one; the other is deleted, not kept as an option.
+[accent_a]
+name = "Signal blue"
+accent = "#4C9AFF"       # 6.2:1 on dark panel; focus, selection, primary action
+on_accent = "#101214"    # text on a filled accent surface: 6.6:1
+
+[accent_b]
+name = "Lagoon teal"
+accent = "#2FB8A6"       # 7.2:1 on dark panel
+on_accent = "#101214"    # 7.6:1
+
+# State colours. Colour is never the only signal: each state also has an
+# icon shape and a text label (README "State"). Values stay pairwise apart
+# under deuteranopia / protanopia / tritanopia simulation because they keep
+# the Okabe-Ito ordering already audited in src/colorblind.rs.
+[state]
+good = "#4CC38A"    # check circle
+warn = "#F5B544"    # triangle
+bad = "#FF6B61"     # octagon / cross
+ally = "#57B8FF"    # filled dot + team colour chip
+enemy = "#FF8A5C"   # hollow diamond
+mass = "#5BC98A"    # resource only; paired with the mass icon
+energy = "#F2C94C"  # resource only; paired with the energy icon
+
+[shadow]
+panel = "0 8px 28px rgba(0,0,0,0.40)"     # menus and popovers over the game
+raised = "0 2px 8px rgba(0,0,0,0.30)"    # cards inside a panel
+none = "none"                            # in-match HUD panels: hairline only
+
+[blur] # Phase 263 owns the real pass; mockups only show the target look
+panel_radius_px = 18
+popover_radius_px = 18
+fallback = "solid surface at the same alpha = 1.0 on LOW / unsupported adapters"
+
+[motion]
+duration_ms = 120
+reduced_motion = "no fade or slide; swap instantly"

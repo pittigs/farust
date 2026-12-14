@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frontier Rift — Clean mockups (Phase 262)</title>
+<style>
+:root{--app:#0e0f11;--panel:#17191c;--raised:#1e2023;--hover:#26282c;--field:#101214;--line:rgba(255,255,255,.09);--txt:#f2f3f5;--sec:#b9bec6;--ter:#969ca6;--good:#4cc38a;--warn:#f5b544;--bad:#ff6b61;--ally:#57b8ff;--enemy:#ff8a5c;--mass:#5bc98a;--energy:#f2c94c;--r-panel:10px;--r-ctl:6px;--font:"Noto Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+body[data-accent="a"]{--accent:#4c9aff;--on-accent:#101214}
+body[data-accent="b"]{--accent:#2fb8a6;--on-accent:#101214}
+*{box-sizing:border-box}body{margin:0;background:var(--app);color:var(--txt);font-family:var(--font);font-size:13px;line-height:1.35}
+header,main,footer{max-width:1180px;margin:0 auto;padding:0 20px}
+header{padding:24px 20px 8px}h1{font-size:15px;font-weight:600;margin:0 0 4px}header p{color:var(--sec);margin:0;max-width:780px}
+h2{font-size:15px;font-weight:600;margin:0}h3{font-size:13px;font-weight:600;margin:0}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:14px 0 4px}
+.tbtn{background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:var(--r-ctl);padding:6px 12px;font:inherit;cursor:pointer}
+.tbtn[aria-pressed="true"]{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
+.hint{color:var(--ter);font-size:11px}
+section{margin:22px 0 30px}.sec-head{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}.sec-head p{color:var(--sec);margin:0}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.today,.stagewrap{border:1px solid var(--line);border-radius:var(--r-panel);overflow:hidden;background:#050607}
+.cap{font-size:11px;color:var(--ter);padding:6px 10px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+.cap b{color:var(--sec);font-weight:600}
+.today img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+.stage{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;background:linear-gradient(160deg,#33482e 0 40%,#3d5a3a 40% 62%,#274b5e 62%);font-size:11px}
+.stage::after{content:"";position:absolute;inset:0;background:radial-gradient(60% 50% at 45% 55%,transparent 60%,rgba(0,0,0,.25))}
+.panel{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-panel);padding:8px 10px;z-index:2}
+body[data-finish="translucent"] .panel,body[data-finish="translucent"] .pop{background:rgba(23,25,28,.78);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.blur-tag{font-size:9px;color:var(--warn);border:1px solid currentColor;border-radius:4px;padding:0 4px;white-space:nowrap}
+.num{font-variant-numeric:tabular-nums}.sec-t{color:var(--sec)}.ter-t{color:var(--ter)}
+.lbl{font-size:11px;color:var(--sec)}
+.bar{height:6px;background:var(--field);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%}
+.chip{display:inline-flex;align-items:center;gap:5px;background:var(--raised);border:1px solid var(--line);border-radius:20px;padding:2px 8px;font-size:11px}
+.btn{display:inline-flex;align-items:center;gap:6px;background:var(--raised);border:1px solid var(--line);color:var(--txt);border-radius:var(--r-ctl);padding:5px 10px;font-size:11px}
+.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
+.btn.small{padding:3px 8px}
+svg.ic{width:20px;height:20px;flex:none}
+.stage svg.ic{width:16px;height:16px}.stage .tile{width:28px;height:28px}.stage .grid{grid-template-columns:repeat(5,28px)!important}.stage .btn{font-size:10px;padding:4px 7px}
+.tile{width:40px;height:40px;background:var(--raised);border:1px solid var(--line);border-radius:var(--r-ctl);display:grid;place-items:center;color:var(--txt)}
+.tile.sel{border-color:var(--accent);color:var(--accent)}
+.grid{display:grid;gap:4px}
+.dot{width:8px;height:8px;border-radius:50%;flex:none}
+.note{color:var(--sec);margin:8px 2px 0}.note b{color:var(--txt);font-weight:600}
+.kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:11px;background:var(--raised)}
+@media(max-width:900px){.compare{grid-template-columns:1fr}}
+</style></head>
+<body data-accent="a" data-finish="translucent">
+<header><h1>Clean — design mockups (Phase 262)</h1>
+<p>Five screens in the Clean language, each beside today. One accent, one spacing grid, sentence case, Noto Sans. Translucent panels are the target look and need the real blur pass of Phase 263; solid is the fallback. Pick the accent and the finish; details in the README beside this page.</p>
+<div class="toolbar">
+<button class="tbtn" id="accA" aria-pressed="true">Accent A · Signal blue</button>
+<button class="tbtn" id="accB" aria-pressed="false">Accent B · Lagoon teal</button>
+<button class="tbtn" id="finT" aria-pressed="true">Finish · Translucent</button>
+<button class="tbtn" id="finS" aria-pressed="false">Finish · Solid</button>
+<span class="hint">Text is at least 4.5:1 on every panel. State is colour + shape + word, never colour alone.</span>
+</div></header>
+<main>
+<!-- 1 HUD -->
+<section><div class="sec-head"><h2>1 · In-match HUD</h2><p>Top economy bar, bottom dock, minimap, score and the status line. <span class="blur-tag">needs real blur: translucent panels</span></p></div>
+<div class="compare">
+<div class="today"><div class="cap"><b>Today</b><span>Phase 261 dock + Liquid Glass</span></div><img alt="Today's in-match HUD" src="../../phase179/modern_dock_glass_1280x720.png"></div>
+<div class="stagewrap"><div class="cap"><b>Clean</b><span>1280×720, merged dock (position in the dock choice)</span></div><div class="stage">
+<div class="panel" style="top:8px;left:8px;display:flex;gap:14px;align-items:center;padding:6px 10px">
+<span style="display:flex;gap:6px;align-items:center"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="var(--mass)" stroke-width="1.5"><path d="M12 3 L20 19 H4 Z"/></svg><span class="num">1 240</span><span style="width:64px" class="bar"><i style="width:72%;background:var(--mass)"></i></span><span class="num" style="color:var(--good)">+12.4</span></span>
+<span style="display:flex;gap:6px;align-items:center"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="var(--energy)" stroke-width="1.5"><path d="M13 2 L4 14 H11 L9 22 L20 9 H13 Z"/></svg><span class="num">8 460</span><span style="width:64px" class="bar"><i style="width:54%;background:var(--energy)"></i></span><span class="num" style="color:var(--good)">+86</span></span>
+<span class="ter-t num">12:04 · 1×</span></div>
+<div class="panel" style="top:46px;right:8px;padding:6px 10px"><span class="lbl">Score&nbsp;&nbsp;</span><span class="num">You 13 · Enemy 11</span></div>
+<div class="panel" style="left:8px;top:52px;max-width:170px"><h3>Objective</h3><span class="sec-t">Destroy the enemy commander</span></div>
+<div class="panel" style="left:8px;bottom:8px;display:flex;gap:0;padding:0;overflow:hidden;max-width:calc(100% - 112px)">
+<div style="padding:8px 10px;border-right:1px solid var(--line);width:150px"><h3>Armored Command Unit</h3><div class="bar" style="margin:6px 0"><i style="width:88%;background:var(--good)"></i></div><span class="ter-t num">Health 10 560 / 12 000 · Dps 100</span></div>
+<div style="padding:8px 10px;border-right:1px solid var(--line)"><div class="lbl" style="margin-bottom:4px">Build · T1</div><div class="grid" style="grid-template-columns:repeat(5,40px)"><div class="tile sel"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 20 V9 L12 4 L20 9 V20"/></svg></div><div class="tile"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="8"/></svg></div><div class="tile"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3 L20 20 H4 Z"/></svg></div><div class="tile"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="5" width="14" height="14"/></svg></div><div class="tile"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 14 H21 L12 5 Z"/></svg></div></div></div>
+<div style="padding:8px 10px"><div class="lbl" style="margin-bottom:4px">Orders</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;width:104px"><span class="btn small primary">Move</span><span class="btn small">Attack</span><span class="btn small">Patrol</span><span class="btn small">Stop</span></div></div>
+</div>
+<div class="panel" style="right:8px;bottom:8px;width:96px;height:96px;padding:6px"><div style="position:relative;height:100%;border-radius:6px;background:linear-gradient(145deg,#284b35 0 40%,#2f5d6b 40% 65%,#1e3d55 65%)"><i class="dot" style="position:absolute;left:22px;top:30px;background:var(--ally)"></i><i class="dot" style="position:absolute;right:20px;top:44px;background:var(--enemy)"></i><span style="position:absolute;left:44px;top:52px;width:30px;height:20px;border:1.5px solid #fff;transform:rotate(-8deg)"></span></div></div>
+<div class="panel" style="left:8px;bottom:106px;padding:5px 10px"><span style="color:var(--warn)">▲</span> <span>Ally stalling on mass — open the team strip</span></div>
+</div></div></div>
+<p class="note"><b>Changed:</b> one dock, one top bar, score as one line, status as one quiet line. No caps headings, no per-panel styles.</p></section>
+
+<!-- 2 Team -->
+<section><div class="sec-head"><h2>2 · Team panel II</h2><p>Always-visible ally strip, popover on click, and an incoming ask. <span class="blur-tag">needs real blur: popover + notification</span></p></div>
+<div class="compare">
+<div class="today"><div class="cap"><b>Today</b><span>Phase 260 slider panel, opened by hand</span></div><img alt="Today's team share panel" src="../../ui-snapshots/us/1280x800/HUD_Modern_TeamShare.png"></div>
+<div class="stagewrap"><div class="cap"><b>Clean</b><span>Strip is always there in team games</span></div><div class="stage">
+<div class="panel" style="top:8px;left:8px;right:8px;display:flex;gap:10px;padding:6px 10px;align-items:center;white-space:nowrap;overflow:hidden">
+<span style="display:flex;gap:5px;align-items:center"><span class="dot" style="background:var(--ally)"></span><b>Nova</b><span style="width:32px" class="bar"><i style="width:64%;background:var(--mass)"></i></span><span style="width:32px" class="bar"><i style="width:38%;background:var(--energy)"></i></span></span>
+<span style="display:flex;gap:5px;align-items:center"><span class="dot" style="background:#f2c94c"></span><b>Kite</b><span style="width:32px" class="bar"><i style="width:18%;background:var(--mass)"></i></span><span style="width:32px" class="bar"><i style="width:70%;background:var(--energy)"></i></span><span style="color:var(--warn)">▲ stall</span><span class="chip" style="color:var(--accent);border-color:var(--accent)">Ask · mass</span></span>
+<span style="display:flex;gap:5px;align-items:center"><span class="dot" style="background:#4cc38a"></span><b>Rook</b><span style="width:32px" class="bar"><i style="width:82%;background:var(--mass)"></i></span><span style="width:32px" class="bar"><i style="width:82%;background:var(--energy)"></i></span></span>
+</div>
+<div class="panel pop" style="left:12px;top:48px;width:232px;box-shadow:0 8px 28px rgba(0,0,0,.4)">
+<h3><span class="dot" style="background:#f2c94c;display:inline-block"></span> Kite · stalling on mass</h3>
+<div class="lbl" style="margin:8px 0 4px">Give mass</div><div style="display:flex;gap:4px"><span class="btn small primary">What they lack · 180</span><span class="btn small">100</span><span class="btn small">300</span></div>
+<div class="lbl" style="margin:8px 0 4px">Give energy</div><div style="display:flex;gap:4px"><span class="btn small">What they lack · 900</span><span class="btn small">500</span><span class="btn small">1 500</span></div>
+<div style="display:flex;gap:4px;margin-top:10px"><span class="btn small">Give selected units (4)</span></div>
+<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;border-top:1px solid var(--line);padding-top:8px"><span class="lbl">Standing share</span><span class="btn small">Off · 10% · 25%</span></div>
+<div class="ter-t" style="margin-top:6px">More… opens the full Phase 195 panel</div></div>
+<div class="panel pop" style="right:8px;top:48px;width:200px;box-shadow:0 8px 28px rgba(0,0,0,.4)">
+<h3>Kite asks for mass</h3><div class="sec-t" style="margin:4px 0 8px">They lack 180 and stall at 42% efficiency.</div>
+<div style="display:flex;gap:4px"><span class="btn small primary">Give 180</span><span class="btn small">Give 100</span><span class="btn small">Dismiss</span></div>
+<div class="ter-t" style="margin-top:6px">One click answers. The ask can carry a map ping.</div></div>
+<div class="panel" style="left:8px;bottom:8px;padding:5px 10px"><span style="color:var(--good)">●</span> <span>Gift sent · 180 mass to Kite</span></div>
+</div></div></div>
+<p class="note"><b>Changed:</b> nothing to open first. A gift to a stalling ally is two clicks: strip, then a chip. Standing share is one control, not two sliders.</p></section>
+
+<!-- 3 Menu -->
+<section><div class="sec-head"><h2>3 · Main menu</h2><p>Content first: continue, play, and the last match. No blur needed here; menus are solid.</p></div>
+<div class="compare">
+<div class="today"><div class="cap"><b>Today</b><span>Main menu</span></div><img alt="Today's main menu" src="../../ui-snapshots/us/1280x800/Main.png"></div>
+<div class="stagewrap"><div class="cap"><b>Clean</b><span>Solid menu surface</span></div><div class="stage" style="background:var(--app)">
+<div style="position:absolute;left:24px;top:22px;z-index:2"><div style="font-size:20px;font-weight:600">Frontier Rift</div><div class="ter-t">Real-time strategy</div>
+<div style="margin-top:14px;display:grid;gap:4px;width:210px">
+<span class="btn primary" style="padding:6px 10px">Continue · Skirmish on SCMP_001</span>
+<span class="btn" style="padding:6px 10px">Play</span><span class="btn" style="padding:6px 10px">Campaign</span><span class="btn" style="padding:6px 10px">Online</span><span class="btn" style="padding:6px 10px">Watch</span><span class="btn" style="padding:6px 10px">Options</span>
+</div></div>
+<div class="panel" style="right:16px;top:22px;width:220px;position:absolute">
+<h3>Last match</h3><div class="sec-t" style="margin:4px 0">Skirmish · SCMP_001 · 24 min</div><div class="num sec-t">You 13 · Enemy 11 · Victory</div>
+<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px"><h3>News</h3><div class="sec-t" style="margin-top:4px">Rules 44 is live. Team sharing is in.</div></div>
+<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px"><span style="color:var(--good)">●</span> <span>Server reachable · version matches</span></div></div>
+<div style="position:absolute;left:24px;bottom:16px;z-index:2" class="ter-t">Profile · Nova &nbsp;·&nbsp; Version 0.44 &nbsp;·&nbsp; Quit</div>
+</div></div></div>
+<p class="note"><b>Changed:</b> one column of actions, one quiet card. Server state is a line with a word, not only a dot.</p></section>
+
+<!-- 4 Options -->
+<section><div class="sec-head"><h2>4 · Options</h2><p>Sidebar with search. The network page shows server state first, fields second.</p></div>
+<div class="compare">
+<div class="today"><div class="cap"><b>Today</b><span>Options · Network</span></div><img alt="Today's network options" src="../../ui-snapshots/us/1280x800/Options_Network.png"></div>
+<div class="stagewrap"><div class="cap"><b>Clean</b><span>Sidebar + search</span></div><div class="stage" style="background:var(--app)">
+<div class="panel" style="inset:12px;display:flex;gap:0;padding:0;overflow:hidden">
+<div style="width:150px;border-right:1px solid var(--line);padding:10px">
+<div class="btn" style="width:100%;margin-bottom:8px">Search settings…</div>
+<div style="display:grid;gap:2px"><span class="btn small">Graphics</span><span class="btn small">Audio</span><span class="btn small">Interface</span><span class="btn small primary">Network</span><span class="btn small">Controls</span><span class="btn small">Accessibility</span><span class="btn small">About</span></div></div>
+<div style="flex:1;padding:12px">
+<h3>Network</h3>
+<div style="display:flex;gap:8px;align-items:center;background:var(--raised);border:1px solid var(--line);border-radius:var(--r-ctl);padding:8px 10px;margin:8px 0">
+<span style="color:var(--good)">●</span><span><b>Server reachable</b><br><span class="ter-t">Version matches yours (rules 44) · 38 ms</span></span><span class="btn small" style="margin-left:auto">Test again</span></div>
+<div style="display:grid;gap:8px">
+<label style="display:flex;justify-content:space-between;gap:12px"><span class="lbl">Server address</span><span class="btn small num">play.example · 15050</span></label>
+<label style="display:flex;justify-content:space-between;gap:12px"><span class="lbl">Use relay when direct play fails</span><span class="btn small primary">On</span></label>
+<label style="display:flex;justify-content:space-between;gap:12px"><span class="lbl">Share crash reports</span><span class="btn small">Off</span></label>
+</div>
+<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px"><span style="color:var(--warn)">▲</span> <span class="sec-t">If the version differs, the page says so here and online play stays off.</span></div>
+</div></div>
+</div></div></div>
+<p class="note"><b>Changed:</b> state before settings. Reachable and version match are words, with the raw address still editable below.</p></section>
+
+<!-- 5 Lobby -->
+<section><div class="sec-head"><h2>5 · Lobby and skirmish setup</h2><p>One list pattern for slots, one card for the match. Solid panels.</p></div>
+<div class="compare">
+<div class="today"><div class="cap"><b>Today</b><span>Skirmish setup</span></div><img alt="Today's skirmish setup" src="../../ui-snapshots/us/1280x800/Skirmish.png"></div>
+<div class="stagewrap"><div class="cap"><b>Clean</b><span>Slots as rows, settings as a card</span></div><div class="stage" style="background:var(--app)">
+<div class="panel" style="inset:12px;display:flex;gap:0;padding:0;overflow:hidden">
+<div style="flex:1;padding:12px;border-right:1px solid var(--line)">
+<h3>Skirmish · SCMP_001</h3>
+<div style="display:grid;gap:4px;margin-top:8px">
+<span class="btn" style="justify-content:space-between"><span><span class="dot" style="background:var(--ally);display:inline-block"></span> Nova · You</span><span class="ter-t">UEF · Team 1</span></span>
+<span class="btn" style="justify-content:space-between"><span><span class="dot" style="background:#f2c94c;display:inline-block"></span> Kite · Ally</span><span class="ter-t">Cybran · Team 1</span></span>
+<span class="btn" style="justify-content:space-between"><span><span class="dot" style="background:var(--enemy);display:inline-block"></span> Enemy · AI hard</span><span class="ter-t">Aeon · Team 2</span></span>
+<span class="btn" style="justify-content:space-between"><span class="ter-t">Empty slot</span><span class="ter-t">Add AI · Invite</span></span>
+</div>
+<div class="ter-t" style="margin-top:8px">Map preview and start spots sit under this list at full size.</div></div>
+<div style="width:190px;padding:12px"><h3>Match</h3>
+<div style="display:grid;gap:8px;margin-top:8px">
+<label style="display:flex;justify-content:space-between"><span class="lbl">Victory</span><span class="btn small">Commander death</span></label>
+<label style="display:flex;justify-content:space-between"><span class="lbl">Fog of war</span><span class="btn small primary">On</span></label>
+<label style="display:flex;justify-content:space-between"><span class="lbl">Team sharing</span><span class="btn small primary">On</span></label>
+<label style="display:flex;justify-content:space-between"><span class="lbl">Speed</span><span class="btn small">Normal</span></label>
+</div>
+<span class="btn primary" style="width:100%;justify-content:center;margin-top:14px;padding:8px">Start match</span>
+<div class="ter-t" style="margin-top:6px;text-align:center">All players ready</div></div>
+</div>
+</div></div></div>
+<p class="note"><b>Changed:</b> slots and settings use the same row and control as options, so the whole front end teaches one pattern.</p></section>
+</main>
+<footer style="padding-bottom:26px"><p class="hint">Mockups only — no game code changed. Backgrounds and today shots are the repository stills named in each frame. Fonts: Noto Sans first, then the system stack; this page makes no network requests, so it falls back where Noto Sans is not installed.</p></footer>
+<script>
+const b=document.body,map={accA:['accent','a','accA'],accB:['accent','b','accB'],finT:['finish','translucent','finT'],finS:['finish','solid','finS']};
+function set(k,v,id){b.dataset[k]=v;document.querySelectorAll('.tbtn').forEach(x=>{if((k=='accent'&&x.id.startsWith('acc'))||(k=='finish'&&x.id.startsWith('fin')))x.setAttribute('aria-pressed',x.id==id)})}
+accA.onclick=()=>set('accent','a','accA');accB.onclick=()=>set('accent','b','accB');finT.onclick=()=>set('finish','translucent','finT');finS.onclick=()=>set('finish','solid','finS');
+</script>
+</body></html>
