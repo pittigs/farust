@@ -2660,6 +2660,7 @@ impl Smart {
                     Role::MissileSilo => v.silos.push(u),
                     Role::Mobile
                         if p.intel > 0
+                            && self.real_land_scouts()
                             && u.domain != NavDomain::Air
                             && cat.get(&u.type_id).is_some_and(|t| intel::scout_kind(t) == Some(false)) =>
                     {

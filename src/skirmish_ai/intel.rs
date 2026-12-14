@@ -228,6 +228,27 @@ pub(super) fn scout_budget(lvl: i64, air: bool) -> usize {
     }
 }
 
+/// Mass income (per second) from which intel level `lvl` upgrades a radar of `tier`: T1 to
+/// T2 at 60 / 50 / 20, T2 to omni never / 150 / 60 for levels 1 / 2 / 3.
+pub(super) fn radar_step_income(lvl: i64, tier: u8) -> i64 {
+    match (lvl, tier) {
+        (..=0, _) => i64::MAX,
+        (1, 1) => 60,
+        (1, _) => i64::MAX,
+        (2, 1) => 50,
+        (2, _) => 150,
+        (_, 1) => 20,
+        (_, _) => 60,
+    }
+}
+
+/// Mass income (per second) from which intel level `lvl` upgrades a shield to one costing
+/// `next_cost` (milli-mass): the Fortress only, from 20 plus a fiftieth of the next shield's
+/// cost (the Cybran chain, all "T2", steps at 26 / 36 / 44 / 68; UEF T3 at 80).
+pub(super) fn shield_step_income(lvl: i64, next_cost: i64) -> i64 {
+    if lvl < 3 { i64::MAX } else { 20 + next_cost / SCALE / 50 }
+}
+
 /// Ticks a lost scout waits before it is replaced at intel level `lvl`.
 pub(super) fn replace_wait(lvl: i64, air: bool) -> u64 {
     match (lvl, air) {
@@ -254,12 +275,17 @@ impl Smart {
                     && has_cat(t, "SCOUT")
             })
             .min_by_key(|t| (t.cost_mass, t.id.clone()))
+            // A scout type that is also the faction's land line unit (the Seraphim Selen)
+            // cannot be told apart from the army: such a faction keeps the rules-42 scouting
+            // (drafting line units as scouts bled the Seraphim Fortress, 30 lost by 19:00).
+            .filter(|t| !v.f.land_units.contains(&t.id))
             .map(|t| t.id.clone())
     }
 
     /// Whether this army's land scouting is the Phase 206 one: its faction has a real land
-    /// scout (known once a land factory stands). A faction without one (the hand-made test
-    /// catalog) keeps the rules-42 scout: a fast combat unit on a route.
+    /// scout of its own (known once a land factory stands). A faction without one (the
+    /// hand-made test catalog, Seraphim whose Selen is its line unit) keeps the rules-42
+    /// scout: a fast combat unit on a route.
     pub(super) fn real_land_scouts(&self) -> bool {
         self.intel.land_scout != Some(false)
     }
@@ -620,24 +646,6 @@ impl Smart {
         if busy {
             return;
         }
-        // (role, income for the next tier at this level, per tier step).
-        let radar_inc = |tier: u8| -> i64 {
-            match (lvl, tier) {
-                (1, 1) => 60,
-                (1, _) => i64::MAX,
-                (2, 1) => 50,
-                (2, _) => 150,
-                (_, 1) => 20,
-                (_, _) => 60,
-            }
-        };
-        // Shield upgrades are the Fortress's (the Cybran chain step by step).
-        let shield_inc = |tier: u8| -> i64 {
-            match lvl {
-                ..=2 => i64::MAX,
-                _ => 25 + 10 * tier as i64,
-            }
-        };
         let mut best: Option<((u8, UnitId), String)> = None;
         for u in v.w.units().filter(|u| u.army == self.army && u.alive && matches!(u.role, Role::Radar | Role::Shield))
         {
@@ -648,15 +656,20 @@ impl Smart {
             if has_cat(t, "SONAR") || t.speed_per_tick > 0 {
                 continue;
             }
-            let need = if u.role == Role::Radar { radar_inc(u.tier) } else { shield_inc(u.tier) };
+            let Some(next) = upgrade_target(v.w, u) else { continue };
+            let Some(nt) = cat.get(&next) else { continue };
+            let need = if u.role == Role::Radar {
+                radar_step_income(lvl, u.tier)
+            } else {
+                shield_step_income(lvl, nt.cost_mass)
+            };
             if inc < need {
                 continue;
             }
-            let Some(next) = upgrade_target(v.w, u) else { continue };
-            let Some(nt) = cat.get(&next) else { continue };
-            // The upgraded structure's upkeep must stay a small part of the energy income.
+            // The upgraded structure's upkeep must stay a small part of the energy income (a
+            // fifth; a third for the Fortress).
             let upkeep = nt.ext.maint_energy_per_tick + nt.shield_energy_upkeep;
-            if upkeep * 5 > v.inc_e {
+            if upkeep * if lvl >= 3 { 3 } else { 5 } > v.inc_e {
                 continue;
             }
             let key = (u.tier, u.id);
@@ -671,5 +684,38 @@ impl Smart {
             self.intel
                 .note(v.tick, format!("upgrading {} to {next}", v.w.unit(id).map_or("?", |u| u.type_id.as_str())));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Higher levels scout more and replace sooner; level 0 is the rules-42 AI.
+    #[test]
+    fn scouting_scales_with_the_level() {
+        assert_eq!(land_scouts_wanted(0, 1), 0);
+        assert_eq!((land_scouts_wanted(1, 1), land_scouts_wanted(2, 1), land_scouts_wanted(3, 1)), (1, 2, 3));
+        assert_eq!(land_scouts_wanted(3, 3), 3, "capped");
+        for air in [false, true] {
+            assert!(scout_budget(1, air) <= scout_budget(2, air) && scout_budget(2, air) <= scout_budget(3, air));
+            assert!(replace_wait(1, air) >= replace_wait(2, air) && replace_wait(2, air) >= replace_wait(3, air));
+        }
+        assert!(air_scouts_wanted(3, true) > air_scouts_wanted(3, false));
+    }
+
+    /// Radar upgrades come sooner the higher the level (no omni for normal); shield upgrades
+    /// are the Fortress's, one step at a time by the next shield's cost.
+    #[test]
+    fn upgrade_gates_by_level() {
+        assert_eq!(radar_step_income(0, 1), i64::MAX);
+        assert!(radar_step_income(3, 1) < radar_step_income(2, 1) && radar_step_income(2, 1) < radar_step_income(1, 1));
+        assert_eq!(radar_step_income(1, 2), i64::MAX, "normal never goes to omni");
+        assert!(radar_step_income(3, 2) < radar_step_income(2, 2));
+        assert_eq!(shield_step_income(2, 300 * SCALE), i64::MAX);
+        // The FA Cybran chain URB4202 -> 4204 -> 4205 -> 4206 -> 4207 (300 / 800 / 1200 /
+        // 2400 mass); UEF T2 -> T3 (3000).
+        let steps: Vec<i64> = [300, 800, 1200, 2400, 3000].iter().map(|m| shield_step_income(3, m * SCALE)).collect();
+        assert_eq!(steps, vec![26, 36, 44, 68, 80]);
     }
 }

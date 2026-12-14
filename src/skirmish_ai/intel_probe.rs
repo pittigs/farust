@@ -639,6 +639,24 @@ mod tests {
         }
     }
 
+    /// The FA shield chains the Fortress upgrades along exist (Cybran's five "T2" steps,
+    /// UEF T2 to T3), and the Seraphim land scout is also its line unit (so Seraphim keeps
+    /// the rules-42 land scouting).
+    #[test]
+    fn fa_shield_chains_and_the_seraphim_scout() {
+        let Some((cat, _)) = fa() else { return };
+        let mut id = "URB4202".to_string();
+        let mut chain = vec![id.clone()];
+        while let Some(next) = cat.get(&id).and_then(|t| t.upgrades_to.clone()) {
+            chain.push(next.clone());
+            id = next;
+        }
+        assert_eq!(chain, ["URB4202", "URB4204", "URB4205", "URB4206", "URB4207"]);
+        assert_eq!(cat.get("UEB4202").and_then(|t| t.upgrades_to.clone()).as_deref(), Some("UEB4301"));
+        let sera = cat.faction_index("seraphim").unwrap();
+        assert!(cat.factions[sera].land_units.iter().any(|u| u == "XSL0101"));
+    }
+
     /// Phase 206 on a land map (FA install, SCMP_016, UEF against Cybran, 15 minutes): the
     /// Fortress keeps land and air scouts out, knows more of the map at 5 minutes than the
     /// rules-42 Fortress, and sends no order the sim rejects; `pre206:fortress` builds no land

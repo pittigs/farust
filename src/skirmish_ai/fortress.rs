@@ -1681,6 +1681,22 @@ impl Smart {
         let fb_open = |f: &Fortress, s: &Slot| {
             p.intel > 0 && f.groups[s.group].ring == Ring::Firebase && f.groups[s.group].guns_at == 0 && !s.rebuild
         };
+        // ... and its crew walks out only once the escort stands there: own power around the
+        // firebase twice the enemy's remembered there, and at least a small army (a lone
+        // engineer walking 100 m to the front died on the way and the guns never stood).
+        let escorted: BTreeSet<usize> = {
+            let tm = self.tm();
+            f.groups
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.ring == Ring::Firebase && !g.dead && g.guns_at == 0)
+                .filter(|(_, g)| {
+                    let own = tm.sum(&tm.ally, g.center, 30 * U);
+                    own >= 200 && own >= 2 * tm.surface_threat(g.center, 30 * U)
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
         let mut fb_pending = f.slots.iter().any(|s| fb_open(&f, s) && s.issued > 0 && s.unit.is_none());
         let mut order: Vec<(u32, std::cmp::Reverse<i64>, usize)> = f
             .slots
@@ -1730,6 +1746,9 @@ impl Smart {
                     continue;
                 }
                 let s = &f.slots[si];
+                if fb_open(&f, s) && !escorted.contains(&s.group) {
+                    continue;
+                }
                 let Some(Some(ty)) = f.types.get(&s.def).cloned() else { continue };
                 let Some(t) = v.w.catalog().get(&ty) else { continue };
                 if !builder_may_build(v.w, v.f, e, &ty) || e.tier < t.tier.min(3) {
