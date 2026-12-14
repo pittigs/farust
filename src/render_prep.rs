@@ -1137,6 +1137,8 @@ struct UnitFxInfo {
     /// [`crate::effects::per_weapon_fx`]; empty for the others).
     slot_proj: Vec<Option<String>>,
     personal_shield: bool,
+    /// Phase 220: FA shield looks (blueprint and enhancements).
+    shield_visuals: Vec<crate::shield_fx::ShieldVisual>,
     bank_factor: f32,
     winged: bool,
     contrail: bool,
@@ -1207,6 +1209,7 @@ impl Default for UnitFxInfo {
             missile_proj: None,
             slot_proj: Vec::new(),
             personal_shield: false,
+            shield_visuals: Vec::new(),
             bank_factor: 2.0,
             winged: true,
             contrail: false,
@@ -2321,6 +2324,8 @@ struct LivingFrame {
     visual_shots: Vec<VisualShot>,
     proj_draw: Vec<ProjDraw>,
     shields: Vec<GpuUnitInstance>,
+    /// Phase 220: FA shield bubbles, impact sections and phase shells ([`crate::shield_fx`]).
+    shield_fx: crate::shield_fx::FrameState,
     /// Immediate (this frame only) glow billboards `(pos, base_size, min_px, max_size, rgba)`.
     glows: Vec<GlowDraw>,
     /// Immediate procedural tapered ribbons (tracers, laser bolts, fallback beams).
@@ -4192,6 +4197,8 @@ pub struct LivingBattlefield {
     view_metrics: std::cell::Cell<ViewMetrics>,
     /// Phase 219: FA's tarmac data (blueprint entries and terrain variants) of this install.
     tarmac_rules: Arc<crate::tarmacs::TarmacRules>,
+    /// Phase 220: FA's shield textures and meshes (`None` without an install).
+    shield_assets: Option<Arc<crate::shield_fx::ShieldAssets>>,
 }
 
 impl Clone for LivingBattlefield {
@@ -4209,6 +4216,7 @@ impl Clone for LivingBattlefield {
             ribbon_wakes: std::cell::Cell::new(self.ribbon_wakes.get()),
             view_metrics: std::cell::Cell::new(self.view_metrics.get()),
             tarmac_rules: Arc::clone(&self.tarmac_rules),
+            shield_assets: self.shield_assets.clone(),
         }
     }
 }
@@ -4842,6 +4850,7 @@ fn build_unit_rig_and_fx(
             }
             fx.is_sub = utype.ext.categories.iter().any(|c| c == "SUBMERSIBLE");
             fx.personal_shield = inf.personal_shield;
+            fx.shield_visuals = inf.shield_visuals.clone();
             fx.bank_factor = if inf.bank_factor > 0.0 { inf.bank_factor } else { 2.0 };
             fx.winged = inf.winged;
             fx.contrail = inf.winged && (inf.max_airspeed >= 14.0 || utype.tier >= 2);
@@ -5714,6 +5723,7 @@ impl LivingBattlefield {
             .map(|a| (a.id.to_ascii_uppercase(), Arc::from(a.tarmacs.clone())))
             .collect();
         let tarmac_rules = Arc::new(crate::tarmacs::TarmacRules::load(game_dir, book));
+        let shield_assets = crate::shield_fx::ShieldAssets::load(game_dir).map(Arc::new);
         Self {
             assets: Arc::new(assets.0),
             asset_index: Arc::new(assets.1),
@@ -5727,6 +5737,7 @@ impl LivingBattlefield {
             ribbon_wakes: std::cell::Cell::new(false),
             view_metrics: std::cell::Cell::new(ViewMetrics::default()),
             tarmac_rules,
+            shield_assets,
         }
     }
 
@@ -5865,7 +5876,20 @@ impl LivingBattlefield {
         })
     }
 
-    #[cfg(test)]
+    /// Phase 220: FA shields drawn this frame (bubbles once each, plus phase shells).
+    pub(crate) fn debug_fa_shield_count(&self) -> usize {
+        let f = self.frame.borrow();
+        let fx = &f.shield_fx;
+        let cyb =
+            fx.bubbles_alpha.iter().filter(|i| i.flags[1] == crate::shield_fx::ShieldLook::Cybran as u8 as f32).count();
+        fx.bubbles_alpha.len() - cyb / 2 + fx.bubbles_add.len() + fx.phase_units.len()
+    }
+
+    /// Phase 220: live FA impact sections.
+    pub(crate) fn debug_shield_impacts(&self) -> usize {
+        self.frame.borrow().shield_fx.live_impacts()
+    }
+
     pub(crate) fn debug_shield_centers(&self) -> Vec<[f32; 3]> {
         self.frame.borrow().shields.iter().map(|s| [s.row0[3], s.row1[3], s.row2[3]]).collect()
     }
@@ -6091,6 +6115,85 @@ impl LivingBattlefield {
     }
 
     /// Borrowing form of [`Self::fx_info`] (no per-unit `String` clones on the hot path).
+    /// Phase 220: the FA look of `u`'s live shield (`None`: FA look off, content, no FA art).
+    fn fa_shield_visual(&self, u: &crate::skirmish::Unit) -> Option<&crate::shield_fx::ShieldVisual> {
+        if !crate::shield_fx::enabled() || self.shield_assets.is_none() {
+            return None;
+        }
+        crate::shield_fx::pick(&self.fx_ref(&u.type_id).shield_visuals, u.shield_max_hp).filter(|v| v.is_fa())
+    }
+
+    /// Phase 220: queues `u`'s FA shield (bubble, or the phase shell on its own mesh); `false`
+    /// when the procedural dome draws it.
+    fn push_fa_shield(
+        &self,
+        fx: &mut crate::shield_fx::FrameState,
+        u: &crate::skirmish::Unit,
+        centre: [f32; 3],
+        radius: f32,
+        t: f32,
+    ) -> bool {
+        let Some(v) = self.fa_shield_visual(u) else { return false };
+        if v.on_mesh {
+            fx.phase_units.push(u.id);
+        } else {
+            let hp = (u.shield_hp as f32 / u.shield_max_hp.max(1) as f32).clamp(0.0, 1.0);
+            let mat = crate::shield_fx::material_ticks(t, crate::shield_fx::clock_seed(u.id));
+            fx.push_bubble(v.look, centre, radius, hp, mat);
+        }
+        true
+    }
+
+    /// Phase 220: one FA impact section per shot that crossed `u`'s bubble this frame (at most
+    /// [`crate::shield_fx::MAX_NEW_IMPACTS_PER_FRAME`]); `fallback` when none did.
+    #[allow(clippy::too_many_arguments)]
+    fn shield_fx_hits(
+        &self,
+        fx: &mut crate::shield_fx::FrameState,
+        u: &crate::skirmish::Unit,
+        centre: [f32; 3],
+        radius: f32,
+        shots: &[([f32; 3], [f32; 3])],
+        fallback: [f32; 3],
+        t: f32,
+    ) {
+        let Some(v) = self.fa_shield_visual(u) else { return };
+        if v.on_mesh {
+            return;
+        }
+        let mut n = 0;
+        for p in shots.iter().filter_map(|(a, b)| segment_sphere_entry(*a, *b, centre, radius)) {
+            fx.add_impact(u.id, centre, radius, normalize3(sub3(p, centre)), v.impact, t);
+            n += 1;
+            if n >= crate::shield_fx::MAX_NEW_IMPACTS_PER_FRAME {
+                break;
+            }
+        }
+        if n == 0 {
+            fx.add_impact(u.id, centre, radius, fallback, v.impact, t);
+        }
+    }
+
+    /// Phase 220: copies the posed records of units whose personal shield is drawn on their own
+    /// mesh into `list.phase_shell` (after [`Self::resolve_poses`]; `rec_base` = the record of
+    /// `alive[0]`).
+    pub(crate) fn push_phase_shells(
+        &self,
+        alive: &[&crate::skirmish::Unit],
+        list: &mut crate::gpu_cull::UnitDrawList,
+        rec_base: usize,
+    ) {
+        let f = self.frame.borrow();
+        if f.shield_fx.phase_units.is_empty() {
+            return;
+        }
+        for (i, u) in alive.iter().enumerate() {
+            if f.shield_fx.phase_units.contains(&u.id) {
+                list.push_phase_shell(rec_base + i);
+            }
+        }
+    }
+
     fn fx_ref(&self, type_id: &str) -> &UnitFxInfo {
         match self.asset(type_id) {
             Some(a) => &a.fx,
@@ -6331,6 +6434,7 @@ impl LivingBattlefield {
             f.proj_shooter.clear();
             f.proj_muzzle.clear();
             f.visual_shots.clear();
+            f.shield_fx = Default::default();
             f.primed = false;
             f.last_time = None;
         }
@@ -6350,6 +6454,7 @@ impl LivingBattlefield {
         f.palette.clear();
         f.icons.clear();
         f.shields.clear();
+        f.shield_fx.clear_frame();
         f.proj_draw.clear();
         f.glows.clear();
         f.streaks.clear();
@@ -6442,7 +6547,13 @@ impl LivingBattlefield {
                     let txy = interp.unit_visual(tr).xz;
                     out.boarding.push((*tid, (uxy[0] - txy[0]).hypot(uxy[1] - txy[1])));
                 }
-                if u.shield_on && u.shield_hp > 0 && u.shield_radius > 0 {
+                // Phase 220: FA removes the mesh (and its collision) while it recharges.
+                let up = if crate::shield_fx::enabled() {
+                    crate::shield_fx::mesh_up(u)
+                } else {
+                    u.shield_on && u.shield_hp > 0 && u.shield_radius > 0
+                };
+                if up {
                     out.shield_on.push(i);
                 }
                 if u.shield_max_hp > 0 {
@@ -6669,6 +6780,10 @@ impl LivingBattlefield {
                     };
                     st.hit_dir = dir;
                     st.hit_at = t;
+                    // Phase 220: FA's impact section per hit, turned to the hit.
+                    if crate::shield_fx::enabled() && visible(u) {
+                        self.shield_fx_hits(&mut f.shield_fx, u, c, r, &shots, dir, t);
+                    }
                     if visible(u) {
                         let hit_pos = add_scaled(c, dir, r);
                         let fac = crate::effects::Faction::from_unit_id(&u.type_id);
@@ -6692,6 +6807,10 @@ impl LivingBattlefield {
                 continue;
             };
             if !visible(u) {
+                continue;
+            }
+            // Phase 220: FA's look by the shield's own data (content: the procedural dome below).
+            if self.push_fa_shield(&mut f.shield_fx, u, s.1, s.2, t) {
                 continue;
             }
             let st = f.units.get(&u.id);
@@ -7814,6 +7933,10 @@ impl LivingBattlefield {
             None => (vis.xz[0], crate::play::sample_terrain_y(scmap, vis.xz[0], vis.xz[1]) + lift, vis.xz[1]),
         };
         let r = u.shield_radius as f32 / scale;
+        // Phase 220: FA's sphere (`ShieldSize / 2`, `ShieldVerticalOffset` below the origin).
+        if let Some(v) = self.fa_shield_visual(u) {
+            return v.bubble([wx, gy, wz]);
+        }
         if self.fx_ref(&u.type_id).personal_shield {
             let rr = r.max((u.radius as f32 / scale) * 1.3) * (zb * 1.15).max(1.0);
             ([wx, gy + rr * 0.35, wz], rr)
@@ -8487,6 +8610,8 @@ impl LivingBattlefield {
             .collect();
         resources.set_vfx_segments(device, &segs, Some(self.render_pool()));
         resources.set_shield_instances(device, &f.shields);
+        f.shield_fx.build_impacts(f.time);
+        resources.set_shield_fx(device, &f.shield_fx, self.shield_assets.as_deref());
 
         if let Some(atlas) = &self.icon_atlas {
             // Phase 191: per battlefield and per GPU resources (see the VFX array above).

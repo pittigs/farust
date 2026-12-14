@@ -2374,6 +2374,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     meshes.living.push_icons(icons);
     drop(merge_span);
     meshes.living.resolve_poses(&mut batches, poses);
+    meshes.living.push_phase_shells(&alive, &mut batches, unit_rec_base);
     let _pfi = crate::profiler::scope("render.frame_instances");
     meshes.living.append_frame_instances(
         world,
