@@ -3298,56 +3298,57 @@ impl GameAudio {
                 let wpos = to_world(from.0, from.1, from.2);
                 // Phase 221: the firing weapon's own blueprint sounds.
                 let wa = shooter.and_then(|sh| Some((sh, bp.as_deref()?.weapon(&sh.type_id, sh.slot)?)));
-                match wa {
-                    Some((sh, wa)) => {
-                        if let Some(c) = wa.fire(sh.layer) {
-                            self.play(c, SPEC_WEAPON, Some(wpos), 1.0);
-                        }
-                        if wa.muzzle_charge_delay > 0.0
-                            && let Some(c) = wa.cue("MuzzleChargeStart")
-                        {
-                            self.play(c, SPEC_WEAPON_FX, Some(wpos), 1.0);
-                        }
-                        if let Some(c) = wa.cue("ChargeStart") {
-                            self.play(c, SPEC_WEAPON_FX, Some(wpos), 1.0);
-                        }
-                        let reset = world
+                let mut fired = false;
+                if let Some((sh, wa)) = wa {
+                    // A weapon without a `Fire` key is silent in FA too.
+                    fired = wa.fire(sh.layer).is_none_or(|c| self.play(c, SPEC_WEAPON, Some(wpos), 1.0));
+                    if wa.muzzle_charge_delay > 0.0
+                        && let Some(c) = wa.cue("MuzzleChargeStart")
+                    {
+                        self.play(c, SPEC_WEAPON_FX, Some(wpos), 1.0);
+                    }
+                    if let Some(c) = wa.cue("ChargeStart") {
+                        self.play(c, SPEC_WEAPON_FX, Some(wpos), 1.0);
+                    }
+                    let reset = world
+                        .unit(sh.unit)
+                        .and_then(|u| u.weapons.iter().find(|w| w.bp_slot == sh.slot))
+                        .map_or(10, |w| w.reset);
+                    if wa.is_beam() {
+                        let window = u64::from(wa.beam_window_ticks(reset));
+                        self.hold_weapon_loop(sh.unit, sh.slot, true, wa, wpos, ctx.tick + window);
+                    }
+                    if wa.keys.contains_key("BarrelLoop") || wa.keys.contains_key("BarrelStart") {
+                        self.hold_weapon_loop(sh.unit, sh.slot, false, wa, wpos, ctx.tick + u64::from(reset) + 10);
+                    }
+                    // The sim's anti-air shot is hit-scan: FA's AA projectile lands on the
+                    // aircraft (`ImpactUnitAir` -> `Impact`) — play it at the target now.
+                    let hitscan_aa = *anti_air
+                        && world
                             .unit(sh.unit)
                             .and_then(|u| u.weapons.iter().find(|w| w.bp_slot == sh.slot))
-                            .map_or(10, |w| w.reset);
-                        if wa.is_beam() {
-                            let window = u64::from(wa.beam_window_ticks(reset));
-                            self.hold_weapon_loop(sh.unit, sh.slot, true, wa, wpos, ctx.tick + window);
-                        }
-                        if wa.keys.contains_key("BarrelLoop") || wa.keys.contains_key("BarrelStart") {
-                            self.hold_weapon_loop(sh.unit, sh.slot, false, wa, wpos, ctx.tick + u64::from(reset) + 10);
-                        }
-                        // The sim's anti-air shot is hit-scan: FA's AA projectile lands on the
-                        // aircraft (`ImpactUnitAir` -> `Impact`) — play it at the target now.
-                        let hitscan_aa = *anti_air
-                            && world
-                                .unit(sh.unit)
-                                .and_then(|u| u.weapons.iter().find(|w| w.bp_slot == sh.slot))
-                                .is_some_and(|w| w.splash_radius == 0 && !w.beam);
-                        if hitscan_aa
-                            && let Some(pk) = wa.projectile.as_deref().and_then(|p| bp.as_deref()?.projectile(p))
-                            && let Some(c) = crate::audio_bp::impact_cue(pk, ImpactTarget::UnitAir)
-                        {
-                            let c = c.to_string();
-                            self.trace_event = "impact".to_string();
-                            self.play(&c, SPEC_IMPACT, Some(to_world(to.0, to.1, to.2)), 1.0);
-                        }
+                            .is_some_and(|w| w.splash_radius == 0 && !w.beam);
+                    if hitscan_aa
+                        && let Some(pk) = wa.projectile.as_deref().and_then(|p| bp.as_deref()?.projectile(p))
+                        && let Some(c) = crate::audio_bp::impact_cue(pk, ImpactTarget::UnitAir)
+                    {
+                        let c = c.to_string();
+                        self.trace_event = "impact".to_string();
+                        self.play(&c, SPEC_IMPACT, Some(to_world(to.0, to.1, to.2)), 1.0);
                     }
-                    None => {
-                        let own = shooter.and_then(|sh| {
-                            let art = world.catalog().get(&sh.type_id).and_then(|u| u.ext.content_art.as_deref());
-                            self.weapon_cue_for(&sh.type_id, art)
-                        });
-                        let fallback = Self::voice_bank(world, *army).weapon_fallback(*heavy, *anti_air);
-                        match own {
-                            Some(n) => self.play_first(&[n.as_str(), fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
-                            None => self.play_first(&[fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
-                        }
+                }
+                // Units without blueprint data (content factions) or an unresolved `Fire`:
+                // the Phase 24 / 152 mapping.
+                if !fired {
+                    self.trace_event = "weapon-fire".to_string();
+                    let own = shooter.and_then(|sh| {
+                        let art = world.catalog().get(&sh.type_id).and_then(|u| u.ext.content_art.as_deref());
+                        self.weapon_cue_for(&sh.type_id, art)
+                    });
+                    let fallback = Self::voice_bank(world, *army).weapon_fallback(*heavy, *anti_air);
+                    match own {
+                        Some(n) => self.play_first(&[n.as_str(), fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
+                        None => self.play_first(&[fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
                     }
                 }
                 self.music_dir.add_spatial_combat(
@@ -3401,8 +3402,10 @@ impl GameAudio {
                 let own = (pos.2 == SCALE / 2)
                     .then(|| self.projectile_impact(world, ctx.vanished, (pos.0, pos.1), *army, target))
                     .flatten();
-                if let Some(c) = own {
-                    self.play(&c, SPEC_IMPACT, p, 1.0);
+                // An unresolved blueprint cue falls back to the Phase 152 mapping below.
+                if let Some(c) = own
+                    && self.play(&c, SPEC_IMPACT, p, 1.0)
+                {
                     let w = if *radius <= 5 * SCALE / 2 { 0.06 } else { 0.25 };
                     self.music_dir.add_spatial_combat(w, [wpos[0], wpos[2]], cam_xz, false);
                 } else if *radius <= 5 * SCALE / 2 {
@@ -4273,7 +4276,11 @@ pub fn mix_check(
         en.0 += 1;
         en.1 += e.volume;
     }
-    let pass = st.clipped == 0 && st.peak <= 1.0 && ms.peak_voices <= xact::MAX_VOICES && ha == hb;
+    let pass = st.clipped == 0
+        && st.peak <= 1.0
+        && ms.peak_voices <= xact::MAX_VOICES
+        && ms.peak_loops <= xact::MAX_LOOP_VOICES
+        && ha == hb;
     let mut out = String::new();
     out.push_str(&format!(
         "mix-check: {} ({:.1}s, ticks 0..{})\n",
@@ -4290,8 +4297,16 @@ pub fn mix_check(
         st.clipped
     ));
     out.push_str(&format!(
-        "mixer: triggered {} | cooldown-dropped {} | voice-limit-dropped {} | stolen {} | peak voices {}/{} | min limiter {:.2}\n",
-        ms.triggered, ms.dropped_cooldown, ms.dropped_voice_limit, ms.stolen, ms.peak_voices, xact::MAX_VOICES, ms.min_limiter_gain
+        "mixer: triggered {} | cooldown-dropped {} | voice-limit-dropped {} | stolen {} | peak voices {}/{} (loops {}/{}) | min limiter {:.2}\n",
+        ms.triggered,
+        ms.dropped_cooldown,
+        ms.dropped_voice_limit,
+        ms.stolen,
+        ms.peak_voices,
+        xact::MAX_VOICES,
+        ms.peak_loops,
+        xact::MAX_LOOP_VOICES,
+        ms.min_limiter_gain
     ));
     for (bus, (n, sum)) in &bus_vol {
         out.push_str(&format!("bus {bus}: {n} cue(s), mean attenuated volume {:.2}\n", sum / *n as f32));
@@ -5288,5 +5303,23 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         assert!(has("UEL0303_Plasma_Cannon", "weapon-fire") || !lines.iter().any(|(c, _)| c.starts_with("UEL0303")));
         assert!(has("_Expl_Med_Impact", "impact"), "unit-hit impacts");
         assert!(has("Impact_Land_Gen_UEF", "impact") || has("Impact_Land_Gen_CYBRAN", "impact"), "terrain impacts");
+    }
+
+    /// Phase 221: a 200-unit 2v2 fight of the four FA factions stays inside the mixer's
+    /// budget (<= 40 one-shot / 8 loop voices), never clips and leaves the sim untouched.
+    #[test]
+    fn two_hundred_unit_fight_stays_in_the_voice_budget_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        if !gd.join("sounds").is_dir() {
+            return;
+        }
+        let world = crate::perf_cmds::spawn_team_battle(&catalog, &map, 200, None).unwrap();
+        let report = match mix_check(&gd, PlaySession::new(world, 0, true, 1), &map.scmap, 900, None) {
+            Ok(r) => r,
+            Err(r) => panic!("mix-check failed:\n{r}"),
+        };
+        assert!(report.contains("clipped 0"), "{report}");
     }
 }

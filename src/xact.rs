@@ -1183,7 +1183,11 @@ pub struct MixStats {
     pub dropped_voice_limit: u64,
     pub dropped_inaudible: u64,
     pub stolen: u64,
+    /// Peak one-shot + loop voices (the [`MAX_VOICES`] pool; music / ambient streams are
+    /// counted apart). Phase 221: streams no longer inflate it.
     pub peak_voices: usize,
+    /// Phase 221: peak looping cues ([`MAX_LOOP_VOICES`]).
+    pub peak_loops: usize,
     pub min_limiter_gain: f32,
 }
 
@@ -1549,7 +1553,10 @@ impl Mixer {
             });
         }
         self.stats.triggered += 1;
-        self.stats.peak_voices = self.stats.peak_voices.max(self.voices.len());
+        self.stats.peak_voices = self.stats.peak_voices.max(self.one_shot_count());
+        if looping {
+            self.stats.peak_loops = self.stats.peak_loops.max(self.active_loops());
+        }
         TriggerOutcome::Played(group)
     }
 
@@ -1568,8 +1575,7 @@ impl Mixer {
         }
     }
 
-    /// Number of looping cue instances playing (tests).
-    #[cfg(test)]
+    /// Number of looping cue instances playing (tests, Phase 221 peak stat).
     pub fn active_loops(&self) -> usize {
         self.voices.iter().filter(|v| v.looping && v.cue.is_some() && v.id == v.group).count()
     }
