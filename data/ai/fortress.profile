@@ -37,6 +37,10 @@ intel = 3
 # same split as hard with more weight on static defence and anti-air; the defence budget
 # (fortress.share_*) and the army's support share (fortress.support_*) follow it.
 need = 3
+# Phase 250 lowered hard's power margins (energy_margin 100, energy_ratio 6); the Fortress
+# keeps the ones it was measured with.
+energy_margin = 110
+energy_ratio = 5
 
 # --- fortress knobs ------------------------------------------------------------------------
 # Ring radii (world units): inner gate and outer firebase on each approach path.

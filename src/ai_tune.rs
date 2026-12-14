@@ -1654,7 +1654,8 @@ mod tests {
         let c = Contestant::parse("pre206b:fortress").unwrap();
         assert_eq!(c.name, "pre206b:fortress");
         assert!(matches!(c.kind, Kind::Pre206b(_)));
-        assert_eq!(c.profile(), Contestant::parse("fortress").unwrap().profile());
+        // The Fortress before Phase 206b's follow-up and before the need model (Phase 250).
+        assert_eq!(c.profile(), Contestant::parse("fortress").unwrap().profile().before_phase250());
     }
 
     /// Phase 183: the re-tuned candidate (not shipped) stays a loadable profile file, so

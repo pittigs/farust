@@ -325,6 +325,9 @@ pub(super) struct Needs {
     /// How far the enemy land army seen outweighs the own ground army (permille).
     pub outnumbered: i64,
     last_tick: u64,
+    /// Measured output of each factory type the army has or can build (`fac_rate`; the
+    /// catalog is fixed, so it is computed once per type).
+    rates: BTreeMap<String, i64>,
 }
 
 impl Needs {
@@ -392,23 +395,31 @@ impl Needs {
 }
 
 /// Milli-mass per tick a factory of type `fac` spends building the average of `units` it can
-/// build (its build rate against each unit's mass per unit of work).
+/// build (its build rate against each unit's mass per unit of work). Where the roster names
+/// none of them (hand-made factions), the faction's list for that factory kind stands in: a
+/// rate of 0 would read as "a factory adds nothing" and the want would run away.
 pub(super) fn fac_rate(w: &Skirmish, fac: &str, units: &[String]) -> i64 {
     let cat = w.catalog();
     let Some(ft) = cat.get(fac) else { return 0 };
-    let (mut sum, mut n) = (0i64, 0i64);
-    for id in units {
-        if let Some(t) = cat.get(id)
-            && t.tier <= ft.tier.max(1)
-            && t.build_work > 0
-            && t.role == Role::Mobile
-            && cat.builder_can_produce(fac, id)
-        {
-            sum += ft.build_rate.max(1) * t.cost_mass / t.build_work;
-            n += 1;
+    let avg = |roster: bool| {
+        let (mut sum, mut n) = (0i64, 0i64);
+        for id in units {
+            if let Some(t) = cat.get(id)
+                && t.tier <= ft.tier.max(1)
+                && t.build_work > 0
+                && t.role == Role::Mobile
+                && (!roster || cat.builder_can_produce(fac, id))
+            {
+                sum += ft.build_rate.max(1) * t.cost_mass / t.build_work;
+                n += 1;
+            }
         }
+        if n == 0 { 0 } else { sum / n }
+    };
+    match avg(true) {
+        0 => avg(false),
+        r => r,
     }
-    if n == 0 { 0 } else { sum / n }
 }
 
 impl Smart {
@@ -570,6 +581,25 @@ impl Smart {
             }
             true
         });
+        // Factory output rates: once per factory type (the catalog does not change).
+        let f = v.f;
+        let kinds: [(&String, &Vec<String>); 3] =
+            [(&f.factory, &f.land_units), (&f.air_factory, &f.air_units), (&f.naval_factory, &f.naval_units)];
+        for x in &v.factories {
+            let units = match x.role {
+                Role::AirFactory => &f.air_units,
+                Role::NavalFactory => &f.naval_units,
+                _ => &f.land_units,
+            };
+            if !n.rates.contains_key(&x.type_id) {
+                n.rates.insert(x.type_id.clone(), fac_rate(w, &x.type_id, units));
+            }
+        }
+        for (ty, units) in kinds {
+            if !n.rates.contains_key(ty) {
+                n.rates.insert(ty.clone(), fac_rate(w, ty, units));
+            }
+        }
         let has_role = |r: Role| v.factories.iter().any(|f| f.role == r);
         let land_fac = has_role(Role::Factory);
         n.servable = [false; ARMS];
@@ -724,13 +754,14 @@ impl Smart {
             Role::NavalFactory => (&f.naval_factory, &f.naval_units),
             _ => (&f.factory, &f.land_units),
         };
-        let rate_new = fac_rate(w, fac_type, units).max(1);
+        let rate = |ty: &str| self.needs.rates.get(ty).copied().unwrap_or_else(|| fac_rate(w, ty, units));
+        let rate_new = rate(fac_type).max(1);
         let cap: i64 = v
             .factories
             .iter()
             .filter(|x| x.role == role)
             .map(|x| {
-                let r = fac_rate(w, &x.type_id, units);
+                let r = rate(&x.type_id);
                 if r > 0 { r } else { rate_new }
             })
             .sum::<i64>()
@@ -779,8 +810,9 @@ impl Smart {
         } else {
             0
         };
-        // Floating mass: one more factory for the group of arms furthest below its share.
-        if v.mass_float() {
+        // Floating mass: one more factory for the group of arms furthest below its share. Not
+        // while the mass floats because power is short: a factory would only stall too.
+        if v.mass_float() && !v.energy_emergency() {
             let short = |arms: &[usize]| arms.iter().map(|&a| n.deficit(a, inc).max(0)).sum::<i64>();
             let mut groups: Vec<(i64, u8)> = vec![(short(&[LAND, SIEGE]), 0)];
             if air_ok {

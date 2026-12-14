@@ -1821,6 +1821,62 @@ source = "Phase 203, Open points for the owner (3)."
 state = "open"
 note = ""
 
+[[item]]
+id = "p250-need-play"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Play two matches against hard on the same map. Does what it builds follow what you do: more anti-air once you fly, more bombers while you have no anti-air and fewer once you build it, more artillery once you build point defence? Do the two matches look different?"
+how = "Play SCMP_016 against hard twice, once flying early, once turtling behind point defence. Or read the table of `farust ai-tune respond --by-seed`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+source = "Phase 250, the owner's rule: no fixed amounts or timings in AI behaviour; the mix follows what the AI has seen."
+state = "open"
+note = ""
+
+[[item]]
+id = "p250-defence-response"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "hard builds barely more static defence against a land rush than against a plain opponent: the response test 'defence' passes only narrowly (7.5 against 6.5 % of its army, 32 games; with the weights before the last tuning it failed, 4.5 against 5.3 %), and hard still loses most games against land spam (26 won, 52 lost over land:1-3). Every weight that raised defence against land cost 15-20 points of strength, because mobile artillery outranges T1 point defence. Leave it to Phase 258 (defence for every level), or accept a weaker hard now?"
+how = "No scene: see the response table and 'Point defence against land spam' in docs/balance/phase250_fixed_values.md."
+scene = ""
+options = ["leave it to Phase 258", "raise defence now and accept the strength loss"]
+source = "Phase 250, exit criteria: response tests for every arm."
+state = "open"
+note = ""
+
+[[item]]
+id = "p250-nemesis-bands"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Two Nemesis band tests fail under rules 46 and were not re-pinned. In the final build: plain hard beats the Phase 134 stand-in 3 of 15 (band 4-11), and the guarded Nemesis wins 11 of 18 in games 13-15 (bar: at least 80 %). Earlier builds on the branch failed the early bars instead (Nemesis 10 of 18 in games 1-3, bar: at most half) and the baiting block. The bands play the hand-made test catalog, where the need levels behave differently from FA data. Re-pin these bands under rules 46, or change the stand-in?"
+how = "No scene: see the Tests part of the Phase 250 section in docs/PLAN.md and tests/ai-bands.txt."
+scene = ""
+options = ["re-pin under rules 46", "make the stand-in stronger", "tune hard's early game"]
+source = "Phase 250, tests."
+state = "open"
+note = ""
+
+[[item]]
+id = "p250-easy-wins"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "In the level matrix (SCMP_016, seeds 1-3) easy takes more games off every level that splits by need than before: against normal 6 -> 16 %, hard 3 -> 23 %, Fortress 19 -> 31 %, Nemesis 10 -> 29 % (tests/ai-matrix/rules-45.txt and rules-46.txt). On a 96-game eval of the same map hard beats easy 87 %, as before the change. Accept, or tune the need levels' opening against early waves next?"
+how = "No scene: compare tests/ai-matrix/rules-45.txt and rules-46.txt (`farust ai-tune matrix --diff`)."
+scene = ""
+options = ["accept", "tune the opening (Phase 255 or 258)"]
+source = "Phase 250, level matrix."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- campaign, feedback, network
 
 [[item]]

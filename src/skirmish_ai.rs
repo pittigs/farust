@@ -1129,8 +1129,13 @@ impl Profile {
         Self { intel: 0, ..self }
     }
 
-    /// Phase 250: this profile without the need model (`need` off).
+    /// Phase 250: this profile without the need model (`need` off). A profile with the `hard`
+    /// weight set (hard, Nemesis) also gets back the power margins Phase 250 lowered with it
+    /// (`energy_margin` 110, `energy_ratio` 5): its rules-45 self.
     pub fn before_phase250(self) -> Self {
+        if self.need == 1 {
+            return Self { need: 0, energy_margin: 110, energy_ratio: 5, ..self };
+        }
         Self { need: 0, ..self }
     }
 
@@ -7536,7 +7541,11 @@ mod tests {
             assert_eq!(Profile::of(d).need, 0, "{d}: no need model");
         }
         assert_eq!(adaptive::floor().need, 0, "adaptive floor stays frozen");
-        assert_eq!(hard.before_phase250(), Profile { need: 0, ..hard });
+        assert_eq!(hard.before_phase250(), Profile { need: 0, energy_margin: 110, energy_ratio: 5, ..hard });
+        assert_eq!(normal.before_phase250(), Profile { need: 0, ..normal });
+        let fortress = Profile::of(Difficulty::Fortress);
+        assert_eq!((fortress.energy_margin, fortress.energy_ratio), (110, 5), "the Fortress keeps its power margins");
+        assert_eq!(fortress.before_phase250(), Profile { need: 0, ..fortress });
         for n in 1..=3 {
             assert!(needs::weights(n).is_some(), "weight set {n} ships");
         }
@@ -7886,8 +7895,10 @@ mod tests {
         assert_eq!(probe(54_000, 30_000, true), vec![lone_pos], "only the lone generator, not the factory's");
         // The T2 generator alone does not carry a 52 000 drain.
         assert!(probe(60_000, 52_000, true).is_empty(), "T2 / T3 power must carry the drain");
-        // Income just at the target: a reclaim would open a new shortfall.
-        assert!(probe(35_000, 30_000, true).is_empty(), "never below the energy target");
+        // Income just at the target (drain × hard's margin): a reclaim would open a new
+        // shortfall. Phase 250 moved hard's margin from 110 to 100, so the income follows it.
+        let at = 30_000 * Profile::of(Difficulty::Hard).energy_margin / 100 + 2_000;
+        assert!(probe(at, 30_000, true).is_empty(), "never below the energy target");
 
         // Played: the hard AI with this army never stalls on energy while it reclaims.
         let mut ai = ScriptedAi::with_difficulty(0, Difficulty::Hard);

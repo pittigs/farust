@@ -83,16 +83,22 @@ shield_vs_siege = 600
 shield_vs_air = 300
 # part of the shield share held as mobile shields in the land army (Fortress support)
 mobile_shield = 0
-# the first air factory goes before further expansion once the split asks for one (1 = yes)
-air_first = 1
+# the first air factory goes before further expansion once the split asks for one (1 = yes);
+# 0 for hard: with 1 it lost 5 points against easy's early waves on SCMP_016 and 3 against
+# its pre-change self
+air_first = 0
 
 [normal]
 base_air = 100
-air_first = 0
 lean = 300
-fac_slack = 1100
+# Less factory capacity above the budget, and less of it when outnumbered: with hard's 1300 /
+# 1000 the need-model normal beat hard (73 % on SCMP_016) and its own pre-change self 66 %.
+fac_slack = 500
+fac_press = 300
 
 [fortress]
+# the value the Fortress was measured with
+air_first = 1
 base_land = 450
 base_def = 250
 base_siege = 60

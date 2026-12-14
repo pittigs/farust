@@ -424,7 +424,18 @@ mod tests {
     }
 
     pub(super) fn navy_profile() -> Profile {
-        Profile { navy: true, air_ctl: 2, drops: 1, fleet_power: 1, naval_income: 2, ..Profile::of(Difficulty::Hard) }
+        // Phase 250: the need model off — these tests pin Phase 80's navy code; the test
+        // catalog's economy (about 2 mass/s for the navy) pays for no 50 mass/s naval yard under
+        // the split. The need model's navy is checked on FA data (`ai-tune respond --check`).
+        Profile {
+            navy: true,
+            air_ctl: 2,
+            drops: 1,
+            fleet_power: 1,
+            naval_income: 2,
+            need: 0,
+            ..Profile::of(Difficulty::Hard)
+        }
     }
 
     #[test]

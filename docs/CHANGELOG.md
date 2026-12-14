@@ -8,7 +8,40 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v45 — current (protocol v35, replay header v11, save v3, settings schema 20)
+### rules v46 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 250: the need model** (rules bump; AI only; replays of rules 45 play in the archived
+  build `f960c86`).
+  - Normal, hard, Nemesis and Fortress split their income over the arms (land, air,
+    anti-air, static defence, siege, navy, economy, tech) by need. A need comes from the
+    enemy units the AI has seen (fading with time, nothing read out of sight), from what each
+    arm has killed and lost for its cost, from the map (land route, sea lane, distance,
+    contested mass points) and from income. Factory counts, the land and air factories'
+    unit choice, ships, point defence, static anti-air, shields and the Fortress's defence
+    budget follow the split. The weights are data (`data/ai/needs.weights`).
+  - Gone for those levels: the fixed air share and caps, the factory and fleet caps, the
+    income gates for navy, point defence, anti-air and shields, the artillery and anti-air
+    bonuses, the Fortress's fixed shares and minute gates. 40 of 92 deciding values moved;
+    the rest are listed in `docs/balance/phase250_fixed_values.md` with their phase.
+  - Each army draws its own leaning at the start (from the match seed), and close calls go
+    by weighted chance: two seeds of the same match give visibly different armies. Lockstep
+    and replays stay exact.
+  - Against scripted opponents, 30-minute army mass: air 18 % against no anti-air, 8 %
+    against heavy anti-air; anti-air 9 → 27 % as enemy air grows; siege 4 → 32 % against a
+    turtle; navy 14 → 20 % against a fleet. Static defence against land spam barely moves
+    (6.5 → 7.5 %); left for Phase 258.
+  - Each level against its pre-change self (four maps, all factions mirrored): hard 62.0 %
+    (320 games), Nemesis 54.7 %, Fortress 71.2 %, normal 47.5 %. Hard's power margins
+    changed with it (`energy_margin` 110 → 100, `energy_ratio` 5 → 6).
+  - Easy takes more games off the need levels on SCMP_016 in the level matrix (hard 3 →
+    23 %); an open point.
+  - Bombers: the drop in AI bomb damage since Phase 259 is the new drop rule (one string
+    per pass), not an AI choice; the need-model hard builds about twice the bombers and is
+    back at the old damage. Targeting is left for Phase 251.
+  - Tools: `farust ai-tune respond` (scripted opponents, army split per arm, `--check`),
+    contestants `pre250:LEVEL` and `needs:FILE:LEVEL`, think time in `ai-tune power`.
+
+### rules v45 (protocol v35, replay header v11, save v3, settings schema 20)
 
 - **Phase 206: Fortress AI, second pass — scouting and reacting** (rules bump; AI only;
   replays of rules 44 play in the archived build `1c495b1`).

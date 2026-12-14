@@ -85,6 +85,13 @@ tunes them with `needs:FILE:CONTESTANT`. Each one is a gain on something measure
 | turtle support curves (Phase 206b: AA 10–30 % with air, shields with artillery) | `fort_support_pick` | composition | the anti-air and siege arms |
 | fixed land factory order land → air → naval | `pick_job_any` | which factory goes up first | the factory furthest below its want goes first (this was a plain bug under the split: the naval yard never came) |
 
+## Changed with the need model (values that stay fixed knobs for now)
+
+| value | where | before | now | why |
+| --- | --- | --- | --- | --- |
+| `energy_margin`, `energy_ratio` | `data/ai/hard.profile` (hard, Nemesis; the Fortress keeps the old ones) | 110, 5 | 100, 6 | under the split the old power margins held the army back: hard won 28 % against the need-model normal on SCMP_016, 40 % with these. Still fixed knobs (Phase 255). `pre250:` plays the old values. |
+| `fac_slack`, `fac_press` | `data/ai/needs.weights`, `[normal]` | 1300, 1000 (from `[hard]`) | 500, 300 | weights, not fixed values. Without the profile caps (`max_land_fac` 4) the need-model normal beat hard 73 % on SCMP_016; with these hard leads again (see docs/PLAN.md, Phase 250). |
+
 ## Left for later phases
 
 | value | where | what it decides | phase |
@@ -134,7 +141,7 @@ rush. Every weight that did so cost 15–20 points against `pre250:hard`:
 | `def_vs_ratio` 150 | 41 % |
 | `def_hit` 300 | 40 % |
 | `base_def` 40, `def_vs_land` 100, `def_vs_ratio` 300 | 41 % |
-| shipped | 56–66 % |
+| shipped (final weights: 320 games, SCMP_009 / 013 / 023 / 004, seeds 401–440, every faction mirrored) | 62.0 % |
 
 The reason is that static defence loses mass against a land army in this engine. The hard set
 therefore builds point defence only where its base was hit lately (`def_hit`). PLAN Phase 258
@@ -154,6 +161,40 @@ therefore builds point defence only where its base was hit lately (`def_hit`). P
 | tools and probes | `air_probe`, `intel_probe`, `power_probe`, `respond` sample times and thresholds |
 | bloom fields | `GATE_JOB_GAP`, `NODE_LEAD_PCT`, `E_PER_M`, `DRONES_PER_NODE`, `FRONT_FOE`, `LEASH_PCT`, `INSIDE_PCT`, `GATE_SAVE` (faction rules, Phase 125) |
 | need model bookkeeping | splash impact reach (+2 m), impact window (2 thinks + 3 ticks), forgetting at 5 % of a sighting's mass |
+
+## Bomber note (why AI bombers lost about 40 % of their ground damage after Phase 259)
+
+Measured with `farust ai-tune air --maps SCMP_004,SCMP_016 --seeds 1-4 --factions all`
+(112 armies, minute 30), with a local probe (not committed) that follows every bomb from its
+release to its burst. "Hit" means an enemy surface unit within the splash radius + 1.5 m.
+
+| | rules 43 `hard` (before Phase 259) | rules 45 `hard` (`pre250:hard`) | rules 46 `hard` (need model; measured before the final weight and power-margin changes) |
+| --- | --- | --- | --- |
+| bombers built per army | 15.5 | 12.6 | 27.0 |
+| bombs released (all armies) | 25 103 | 14 208 | 21 162 |
+| bombs that hit | 68 % | 62 % | 63 % |
+| ground damage per army | 18 879 | 9 985 | 18 942 |
+| ground damage per bomb | 84 | 79 | 100 |
+| bombs per bomber lost | — | 10.6 | 7.4 |
+| bombers lost before their first bomb | — | 13 % | 16 % |
+
+Damage per bomb and the hit rate barely moved. The loss is in **how many bombs are
+released**: −43 % at the same number of sorties. Since Phase 259 a bomber releases one string
+per pass, only when the middle of its string lands on the target, and it must fly over the
+target (and its flak) and come round for the next pass. Before, a "bomb" was a homing shell
+lobbed from 40–90 m out, twice per pass. Under attack orders the AI's bombers now release a
+string once every 27 s; the Phase 259 bench (held target, no flak) does it every 12 s, so
+most of the gap is the approach flight and the turn, which the sim rule sets.
+
+The AI-side part is small and lies in target choice: engineers (value × 3) draw 23 % of the
+bombs, 92 % of them while the engineer moves, and only 47 % hit anything (38 % the engineer
+itself), against 68 % for extractors (65 % of the bombs). Hitting engineers as often as
+extractors would add about 5 % to bomb damage. Target choice by returns, and the flak at the
+target rather than on the route, belong to Phase 251 (left there, see the table above).
+
+The need model already compensates: the returns ledger keeps the air arm where bombers pay,
+and rules-46 `hard` builds about twice the bombers and is back at the pre-Phase-259 ground
+damage (18 942).
 
 ## Variation
 

@@ -34,7 +34,10 @@
 # Phase 250: need 1 (the need model with the `hard` weight set of data/ai/needs.weights: the
 # mass income split across land, air, anti-air, static defence, siege and navy by what was
 # seen of the enemy, what the own spending returned and the map; factories, unit choice and
-# the static defence wants follow the split instead of fixed shares, caps and gates).
+# the static defence wants follow the split instead of fixed shares, caps and gates), and
+# energy_margin 110 -> 100, energy_ratio 5 -> 6: under the split the old power margins held
+# back the army (hard won 28 % against the need-model normal on SCMP_016, 40 % with these;
+# `pre250:` plays the old values).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -47,8 +50,8 @@ max_land_fac = 8
 fac_per_income = 3  # hard52 4
 queue_opening = 1  # hard52 3
 sloppy_opening = 0
-energy_margin = 110  # hard52 100
-energy_ratio = 5
+energy_margin = 100
+energy_ratio = 6  # hard52 5
 max_pgen_batch = 4  # hard52 2
 attack_ratio = 110
 retreat_ratio = 180
