@@ -175,6 +175,7 @@ mod settings_migrate;
 mod sha256;
 mod shadows;
 mod shore_waves;
+mod signoff;
 mod sim;
 mod sim_data;
 mod sim_profile;
@@ -702,6 +703,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "playtest" => playtest::cmd_playtest(args),
+        "signoff" => signoff::cmd_signoff(args),
         "playthrough" => menu::cmd_playthrough(args),
         "side-by-side" => reference::cmd_side_by_side(args),
         "replay" => cmd_replay(args),
