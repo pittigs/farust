@@ -632,6 +632,16 @@ pub(crate) fn encode_command(out: &mut Vec<u8>, cmd: &Command) {
         Command::SetShare { to, resource, pct } => {
             out.extend_from_slice(&[38, *to, *resource, *pct]);
         }
+        // Phase 260 (rules 43): one-off gift and ask.
+        Command::Gift { to, mass, energy } => {
+            out.extend_from_slice(&[39, *to]);
+            out.extend_from_slice(&mass.to_le_bytes());
+            out.extend_from_slice(&energy.to_le_bytes());
+        }
+        Command::Ask { resource, amount } => {
+            out.extend_from_slice(&[40, *resource]);
+            out.extend_from_slice(&amount.to_le_bytes());
+        }
     }
 }
 
@@ -768,6 +778,8 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
         38 => {
             Ok(Command::SetShare { to: read_u8(data, pos)?, resource: read_u8(data, pos)?, pct: read_u8(data, pos)? })
         }
+        39 => Ok(Command::Gift { to: read_u8(data, pos)?, mass: read_i64(data, pos)?, energy: read_i64(data, pos)? }),
+        40 => Ok(Command::Ask { resource: read_u8(data, pos)?, amount: read_i64(data, pos)? }),
         31 => Ok(Command::Teleport { units: read_ids(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         18 => Ok(Command::Enhance { unit: read_u32(data, pos)?, name: read_str(data, pos)? }),
         19 => Ok(Command::SetRepeat { factories: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
@@ -1178,6 +1190,9 @@ mod tests {
             Command::GiveUnits { units: vec![5, 9, 12], to: 3 },
             Command::SetShare { to: 2, resource: 1, pct: 25 },
             Command::SetShare { to: 0, resource: 0, pct: 100 },
+            Command::Gift { to: 3, mass: 1_500_000, energy: 0 },
+            Command::Ask { resource: 1, amount: 2_500_000 },
+            Command::Ask { resource: 0, amount: 0 },
         ];
         let mut buf = Vec::new();
         for c in &all {

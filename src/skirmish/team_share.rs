@@ -61,6 +61,58 @@ pub struct ShareChange {
     pub kind: ShareChangeKind,
 }
 
+/// Phase 260: an open request of an army for a resource from its allies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ask {
+    /// Tick the ask was opened.
+    pub tick: u64,
+    /// Amount asked for (milli).
+    pub amount: i64,
+    /// Received from allies (gifts and shares) since it was opened (milli).
+    pub got: i64,
+}
+
+impl Ask {
+    /// What is still missing (milli).
+    pub fn left(&self) -> i64 {
+        (self.amount - self.got).max(0)
+    }
+}
+
+/// Phase 260: why an ask changed (panel history, bench).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskChangeKind {
+    /// Opened, or its amount changed, by the asker's `Ask` command.
+    Open,
+    /// Allies gave at least the amount asked for.
+    Answered,
+    /// The asker withdrew it (`Ask` with amount 0).
+    Withdrawn,
+    /// The asker was defeated or has no ally left.
+    Cleared,
+}
+
+/// Phase 260: one change of an ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskChange {
+    pub tick: u64,
+    pub army: ArmyId,
+    pub resource: u8,
+    /// Amount asked for (milli); for `Answered` the amount received.
+    pub amount: i64,
+    pub kind: AskChangeKind,
+}
+
+/// Phase 260: one gift that moved anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GiftRecord {
+    pub tick: u64,
+    pub from: ArmyId,
+    pub to: ArmyId,
+    /// `[mass, energy]` delivered (milli).
+    pub amount: [i64; 2],
+}
+
 /// Team share settings and their bookkeeping.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TeamShares {
@@ -77,6 +129,15 @@ pub struct TeamShares {
     pub received: Vec<[i64; 2]>,
     /// Every setting change, oldest first.
     pub log: Vec<ShareChange>,
+    /// Phase 260 telemetry (not hashed): per army, running totals received through the
+    /// Phase 18 overflow from allies' full storage `[mass, energy]` (milli).
+    pub overflow_in: Vec<[i64; 2]>,
+    /// Phase 260: open asks `(army, resource)` (hashed while any is open).
+    pub asks: BTreeMap<(ArmyId, u8), Ask>,
+    /// Phase 260: every ask change, oldest first.
+    pub ask_log: Vec<AskChange>,
+    /// Phase 260: every gift that moved anything, oldest first.
+    pub gifts: Vec<GiftRecord>,
 }
 
 impl TeamShares {
@@ -112,6 +173,40 @@ impl TeamShares {
     pub fn totals(&self, army: ArmyId, resource: u8) -> (i64, i64) {
         let r = (resource & 1) as usize;
         (self.given.get(army as usize).map_or(0, |g| g[r]), self.received.get(army as usize).map_or(0, |g| g[r]))
+    }
+
+    /// Phase 260: `army`'s open ask for `resource`.
+    pub fn ask_of(&self, army: ArmyId, resource: u8) -> Option<&Ask> {
+        self.asks.get(&(army, resource & 1))
+    }
+
+    /// Phase 260: books `amount` (milli) of `resource` delivered from `from` to `to` (shares
+    /// and gifts): totals, and the receiver's open ask, which is answered once it got its
+    /// amount.
+    fn credit(&mut self, tick: u64, from: ArmyId, to: ArmyId, r: usize, amount: i64) {
+        let n = (from.max(to) as usize) + 1;
+        if self.given.len() < n {
+            self.given.resize(n, [0, 0]);
+            self.received.resize(n, [0, 0]);
+        }
+        self.pair_total.entry((from, to)).or_insert([0, 0])[r] += amount;
+        self.given[from as usize][r] += amount;
+        self.received[to as usize][r] += amount;
+        let key = (to, r as u8);
+        if let Some(a) = self.asks.get_mut(&key) {
+            a.got += amount;
+            if a.got >= a.amount {
+                let got = a.got;
+                self.asks.remove(&key);
+                self.ask_log.push(AskChange {
+                    tick,
+                    army: to,
+                    resource: r as u8,
+                    amount: got,
+                    kind: AskChangeKind::Answered,
+                });
+            }
+        }
     }
 
     fn set(&mut self, from: ArmyId, to: ArmyId, resource: u8, pct: u8) {
@@ -170,6 +265,82 @@ impl Skirmish {
         true
     }
 
+    /// Phase 260: whether `army` has any ally it may share with.
+    pub fn has_share_ally(&self, army: ArmyId) -> bool {
+        self.armies.iter().any(|a| self.may_share_with(army, a.id))
+    }
+
+    /// Phase 260 `Command::Gift`: moves up to `amount` (milli, `[mass, energy]`) from
+    /// `army`'s storage to ally `to` now. Each resource is clamped to what the giver stores
+    /// and to the room left in the receiver's storage; what does not fit stays with the
+    /// giver (as with shares, a gift never destroys resources). Rejected (false) for an
+    /// invalid receiver, a negative amount, or when nothing would move.
+    pub(super) fn apply_gift(&mut self, army: ArmyId, to: ArmyId, amount: [i64; 2]) -> bool {
+        if amount.iter().any(|&v| v < 0) || !self.may_share_with(army, to) {
+            return false;
+        }
+        let (fi, ti) = (army as usize, to as usize);
+        let mut moved = [0i64; 2];
+        for (r, &want) in amount.iter().enumerate() {
+            let (have, room) = {
+                let (g, t) = (&self.armies[fi], &self.armies[ti]);
+                if r == 0 { (g.mass, t.mass_cap - t.mass) } else { (g.energy, t.energy_cap - t.energy) }
+            };
+            moved[r] = want.min(have.max(0)).min(room.max(0));
+        }
+        if moved == [0, 0] {
+            return false;
+        }
+        self.armies[fi].mass -= moved[0];
+        self.armies[ti].mass += moved[0];
+        self.armies[fi].energy -= moved[1];
+        self.armies[ti].energy += moved[1];
+        let tick = self.tick;
+        let ts = &mut self.team_shares;
+        for (r, &m) in moved.iter().enumerate() {
+            if m > 0 {
+                ts.credit(tick, army, to, r, m);
+            }
+        }
+        ts.gifts.push(GiftRecord { tick, from: army, to, amount: moved });
+        true
+    }
+
+    /// Phase 260 `Command::Ask`: opens (or changes the amount of) `army`'s ask for
+    /// `resource`; `amount` 0 withdraws it. The amount is clamped to the army's storage
+    /// capacity (more could never arrive). Rejected for a resource above 1, a negative
+    /// amount, or an army without an ally to ask.
+    pub(super) fn apply_ask(&mut self, army: ArmyId, resource: u8, amount: i64) -> bool {
+        if resource > SHARE_ENERGY || amount < 0 || !self.has_share_ally(army) {
+            return false;
+        }
+        let key = (army, resource);
+        let tick = self.tick;
+        if amount == 0 {
+            let Some(a) = self.team_shares.asks.remove(&key) else { return true };
+            self.team_shares.ask_log.push(AskChange {
+                tick,
+                army,
+                resource,
+                amount: a.amount,
+                kind: AskChangeKind::Withdrawn,
+            });
+            return true;
+        }
+        let cap = self.armies[army as usize].cap_of(resource);
+        let amount = amount.min(cap.max(0));
+        if amount == 0 {
+            return false;
+        }
+        let ts = &mut self.team_shares;
+        let e = ts.asks.entry(key).or_insert(Ask { tick, amount, got: 0 });
+        if e.amount != amount || e.tick == tick {
+            e.amount = amount;
+            ts.ask_log.push(AskChange { tick, army, resource, amount, kind: AskChangeKind::Open });
+        }
+        true
+    }
+
     /// Clears shares whose giver or receiver is defeated or no longer allied.
     fn prune_team_shares(&mut self) {
         let stale: Vec<((ArmyId, ArmyId), [u8; 2])> = self
@@ -207,7 +378,10 @@ impl Skirmish {
             *g = [m.max(0), e.max(0)];
         }
         ts.flow.clear();
-        if ts.pct.is_empty() {
+        if !ts.asks.is_empty() {
+            self.prune_asks();
+        }
+        if self.team_shares.pct.is_empty() {
             return;
         }
         self.prune_team_shares();
@@ -272,23 +446,60 @@ impl Skirmish {
                     income[fi].1 -= w;
                     income[ti].1 += w;
                 }
+                let tick = self.tick;
                 let ts = &mut self.team_shares;
                 ts.flow.entry((f, t)).or_insert([0, 0])[r] += w;
-                ts.pair_total.entry((f, t)).or_insert([0, 0])[r] += w;
-                ts.given[fi][r] += w;
-                ts.received[ti][r] += w;
+                ts.credit(tick, f, t, r, w);
             }
         }
     }
 
-    /// Mixes the share settings into the state hash (only when any is set).
+    /// Phase 260: closes the asks of armies that were defeated or have no ally left.
+    fn prune_asks(&mut self) {
+        let stale: Vec<(ArmyId, u8)> =
+            self.team_shares.asks.keys().copied().filter(|&(a, _)| !self.has_share_ally(a)).collect();
+        for (army, resource) in stale {
+            if let Some(a) = self.team_shares.asks.remove(&(army, resource)) {
+                self.team_shares.ask_log.push(AskChange {
+                    tick: self.tick,
+                    army,
+                    resource,
+                    amount: a.amount,
+                    kind: AskChangeKind::Cleared,
+                });
+            }
+        }
+    }
+
+    /// Mixes the share settings into the state hash (only when any is set), and Phase 260's
+    /// open asks (only while any is open).
     pub(super) fn mix_team_shares(&self, h: &mut u64) {
-        if self.team_shares.pct.is_empty() {
-            return;
+        if !self.team_shares.pct.is_empty() {
+            Self::mix(h, b"P195S");
+            for (&(f, t), p) in &self.team_shares.pct {
+                Self::mix(h, &[f, t, p[0], p[1]]);
+            }
         }
-        Self::mix(h, b"P195S");
-        for (&(f, t), p) in &self.team_shares.pct {
-            Self::mix(h, &[f, t, p[0], p[1]]);
+        if !self.team_shares.asks.is_empty() {
+            Self::mix(h, b"P260A");
+            for (&(a, r), k) in &self.team_shares.asks {
+                Self::mix(h, &[a, r]);
+                Self::mix(h, &k.tick.to_le_bytes());
+                Self::mix(h, &k.amount.to_le_bytes());
+                Self::mix(h, &k.got.to_le_bytes());
+            }
         }
+    }
+}
+
+impl Army {
+    /// Phase 260: storage capacity of `resource` (milli).
+    pub fn cap_of(&self, resource: u8) -> i64 {
+        if resource == SHARE_MASS { self.mass_cap } else { self.energy_cap }
+    }
+
+    /// Phase 260: stored `resource` (milli).
+    pub fn stock_of(&self, resource: u8) -> i64 {
+        if resource == SHARE_MASS { self.mass } else { self.energy }
     }
 }

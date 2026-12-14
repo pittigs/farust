@@ -528,7 +528,9 @@ fn order_cue(cmd: &Command) -> &'static str {
         }
         Command::Enhance { .. } => UI_ORDER_BUILD,
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
-        Command::GiveUnits { .. } | Command::SetShare { .. } => UI_ORDER_STOP,
+        Command::GiveUnits { .. } | Command::SetShare { .. } | Command::Gift { .. } | Command::Ask { .. } => {
+            UI_ORDER_STOP
+        }
         Command::Teleport { .. } => UI_ORDER_MOVE,
         Command::Mutate { .. } | Command::Deploy { .. } | Command::SwapHardpoint { .. } | Command::ScrapUnit { .. } => {
             UI_ORDER_MOVE

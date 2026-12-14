@@ -702,6 +702,21 @@ pub enum MatchMenuAction {
     },
     /// Phase 195: focus a share value box for typed entry (cell `row * 2 + resource`).
     FocusShare(usize),
+    /// Phase 260: give ally `to` `amount` (milli) of `resource` now (team-share panel).
+    ShareGift {
+        to: crate::skirmish::ArmyId,
+        resource: u8,
+        amount: i64,
+    },
+    /// Phase 260: ask allies for `amount` (milli) of `resource`; 0 withdraws the open ask.
+    ShareAsk {
+        resource: u8,
+        amount: i64,
+    },
+    /// Phase 260: give the selected units to ally `to` (team-share panel).
+    ShareUnits {
+        to: crate::skirmish::ArmyId,
+    },
     ContinueWatching,
     QuitToMenu,
     QuitGame,
@@ -942,6 +957,46 @@ impl MatchMenuLayout {
                             disabled: pct > c.max && n != 4,
                         });
                     }
+                }
+                // Phase 260: ask buttons, and per ally the gifts and the units button.
+                let tr = crate::loc::tr;
+                let res = [tr("hud.econ.mass", "Mass"), tr("hud.econ.energy", "Energy")];
+                let ex = crate::team_share_ui::extras(&view, panel);
+                for &(rect, r) in &ex.asks {
+                    let ri = r as usize;
+                    let open = view.my_ask[ri].is_some();
+                    let label =
+                        if open { tr("share.ask_cancel", "CANCEL: {res}") } else { tr("share.ask", "ASK: {res}") }
+                            .replace("{res}", &res[ri]);
+                    let amount = if open { 0 } else { view.ask_amount[ri] };
+                    buttons.push(MatchMenuButton {
+                        rect,
+                        label,
+                        action: MatchMenuAction::ShareAsk { resource: r, amount },
+                        active: open,
+                        disabled: !open && amount <= 0,
+                    });
+                }
+                let selected = share_selected_units(session).len();
+                for (k, (to, rects)) in ex.rows.iter().enumerate() {
+                    let row = &view.rows[k];
+                    for r in 0..2usize {
+                        let n = row.gift[r];
+                        buttons.push(MatchMenuButton {
+                            rect: rects[r],
+                            label: format!("{} +{}", res[r], crate::team_share_ui::fmt_amount(n)),
+                            action: MatchMenuAction::ShareGift { to: *to, resource: r as u8, amount: n },
+                            active: false,
+                            disabled: n <= 0,
+                        });
+                    }
+                    buttons.push(MatchMenuButton {
+                        rect: rects[2],
+                        label: tr("share.units", "UNITS ({n})").replace("{n}", &selected.to_string()),
+                        action: MatchMenuAction::ShareUnits { to: *to },
+                        active: false,
+                        disabled: selected == 0,
+                    });
                 }
                 buttons.push(MatchMenuButton {
                     rect: [px + pw - 158.0, py + ph - 46.0, 140.0, 32.0],
@@ -3916,6 +3971,22 @@ pub(crate) fn share_viewer(session: &PlaySession) -> Option<crate::skirmish::Arm
     (!session.spectate && !session.is_replay()).then_some(session.human_army)
 }
 
+/// Phase 260: the selected units the player may give away (own, alive, not the commander).
+pub(crate) fn share_selected_units(session: &PlaySession) -> Vec<crate::skirmish::UnitId> {
+    let Some(me) = share_viewer(session) else { return Vec::new() };
+    session
+        .selected
+        .iter()
+        .copied()
+        .filter(|id| {
+            session
+                .world
+                .unit(*id)
+                .is_some_and(|u| u.army == me && u.alive && u.role != crate::skirmish::Role::Commander)
+        })
+        .collect()
+}
+
 /// Phase 195: the team-share panel body (summary, ally rows with sliders and flows, or the
 /// observer table); the buttons are drawn by the match-menu loop.
 fn draw_share_panel(
@@ -3984,7 +4055,27 @@ fn draw_share_panel(
             text,
         );
     }
-    let y0 = py + 52.0 + SUMMARY_H;
+    // Phase 260: the viewer's open asks beside the ask buttons.
+    if view.editable() {
+        let ex = crate::team_share_ui::extras(&view, ml.panel);
+        let ax = ex.asks.last().map_or(px + 14.0, |a| a.0[0] + a.0[2] + 12.0);
+        let mut parts = Vec::new();
+        for r in 0..2 {
+            if let Some((n, g)) = view.my_ask[r] {
+                parts.push(
+                    tr("share.my_ask", "You ask for {n} {res}, got {g}")
+                        .replace("{n}", &crate::team_share_ui::fmt_amount(n))
+                        .replace("{res}", &res_name[r])
+                        .replace("{g}", &crate::team_share_ui::fmt_amount(g)),
+                );
+            }
+        }
+        if !parts.is_empty() {
+            let ay = ex.asks.first().map_or(sy + SUMMARY_H, |a| a.0[1]) + 5.0;
+            label(b, ax, ay, 11.0, false, &parts.join("  ·  "), (px + pw - 18.0 - ax).max(40.0), in_col);
+        }
+    }
+    let y0 = py + 52.0 + SUMMARY_H + if view.editable() { crate::team_share_ui::ASK_H } else { 0.0 };
     if view.rows.is_empty() {
         label(b, px + 22.0, y0 + 8.0, 12.0, false, &tr("share.no_allies", "No allies to share with"), pw - 44.0, dim);
         return;
@@ -4064,6 +4155,19 @@ fn draw_share_panel(
             label(b, fx, y + 4.0, 11.5, false, &flow, fw, if row.out_s[r] > 0.0 { out_col } else { dim });
         }
     }
+    // Phase 260: each ally's third line (over the row's background) — who stalls on what, and its open asks.
+    let ex = crate::team_share_ui::extras(&view, ml.panel);
+    for (row, &(x, y, mw)) in view.rows.iter().zip(&ex.status) {
+        let busy = row.stall.iter().any(Option::is_some) || row.ask.iter().any(Option::is_some);
+        let col = if row.ask.iter().any(Option::is_some) {
+            [1.0, 0.80, 0.40, 1.0]
+        } else if busy {
+            out_col
+        } else {
+            dim
+        };
+        label(b, x, y, 11.5, busy, &ShareView::status_line(row), mw, col);
+    }
     // Footer: keyboard hint.
     let fy = ml.panel[1] + ml.panel[3] - 40.0;
     label(
@@ -4076,6 +4180,19 @@ fn draw_share_panel(
         pw - 200.0,
         dim,
     );
+    // Phase 260: the panel's action keys on a second line.
+    if view.editable() {
+        label(
+            b,
+            px + 18.0,
+            fy + 15.0,
+            10.5,
+            false,
+            &tr("share.keys2", "G: give, A: ask, U: give units"),
+            pw - 200.0,
+            dim,
+        );
+    }
 }
 
 /// Phase 195: the share badge next to the economy panel — out / in per second while any
@@ -4086,9 +4203,11 @@ fn draw_share_badge(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) 
     };
     let tr = crate::loc::tr;
     let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
-    let active = view.active();
+    // Phase 260: an ally's open ask lights the badge amber.
+    let asked = view.viewer.is_some() && view.askers() > 0;
+    let active = view.active() || asked;
     let hover = session.ui.hud_hover == Some(HudAction::TeamShare);
-    let accent = [0.50, 0.84, 1.0, 1.0];
+    let accent = if asked { [1.0, 0.80, 0.40, 1.0] } else { [0.50, 0.84, 1.0, 1.0] };
     b.panel(r);
     // Hover shows as the outline only: a lighter fill drops the small text under 4.5:1.
     if active {
@@ -5252,10 +5371,12 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                 }
             }
             let lines = view.flow_lines(&session.world);
-            if lines.is_empty() {
+            let asks = view.ask_lines();
+            if lines.is_empty() && asks.is_empty() {
                 v.push(crate::loc::tr("share.none", "No shares active"));
             }
             v.extend(lines);
+            v.extend(asks);
             if let Some(k) = keymap.label(crate::keymap::Action::TeamShare) {
                 v.push(format!("{}: {k}", crate::loc::tr("tt.key", "Key")));
             }
@@ -5329,6 +5450,27 @@ pub fn match_menu_tooltip(a: &MatchMenuAction) -> Vec<String> {
         MatchMenuAction::FocusShare(_) => {
             (tr("tt.share.field", "Click, type a percentage and press Enter (Left / Right: -/+ 5, Shift: 1)"), None)
         }
+        MatchMenuAction::ShareGift { .. } => (
+            tr(
+                "tt.share.gift",
+                "Give this ally the amount shown from your storage now: what it lacks, else half of what you store (key G)",
+            ),
+            None,
+        ),
+        MatchMenuAction::ShareAsk { .. } => (
+            tr(
+                "tt.share.ask",
+                "Ask your allies for what you lack; AI allies answer from what they can spare. Click again to withdraw (key A)",
+            ),
+            None,
+        ),
+        MatchMenuAction::ShareUnits { .. } => (
+            tr(
+                "tt.share.units",
+                "Give your selected units to this ally: commanders stay, orders are cleared, veterancy stays (key U)",
+            ),
+            None,
+        ),
         MatchMenuAction::QuitToMenu => (tr("tt.mm.quit_menu", "Leave the match and return to the main menu"), None),
         MatchMenuAction::QuitGame => (tr("tt.mm.quit_game", "Leave the match and close the game"), None),
     };

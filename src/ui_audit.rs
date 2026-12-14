@@ -1305,9 +1305,14 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
                 a.mass = a.mass_cap / 2;
                 a.energy = a.energy_cap / 2;
             }
+            // Phase 260: Beta asks for mass, the player for energy.
+            s.world.issue(1, Command::Ask { resource: 0, amount: 1_200_000 });
+            s.world.issue(0, Command::Ask { resource: 1, amount: 3_000_000 });
             for _ in 0..3 {
                 s.step_sim();
             }
+            // Phase 260: Beta stalls on mass (the panel's third line says so).
+            s.world.armies_mut()[1].eff_mass_ppm = 620_000;
             if !matches!(scenario, HudScenario::TeamShareBadge) {
                 s.menu = MatchMenu::TeamShare(crate::team_share_ui::SharePanel { focus: 1, typed: None });
             }

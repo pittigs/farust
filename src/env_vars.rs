@@ -142,6 +142,11 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_DUMP_TYPES", Class::Dev, "`skirmish` prints each army's living units by type at the end"),
     env("FARUST_MOTION_TRACE", Class::Dev, "`motion-audit` prints every frame of each scripted course"),
     env(
+        "FARUST_BOMB_TRACE",
+        Class::Dev,
+        "`weapon-fire bombs`: print every impact of the first pass of UNIT (along / across the track)",
+    ),
+    env(
         "FARUST_PARTICLES",
         Class::Dev,
         "=cpu forces the CPU particle fallback; =gpu-unchecked keeps the compute pool even if its startup self-test fails",

@@ -1,0 +1,21 @@
+FA: h Elevation, v MaxAirspeed, fall sqrt(2h/4.9) s, throw v*fall m, bombs x ground spacing = string length, thr BombDropThreshold, dmg per bomb, R DamageRadius, rng MaxRadius, pass: damage of one string centred on the held tank
+sim, T1 tank held: relH release height m, relD bomber-target distance at release m, fall release->damage s, b/i bombs released/impacts in the first pass, sp impact spacing m, along/miss impact centre vs target m, dmg first pass, p60 passes in 60 s, cyc s between passes
+sim, T1 tank crossing: b/i, miss m, dmg first pass, dmg in 60 s
+unit / projectile                    h     v fall throw         bombs  thr    dmg    R rng   pass | relH  relD fall   b/i   sp  along  miss    dmg p60   cyc |   b/i  miss    dmg  dmg60
+UEA0103 TIFNapalmCarpetBomb01       18  10.0 2.71  27.1     5x2.0=8.0  3.0     60  2.5  40    180 |  0.0  40.0  2.8   6/6  0.0    0.0   0.0    360   6  11.6 |   7/7   7.6      0      0
+URA0103 CIFNeutronClusterBomb01     18  10.0 2.71  27.1    6x2.0=10.0  3.0     50  3.0  40    200 |  0.0  40.0  2.8   7/7  0.0    0.0   0.0    350   5  13.4 |   8/8   7.6      0      0
+UAA0103 AIFBombGraviton01           18  10.0 2.71  27.1     1x0.0=0.0  1.5    200  4.0  40    200 |  0.0  40.0  2.8   2/2  0.0    0.0   0.0    400   5  13.4 |   2/2   7.3      0      0
+XSA0103 SBOOtheTacticalBomb01       18  10.0 2.71  27.1     1x0.0=0.0  3.0    250  4.0  40    250 |  0.0  40.0  2.8   2/2  0.0    0.0   0.0    500   5  13.4 |   2/2   7.3      0      0
+DEA0202 TIFNapalmCarpetBomb02       18  15.0 2.71  40.7    8x3.8=26.2  4.0    150  2.5  45    300 |  0.0  45.0  3.0   7/7  0.0    0.0   0.0   1050   7   6.9 |   7/7   7.5      0      0
+XSA0202 SBOOtheTacticalBomb02       18  15.0 2.71  40.7     1x0.0=0.0  2.0   1175  3.0  40   1175 |  0.0  39.0  2.7   1/1  0.0    0.0   0.0   1175   5  12.8 |   1/1   9.5      0      0
+UEA0304 TIFSmallYieldNuclearBomb01  20  17.0 2.86  48.6     1x0.0=0.0  3.5   3000  6.0  90   3000 |  0.0  88.8  6.3   1/1  0.0    0.0   0.0   3000   7  11.3 |   1/1  21.8      0      0
+URA0304 CIFProtonBomb01             20  17.0 2.86  48.6     1x0.0=0.0  3.5   2750  7.0  90   2750 |  0.0  88.8  6.3   1/1  0.0    0.0   0.0   2750   7  11.3 |   1/1  21.8      0      0
+UAA0304 AIFBombQuark01              20  17.0 2.86  48.6     1x0.0=0.0  3.5   3450  4.0  90   3450 |  0.0  88.8  6.3   1/1  0.0    0.0   0.0   3450   7  11.3 |   1/1  21.8      0      0
+XSA0304 SBOZhanaseeBomb01           20  17.0 2.86  48.6     1x0.0=0.0  3.5   3250  5.0  90   3250 |  0.0  88.8  6.3   1/1  0.0    0.0   0.0   3250   7  11.3 |   1/1  21.8      0      0
+XSA0402 SBOOhwalliStrategicBomb01   25  20.0 3.19  63.9     1x0.0=0.0  4.0  11000 20.0  90  11000 |  0.0  90.0  6.4   1/1  0.0    0.0   0.0  11000   5  13.4 |   1/1  21.8      0  44000
+bloom_blight_bomber -               20  15.0 2.86  42.9     1x0.0=0.0    -   2850  5.0  40   2850 |  0.0  39.0  2.7   1/1  0.0    0.0   0.0   2850  11   6.0 |   1/1   9.5      0      0
+bloom_dropper -                     16  12.0 2.56  30.7     1x0.0=0.0    -    330  4.0  40    330 |  0.0  39.6  2.8   1/1  0.0    0.0   0.0    330   9   7.2 |   1/1   9.5      0      0
+bloom_glider -                      18  16.0 2.71  43.4     1x0.0=0.0    -    240  3.0  40    240 |  0.0  39.6  2.8   1/1  0.0    0.0   0.0    240  11   5.8 |   1/1   9.2      0      0
+lattice_eclipse_bomber -            18  16.5 2.71  44.7     1x0.0=0.0    -   2850  7.5  40   2850 |  0.0  39.5  2.8   1/1  0.0    0.0   0.0   2850   8   7.1 |   1/1   9.2      0   2850
+lattice_pulse_bomber -              14  10.5 2.39  25.1     1x0.0=0.0    -    190  3.2  40    190 |  0.0  39.8  2.8   1/1  0.0    0.0   0.0    190   7   9.0 |   1/1   9.5      0      0
+rustborn_junk_bomber -              18  12.0 2.71  32.5     1x0.0=0.0    -    414  4.0  40    414 |  0.0  39.6  2.8   1/1  0.0    0.0   0.0    414   9   7.2 |   1/1   9.5      0      0
