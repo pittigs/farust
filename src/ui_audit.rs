@@ -308,6 +308,10 @@ fn is_data(s: &str, data: &[String]) -> bool {
     data.iter().any(|d| d.len() >= 3 && l.contains(&d.to_lowercase()))
 }
 
+/// Names and abbreviations every language shows as they are: the experimental tier label
+/// (like T1–T3), actions per minute, and the interface font's name.
+const KEPT_EVERYWHERE: [&str; 3] = ["APM", "EXP", "NOTO SANS"];
+
 /// Latin-script languages whose translators may keep an English word on purpose.
 fn latin(lang: &str) -> bool {
     matches!(lang, "de" | "fr" | "it" | "es" | "pl" | "cz")
@@ -400,8 +404,13 @@ fn clip_findings(
     data: &[String],
 ) -> Vec<Finding> {
     let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
-    // A long fixture name (map, mod, player) shortened with "..." is user content.
-    let user_name = |s: &str| data.iter().any(|d| d.chars().count() >= 24 && s.starts_with(d.as_str()));
+    // A long fixture name (map, mod, player) or a folder of this machine (the game install)
+    // shortened with "..." is user content.
+    let path = |s: &str| {
+        let b = s.as_bytes();
+        s.starts_with('/') || s.starts_with('~') || (b.len() > 2 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+    };
+    let user_name = |s: &str| path(s) || data.iter().any(|d| d.chars().count() >= 24 && s.starts_with(d.as_str()));
     let mut out = Vec::new();
     for t in &log.texts {
         if only_localized && !t.text.contains('~') && t.truncated_from.as_deref().is_none_or(|f| !f.contains('~')) {
@@ -548,6 +557,7 @@ fn check_draw(
                 || !english.contains(txt)
                 || is_data(txt, data)
                 || names.contains(txt)
+                || KEPT_EVERYWHERE.contains(&txt)
                 || kept_on_purpose(txt, same)
                 || !seen.insert(txt.to_string())
             {
@@ -809,7 +819,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
     let mut err: Option<String> = None;
     let mut process = |st: DrawSnapshot<'_>| {
         if report.fonts.is_empty() {
-            report.fonts = if st.fonts.is_fallback() { "fallback" } else { "truetype" }.to_string();
+            report.fonts = st.fonts.family().key().to_string();
         }
         if !report.states.contains(&st.id) {
             report.states.push(st.id.clone());
@@ -1555,10 +1565,13 @@ pub(crate) fn hud_audit_states(
     if plan.is_empty() {
         return Ok(0);
     }
-    let fonts = std::sync::Arc::new(Fonts::load(game_dir));
-    // U-35: the HUD draws its TrueType text with these when they have faces, and every
-    // character its primary font (or the 3x5 font) lacks from their fallback chain.
-    let hud_fonts = Some(std::sync::Arc::clone(&fonts));
+    // The fonts each theme asks for (Classic: the FA fonts when the install has them).
+    let modern_fonts = std::sync::Arc::new(Fonts::load(game_dir));
+    let classic_fonts = if modern_fonts.requested() == crate::settings::UiFont::Fa {
+        std::sync::Arc::clone(&modern_fonts)
+    } else {
+        std::sync::Arc::new(Fonts::load_with(game_dir, crate::settings::UiFont::Fa))
+    };
     let images = ImageStore::default();
     let data = hud_fixture_data();
     let (map, base, cam) = hud_base_fixture();
@@ -1570,6 +1583,10 @@ pub(crate) fn hud_audit_states(
         crate::hud_alerts::load_fa_top_bar_metrics(Some(game_dir));
     }
     for (id, theme, scenario) in plan {
+        let fonts = if theme == UiTheme::Classic { &classic_fonts } else { &modern_fonts };
+        // U-35: the HUD draws its TrueType text with these when they have faces, and every
+        // character its primary font (or the 3x5 font) lacks from their fallback chain.
+        let hud_fonts = Some(std::sync::Arc::clone(fonts));
         let skey = scenario as usize;
         let sess_template = scenarios.entry(skey).or_insert_with(|| build_hud_scenario(&base, scenario));
         for &(pw, ph) in sizes {
@@ -1608,7 +1625,7 @@ pub(crate) fn hud_audit_states(
                     unreachable: Vec::new(),
                     no_tooltip,
                     hidden: Vec::new(),
-                    fonts: &fonts,
+                    fonts,
                     hud_missing: Some(hud_missing),
                     images: &images,
                     data: &data,
@@ -1921,7 +1938,9 @@ mod tests {
     fn audit_runs_without_fa_data_and_writes_report_pngs_and_baseline() {
         let out = crate::map_pack::TempDir::new("ui_audit");
         let opts = AuditOptions {
-            screens: vec!["Skirmish".into(), "Main".into()],
+            // Skirmish and Main fit in German with Noto; Analysis carries
+            // untranslated content findings, so PNGs are still written.
+            screens: vec!["Skirmish".into(), "Main".into(), "Analysis".into()],
             langs: vec!["de".into()],
             sizes: vec![(1280, 720)],
             pseudo: true,
@@ -1929,7 +1948,7 @@ mod tests {
             png_limit: 4,
         };
         let rep = run_audit(Path::new("/nonexistent"), &opts).unwrap();
-        assert_eq!(rep.fonts, "fallback");
+        assert_eq!(rep.fonts, "noto");
         assert!(rep.states.iter().any(|s| s == "Skirmish/8 slots"), "{:?}", rep.states);
         assert_eq!(rep.drawn, rep.states.len() * 3, "English reference + de + pseudo per state");
         assert!(!rep.findings.is_empty());
@@ -2002,7 +2021,7 @@ mod tests {
         };
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
-        assert_eq!(rep1.fonts, "fallback");
+        assert_eq!(rep1.fonts, "noto");
         assert_eq!(rep1.states.len(), 36, "18 scenarios x 2 themes: {:?}", rep1.states);
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Upgrades"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));

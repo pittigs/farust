@@ -2823,7 +2823,7 @@ pub fn draw(c: &mut Canvas, r: Rect, st: WState) {
             "ui.menu.",
             "ui.opt.",
         ];
-        const SAME_OK: &[&str] = &["STEAM", "FRONTIER RIFT", "{n} bp"];
+        const SAME_OK: &[&str] = &["STEAM", "FRONTIER RIFT", "{n} bp", "NOTO SANS"];
         let us = &farust_table("us").unwrap().entries;
         let mut bad = Vec::new();
         for lang in ["ru", "cn", "tw", "kr"] {

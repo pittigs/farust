@@ -120,6 +120,7 @@ impl OptTab {
                 R::TelemetryUrl,
                 R::TelemetryShow,
                 R::TelemetryClear,
+                R::CrashReports,
             ],
             Self::Accessibility => {
                 &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap, R::ReducedMotion]
@@ -129,11 +130,11 @@ impl OptTab {
                 R::BattlefieldSymbols,
                 R::UiTheme,
                 R::HudFinish,
+                R::UiFont,
                 R::MenuBackdrop,
                 R::Language,
                 R::DefaultFaction,
                 R::RecordReplays,
-                R::CrashReports,
                 R::Hints,
                 R::ResetHints,
                 R::UpdateCheck,
@@ -221,6 +222,8 @@ pub enum OptRow {
     UiTheme,
     /// Phase 261: Modern HUD surface finish.
     HudFinish,
+    /// Interface typeface (Noto Sans or the FA fonts).
+    UiFont,
     Language,
     DefaultFaction,
     RecordReplays,
@@ -324,6 +327,7 @@ impl OptRow {
             R::MenuBackdrop => "menu_backdrop",
             R::UiTheme => "ui_theme",
             R::HudFinish => "hud_finish",
+            R::UiFont => "ui_font",
             R::Language => "language",
             R::DefaultFaction => "default_faction",
             R::RecordReplays => "record_replays",
@@ -381,6 +385,7 @@ impl OptRow {
             | R::UiScale
             | R::UiTheme
             | R::HudFinish
+            | R::UiFont
             | R::MenuBackdrop
             | R::Language
             | R::DefaultFaction => RowKind::Cycle,
@@ -498,6 +503,7 @@ impl OptRow {
             R::MenuBackdrop => ("ui.opt.menu_backdrop", "Menu Backdrop"),
             R::UiTheme => ("ui.ui_theme", "UI Theme"),
             R::HudFinish => ("ui.hud_finish", "HUD Finish"),
+            R::UiFont => ("ui.ui_font", "Font"),
             R::Language => ("ui.language", "Language"),
             R::DefaultFaction => ("ui.default_faction", "Default Faction"),
             R::RecordReplays => ("ui.opt.record_replays", "Record Replays"),
@@ -839,6 +845,10 @@ impl MenuState {
                 let i = settings::HudFinish::ALL.iter().position(|t| *t == d.hud_finish).unwrap_or(0);
                 d.hud_finish = settings::HudFinish::ALL[(i + 1) % settings::HudFinish::ALL.len()];
             }
+            OptRow::UiFont => {
+                let i = settings::UiFont::ALL.iter().position(|t| *t == d.ui_font).unwrap_or(0);
+                d.ui_font = settings::UiFont::ALL[(i + 1) % settings::UiFont::ALL.len()];
+            }
             OptRow::Language => {
                 let langs = crate::loc::available_languages();
                 let i = langs.iter().position(|(c, _)| c == &d.language).unwrap_or(0);
@@ -1138,6 +1148,10 @@ impl MenuState {
                         settings::HudFinish::Solid => tr("ui.opt.finish_solid", "SOLID"),
                         settings::HudFinish::LiquidGlass => tr("ui.opt.finish_glass", "LIQUID GLASS"),
                         settings::HudFinish::FrostedIce => tr("ui.opt.finish_frost", "FROSTED ICE"),
+                    },
+                    OptRow::UiFont => match d.ui_font {
+                        settings::UiFont::Noto => tr("ui.opt.font_noto", "NOTO SANS"),
+                        settings::UiFont::Fa => tr("ui.opt.font_fa", "FA FONTS"),
                     },
                     OptRow::MenuBackdrop => super::shell::backdrop_label(d.menu_backdrop, lang),
                     OptRow::Language => crate::loc::language_display_name(lang),

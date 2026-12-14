@@ -164,7 +164,7 @@ jobs:
         run: target/release/farust fuzz-parsers --no-real --iters 20000
       # Phase 168: no hard-coded UI string in any text-drawing file, and the menu audit
       # (untranslated / clipped / overlap / contrast / small targets / pseudo-locale overflow /
-      # keyboard reachability, 68 states x 3 sizes x 11 languages, fallback font) never above
+      # keyboard reachability, 83 states x 3 sizes x 11 languages, bundled Noto Sans) never above
       # the committed baseline. Lower it with --write-baseline when a phase fixes findings.
       - name: loc-lint (0 hard-coded UI strings)
         run: target/release/farust loc-lint --strict --max 0

@@ -1,8 +1,8 @@
 //! Phase 170: per-character font fallback.
 //!
-//! Neither the FA install's Arial atlas nor the 3x5 HUD glyph font has CJK or Arabic
-//! glyphs (U-26: cn / tw / kr menus drew `???`). Every character the primary font lacks is
-//! drawn from a fallback font instead, in this order:
+//! Neither the interface fonts (Noto Sans, or the FA install's Arial) nor the 3x5 HUD glyph
+//! font has CJK or Arabic glyphs (U-26: cn / tw / kr menus drew `???`). Every character the
+//! primary font lacks is drawn from a fallback font instead, in this order:
 //!
 //! 1. a TrueType CJK font found on the system (window builds only, see
 //!    [`enable_system_fallback`]; the audit and tests never use it),
@@ -25,6 +25,9 @@ use crate::dds_decode::RgbaImage;
 use crate::ttf::{AtlasGlyph, Font};
 
 const LATIN_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSans-UI-subset.ttf");
+/// The interface title and bold faces of `ui_font=noto` (same characters as [`LATIN_TTF`]).
+const LATIN_MEDIUM_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Medium-UI-subset.ttf");
+const LATIN_BOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Bold-UI-subset.ttf");
 const CJK_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSansCJK-UI-subset.ttf");
 const ARABIC_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSansArabic-UI-subset.ttf");
 
@@ -37,6 +40,13 @@ pub fn bundled_fallbacks() -> &'static [Font] {
     FONTS.get_or_init(|| {
         [LATIN_TTF, CJK_TTF, ARABIC_TTF].iter().filter_map(|b| Font::parse(b.to_vec()).ok()).collect::<Vec<_>>()
     })
+}
+
+/// The bundled Noto Sans interface faces (`ui_font=noto`): Regular, Medium and Bold, freshly
+/// parsed (callers adjust their line metrics).
+pub fn noto_ui_faces() -> Option<(Font, Font, Font)> {
+    let p = |b: &[u8]| Font::parse(b.to_vec()).ok();
+    Some((p(LATIN_TTF)?, p(LATIN_MEDIUM_TTF)?, p(LATIN_BOLD_TTF)?))
 }
 
 /// System font files tried for CJK text outside the bundled subset (TrueType outlines only:

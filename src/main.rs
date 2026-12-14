@@ -264,7 +264,7 @@ pub const USAGE: &[&str] = &[
     "  farust ui-audit [GAME_DIR] [--screens all|ID,..] [--lang all|us,de,..] [--size WxH,..] [--out DIR] [--no-png] [--png-limit N] [--no-pseudo] [--baseline FILE] [--write-baseline FILE] [--json]",
     "                                                      (Phase 168: rendered-text audit of every menu state: untranslated, clipped, overlap, contrast, small targets, pseudo overflow, keyboard reachability)",
     "  farust snapshot-archive IN.png|DIR.. --out DIR      (Phase 168: 216-colour archive copies; review snapshots stay lossless)",
-    "  farust ui-snapshots --check|--write-approved [--dir DIR] [--out DIR] [--screens ID,..] [--lang us,de] [--size WxH,..] [--width PX]",
+    "  farust ui-snapshots --check|--write-approved|--review DIR [--game-dir DIR] [--dir DIR] [--out DIR] [--screens ID,..] [--lang us,de] [--size WxH,..] [--width PX]",
     "                                                      (Phase 176: menu + HUD snapshot regression suite vs docs/ui-snapshots, Phase 147 tolerance, no FA data)",
     "  farust loc-export [--template] [--lang CODE]        (Phase 115: translation template / missing keys)",
     "  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)",

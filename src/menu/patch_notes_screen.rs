@@ -215,8 +215,8 @@ impl MenuState {
         let page = Self::visible_note_rows(h) as i32;
         let mut out = vec![
             (f.footer_button(0, false, 160.0), Action::BackToMain),
-            (Rect::new(a.right() - 120.0, a.y + 3.0, 52.0, 24.0), Action::PatchNotesScroll(-page)),
-            (Rect::new(a.right() - 62.0, a.y + 3.0, 52.0, 24.0), Action::PatchNotesScroll(page)),
+            (Rect::new(a.right() - 140.0, a.y + 3.0, 64.0, 24.0), Action::PatchNotesScroll(-page)),
+            (Rect::new(a.right() - 72.0, a.y + 3.0, 64.0, 24.0), Action::PatchNotesScroll(page)),
         ];
         if self.update.outcome.is_some() {
             out.push((f.footer_button(0, true, 260.0), Action::OpenReleasePage));

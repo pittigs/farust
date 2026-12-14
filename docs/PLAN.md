@@ -19553,6 +19553,73 @@ core under the game (sim, netcode). Arc AP covers the servers, Arc AQ the core.
 - **Flak.** A render bug lived through four weapon-fire phases because the snapshot scenes
   only had ground targets. Looks need scenes for every kind of shot.
 
+### Interface font: Noto Sans (done 2026-12-14, ahead of Arc AM; owner look check open)
+
+The owner after playing: "I don't like the font, can't we use Noto Sans?" Typography is the
+first step towards the calm interface of Arc AM, so it was done before Phase 262.
+
+- **Setting `ui_font`** (`noto` = new default, `fa`), `FARUST_UI_FONT`, Options → Interface →
+  Font, 11 languages. `noto`: bundled Noto Sans Regular (body), Bold (bold labels), Medium
+  (titles; no display face). `fa`: the install's Arial / Arial Bold / zeroes_3, unchanged.
+  Without an FA install every choice draws Noto Sans; the 3×5 glyph font is left for tests
+  only. The menu reloads the fonts when the setting or the theme changes (Options preview
+  included); a match loads them at its start. The Font row took Interface to 18 rows, one over
+  the page budget, so **Crash Reports** moved to the Network tab beside the telemetry rows
+  (both are about what leaves the machine).
+- **Classic:** "Classic stays exactly as it is" (Phases 261 / 268), so the Classic theme always
+  asks for the FA fonts, whatever `ui_font` says (`settings::ui_font`). Without an install
+  Classic draws Noto Sans too, as there is nothing else readable.
+- **Fonts:** `assets/fonts/NotoSans-{Medium,Bold}-UI-subset.ttf` (SIL OFL 1.1, same
+  characters as the Regular subset, made by `scripts/fonts/make_ui_fallback_fonts.py`; source
+  and licence in `assets/fonts/README.md`). No static SemiBold exists in the installed family,
+  so Bold carries the bold role. Line box kept at the layout's 0.905 / 0.212 em (titles 0.756 /
+  0.195): Noto's cap height equals the old one (0.714 em), so sizes and baselines stay where
+  the screens were tuned. Noto's default digits are tabular (572 units), so the economy bar's
+  numbers line up without an OpenType feature.
+- **Crisp text:** the Noto atlas bakes the sizes the screens and the HUD use most at UI scale
+  1 / 1.5 / 2 (body 10–15, 17, 18, 20, 21, 24, 26, 28, 30, 36; bold 10–16, 19, 21, 22, 24, 26,
+  28, 32, 40) instead of resampling `bold(13)` from the 12 / 14 faces; same 2048×4096 texture
+  as before (3853 rows used), baked once per process in about 60–150 ms. The `fa` atlas is
+  unchanged.
+- **Fit fixes** (layout and size, no string shortened): Replays footer buttons 155 → 190 px;
+  Patch notes / Nemesis scroll buttons 52 → 64 px; Community servers status column +16 px;
+  HUD text that would be cut first shrinks to a floor (enhancement name 9.5 px, lock line 9 px,
+  hotkey overlay labels 9.5 px, Upgrades tab 9 px, team share labels 80 %, pad radial
+  categories 9.5 px); an enhancement whose name does not fit beside a long "installed" badge
+  shows the badge on the price line. Audit: `APM`, `EXP` and `NOTO SANS` are kept in every
+  language; a shortened folder path (the install path) counts as `clipped_content`.
+- **Text fit, `farust ui-audit`, 83 states × 3 sizes × 11 languages + pseudo:**
+
+| font | clipped | overlap | pseudo_overflow | untranslated | clipped_content |
+|---|---|---|---|---|---|
+| before, 3×5 fallback (CI baseline) | 1 (it) | 0 | 22 | 0 | 99 |
+| before, FA Arial (owner's machine) | 115 (us 5, de 17, fr 11, it 5, es 11, ru 17, pl 14, cz 20, cn 5, tw 5, kr 5) | 9 (es) | 116 | 62 | 0 |
+| Noto, first run | 54 (de 12, fr 3, es 9, ru 6, pl 9, cz 15) | 0 | 123 | 72 | 0 |
+| **Noto, after the fixes** | **0** | **0** | **0** | **0** | 0 |
+| `fa` after the fixes (install present) | 67 (55 of them the install path) | 9 (es skirmish header) | 2 | 2 | 0 |
+
+  The Arial run (made with the install present) includes 55 findings of this machine's
+  install path in Options → About and the first-run screen, now counted as
+  `clipped_content`; the Noto runs are made like CI, without an install. `docs/ui-audit/baseline.json` is rewritten for `fonts=noto` (the CI
+  config: no install); the handheld gate passes with and without the install. The old CI
+  baseline already failed on main before this change (`clipped 1 > 0`, Italian Analysis line).
+- **Stills** in `docs/ui-font-noto/` (README there): main menu, Options → Interface, skirmish
+  setup, match HUD with a unit selected, team share panel, before (FA fonts) and after (Noto) at
+  1920×1080 (UI scale 1) and 2560×1440 (UI scale 2), German after, and zoomed crops of the
+  economy bar, unit view and options. `farust ui-snapshots --review DIR [--game-dir DIR]`
+  writes such full-size stills; the approved snapshot set (498 thumbnails) is re-approved.
+- **Binary:** +238 KB (56 440 360 → 56 678 824 bytes, +0.42 %); the two new subsets are 134.6 KB of it.
+- Presentation only: sim hash `35db8f2bd7a6faf2`, RULES_VERSION 44, settings schema 20 (a
+  missing `ui_font` reads as `noto`).
+- Checks: fmt, clippy `-D warnings`, 1694 tests passed / 0 failed / 26 ignored, golden pins
+  0 of 6 changed, signoff check clean, perf gate −8.4 % (limit −10 %, PASS; load average 30–46
+  from parallel AI games, sim code untouched).
+- **Open for the owner:** the look check (`p262-ui-font-noto`); whether Classic should follow
+  `ui_font` after all; Medium for titles vs Bold; the `fa` look keeps its old findings
+  (Spanish skirmish header overlap, a few cut labels) since Classic stays as it is; a line
+  crosses the third text line of the right-hand enhancement rows in `HUD/*/Upgrades` with
+  either font (not a font issue, not changed here).
+
 ### Arc AM — A clean interface (UI)
 
 Design rule for the arc: quiet surfaces, one accent colour, few lines, sentence case, the

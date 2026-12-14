@@ -3882,6 +3882,15 @@ impl HudBufs<'_> {
             }
         }
     }
+    /// [`Self::draw_px`] that first shrinks text wider than `max_w` (to `min_px` at most,
+    /// baseline kept) and only then shortens it with "...".
+    #[allow(clippy::too_many_arguments)]
+    fn draw_px_shrink(&mut self, x: f32, y: f32, px: f32, min_px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
+        let w = self.measure_px(s, px, strong);
+        let fit = if w > max_w && w > 0.0 { ((px * max_w / w) * 2.0).floor() / 2.0 } else { px };
+        let small = fit.clamp(min_px.min(px), px);
+        self.draw_px(x, y + (px - small) * 0.9, small, strong, s, max_w, c);
+    }
     /// Phase 172: right-aligned fitted text ending at `right_x`.
     #[allow(clippy::too_many_arguments)]
     fn draw_px_right(&mut self, right_x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
@@ -4008,7 +4017,7 @@ fn draw_share_panel(
     let in_col = [0.56, 0.96, 0.52, 1.0];
     let label = |b: &mut HudBufs, x: f32, y: f32, px_size: f32, strong: bool, s: &str, mw: f32, c: [f32; 4]| {
         hud_audit_set_bounds(Some(Rect::new(x, y - 1.0, mw.max(4.0), px_size + 6.0)));
-        b.draw_px(x, y, px_size, strong, s, mw, c);
+        b.draw_px_shrink(x, y, px_size, px_size * 0.8, strong, s, mw, c);
     };
     // Summary: gross, out, in, net per resource (players), or the hint for observers.
     let sy = py + 46.0;
@@ -4757,7 +4766,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             b.fg([ir[0] + 5.0, ir[1] + 1.0, 6.0, 3.0], [1.0, 0.84, 0.35, 1.0]);
         }
         let label = crate::loc::tr("hud.upgrades", "Upgrades");
-        b.draw_px(r[0] + 21.0, r[1] + 7.0, 10.0, true, &label, r[2] - 23.0, [1.0, 0.92, 0.62, 1.0]);
+        b.draw_px_shrink(r[0] + 21.0, r[1] + 7.0, 10.0, 9.0, true, &label, r[2] - 23.0, [1.0, 0.92, 0.62, 1.0]);
     }
 
     drop(_p_card);
@@ -4969,24 +4978,35 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 (_, Some(q)) => format!("#{q}"),
                 _ => String::new(),
             };
+            let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
             let bw = if badge.is_empty() { 0.0 } else { b.measure_px(&badge, 10.0, true) + 6.0 };
-            if !badge.is_empty() {
+            // The name comes first: when it does not fit beside a long "installed" badge
+            // even at its smallest size, the badge takes the (already paid) price's line.
+            let installed_line = row.state == EnhState::Installed
+                && !badge.is_empty()
+                && b.measure_px(&enh_lbl, 9.5, true) + bw > right - tx;
+            let bw = if installed_line { 0.0 } else { bw };
+            if bw > 0.0 {
                 b.draw_px_right(right, r[1] + 4.0, 10.0, true, &badge, bw, txt);
             }
-            let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
-            b.draw_px(tx, r[1] + 3.0, 11.5, true, &enh_lbl, (right - bw - tx).max(8.0), txt);
+            b.draw_px_shrink(tx, r[1] + 3.0, 11.5, 9.5, true, &enh_lbl, (right - bw - tx).max(8.0), txt);
             let cost = crate::loc::tr("hud.enh.cost", "M {m}  E {e}  {t} s")
                 .replace("{m}", &(row.cost_mass / SCALE).to_string())
                 .replace("{e}", &(row.cost_energy / SCALE).to_string())
                 .replace("{t}", &crate::upgrades::build_secs(row.build_work, own_rate).to_string());
             let sub = if row.state == EnhState::Locked { [0.70, 0.74, 0.80, 1.0] } else { [0.84, 0.90, 0.96, 1.0] };
-            b.draw_px(tx, r[1] + 17.0, 10.0, false, &cost, (r[0] + r[2] - 5.0 - tx).max(8.0), sub);
+            let line2_w = (r[0] + r[2] - 5.0 - tx).max(8.0);
+            if installed_line {
+                b.draw_px(tx, r[1] + 17.0, 10.0, true, &badge, line2_w, txt);
+            } else {
+                b.draw_px(tx, r[1] + 17.0, 10.0, false, &cost, line2_w, sub);
+            }
             if full && let (Some(t), Some(sp)) = (enh_type, spec) {
                 let (line, col) = match crate::upgrades::lock_reason(t, row, &installed) {
                     Some(why) => (why, [1.0, 0.70, 0.42, 1.0]),
                     None => (crate::upgrades::effect_summary(session.world.catalog(), t, sp), [0.78, 0.86, 0.92, 1.0]),
                 };
-                b.draw_px(tx, r[1] + 30.0, 10.0, false, &line, (r[0] + r[2] - 5.0 - tx).max(8.0), col);
+                b.draw_px_shrink(tx, r[1] + 30.0, 10.0, 9.0, false, &line, (r[0] + r[2] - 5.0 - tx).max(8.0), col);
             }
         }
         // Phase 198: Remove (installed) and cancel (queued / running) buttons.

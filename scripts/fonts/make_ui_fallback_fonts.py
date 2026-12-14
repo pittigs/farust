@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Phase 170: builds the bundled UI fallback fonts in assets/fonts/.
+"""Phase 170: builds the bundled UI fonts in assets/fonts/.
 
 - NotoSans-UI-subset.ttf: Noto Sans Regular (SIL OFL 1.1), Latin-1, Latin Extended-A / B,
-  Greek and Cyrillic (Polish and Czech letters the 3x5 fallback font lacks).
+  Greek and Cyrillic. The interface body font (`ui_font=noto`, the default) and the
+  fallback for letters the FA fonts or the 3x5 font lack.
+- NotoSans-Medium-UI-subset.ttf, NotoSans-Bold-UI-subset.ttf: Noto Sans Medium and Bold
+  (SIL OFL 1.1), the same characters: the title and bold interface fonts.
 - NotoSansCJK-UI-subset.ttf: Noto Sans CJK SC Regular (SIL OFL 1.1), subset to every
   character of data/loc/farust/*.lua plus Latin, Cyrillic, Greek, CJK punctuation,
   fullwidth forms and Hangul compatibility jamo (IME preedit), converted from CFF cubic
@@ -92,6 +95,8 @@ def build(src, number, unicodes, out, to_glyf):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--latin", default="/usr/share/fonts/noto/NotoSans-Regular.ttf")
+    ap.add_argument("--latin-medium", default="/usr/share/fonts/noto/NotoSans-Medium.ttf")
+    ap.add_argument("--latin-bold", default="/usr/share/fonts/noto/NotoSans-Bold.ttf")
     ap.add_argument("--cjk", default="/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc")
     ap.add_argument("--cjk-index", type=int, default=2, help="TTC index of Noto Sans CJK SC")
     ap.add_argument("--arabic", default="/usr/share/fonts/noto/NotoSansArabic-Regular.ttf")
@@ -100,6 +105,8 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     latin = ranges((0x20, 0x7E), (0xA0, 0x24F), (0x370, 0x3FF), (0x400, 0x4FF), (0x2010, 0x2027), (0x20AC, 0x20AC))
     build(a.latin, 0, latin, os.path.join(out_dir, "NotoSans-UI-subset.ttf"), True)
+    build(a.latin_medium, 0, latin, os.path.join(out_dir, "NotoSans-Medium-UI-subset.ttf"), True)
+    build(a.latin_bold, 0, latin, os.path.join(out_dir, "NotoSans-Bold-UI-subset.ttf"), True)
     cjk = loc_chars() | ranges(
         (0x20, 0x7E), (0xA0, 0x24F), (0x370, 0x3FF), (0x400, 0x4FF), (0x2000, 0x206F), (0x20A0, 0x20CF),
         (0x2100, 0x214F), (0x2190, 0x21FF), (0x2212, 0x2212), (0x25A0, 0x25FF), (0x3000, 0x303F),

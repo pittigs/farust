@@ -177,6 +177,26 @@ impl Draw<'_> {
         }
     }
 
+    /// [`Self::text`] that first shrinks text wider than `max_w` (to `min_px` at most,
+    /// baseline kept) and only then shortens it with "...".
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_shrink(
+        &mut self,
+        x: f32,
+        y: f32,
+        px: f32,
+        min_px: f32,
+        strong: bool,
+        s: &str,
+        max_w: f32,
+        c: [f32; 4],
+    ) {
+        let w = self.measure(s, px, strong);
+        let fit = if w > max_w && w > 0.0 { ((px * max_w / w) * 2.0).floor() / 2.0 } else { px };
+        let small = fit.clamp(min_px.min(px), px);
+        self.text(x, y + (px - small) * 0.9, small, strong, s, max_w, c);
+    }
+
     /// Text at `(x, y)` (top-left) fitted into `max_w`.
     #[allow(clippy::too_many_arguments)] // immediate-mode text: position, size, weight, string, width, colour
     pub fn text(&mut self, x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
