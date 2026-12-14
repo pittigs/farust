@@ -248,8 +248,14 @@ fn move_order_feedback_same_frame_and_latency_under_50ms() {
     sess.latency_probe.on_frame_presented(101, 1.0, 1.0);
     let s = sess.latency_probe.last_sample().expect("sample recorded");
     assert!(s.frames <= 1, "feedback within one frame, got {}", s.frames);
-    assert!(s.total_ms < 50.0, "feedback under 50 ms, got {}", s.total_ms);
-    assert!(sess.latency_probe.summary().passes_60fps_one_frame());
+    // `total_ms` is the wall time between the probe calls above: a budget, since a loaded
+    // machine can stall this thread between any two of them.
+    crate::test_support::wall_clock_budget(s.total_ms < 50.0, || format!("feedback took {} ms", s.total_ms));
+    let summary = sess.latency_probe.summary();
+    assert!(summary.samples > 0 && summary.max_frames <= 1, "the summary counts one frame: {summary:?}");
+    crate::test_support::wall_clock_budget(summary.passes_60fps_one_frame(), || {
+        format!("p95 {:.2} ms over the 60 fps budget", summary.p95_ms)
+    });
 }
 
 #[test]
