@@ -1269,6 +1269,76 @@ source = "Phase 150, Done: ... owner has not yet listened to the mix; Phase 221 
 state = "open"
 note = ""
 
+[[item]]
+id = "p221-fight-mix"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "listening"
+look = "Listen to a fight before and after Phase 221: each weapon its own fire sound, beams that start, hold and stop once, impacts by what was hit, movement start / loop / stop, unit deaths."
+how = "Play the two rendered mixes if they still exist, then work through the per-faction listening list in the Phase 221 section in a match."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+scratch = "/tmp/farust-phase221/fight_after_scmp009_t3500-4700.wav"
+tool = "farust audio coverage --keys --check"
+source = "Phase 221 heading: nothing listened to, awaiting the owner; the listening list per faction in its section."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-structure-hums"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "listening"
+look = "Are the constant hums of finished structures (power, mass, shields) too present in a base?"
+how = "Stand the camera in a finished base with generators, extractors and a shield and listen for a minute."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+source = "Phase 221, decisions for the owner (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-voice-limits"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "decision"
+look = "Two voice-line limits are proposals because FA has no rule for them: 'shield down' at most every 60 s; 'storage low' and 'storage empty' of one resource share one replay clock."
+how = "Play a match with shields and a full or empty storage and judge how often the lines come."
+scene = ""
+options = ["keep both proposals", "change them (say how in the note)"]
+source = "Phase 221, decisions for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-ambient"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "decision"
+look = "FA maps have no ambient sound. Keep farust's own biome ambience (Phase 43) or go silent like FA?"
+how = "Listen to a quiet moment on a map with the camera away from any base."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+options = ["keep the biome ambience", "silent like FA"]
+source = "Phase 221, decisions for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-uef-nuke-two-cues"
+phase = 221
+faction = "uef"
+area = "sound"
+kind = "decision"
+look = "The UEF nuke impact plays the UEF and the Cybran impact cue together (from Phase 207). Intended?"
+how = "Launch a UEF nuke and listen to the impact."
+scene = "map SCMP_001; armies uef cybran; nuke; camera 300 0.95"
+options = ["keep both cues", "UEF cue only"]
+source = "Phase 221, decisions for the owner (4)."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- AI
 
 [[item]]
