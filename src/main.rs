@@ -61,6 +61,7 @@ mod controls;
 mod crash;
 mod dds;
 mod dds_decode;
+mod death_fx;
 mod decals;
 mod desync_bisect;
 mod det_math;
@@ -329,6 +330,7 @@ pub const USAGE: &[&str] = &[
     "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
     "  farust aeon-pool snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M] [--tag NAME]   (Phase 159: Aeon build mercury pool before / after shots; FARUST_AEON_POOL=0 = before)",
     "  farust nuke-fx snapshot [GAME_DIR] [--faction F] [--two] [--distances 80,700] [--out DIR]   (Phase 207: staged FA nukes, frames at 0/1/3/6/12 s with pixel coverage; FARUST_NUKE_FX=0 = before)",
+    "  farust death-fx parity|budget|snapshot [GAME_DIR] [--faction F,..] [--units A,B] [--out FILE|DIR] [--check] [--times 0.3,1,2,4,8] [--water]   (Phase 217: unit deaths and wrecks against FA; FARUST_DEATH_FX=0 = before)",
     "  farust weapon-fire parity|snapshot [GAME_DIR] [--faction F] [--units A,B] [--out FILE|DIR] [--check] [--water]   (Phase 208 / 214: per-weapon fire looks against FA; FARUST_PER_WEAPON_FX=0 = before)",
     "  farust build-looks snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--scenes pgen,landfactory,factory_tank] [--progress 10,50,90] [--zoom 8,play] [--tag NAME] [--content]   (Phase 202: FA Seraphim / Aeon build looks before / after; FARUST_BUILD_LOOKS=0 = before)",
     "  farust construction snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--progress 10,40,70,100] [--map M] [--size WxH] [--distance M] [--structure factory|generator|radar] [--content DIR] [--crop F] [--frames]   (Phase 191: per-faction construction look, the commander building one structure, frames side by side)",
@@ -485,6 +487,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "weapon-fire" => weapon_fire::cmd(args),
         "build-looks" => build_looks::cmd(args),
         "nuke-fx" => nuke_fx::cmd(args),
+        "death-fx" => death_fx::parity::cmd(args),
         "construction" => construction_style::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "ai-report" => ai_report::cmd(args, parse_game_options(args)?),

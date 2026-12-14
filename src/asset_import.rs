@@ -2616,8 +2616,16 @@ impl ContentUnit {
                 .clips
                 .iter()
                 .filter(|(c, _, _)| c == "death" || c.starts_with("death."))
-                .map(|(c, _, _)| crate::scene::DeathAnimInfo { path: format!("content/{c}"), rate: 1.0 })
+                .map(|(c, _, _)| crate::scene::DeathAnimInfo {
+                    path: format!("content/{c}"),
+                    rate: 1.0,
+                    weight: 1.0,
+                    rate_min: 1.0,
+                    rate_max: 1.0,
+                })
                 .collect(),
+            // Phase 217: content units take their death class from the sim type (renderer).
+            death: crate::death_fx::DeathBp::default(),
             build_anim: path("build"),
             build_rate: 1.0,
             open_anim: None,

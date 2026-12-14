@@ -65,6 +65,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_CONTENT_NAME_RULES` | =1 moves content bones by their name again (wheels, rotors, doors; Phase 212 before / after) |
 | `FARUST_PER_WEAPON_FX` | =0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots) |
 | `FARUST_NUKE_FX` | =0 draws nukes as the Phase 144 burst (Phase 207 before / after shots) |
+| `FARUST_DEATH_FX` | =0 draws unit deaths as the Phase 144 burst and crater (Phase 217 before / after shots) |
 | `FARUST_AEON_POOL` | =0 turns off the Aeon build mercury pool (Phase 159 before / after shots) |
 | `FARUST_BUILD_LOOKS` | =0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots) |
 | `FARUST_TARMACS` | =0 turns off FA's tarmac pads under structures (Phase 219 before / after shots) |

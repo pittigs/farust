@@ -476,6 +476,11 @@ pub struct WeaponDisplayInfo {
 pub struct DeathAnimInfo {
     pub path: String,
     pub rate: f32,
+    /// Phase 217: `Weight`, `AnimationRateMin` / `Max` (FA's `ChooseAnimBlock` and rate roll;
+    /// both rates 1 when absent).
+    pub weight: f32,
+    pub rate_min: f32,
+    pub rate_max: f32,
 }
 
 /// Phase 77: one entry of a blueprint's `Display.Mesh.LODs` chain (unit or prop). Paths are
@@ -529,6 +534,8 @@ pub struct UnitDisplayInfo {
     pub icon_fade_in_zoom: f32,
     /// `Display.AnimationDeath[]` clips (played before the wreck appears).
     pub death_anims: Vec<DeathAnimInfo>,
+    /// Phase 217: size, class, wreck and script fields FA's death threads read.
+    pub death: crate::death_fx::DeathBp,
     /// `Display.AnimationBuild` (factory build arms / engineer open).
     pub build_anim: Option<String>,
     /// `Display.AnimationBuildRate` (`1.0` when absent).
@@ -685,7 +692,16 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
                     let path = e.get_str("Animation").and_then(norm_asset_path)?;
                     let lo = e.get_f64("AnimationRateMin").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
                     let hi = e.get_f64("AnimationRateMax").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(lo);
-                    Some(DeathAnimInfo { path, rate: ((lo + hi) * 0.5).clamp(0.1, 10.0) as f32 })
+                    let both = e.get_f64("AnimationRateMin").is_some() && e.get_f64("AnimationRateMax").is_some();
+                    let (rmin, rmax) = if both { (lo as f32, hi as f32) } else { (1.0, 1.0) };
+                    let weight = e.get_f64("Weight").filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0) as f32;
+                    Some(DeathAnimInfo {
+                        path,
+                        rate: ((lo + hi) * 0.5).clamp(0.1, 10.0) as f32,
+                        weight,
+                        rate_min: rmin,
+                        rate_max: rmax,
+                    })
                 })
                 .collect()
         })
@@ -751,6 +767,8 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
     UnitDisplayInfo {
         lods,
         icon_fade_in_zoom,
+        // The unit id (its script) is set by the renderer, which knows it.
+        death: crate::death_fx::parse_death_bp("", bp),
         walk_anim: anim_str("AnimationWalk"),
         idle_anim: anim_str("AnimationIdle"),
         walk_rate,

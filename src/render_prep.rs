@@ -237,6 +237,8 @@ const FACTORY_DOOR_HOLD_SECS: f32 = 2.2;
 /// Death clips are capped / held on their last frame this long before the wreck appears.
 const DEATH_MAX_SECS: f32 = 5.0;
 const DEATH_HOLD_SECS: f32 = 0.25;
+/// Phase 217: FA plays death clips at their full length; this only bounds a broken clip.
+const DEATH_FA_MAX_SECS: f32 = 60.0;
 /// Trailing sim ticks a PNG snapshot pre-builds (CPU only) so diff-derived effects have history.
 pub const SNAPSHOT_WARMUP_TICKS: u64 = 40;
 
@@ -1154,6 +1156,8 @@ struct UnitFxInfo {
     build_rate: f32,
     /// Phase 209: bubbles over a moving seabed walker (FA `MovementEffects.Seabed` `UnderWater01`).
     seabed_bubbles: bool,
+    /// Phase 217: FA's death data (class, size, wreck layers, clip weights).
+    death: crate::death_fx::DeathSpec,
 }
 
 /// Barrel pitch toward a target `dist` m away and `dy` m higher. Phase 193: a sim artillery
@@ -1217,6 +1221,7 @@ impl Default for UnitFxInfo {
             recoil_return_secs: RECOIL_RETURN_SECS,
             build_rate: 1.0,
             seabed_bubbles: false,
+            death: crate::death_fx::DeathSpec::default(),
         }
     }
 }
@@ -2024,8 +2029,76 @@ struct Dying {
     type_id: String,
     inst: GpuUnitInstance,
     start: f32,
-    clip: usize,
+    /// Phase 217: the death clip (`None`: the unit stands until FA removes it).
+    clip: Option<usize>,
+    /// Phase 217: FA's rolled clip rate.
+    rate: f32,
+    /// Seconds the unit is drawn (the wreck appears after).
     secs: f32,
+    /// Phase 217: a ship that sank with its clip (its wreck rests on the bed at once).
+    sunk: bool,
+}
+
+/// Phase 217: where and how a unit died (FA layer, origin, bones), for
+/// [`crate::death_fx::plan`].
+#[allow(clippy::too_many_arguments)]
+fn death_ctx(
+    id: u32,
+    st: &UnitVis,
+    d: FxUnit,
+    a: &UnitRenderAssets,
+    scmap: &crate::scmap::ScMap,
+    water: Option<f32>,
+    on_screen: bool,
+    zb: f32,
+) -> crate::death_fx::DeathCtx {
+    use crate::death_fx::{DeathClass, layer};
+    let inst = st.last_inst.filter(|_| on_screen);
+    let origin = inst.map(|i| [i.row0[3], i.row1[3], i.row2[3]]).unwrap_or([d.pos[0], d.pos[1] - 0.9 * zb, d.pos[2]]);
+    let floor = crate::scene::sample_scmap_height(scmap, origin[0], origin[2]);
+    let surface = water.map_or(floor, |wl| floor.max(wl));
+    let class = a.fx.death.bp.class;
+    let lay = if class == DeathClass::Air && origin[1] - surface > 0.5 {
+        layer::AIR
+    } else if let Some(wl) = water.filter(|wl| floor < wl - 0.1) {
+        if class == DeathClass::Sub {
+            layer::SUB
+        } else if origin[1] < wl - 0.5 {
+            layer::SEABED
+        } else {
+            layer::WATER
+        }
+    } else {
+        layer::LAND
+    };
+    let mut bones = Vec::new();
+    let mut clip_secs = Vec::new();
+    if let Some(rig) = a.rig.as_ref() {
+        clip_secs = rig.death.iter().map(|c| c.clip.duration()).collect();
+        if let Some(i) = inst {
+            bones.reserve(rig.bones.len());
+            for (k, b) in rig.bones.iter().enumerate() {
+                let p = rig.bone_norm_pos(k, crate::sca::AimPose::default());
+                let row = |r: [f32; 4]| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3];
+                bones.push((b.name.clone(), [row(i.row0), row(i.row1), row(i.row2)]));
+            }
+        }
+    }
+    let pos = if lay == layer::AIR {
+        origin
+    } else {
+        [origin[0], if lay == layer::WATER { surface } else { origin[1] }, origin[2]]
+    };
+    crate::death_fx::DeathCtx {
+        unit_id: id,
+        pos,
+        yaw: st.heading,
+        layer: lay,
+        radius: d.radius,
+        clip_secs,
+        bones,
+        scale: 1.0,
+    }
 }
 
 /// A projectile to draw this frame.
@@ -2270,6 +2343,8 @@ struct LivingFrame {
     nukes: Vec<crate::nuke_fx::NukeSequence>,
     /// Phase 207: camera shakes of those nukes not yet taken by the live view.
     nuke_shakes: Vec<crate::nuke_fx::Shake>,
+    /// Phase 217: deaths playing FA's death threads.
+    deaths: Vec<crate::death_fx::DeathRun>,
 }
 
 /// Phase 202: where FA's slider and build shader put a construction ghost this frame.
@@ -4604,11 +4679,17 @@ fn build_unit_rig_and_fx(
             rig.idle = clip_opt(&inf.idle_anim).filter(|_| script_plays_idle);
             rig.walk_rate = (inf.max_speed / inf.walk_rate).clamp(0.2, 4.0);
             rig.walk_stride = inf.walk_rate * norm_scale / inf.uniform_scale.max(1e-3);
-            rig.death = inf
+            // Phase 217: the clips that load, with FA's weight and rate range alongside.
+            (rig.death, fx.death.anims) = inf
                 .death_anims
                 .iter()
-                .filter_map(|d| Some(crate::sca::OneShotClip { clip: clip_path(&d.path)?, rate: d.rate }))
-                .collect();
+                .filter_map(|d| {
+                    let w =
+                        crate::death_fx::AnimChoice { weight: d.weight, rate_min: d.rate_min, rate_max: d.rate_max };
+                    Some((crate::sca::OneShotClip { clip: clip_path(&d.path)?, rate: d.rate }, w))
+                })
+                .unzip();
+            fx.death.bp = inf.death.clone();
 
             // Work, door & upgrade clips, chosen from the blueprint as FA plays them (Phase 161,
             // see `choose_work_clips`); the first candidate whose bones resolve wins.
@@ -4840,6 +4921,26 @@ fn build_unit_rig_and_fx(
             150.0
         }
     };
+    fx.death.bp.script = crate::death_fx::Script::of(&utype.id);
+    if fx.death.bp.size[0] <= 0.0 {
+        // Content units (and FA units without a blueprint here): the class and size from the
+        // sim type, no FA wreck data (they keep the sim's wreck).
+        let s = crate::sim::SCALE as f32;
+        fx.death.bp.size = utype.size.map(|v| v as f32 / s);
+        fx.death.bp.class = if utype.role == crate::skirmish::Role::Commander {
+            crate::death_fx::DeathClass::Commander
+        } else if !is_mobile {
+            crate::death_fx::DeathClass::Structure
+        } else if is_air {
+            crate::death_fx::DeathClass::Air
+        } else if utype.domain == NavDomain::Naval {
+            crate::death_fx::DeathClass::Sea
+        } else {
+            crate::death_fx::DeathClass::Mobile
+        };
+        fx.death.bp.wreck = true;
+        fx.death.bp.wreck_layers = crate::death_fx::layer::LAND | crate::death_fx::layer::SEABED;
+    }
     (rig, fx, lod_cutoff)
 }
 
@@ -5975,6 +6076,20 @@ impl LivingBattlefield {
         self.asset(type_id).map(|a| a.fx.clone()).unwrap_or_default()
     }
 
+    /// Phase 217 (`death-fx`): the death data, clip lengths (s at rate 1) and effect library.
+    pub(crate) fn death_spec(&self, type_id: &str) -> Option<crate::death_fx::DeathSpec> {
+        self.asset(type_id).map(|a| a.fx.death.clone())
+    }
+
+    pub(crate) fn death_clip_lens(&self, type_id: &str) -> Vec<f32> {
+        let rig = self.asset(type_id).and_then(|a| a.rig.as_ref());
+        rig.map(|r| r.death.iter().map(|c| c.clip.duration()).collect()).unwrap_or_default()
+    }
+
+    pub(crate) fn effect_library(&self) -> &crate::effects::EffectLibrary {
+        &self.effects
+    }
+
     /// Borrowing form of [`Self::fx_info`] (no per-unit `String` clones on the hot path).
     fn fx_ref(&self, type_id: &str) -> &UnitFxInfo {
         match self.asset(type_id) {
@@ -6208,6 +6323,7 @@ impl LivingBattlefield {
             f.wrecks_seen.clear();
             f.nukes.clear();
             f.nuke_shakes.clear();
+            f.deaths.clear();
             f.dead_poses.clear();
             f.prev_proj.clear();
             f.proj_hidden.clear();
@@ -6628,7 +6744,36 @@ impl LivingBattlefield {
                         DeadPose { yaw: st.heading, pitch: st.pitch, roll: st.bank, world_y, was_air, impacted: false },
                     );
                 }
-                if !f.primed || st.last_inst_frame + 3 < frame_no {
+                let on_screen = f.primed && st.last_inst_frame + 3 >= frame_no;
+                // Phase 217: FA's death thread for this type and place (clip by weight, timing,
+                // explosions, wreck moment), drawn by a `DeathRun`.
+                if f.primed
+                    && crate::death_fx::enabled()
+                    && let (Some(d), Some(a)) = (st.vis_fx, st.asset_idx.and_then(|i| self.assets.get(i)))
+                {
+                    let ctx = death_ctx(id, &st, d, a, scmap, water, on_screen, zb);
+                    let plan = crate::death_fx::plan(&a.fx.death, &ctx);
+                    f.deaths.push(crate::death_fx::DeathRun::new(&plan, &a.fx.death, &ctx));
+                    if on_screen
+                        && let Some(inst) = st.last_inst
+                        && plan.hold > 0.0
+                    {
+                        let (clip, rate) = plan.clip.map_or((None, 1.0), |(c, r)| (Some(c), r));
+                        let secs = plan.hold.min(DEATH_FA_MAX_SECS);
+                        f.dying.push(Dying {
+                            id,
+                            type_id: st.type_id,
+                            inst,
+                            start: t,
+                            clip,
+                            rate,
+                            secs,
+                            sunk: plan.sinks,
+                        });
+                    }
+                    continue;
+                }
+                if !on_screen {
                     continue;
                 }
                 if let (Some(inst), Some(rig)) =
@@ -6636,16 +6781,30 @@ impl LivingBattlefield {
                     && !rig.death.is_empty()
                 {
                     let clip = (id as usize) % rig.death.len();
-                    let secs = rig.death[clip].play_secs().clamp(0.3, DEATH_MAX_SECS);
-                    f.dying.push(Dying { id, type_id: st.type_id, inst, start: t, clip, secs });
+                    let secs = rig.death[clip].play_secs().clamp(0.3, DEATH_MAX_SECS) + DEATH_HOLD_SECS;
+                    let rate = rig.death[clip].rate;
+                    f.dying.push(Dying {
+                        id,
+                        type_id: st.type_id,
+                        inst,
+                        start: t,
+                        clip: Some(clip),
+                        rate,
+                        secs,
+                        sunk: false,
+                    });
                 }
             }
         }
         if f.primed && !vanished_fx.is_empty() {
             vanished_fx.sort_unstable_by_key(|(id, _)| *id);
+            let staged = crate::death_fx::enabled();
             for (_, d) in vanished_fx {
-                // Phase 144: every death flashes light onto the terrain around it.
-                f.vfx.spawn_ground_flash(d.pos, if d.acu { 34.0 } else { (d.radius * zb * 2.2).clamp(2.0, 26.0) });
+                // Phase 144: every death flashes light onto the terrain around it (Phase 217:
+                // FA's `CreateFlash` light comes with the death's explosions).
+                if !staged {
+                    f.vfx.spawn_ground_flash(d.pos, if d.acu { 34.0 } else { (d.radius * zb * 2.2).clamp(2.0, 26.0) });
+                }
                 if d.acu && crate::nuke_fx::enabled() {
                     // Phase 207: FA's ACU death weapons spawn their faction's strategic-nuke
                     // controller (UEL0001 TIFMissileNukeCDR → UEFNukeEffectController01, UAL0001
@@ -6668,6 +6827,8 @@ impl LivingBattlefield {
                         );
                     }
                     f.vfx.spawn_acu_nuke(d.pos);
+                } else if staged {
+                    // Phase 217: the death's `DeathRun` plays FA's explosions.
                 } else {
                     let rad = d.radius * zb * 1.4;
                     let exp_fx = self.effects.explosion_fx(rad);
@@ -6712,7 +6873,25 @@ impl LivingBattlefield {
                     let (dy, _, _, hit) = air_wreck_fall(age, WRECK_AIR_FALL_SECS, start_dy, w.id);
                     if hit {
                         dp.impacted = true;
-                        f.vfx.spawn_explosion([wx, surface_y + 0.5, wz], 1.1 * zb);
+                        let spec = self.asset(&w.type_id).map(|a| &a.fx.death);
+                        if let Some(spec) = spec.filter(|_| crate::death_fx::enabled()) {
+                            // Phase 217: `AirUnit.OnImpact` → the death thread on the ground.
+                            let wet = water.is_some_and(|wl| floor < wl - 0.1);
+                            let ctx = crate::death_fx::DeathCtx {
+                                unit_id: w.id,
+                                pos: [wx, surface_y, wz],
+                                yaw: dp.yaw,
+                                layer: if wet { crate::death_fx::layer::WATER } else { crate::death_fx::layer::LAND },
+                                radius: 1.0,
+                                clip_secs: Vec::new(),
+                                bones: Vec::new(),
+                                scale: 1.0,
+                            };
+                            let plan = crate::death_fx::impact_plan(spec, &ctx);
+                            f.deaths.push(crate::death_fx::DeathRun::new(&plan, spec, &ctx));
+                        } else {
+                            f.vfx.spawn_explosion([wx, surface_y + 0.5, wz], 1.1 * zb);
+                        }
                     } else if fx_step && (tick + u64::from(w.id)).is_multiple_of(2) {
                         f.vfx.spawn_missile_trail([wx, surface_y + dy, wz]);
                     }
@@ -6736,17 +6915,22 @@ impl LivingBattlefield {
         // Finished death clips: the wreck (same id) appears now, with a puff of smoke.
         let mut finished = Vec::new();
         f.dying.retain(|d| {
-            let keep = t - d.start < d.secs + DEATH_HOLD_SECS;
+            let keep = t - d.start < d.secs;
             if !keep {
-                finished.push((d.id, [d.inst.row0[3], d.inst.row1[3], d.inst.row2[3]]));
+                finished.push((d.id, [d.inst.row0[3], d.inst.row1[3], d.inst.row2[3]], d.sunk));
             }
             keep
         });
-        for (id, p) in finished {
+        let staged = crate::death_fx::enabled();
+        for (id, p, sunk) in finished {
             if let Some((s, _)) = f.wrecks_seen.get_mut(&id) {
-                *s = t;
+                // Phase 217: a ship's sinking clip already took it down; its (sim) wreck
+                // rests on the bed.
+                *s = if sunk { f32::NEG_INFINITY } else { t };
             }
-            f.vfx.spawn_explosion(add_scaled(p, [0.0, 1.0, 0.0], 0.6 * zb), 0.7 * zb);
+            if !staged {
+                f.vfx.spawn_explosion(add_scaled(p, [0.0, 1.0, 0.0], 0.6 * zb), 0.7 * zb);
+            }
         }
 
         drop(_sec);
@@ -7595,6 +7779,18 @@ impl LivingBattlefield {
             nukes.retain(crate::nuke_fx::NukeSequence::alive);
             f.nukes = nukes;
         }
+        // Phase 217: deaths play FA's death threads (sim-time paced; nothing runs while no one dies).
+        if !f.deaths.is_empty() {
+            let step_dt = if f.primed { dt } else { 0.05 };
+            let ground = |x: f32, z: f32| crate::play::sample_terrain_y(scmap, x, z);
+            let mut deaths = std::mem::take(&mut f.deaths);
+            for r in &mut deaths {
+                r.advance(step_dt, &ground, &mut f.vfx, &self.effects);
+                f.nuke_shakes.append(&mut r.shakes);
+            }
+            deaths.retain(crate::death_fx::DeathRun::alive);
+            f.deaths = deaths;
+        }
         // A fresh renderer (snapshot) advances newly seeded particles into mid-life.
         f.vfx.step(if f.primed { dt } else { 0.05 });
         f.primed = true;
@@ -7921,13 +8117,21 @@ impl LivingBattlefield {
             // Death clips.
             for d in &f.dying {
                 let Some(rig) = self.asset(&d.type_id).and_then(|a| a.rig.as_ref()) else {
+                    // Phase 217: a unit without a rig stands as it was last drawn.
+                    let mut inst = d.inst;
+                    inst.extra[0] = 0.0;
+                    batches.push_always(&d.type_id, inst);
                     continue;
                 };
-                let Some(clip) = rig.death.get(d.clip) else {
-                    continue;
+                let clip = d.clip.and_then(|c| rig.death.get(c));
+                let pose = match clip {
+                    Some(clip) => {
+                        let ct = ((t - d.start) * d.rate).clamp(0.0, clip.clip.duration());
+                        rig.sample_pose(Some(&clip.clip), ct, false)
+                    }
+                    // Phase 217: no clip: the unit stands (rest pose) until FA removes it.
+                    None => rig.sample_pose(None, 0.0, false),
                 };
-                let ct = ((t - d.start) * clip.rate).clamp(0.0, clip.clip.duration());
-                let pose = rig.sample_pose(Some(&clip.clip), ct, false);
                 let mut mats = rig.palette_from_pose(&pose, crate::sca::AimPose::default());
                 // Phase 139: a falling unit keeps its lowest point on the ground too.
                 if let Some(g) = self.asset(&d.type_id).and_then(|a| a.ground.as_ref()) {
