@@ -18768,6 +18768,202 @@ scenes in every run, branch within the trunk's own run-to-run spread.
   only. No tag `v1.0.0` without the owner's explicit go (standing).
 - Exit: no open blocker from the playtest; the launch review (121) can start.
 
+## Roadmap — Phases 250–260: an AI that works things out, bombs, team play (planned 2026-12-14)
+
+**Asked (owner, 2026-12-14).** "our created ai has a strong focus on land", compare it with
+FAF's M27; then: "please dont set anything fix, fix means scripted and predictable so it
+should adjust how much air is needed and so on"; the promised siege and defensive play "didnt
+happen yet"; "sometimes the bombs look off"; "the team sharing is not good done right now";
+"do a check if there are any fixed values which should not be fixed".
+
+**Reference read.** M27AI (github.com/maudlin27/M27AI, about 96 000 lines of Lua, superseded
+by the same author's M28AI) was read for ideas only: no Lua, table or unit number is copied.
+What it does that this AI does not:
+- air factories by need (fighters wanted, scouts, torpedo bombers, transports), bounded by
+  mass and energy income, with 15–50 % of mass going to air at T3 depending on air control;
+- land factories cut on low mass, while an experimental is built and near the unit cap;
+- bomber effectiveness tracked as mass killed against mass cost per tier;
+- an artillery share of 10–60 % from the enemy's point-defence threat, skirmishers kept only
+  while they pay back;
+- many platoons matched against enemy threat groups;
+- commander upgrades and commander-centred play; shot and bomb dodging, kiting, split fire;
+- pausing by category in a mass or energy stall, several upgrades at once.
+
+### The rule for this arc: nothing fixed
+
+No share, cap, income gate or minute gate decides what the AI does. Each arm (land, air,
+anti-air, static defence, siege, navy, economy, tech) gets a **need**, recomputed at every
+think from what the AI knows:
+- **what it has seen of the enemy**, fading with age (the threat map and structure memory are
+  fog-honest already): air mass, anti-air mass, point defence, artillery, army size, tech;
+- **what its own spending returned**: mass killed per mass spent, per arm and unit class;
+- **the map**: distance and path to the enemy, chokes, water, contested mass points;
+- **what the economy can carry**: mass and energy income are the only limits.
+
+Mass is split across the arms in proportion to need. Timings are conditions ("the approach is
+held"), not minutes. Two limits are accepted: a formula still has **weights**, which are data
+tuned by self-play (`ai-tune`), and **variation** (a leaning drawn at match start, close
+choices by weighted chance) comes from the match seed, so lockstep and replays hold.
+
+Exits are **response tests** (more enemy anti-air seen → fewer bombers built, and the
+reverse) plus strength against the version before. Those numbers check the behaviour; they
+are not the behaviour.
+
+### Audit of fixed values (trunk `3f45cb12`, rules 42; counted outside the tests)
+
+| file | comparisons with a literal | literal `min` / `max` / `clamp` | named constants |
+|---|---|---|---|
+| `src/skirmish_ai.rs` | 274 | 56 | 35 |
+| `src/skirmish_ai/fortress.rs` | 109 | 23 | 8 |
+| `src/skirmish_ai/strategic.rs` | 51 | 14 | 13 |
+| `src/skirmish_ai/air.rs` | 34 | 5 | 11 |
+| `src/skirmish_ai/fields.rs` | 26 | 6 | 8 |
+| `src/skirmish_ai/salvage.rs` | 15 | 3 | 2 |
+| `src/skirmish_ai/navy.rs` | 13 | 3 | 7 |
+| `src/skirmish_ai/engage.rs` | 7 | 17 | 3 |
+| `src/skirmish_ai/team_share.rs` | 5 | 1 | 3 |
+
+Plus 78 profile knobs (`data/ai/hard.profile`) and 35 `fortress.*` knobs. Not every literal
+is a decision (some are geometry or bookkeeping); Phase 250 sorts them. The ones that decide
+how the AI plays, by kind:
+
+| kind | examples (trunk) | becomes |
+|---|---|---|
+| factory counts by income | land `1 + income / fac_per_income`, at most `max_land_fac` 8; air `1 + income × share / 8`, at most `AIR_FAC_MAX` 4; naval 1, 2 from 30 mass/s, `max_naval_fac` 3 | factories follow the mass each arm's need is given |
+| unit caps | `STRIKE_MAX` 16 strike aircraft; 8 strikers and 16 ships in the older paths; `FLEET_CAP` 30; `ISLAND_LAND_GUARDS` 12; `exp_max` 3 | no cap; the need falls when the arm stops paying back |
+| fixed shares | `air_war` 20 %; `team_share_pct` 25 %; Fortress `share_early` 12 → `share_mid` 35, `share_attacked` +15, `share_calm` −10 | the split of needs |
+| income gates (20 in `compute_wants` alone) | AA from 3 mass/s, radar 6, mass storage 18, shield 30 and 60, TML 35, second air factory 45, experimental 100, nuke 200, heavy artillery 180 / 250, Fortress firebase 30, ACU upgrade 20 | built when its cost pays back against the threat it answers |
+| minute gates | `AIR_OPEN_TICK` 12 min, `raid_start` 4 min, `smd_tick` 35 min (Fortress 25), Fortress T3 AA at 15 min and TMD at 12 min, crew from 4 min, opening rules "before 4 min" | conditions on what was seen and what stands |
+| attack and retreat ratios | `attack_ratio` 110 %, `retreat_ratio` 180 %, `min_attack_power` 900, `hurt_pct` 25, `defend_urgent` 80; Fortress `push_power` 2 200, `push_ratio` 150 | the local strength ratio with the returns of the last pushes |
+| composition weights | line unit 45 / 20, artillery 16, fast 8, anti-air 0; +30 artillery once 250 defence was seen; +40 anti-air once any enemy air was seen | weights from the enemy mix seen and from kill returns per class |
+| group sizes | bomber and gunship wings of 2 or 3, `drop_size` 6, `exp_escort` 8, `guards` 5, `raids` 1 | sized against the target and its cover |
+| reaction thresholds | shield when enemy artillery ≥ 25 DPS or air > 300; counter-battery curves; `mex_danger` 180 | continuous in the threat, no step |
+| economy | `energy_margin` 110, `energy_ratio` 5, `eng_base` 4 / `eng_max` 14, `mex_upgrade_income` 14, `mex_parallel` 1, `fac_t2_income` 15, `fac_t3_income` 35 | payback time of each investment against the others |
+| team sharing | storage ≥ 90 % for 3 thinks, stop below 50 %, 60 s cooldown | need of the ally against the spare of the giver |
+
+Left fixed on purpose (not behaviour): geometry (`GATHER_DIST`, exit lanes, build spacing),
+memory lengths, command and think budgets, map-reading thresholds, and everything the
+benchmark profiles (`hard52`, `hard19`, stand-ins, the adaptive floor, Legacy) pin.
+
+### Arc AK — The need model and what follows from it (250–258)
+
+All AI phases keep this project's pattern: measure first, a profile switch that is off for
+the benchmarks and stand-ins, a `preNNN:` contestant, `tests/ai-bands.txt` not re-pinned.
+One AI phase holds the rules slot at a time.
+
+### Phase 250 — The need model (planned; AI only; first of the arc)
+- `src/skirmish_ai/needs.rs`: per arm, a need from the four inputs above; a returns ledger
+  (mass spent, mass killed, mass lost per arm and unit class, credited through the shooter as
+  Phase 205's probe does); the mass split; a seeded leaning per army.
+- Sort the audit's literals into "decision" and "not a decision", in a table kept in the
+  repository, and move Phase 205's air values (`air_war`, `AIR_FAC_MAX`, `STRIKE_MAX`,
+  `AIR_OPEN_TICK`, wing sizes) and the factory counts onto the model first. Phase 206's
+  Fortress mix (`fortress_mix.rs`, if merged) is the same idea for one level: one model, not
+  two.
+- A tool `farust ai-tune respond`: scripted opponents (no AA, heavy AA, air, land spam,
+  turtle, navy) and the split the AI ends up with against each.
+- Exit: response tests pass in the right direction for every arm; two seeds of the same
+  pairing give visibly different mixes; `hard` scores at least 50 % against `pre250:hard`;
+  think time inside the Phase 236 budget.
+
+### Phase 251 — Air and land that follow the game (planned; AI only; after 250)
+- Air need from enemy anti-air and air seen, bomber and gunship returns, and whether the
+  enemy can be reached by land; air becomes the main arm when that pays (M27's air
+  dominance), with no band around the share.
+- Land factories give way while another arm leads, while an experimental is built and in a
+  mass stall. Air factory tiers follow the need for the units they unlock.
+- Exit: against an enemy with no anti-air the air damage at 20 min at least doubles against
+  `pre251:`; against heavy anti-air the bomber count falls; no strength loss.
+
+### Phase 252 — Several army groups (planned; AI only; after 250)
+- The one main army (gather / attack / retreat / defend) becomes groups whose number and size
+  follow the enemy threat groups seen: main push, defenders, escorts, raid parties; spare
+  strength moves to the group that needs it.
+- Exit: a scripted two-prong attack is held on both fronts; units lost per unit killed fall
+  against `pre252:`.
+
+### Phase 253 — Commander upgrades and commander play (planned; AI only; after 250)
+- The AI uses no commander enhancement, though the rules have them. An upgrade is bought when
+  its cost pays back against the threat the commander faces; how far forward it plays follows
+  the local strength ratio.
+- Exit: `hard` commanders carry an upgrade in most games that last long enough; commander
+  deaths per game do not rise.
+
+### Phase 254 — Unit micro for `hard` (planned; AI only; before the Phase 236 cost check)
+- Phase 136's engage layer runs only with a learned Nemesis policy. A base set for `hard`:
+  ranged units kite, fire is split to avoid overkill, units step out of slow shells and bomb
+  drops. M27's hover-bombing is an engine exploit and stays out.
+- Exit: the base set beats no micro in the micro arena; think time inside the 236 budget.
+
+### Phase 255 — Economy under stall (planned; AI only; early: the other phases need the mass)
+- Phase 205 records that `hard` stalls most of the time. In a stall, pause what returns least
+  for its drain at that moment and resume in reverse; several extractor and factory upgrades
+  at once when their payback allows.
+- Exit: the share of game time in a mass or energy stall falls; mass income at 10 and 20 min
+  is not lower; no strength loss.
+
+### Phase 256 — A fortress that pays for its walls (in progress as Phase 206, second pass)
+- Phase 199 promised "massive defence", a creeping artillery line and big timed pushes.
+  Measured: 7.6 % of mass in defence (planned 30–40 %), siege wins 3 % (0 % after 206's first
+  pass), Fortress vs `hard` 58 % → 39 % → 33 %. The owner on 206's first pass: no fortress or
+  turtle to be seen, "artillery all the time".
+- The second pass of 206 (branch `t3/phase-206b-fortress-turtle`, driven by another session)
+  covers this and Phase 257. What is left for here after it is measured: defence need from
+  the enemy army seen on each approach and from what past attacks cost, paid by fewer land
+  factories (M27's turtle and eco modes run about a third to half of the normal count; a
+  hypothesis to measure, not a number to adopt).
+- Exit: as Phase 206's, plus the response test (a quiet enemy gets fewer walls and more
+  economy).
+
+### Phase 257 — Siege that wins (after 206's second pass; AI only)
+- Siege need from the enemy's static defence seen: firebases as soon as the approach is
+  held, the whole crew on one, shield and point defence before the guns; a mobile siege
+  group (mobile artillery and missile launchers with shields and anti-air); air strikes on
+  enemy shields and artillery before a push. No firebase against an enemy without walls.
+- Exit: firebases whose first gun stands, siege wins and firebases lost before a gun, each
+  against the Phase 206 numbers.
+
+### Phase 258 — Defence for every level (planned; AI only; after 250)
+- Falls out of the split: being outgunned on an approach raises the defence need there
+  (point defence, missile defence, shields) and the economy need, and lowers the push need
+  until the ratio recovers.
+- Exit: against a scripted early rush `hard` survives to 15 min in an agreed share; no
+  strength loss against `pre258:`.
+
+Folded into planned phases: **231** takes the land mix by returns (artillery share from the
+point defence seen, skirmishers while they pay back); **226 / 232** take engineer drops onto
+plateaus; **233** takes an air role per team.
+
+### Arc AL — Bombs and team play (259–260)
+
+### Phase 259 — Bombs that fall like bombs (planned; rules change; independent of the AI arc)
+- Report (owner): "sometimes the bombs look off by design".
+- Found: FA bombs have `MuzzleVelocity 0` (they leave the plane with its speed and fall). The
+  blueprint reader takes muzzle velocity 0 as a beam (`src/skirmish.rs`, `beam = … ||
+  muzzle_velocity <= 0`); Phases 208 and 214–216 list this as open for all four factions and
+  only removed the wrongly drawn beam.
+- Work: measure against FA first (release point, fall time, spread of a bomb string, what is
+  drawn); bombs as falling projectiles with the bomb mesh visible; impact effects by FA data;
+  bombing passes checked against FA captures.
+- Exit: a side-by-side strip per faction bomber (Phase 148 harness); the owner's look check.
+
+### Phase 260 — Team sharing that works like a team (planned; rules and protocol change)
+- Report (owner): "the team sharing is not good done right now". Phase 195 gave a percentage
+  of income per ally; its AI gives a flat 25 % only while its own storage is 90 % full, and
+  "mostly energy and rarely mass".
+- Work: AI sharing by need (the ally's shortfall against the giver's spare; Phase 250's
+  model); asking by ping, answered by AI allies, and AI allies that ask; units as well as
+  resources (engineers lent to a big build, units for an ally's front); a defeated army's
+  units and income to its team as a lobby option; a one-click gift beside the sliders and a
+  line showing who stalls.
+- Open question for the owner: is it how the AI shares, or the panel and its controls?
+- Exit: in 4v4 AI games mass is shared, not only energy; a request is answered within an
+  agreed time; the sharing team does not lose more often than with sharing off.
+
+**Order.** 259 at any time. 260's rules, commands and HUD at any time; its AI part after 250.
+Then 250 (after Phase 206's second pass is merged: both rewrite the same AI files), 255,
+251, 258, 252, 253, 257, 254.
+
 ### Perf headroom after Phases 201–219 (done 2026-12-14)
 **Status.** Done on `t3/perf-headroom-frame-time` (from `7cdc8e0b`). Render / sim speed only:
 `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`, every perf-budget scene hash, the golden
