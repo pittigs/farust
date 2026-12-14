@@ -1846,6 +1846,13 @@ mod tests {
             let (q, _) = QueueSession::join(&rv, QueueMode::OneVsOne, "Hopper", test_key("Hopper"), None)
                 .unwrap_or_else(|e| panic!("join {i}: {e}"));
             q.leave();
+            // The leave travels on the old connection, the next join on a new one: wait until
+            // the server has handled the leave (else the join is refused as a duplicate).
+            let t0 = Instant::now();
+            while srv.queued(QueueMode::OneVsOne) != 0 {
+                assert!(t0.elapsed() < Duration::from_secs(20), "leave {i} never reached the server");
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
         let e = QueueSession::join(&rv, QueueMode::OneVsOne, "Hopper", test_key("Hopper"), None).err().unwrap();
         assert!(e.starts_with(RATE_LIMITED) && e.contains("queue joins"), "{e}");

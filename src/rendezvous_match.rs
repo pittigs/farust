@@ -2664,8 +2664,15 @@ mod tests {
         assert!(QueueSession::join(&rv, QueueMode::TwoVsTwo, "cara", 11, None).is_err(), "already queued");
         assert!(QueueSession::join(&rv, QueueMode::OneVsOne, "Dan Smith", 1, None).is_err(), "invalid name");
         q1.leave();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(QueueSession::join(&rv, QueueMode::OneVsOne, "CARA", 12, None).is_err(), "wrong key for the name");
+        // Wait for the server to handle the leave (no fixed sleep), so the refusal below is the
+        // key check and not "already queued".
+        let t0 = Instant::now();
+        while srv.queued(QueueMode::OneVsOne) != 0 {
+            assert!(t0.elapsed() < Duration::from_secs(20), "the leave never reached the server");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let e = QueueSession::join(&rv, QueueMode::OneVsOne, "CARA", 12, None).err().expect("wrong key for the name");
+        assert!(e.contains("another player key"), "{e}");
 
         // A strong and a new player: too far apart at first, matched once the window widened.
         {
