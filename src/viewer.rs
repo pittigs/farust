@@ -2027,6 +2027,10 @@ pub(crate) struct GpuSceneResources {
     unit_batches: Vec<UnitBatchGpu>,
     /// Phase 202: translucent construction ghosts (FA `SeraphimBuild`), drawn after the units.
     ghost_batches: Vec<UnitBatchGpu>,
+    /// Phase 220: FA's `PhaseShield` shells (personal shields on the owner's mesh).
+    phase_batches: Vec<UnitBatchGpu>,
+    /// Phase 220: FA shield bubbles and impact sections ([`crate::shield_fx`]).
+    shield_fx: crate::shield_fx::ShieldGpu,
     /// Phase 74: compute-shader frustum + LOD culling into indirect draws (`None` = CPU
     /// fallback through `unit_batches`), and whether this frame's units went through it.
     unit_cull: Option<crate::gpu_cull::GpuCuller>,
@@ -4707,6 +4711,8 @@ impl GpuSceneResources {
             &vfx_shader,
         );
 
+        let shield_fx = crate::shield_fx::ShieldGpu::new(device, &uniform_only_bgl, [&mat_bgl, &shadow_bgl, &bone_bgl]);
+
         // Post-processing pipelines: bright-pass -> bloom mip chain -> ACES tonemap (+ gamma) -> optional FXAA
         let post_single_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post_single_bgl"),
@@ -5136,6 +5142,8 @@ impl GpuSceneResources {
             last_eye: camera.eye_position(),
             unit_batches: Vec::new(),
             ghost_batches: Vec::new(),
+            phase_batches: Vec::new(),
+            shield_fx,
             unit_cull: None,
             unit_cull_active: false,
             particles: None,
@@ -5328,6 +5336,7 @@ impl GpuSceneResources {
         pool: Option<&crate::jobs::WorkerPool>,
     ) {
         self.set_ghost_batches(device, list, templates);
+        self.set_phase_batches(device, list, templates);
         if let Some(c) = self.unit_cull.as_mut() {
             let shadow = &shadow[..shadow.len().min(crate::shadows::MAX_CASCADES)];
             self.cull_shadow_views = shadow.len() as u32;
@@ -5417,6 +5426,51 @@ impl GpuSceneResources {
             })
             .collect();
         fill_unit_batches(device, &self.queue, &mut self.ghost_batches, batches);
+    }
+
+    /// Phase 220: uploads `list`'s `PhaseShield` shells, one batch per template.
+    fn set_phase_batches(
+        &mut self,
+        device: &wgpu::Device,
+        list: &crate::gpu_cull::UnitDrawList,
+        templates: &std::collections::BTreeMap<String, GpuMeshTemplate>,
+    ) {
+        if list.phase_shell.is_empty() {
+            self.phase_batches.clear();
+            return;
+        }
+        let mut per: std::collections::BTreeMap<u32, Vec<GpuUnitInstance>> = std::collections::BTreeMap::new();
+        for (b, inst) in list.phase_shell_instances() {
+            per.entry(b).or_default().push(inst);
+        }
+        let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = per
+            .iter()
+            .filter_map(|(b, insts)| {
+                let key = list.keys.get(*b as usize)?;
+                Some((templates.get(key)?, insts.as_slice()))
+            })
+            .collect();
+        fill_unit_batches(device, &self.queue, &mut self.phase_batches, batches);
+    }
+
+    /// Phase 220: this frame's FA shield bubbles and impact sections; uploads the FA art the
+    /// first time it is given.
+    pub(crate) fn set_shield_fx(
+        &mut self,
+        device: &wgpu::Device,
+        f: &crate::shield_fx::FrameState,
+        assets: Option<&crate::shield_fx::ShieldAssets>,
+    ) {
+        if let Some(a) = assets
+            && !self.shield_fx.has_assets()
+        {
+            let queue = self.queue.clone();
+            self.shield_fx.upload_assets(device, &queue, a);
+        }
+        if self.shield_fx.has_assets() {
+            self.shield_fx.ensure_pipelines(device, self.active_aa.sample_count());
+        }
+        self.shield_fx.set_instances(device, f);
     }
 
     /// Phase 75: cull views of this frame's shadow cascades for `camera` (empty when shadows
@@ -7054,6 +7108,24 @@ impl GpuSceneResources {
                 }
             }
         }
+        // Phase 220: FA `PhaseShield` shells over the units that carry a personal shield.
+        if !self.phase_batches.is_empty()
+            && let Some((pipe, tex_bg)) = self.shield_fx.phase()
+        {
+            rpass.set_pipeline(pipe);
+            rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            rpass.set_bind_group(2, &self.bone_bind_group, &[]);
+            rpass.set_bind_group(3, tex_bg, &[]);
+            for (vb, ib, idx_n, bg, inst_b, inst_n) in &self.phase_batches {
+                st.unit_batches += 1;
+                rpass.set_bind_group(0, bg, &[]);
+                rpass.set_vertex_buffer(0, vb.slice(..));
+                rpass.set_vertex_buffer(1, inst_b.slice(..));
+                rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(*idx_n, *inst_n);
+                rpass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+            }
+        }
 
         // Phase 76: end 2a, copy the resolved opaque scene, continue in 2b; water + wakes.
         if let Some(w) = water {
@@ -7175,6 +7247,8 @@ impl GpuSceneResources {
                 rpass.draw_indexed(0..self.shield_mesh.2, 0, 0..*inst_n);
             }
         }
+        // Phase 220: FA shield bubbles and impact sections.
+        self.shield_fx.draw(&mut rpass, &self.uniform_only_bg, &mut |i, n| st.add(i, n));
 
         // Phase 78: compute-pool particles (one indirect draw), then the CPU-built VFX segments
         // (CPU-fallback particles, streaks, glows, beams, trails).

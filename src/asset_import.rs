@@ -2653,6 +2653,7 @@ impl ContentUnit {
             tarmacs: Vec::new(),
             weapons: self.weapon_display(),
             personal_shield: false,
+            shield_visuals: Vec::new(),
             bank_factor: 0.0,
             winged: motion_type == "RULEUMT_Air",
             max_airspeed: max_speed,

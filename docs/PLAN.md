@@ -16309,6 +16309,10 @@ noise. The content package hash changes (sha256 `abffe795…`): only the faction
   effects. FA: none of them until `OnStopBeingBuilt`. Fix sim deltas (rules bump) and
   presentation deltas separately.
 - Exit: one test per system on a half-built unit; the table in the phase notes.
+- 2026-12-14 (Phase 220): a half-built shield draws no bubble and absorbs nothing (the
+  construction is a ghost, not a unit; test
+  `phase220_half_built_down_and_personal_shields_on_fa_data`), so the bubble in the shot was
+  a neighbour's, or the old unit's during a Cybran shield upgrade, which FA keeps up too.
 
 ### Phase 214 — UEF weapon fire against FA (done 2026-12-13 on `t3/phase-214-uef-weapon-fire`; presentation only; owner look check open)
 
@@ -17089,12 +17093,113 @@ marks) and the draw order of overlapping pads. Pads drape on the unflattened ter
   was first built as across upgrades), and complete Seraphim structures get the second roll
   unless their upgrade was seen.
 
-### Phase 220 — Shields that look and behave like FA's (planned; presentation first)
+### Phase 220 — Shields that look and behave like FA's (done 2026-12-14 on `t3/phase-220-shields`; presentation only; owner look check open)
 - Bubble mesh and shader per faction (`ImpactMesh`, `Mesh`, `MeshZ`), impact ripples at the
   hit point, the down / recharge states, personal shields on units, the on / off toggle
   clip. Check the sim side (regen start delay, recharge time, spill-over between
   overlapping shields) and list deltas for Arc AG.
 - Exit: before / after of each faction's T2 and T3 shield taking fire; sim deltas listed.
+
+**Measured (FA install: `units.scd`, `lua.scd`, `effects.scd`).** `lua/shield.lua`: the bubble
+is a `Shield` entity with `SetMesh(Mesh)`, `SetDrawScale(ShieldSize)` (`Sphere01` has radius
+0.5, so the drawn diameter is `ShieldSize`) and `SetParentOffset(0, ShieldVerticalOffset, 0)`;
+`MeshZ` (`ShieldFill`) is a second, depth-only entity. Both recharge states
+(`DamageRechargeState`, `EnergyDrainRechargeState`) call `RemoveShield`: no mesh and no
+collision until `OnState` puts it back at once (no fade). Only the manual `OffState` calls
+`OnShieldDisabled`; rotators and idle emitters keep running when the shield is knocked down.
+A hit (`CreateImpactEffect`) spawns the `ImpactMesh` entity at the shield centre, scaled to
+`ShieldSize`, turned by `OrientFromDir(-vector)`, plus the `ImpactEffects` emitters, alive 5 s;
+personal shields (`UnitShield`) have no mesh and only the emitters for 1 s. `Unit.lua` creates
+the shield in `OnStopBeingBuilt` (never on a half-built unit) and `CreatePersonalShield` when
+the blueprint has `OwnerShieldMesh`; ACU / SCU `Shield` / `ShieldHeavy` enhancements are
+personal, `ShieldGeneratorField` is a bubble. `mesh.fx`: `ShieldUEF` (alpha, four shifting UVs
+over `Shield01`), `ShieldAeon` (alpha, normal-mapped, environment cube), `ShieldCybran` (alpha,
+two passes, the second 0.01 out along the normals), `ShieldSeraphim` (additive),
+`ShieldImpact` (additive, fades over 7 ticks), `CybranShieldImpact` (alpha, 12.7 ticks),
+`PhaseShield` (the unit's own mesh, +0.05 along the normals, `PhaseShieldLookup`). 23 unit
+blueprints and the ACU / SCU enhancements carry a shield: 30 rows.
+
+| Group (rows) | FA does | farust before | now |
+|---|---|---|---|
+| UEF bubbles (UEB4202, UEB4301, UEL0307, UEL0401, XEA0306, XES0205, ACU / SCU `ShieldGeneratorField`; 8) | `ShieldUEF` on `Shield01`, r = Size / 2, centre `ShieldVerticalOffset` below the unit, `ShieldImpact` section 0.7 s | one army-tinted Fresnel sphere centred on the ground, one 0.7 s ripple, drawn while drain-recharging | right: FA mesh, textures and `ShieldUEF` port; offset; impact section at the hit, turned to it |
+| Aeon bubbles (UAB4202, UAB4301, UAL0303, UAL0307, XAC2101; 5) | `ShieldAeon` (env cube) | as above | right by FA data; the environment cube is approximated (see not verified) |
+| Cybran bubbles (URB4202, URB4204–4207; 5) | `ShieldCybran` 2 passes, `CybranShieldImpact` on `ShieldSection01b`, 1.27 s | as above | right: both passes, Cybran section |
+| Seraphim bubbles (XSB4202, XSB4301, XSL0307; 3) | `ShieldSeraphim` additive | as above | right |
+| Personal on the unit's mesh (UAL0202, UEL0303, UEL0001 / UAL0001 / UEL0301 / UAL0301 / XSL0301 `Shield`, `ShieldHeavy`; 9) | `PhaseShield` shell on the unit's own mesh, no bubble, emitters only | a ≥ 1.5 m (blueprint units ≥ 3 m) bubble around the unit | right: phase shell (+0.05 m) on the posed mesh, no bubble, no section |
+| Down / recharge (all) | mesh removed in both recharge states, back at once | dome hidden only at hp 0; drawn through the drain recharge | right: hidden while `shield_recharge_cd > 0`, back the frame it ends |
+| On / off toggle (all) | `OffState`: `OnShieldDisabled`; FA shield structures have no toggle `.sca` | Phase 210: rotators and idle effects gated on the toggle | struck, already right (Phase 210, `structure_idle` test `mobile_unit_scripts_give_spins_swings_shield_gates_and_thrust_engines`; FA shield structures have no toggle clip to play) |
+| Half-built shield (Phase 213) | no shield before `OnStopBeingBuilt` | construction is a ghost, not a unit: no bubble | struck, already right (test below) |
+
+**Done.** New module `src/shield_fx.rs`: blueprint reading (`ShieldVisual` from `Defense.Shield`
+and every enhancement with `ShieldMaxHealth`), FA textures and meshes from `effects.scd`
+(14 layers, 256², CPU mips), WGSL ports of the four bubble shaders, both impact shaders and the
+phase shell (`SHIELD_FA_WGSL`, `PHASE_SHELL_WGSL`, new and not hash-pinned), the frame state
+(bubbles sorted by blend, impact sections capped at 6 per shield / 160 live / 3 new per shield
+per frame), the GPU side (`ShieldGpu`: 5 pipelines, depth test, no depth write) and the gate.
+`src/shield_fx_bench.rs`: snapshots and the 20-bubble bench. `render_prep.rs` (small hooks):
+FA look per unit, section per shot crossing the bubble, recharge state; `viewer.rs`: the two
+draws; `gpu_cull.rs` / `play.rs`: posed records for the phase shell. Material clocks come from
+the unit id and the render time (`clock_seed`), never the sim RNG. Content factions keep the
+procedural dome (`ShieldVisual::is_fa` false). `FARUST_SHIELD_FX=0` gives the old path (before
+shots).
+
+**Tests / numbers.** `farust shield-fx parity --check`: 30 of 30 rows right (look, size,
+offset, impact, on-mesh, recharge state per row); gate test
+`shield_fx::tests::fa_shields_are_drawn_by_fa_data`, 7 unit tests (incl. naga validation of
+both shaders), `shield_fx_bench::tests::phase220_half_built_down_and_personal_shields_on_fa_data`
+(a UEB4202 at 400–900 ‰ has no bubble, no shield centre and no sim shield; knocked down it is
+not drawn; after the recharge it is). `farust shield-fx bench` (1280×720, 240 frames, 20 FA bubbles of all four factions under fire
+from 40 UEL0202, against the same fight with no shields; two after / before rounds on a machine
+loaded by other agents): 20 bubbles frame 2.87 / 1.96 ms after against 2.02 / 1.95 ms before
+(CPU prep 1.21 / 0.68 against 0.80 / 0.71 ms; round 1's after run overlapped another agent's
+build); no shields 1.88 / 1.73 against 1.83 / 1.71 ms; up to 26 live impact sections. Perf gate,
+pinned `taskset -c 0`, trunk (45af4816) / branch alternating, 3 rounds each: all 6 PASS;
+`render_crowd` median 1.052 / 1.053 ms, `content_factions` 0.908 / 0.898 ms, `sim_battle`
+1.137 / 1.137 ms — no measurable difference. New shaders are not hash-pinned (nothing to
+re-pin). `sim-run --ticks 10000 --hash` 35db8f2bd7a6faf2, `RULES_VERSION` 40, no protocol
+change. `art-audit --check` 194 / 194. `cargo test --release --no-fail-fast` 1 630 passed, 0 failed, 21 ignored;
+`cargo clippy --release -- -D warnings` and `cargo fmt --check` clean. `FARUST_SHIELD_FX` is in
+the env-var inventory and `docs/SETTINGS.md`.
+
+**Not verified.** No live match was watched and FA was not run side by side. The mesh shader
+clock is taken to be in ticks (inferred from the impact fades ending inside the 5 s entity
+life). The Aeon environment cube is a sky gradient from the fog colour, so the Aeon bubble is
+darker than FA's on a bright map. `MeshZ` (`ShieldFill`, depth-only) is not drawn. The
+Seraphim ACU's personal shell uses `PhaseShield` like the others (FA has a
+`SeraphimPersonalShield` technique; same pass 1). Section caps are a budget, not FA. Turning
+on is an instant pop-in, as in FA. The `ImpactEffects` emitters are the existing Phase 214–216
+hit sparks, not re-checked here.
+
+**Sim deltas (for Arc AG, not changed; `RULES_VERSION` stays 40).**
+1. Toggle off sets `shield_hp = 0`; FA keeps the health and, on turning back on, charges for
+   `ShieldEnergyDrainRechargeTime` first.
+2. Coverage is a 2D circle of `ShieldSize / 2` around the unit, first allied shield in ID
+   order; FA: a 3D sphere lowered by `ShieldVerticalOffset`, hit where the projectile crosses
+   it, attackers inside the bubble are not blocked. Large for XES0205 (−50 m) and XAC2101
+   (−40 m).
+3. Absorbed damage is raw; FA multiplies it by the owner's `ArmorMult(type)` (and handicap).
+4. Regen is `ShieldRegenRate / 10` per tick; FA adds `ShieldRegenRate` once per second after
+   `ShieldRegenStartTime`. Both restart the wait on each hit (right).
+5. `PassOverkillDamage` defaults to false for personal shields; FA's `CreatePersonalShield`
+   defaults it to true.
+6. UAL0202 / UEL0303 get a 3 m radius floor and cover neighbours (`shield_personal` false);
+   enhancement shields a 1.5 m floor. FA: personal shields cover only the owner.
+7. Upkeep floor `MaintenanceConsumptionPerSecondEnergy.max(50)`; FA uses the blueprint value
+   and drops the shield after 2 ticks of energy stall (`EnergyDrainRechargeState`).
+8. Splash damage is checked per target: one shell with splash drains a shield once for every
+   unit under it (`splash_damage_kind`, the projectile splash loop). FA: one absorption per
+   projectile. `ShieldSpillOverDamageMod` does not exist in this install.
+9. Nukes are absorbed like any splash (same loop, `is_nuke` only widens the air check); FA:
+   `STRATEGIC` + `MISSILE` pass shields. Friendly projectiles: splash skips allies, so right.
+10. `RegenAssistMult` (Seraphim / Cybran blueprints) is used by no FA Lua; engine side not
+    measured; farust ignores it.
+11. A half-built shield absorbs nothing in either game; an upgrade keeps the old shield up in
+    FA (`UpgradingState`), farust sets the new one on and full at the end, as FA's create does
+    (right).
+
+**Open for the owner.** Look check of the strips (Aeon darkness above all). Whether to wire the
+map's sky cube (the water already loads one) into the Aeon shield. Whether deltas 8 and 9
+(splash per target, nukes absorbed) should go first in Arc AG; they change fights most.
 
 ### Phase 221 — Sound in play, second pass (done 2026-12-14 on `t3/phase-221-sound-second-pass`; audio only; nothing listened to, awaiting the owner's listening session)
 - Scope: play every FA blueprint `Audio` key (unit, weapon, projectile) at the moment FA's
