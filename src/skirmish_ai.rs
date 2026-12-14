@@ -24,6 +24,7 @@ use std::str::FromStr;
 
 pub mod adaptive;
 mod air;
+pub mod air_probe;
 pub mod engage;
 mod fields;
 pub mod fortress;
@@ -557,6 +558,25 @@ pub struct Profile {
     /// its T2 / T3 builders (an energy emergency still gets a T1 generator). The menu's
     /// normal: 20 (it used to reach 30-45 T1 generators by 30 minutes).
     pub power_t1_cap: i64,
+    /// Phase 205 air war ([`air`]): the share (percent) of the army's mobile mass the AI
+    /// keeps in combat aircraft, on every map (0: off, the Phase 19 / Phase 80 air). With it:
+    /// - no air factory before the land army first reaches attack strength (or the enemy
+    ///   flies, or 12 minutes pass): the land opening stays as it was;
+    /// - then air factories by income (`air_war` percent of the mass income, about 8 mass/s
+    ///   per factory, at most 4), T2 / T3 air factory upgrades from the land factory tiers;
+    /// - an air scout as soon as an air factory stands and again 3 minutes after one is lost;
+    /// - interceptors only while the enemy flies (until their anti-air outweighs the enemy
+    ///   air seen), bombers and gunships within the share, never more than 16;
+    /// - bombers pick engineers, extractors and isolated structures whose anti-air (at the
+    ///   target and on the way) their wing outweighs, else remembered eco without flak, and
+    ///   fly home when nothing qualifies.
+    ///
+    /// A light air war (below [`air::AIR_WAR_FULL`], the menu's normal 10) waits for full
+    /// attack strength and keeps the air factory in its place in the build order; from it
+    /// (the tuned hard 20 and what builds on it) the war opens at two thirds of attack
+    /// strength and the first air factory goes before further expansion. Off for the
+    /// benchmarks, stand-ins, adaptive floor and easy (which builds no air at all).
+    pub air_war: i64,
 }
 
 impl Profile {
@@ -639,6 +659,7 @@ impl Profile {
             power_tech: false,
             power_site: false,
             power_t1_cap: 0,
+            air_war: 0,
         };
         match d {
             Difficulty::Easy => Self {
@@ -732,7 +753,8 @@ impl Profile {
             // Phase 204: the menu's normal sites its generators at the factories.
             // Phase 204: the menu's normal sites its generators at the factories and builds
             // power at its tier (Phase 196's rules), the tier from a bigger economy than hard.
-            Difficulty::Normal => Self { power_site: true, power_t1_cap: 20, ..normal },
+            // Phase 205: and fights in the air with a smaller share than hard.
+            Difficulty::Normal => Self { power_site: true, power_t1_cap: 20, air_war: 10, ..normal },
             Difficulty::Adaptive | Difficulty::Legacy => normal,
         }
     }
@@ -910,6 +932,7 @@ profile_knobs!(
     power_tech,
     power_site,
     power_t1_cap,
+    air_war,
 );
 
 impl Profile {
@@ -953,6 +976,11 @@ impl Profile {
     /// generator cap).
     pub fn before_phase204(self) -> Self {
         Self { power_site: false, power_t1_cap: 0, ..self }
+    }
+
+    /// Phase 205: this profile without Phase 205's air war (`air_war` off).
+    pub fn before_phase205(self) -> Self {
+        Self { air_war: 0, ..self }
     }
 
     /// Profile file listing every key over `base`; keys that differ from it are marked.
@@ -1276,6 +1304,15 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 205: plays this AI's profile without the air war (`air_war` off): the level's
+    /// pre-change self (rules 41) for `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase205(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre205 = true;
+        }
+        self
+    }
+
     /// Phase 195: team shares this AI started and stopped.
     pub fn share_counts(&self) -> (u32, u32) {
         match &self.brain {
@@ -1451,6 +1488,14 @@ impl ScriptedAi {
         match &self.brain {
             Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown],
             Brain::Legacy(_) => [0; 4],
+        }
+    }
+
+    /// Phase 205: the tick the air war opened (`None`: closed, or no air war).
+    pub fn air_war_open(&self) -> Option<u64> {
+        match &self.brain {
+            Brain::Smart(s) => s.air.open,
+            Brain::Legacy(_) => None,
         }
     }
 
@@ -2091,6 +2136,8 @@ struct Smart {
     /// Phase 204: plays the profile without that phase's power knobs (`pre204:LEVEL`
     /// contestants: a level against its pre-change self).
     pre204: bool,
+    /// Phase 205: plays the profile without the air war (`pre205:LEVEL`).
+    pre205: bool,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
@@ -2182,6 +2229,7 @@ impl Smart {
             lent: BTreeMap::new(),
             custom: None,
             pre204: false,
+            pre205: false,
             team_share: None,
             plan: None,
             plan_resolved: None,
@@ -2223,7 +2271,8 @@ impl Smart {
         } else {
             self.custom.unwrap_or_else(|| Profile::of(self.eff))
         };
-        if self.pre204 { p.before_phase204() } else { p }
+        let p = if self.pre204 { p.before_phase204() } else { p };
+        if self.pre205 { p.before_phase205() } else { p }
     }
 
     fn rand(&mut self) -> u64 {
@@ -2390,8 +2439,11 @@ impl Smart {
             0 => false,
             1 => self.wet(&v),
             _ => true,
-        };
+        } || p.air_war > 0;
         self.update_intel(&mut v);
+        if p.air_war > 0 {
+            self.air_war_gate(&v);
+        }
         self.update_predictor(&v);
         if Self::strat_on(&p) {
             self.strat_intel(&v);
@@ -2675,7 +2727,8 @@ impl Smart {
                         mech: mech_value(w, u, mech),
                     };
                     tm.add_enemy(p, c.power, c.air, c.structure, c.eco + c.mech);
-                    if c.air {
+                    // Phase 205: under the air war an unarmed scout is no air force to answer.
+                    if c.air && !(v.p.air_war > 0 && c.power.total() <= 0) {
                         air_now = air_now.saturating_add(c.power.total().max(20));
                     }
                     if c.structure {
@@ -3055,7 +3108,13 @@ impl Smart {
             let cap = (p.max_land_fac as u32) + if p.react { 2 } else { 0 };
             want.land = (lands + 1).min(cap);
         }
-        if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
+        if p.air_war > 0 {
+            // Phase 205: air factories by the share of income, once the land army can hold
+            // its first wave (an enemy air force opens it at once).
+            if p.air && has(w, &f.air_factory) && lands >= 1 {
+                want.air = self.air_war_factories(inc, &p);
+            }
+        } else if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
             want.air = 1 + u32::from(p.micro && inc >= 45);
         }
         if p.naval && self.naval_home.is_some() && has(w, &f.naval_factory) && inc >= 10 && lands >= 2 {
@@ -4273,6 +4332,18 @@ impl Smart {
         {
             return Some(Work::Build(vec![(f.naval_factory.clone(), s)]));
         }
+        // Phase 205: once the air war opens, the first air factory goes before further
+        // expansion, also in a mass stall (it waited behind every free extractor and every
+        // stall until 11-13 minutes; the hard AIs stall most of the opening). Not for a
+        // light air war (normal): its air factory keeps its place in the build order.
+        if v.p.air_war >= air::AIR_WAR_FULL
+            && v.want.air > 0
+            && v.count(Role::AirFactory) == 0
+            && builder_may_build(w, f, b, &f.air_factory)
+            && let Some(s) = self.find_site(v, &f.air_factory, v.start, 14)
+        {
+            return Some(Work::Build(vec![(f.air_factory.clone(), s)]));
+        }
         // 2. Mass. Phase 155: once the home ring stands, factories catch up with the
         // income before expansion continues — on mex-rich maps (SCMP_007) the Mass
         // section otherwise always finds another extractor, the army sits on one
@@ -4818,6 +4889,31 @@ impl Smart {
                 }
             }
         }
+        // Phase 205: under the air war the factory's own mobile anti-air joins the mix while
+        // the enemy flies and the army's anti-air does not yet outweigh what was seen (the
+        // faction tables list line units only, so no level ever built mobile anti-air).
+        if v.p.air_war > 0 && self.enemy_air_seen > 0 {
+            let army_aa: i64 = v
+                .combat
+                .iter()
+                .filter(|u| {
+                    u.domain != NavDomain::Air && matches!(self.tasks.get(&u.id), Some(Task::Army | Task::Guard))
+                })
+                .map(|u| ai_threat::unit_power(u).aa as i64)
+                .sum();
+            if army_aa < self.enemy_air_seen as i64 {
+                for t in producible(v.w, f, fac, &[]) {
+                    if t.role == Role::Mobile
+                        && matches!(t.domain, NavDomain::Land | NavDomain::Amphibious)
+                        && t.tier <= fac.tier
+                        && kind_of(t) == Kind::AntiAir
+                        && !cands.iter().any(|(id, _)| **id == t.id)
+                    {
+                        cands.push((&t.id, t));
+                    }
+                }
+            }
+        }
         // Phase 68: on island maps only amphibious / hover units can reach the enemy, so land
         // factories build those (or nothing beyond a few base guards) instead of filling the
         // unit cap with an army stranded on the shore.
@@ -5080,7 +5176,15 @@ impl Smart {
             .filter(|f| match (f.role, f.tier) {
                 (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
                 (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
-                (Role::AirFactory, 1) => p.micro && inc >= 30,
+                (Role::AirFactory, 1) => {
+                    (p.micro && inc >= 30)
+                        || (p.air_war > 0 && inc >= p.fac_t2_income + 10 && lands.iter().any(|l| l.tier >= 2))
+                }
+                // Phase 205: T3 air (air superiority fighters, strategic bombers) once a T3
+                // land factory stands.
+                (Role::AirFactory, 2) => {
+                    p.air_war > 0 && inc >= p.fac_t3_income + 15 && lands.iter().any(|l| l.tier >= 3)
+                }
                 // Phase 80: destroyers / battleships need upgraded naval factories.
                 (Role::NavalFactory, 1) => p.navy && inc >= p.fac_t2_income + 5,
                 (Role::NavalFactory, 2) => p.navy && inc >= p.fac_t3_income + 10,
@@ -6171,6 +6275,9 @@ impl Smart {
 
     fn plan_air_naval(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
         let p = v.p;
+        if p.air_war > 0 {
+            self.plan_air_scout(v, out);
+        }
         if self.air.on {
             self.plan_air_ctl(v, bt, out);
         } else {
@@ -6683,7 +6790,7 @@ mod tests {
         assert!(e.sloppy_opening && !n.sloppy_opening);
         // Phase 204: the menu's normal gained the power siting and tiers; the adaptive base
         // keeps the plain normal.
-        assert_eq!(Profile::of(Difficulty::Adaptive), Profile { power_site: false, power_t1_cap: 0, ..n });
+        assert_eq!(Profile::of(Difficulty::Adaptive), Profile { power_site: false, power_t1_cap: 0, air_war: 0, ..n });
     }
 
     #[test]
@@ -6752,8 +6859,8 @@ mod tests {
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
         // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
         // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-        // (power_site, power_t1_cap).
-        assert_eq!(Profile::KNOBS.len(), 77);
+        // (power_site, power_t1_cap), +1 in Phase 205 (air_war).
+        assert_eq!(Profile::KNOBS.len(), 78);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -6800,8 +6907,8 @@ mod tests {
             assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
             // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
             // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-            // (power_site, power_t1_cap).
-            assert_eq!(Profile::KNOBS.len(), 77);
+            // (power_site, power_t1_cap), +1 in Phase 205 (air_war).
+            assert_eq!(Profile::KNOBS.len(), 78);
         }
         let normal = Profile::of(Difficulty::Normal);
         assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
@@ -6820,6 +6927,25 @@ mod tests {
             assert!(!p.power_site && !p.power_tech && p.power_t1_cap == 0, "{d}: benchmarks keep the old power");
         }
         assert!(!adaptive::floor().power_site, "adaptive floor stays frozen");
+        // Phase 205: the air war for normal (a smaller share) and hard and what builds on it;
+        // easy (no air at all), the benchmarks, stand-ins and the adaptive floor keep the old air.
+        assert_eq!(normal.air_war, 10);
+        assert_eq!(hard.air_war, 20);
+        for d in [Difficulty::Fortress, Difficulty::Nemesis] {
+            assert!(Profile::of(d).air_war > 0, "{d}: Phase 205 air war");
+        }
+        for d in [
+            Difficulty::Easy,
+            Difficulty::Adaptive,
+            Difficulty::Hard19,
+            Difficulty::Hard52,
+            Difficulty::StandinWeak,
+            Difficulty::StandinStrong,
+        ] {
+            assert_eq!(Profile::of(d).air_war, 0, "{d}: no air war");
+        }
+        assert_eq!(adaptive::floor().air_war, 0, "adaptive floor stays frozen");
+        assert_eq!(hard.before_phase205(), Profile { air_war: 0, ..hard });
         let floor = adaptive::floor();
         assert!(!floor.react && !floor.tech_afford && !floor.stall_expand, "adaptive floor stays frozen");
     }

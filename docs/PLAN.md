@@ -15625,28 +15625,305 @@ a spaced grid around the base; after: every factory ringed, adjacency beams on e
    after; `hard` still has 26 of 311 at 20 min. Not traced to generators; factory and defence
    placement is Phase 230's (base layout) area.
 
-### Phase 205 — AI air war (planned; AI only)
+### Phase 205 — AI air war (done 2026-12-14, branch `t3/phase-205-ai-air-war`; rules 41 → 42; AI only; awaits the owner's play check and decisions)
 
 **Report (owner, 2026-12-13).** "they dont fight with aircrafts".
 
-**Known state.** `data/ai/hard.profile` has `air_ctl = 1`: the Phase 80 air control
-(interceptor screens, strikes by class, transports) runs only on water maps; on land maps
-`hard` keeps the Phase 19 air cover and strikes. Fortress tried `air_ctl = 2` and dropped
-it (it lost its army to the first land wave at 7–8 min); the Phase 183 candidate with
-`air_ctl = 2` was not shipped.
+**Known state (before).** `data/ai/hard.profile` had `air_ctl = 1`, so the Phase 80 air control
+(interceptor screens, strikes by class, transports) ran only on water maps. On land maps `hard`
+kept the Phase 19 air cover and strikes. Fortress tried `air_ctl = 2` and dropped it: it lost
+its army to the first land wave at 7–8 min. The Phase 183 candidate with `air_ctl = 2` was not
+shipped.
 
-**Work.**
-- Measure per level on land maps: air factories, air units built by class, sorties, damage
-  dealt and taken by air, enemy air shot down.
-- An air share that scales with income instead of the all-or-nothing switch: air superiority
-  when the enemy flies, bombers / gunships against undefended extractors and engineers,
-  scouting; anti-air in the army and base when the enemy flies.
-- Keep the land opening intact (the Fortress finding): no air spending before the first
-  land wave can be held.
+**Measured first** (`farust ai-tune air`, new, see *Tools*). Land maps SCMP_004 / 013 / 016 / 023,
+water maps SCMP_008 / 035, seeds 1–2. Each level plays against itself, two armies per game, and
+every faction meets every faction over the seeds. 18 000-tick cap; 64 armies per level on land,
+32 on water. The four FA factions are pooled; the cells are the mean per army.
 
-**Exit.** On land maps every level from `normal` up fields air by 10 min and trades with it
-(figures above not zero, agreed minimums); `hard` does not fall below 45 % against its
-pre-change self.
+Column key:
+- **air**: share of armies with an air factory or an aircraft by then.
+- **fac**: air factories standing.
+- **sc / asf / bmb / gun**: scouts / interceptors / bombers (incl. fighter-bombers) / gunships
+  built.
+- **sorties**: combat aircraft passing 70 m from their start after being home.
+- **dmg**: damage dealt by own aircraft to surface targets, in HP.
+- **down**: enemy aircraft shot down.
+- **AA m / s**: mobile / static anti-air built.
+- **1st fac**: the median minute of the first air factory, and how many armies had one by 30 min.
+
+Land maps:
+
+| level | min | before (rules 41): air · fac · sc/asf/bmb/gun · sorties · dmg · down · AA m/s | after (rules 42) |
+|---|---|---|---|
+| easy | 10 / 20 | 0 % · nothing | 0 % · nothing (unchanged, by design) |
+| normal | 10 | 62 % · 0.6 · 0/1.5/0/0 · 0 · 0 · 0 · 0/0 | 66 % · 0.7 · 0.6/0.2/1.2/0.2 · 1.3 · 2 520 · 0.7 · 1.0/0.2 |
+| normal | 20 | 89 % · 0.8 · 0/2.6/0/0 · 0 · 0 · 0 · 0/0.1 | 84 % · 0.8 · 1.9/3.8/4.4/0.5 · 11.5 · 9 481 · 6.1 · 6.6/1.1 |
+| hard | 10 | 28 % · 0.3 · 0/0.1/1.8/0 · 2.4 · 1 820 · 0.4 · 0/0.3 | 86 % · 0.8 · 0.8/0.4/1.2/0.2 · 1.4 · 2 159 · 0.8 · 1.4/0.2 |
+| hard | 20 | 75 % · 1.1 · 0/4.2/6.8/0 · 11.6 · 10 306 · 4.5 · 0/1.7 | 95 % · 1.2 · 2.0/6.3/6.7/0.8 · 17.8 · 8 733 · 10.0 · 14.7/1.9 |
+| fortress | 10 | 33 % · 0.3 · 0/0/1.7/0 · 3.0 · 777 · 1.0 · 5.3/1.1 | 78 % · 0.7 · 0.8/0.2/1.0/0.2 · 1.0 · 908 · 1.4 · 5.3/1.1 |
+| fortress | 20 | 95 % · 1.4 · 0/5.0/10.4/0 · 18.6 · 5 589 · 9.6 · 34.2/2.3 | 100 % · 1.6 · 3.2/8.8/7.6/0.7 · 25.5 · 7 094 · 13.2 · 36.8/2.2 |
+| nemesis | 10 | 28 % · 0.3 · 0/0.1/1.8/0 · 2.4 · 2 749 · 0.5 · 0/0.2 | 81 % · 0.8 · 0.8/0.6/1.5/0.3 · 1.8 · 3 257 · 1.4 · 2.2/0.3 |
+| nemesis | 20 | 77 % · 1.2 · 0/3.8/8.1/0 · 13.7 · 10 901 · 5.8 · 0/1.6 | 94 % · 1.3 · 2.3/8.0/6.1/0.6 · 17.6 · 8 529 · 11.0 · 16.0/2.2 |
+
+First air factory (median minute, armies with one): `normal` 7.4 (57/64) → 7.3 (55/64); `hard`
+11.8 (51/64) → 7.8 (62/64); Fortress 12.25 (62/64) → 8.5 (64/64); Nemesis 11.4 (49/64) → 7.15
+(60/64).
+
+Enemy air seen, then anti-air: `hard` 48 → 61 armies saw enemy air. Of those, 39 → 59 built
+anti-air after the sighting, with a median delay of 1.6 → 1.8 min.
+
+Per faction, the 10-min air share before was Cybran 100 % at every level, and Aeon / UEF /
+Seraphim 0–19 % for `hard`, Fortress and Nemesis. Only Cybran's opening has an air factory.
+
+After, at 10 min:
+- `hard`: 75–100 % per faction.
+- Fortress: 62–100 %.
+- Nemesis: 75–100 %.
+- `normal`: 50–100 % (Aeon and Seraphim 50 %).
+
+By 20 min every faction is at 75–100 %, except `normal` Seraphim at 75 %.
+
+Water maps, before → after:
+- `normal` never flew a sortie before. After: 10 min 1.6 sorties, 2 527 dmg; 20 min 20.7
+  sorties, 9 028 dmg.
+- `hard`'s first air factory 12.5 → 4.4 min.
+- `hard` at 20 min: 20.7 → 25.5 sorties, 6 912 → 13 475 dmg, 5.7 → 15.8 enemy aircraft shot
+  down.
+
+Content factions (Bloom, Lattice, Rustborn; a probe only, land maps, 48 armies):
+- `normal` flew no sortie in 30 min before; after, 9.7 sorties and 7 448 dmg by 20 min.
+- `hard` air at 10 min 6 % → 83 %; first air factory 15.3 → 7.5 min.
+- Rustborn: no bomber or gunship at any time. Its roster's strike aircraft fall outside the
+  probe's classes or are not picked (not traced, see *Not verified*).
+
+**Why the AI did not fly** (found in the code and the probe, in order of weight):
+1. **`normal` had no strike planes at all.** `raids = 0`, so after three interceptors the air
+   factory idled. The interceptors patrolled the base and never met anything (0 sorties, 0
+   damage, 11 of 64 armies ever saw enemy air).
+2. **`hard` and up came late.** The Phase 19 `air_income` gate, plus the build order (expansion
+   first, no air factory while the mass stalls, and `hard` stalls most of the time), put the
+   first air factory at ~12 min for UEF / Aeon / Seraphim. Cybran opened with one.
+3. **Phase 80's air control was off on land** (`air_ctl = 1`). Bombers waited for a wing of
+   three, picked targets without regard to flak, and idle planes sat where they stopped.
+4. **No mobile anti-air below Fortress.** The faction land tables (`data/factions/*.bp`) list
+   only line units, so `hard` and Nemesis built 0 mobile AA even when the enemy flew.
+5. **No air scouting.** Scouting was land-only.
+
+Struck as already right, with evidence:
+- *T2 / T3 air needs the right builders*: Phase 203's builder rule applies to air factory
+  upgrades as to any build, and the matrix's refused build orders stay 0.0 at every level.
+  The AI's air factory upgrades were only gated by its land factories' tier, which is kept.
+- *Static AA reaction* existed (Phase 19's base AA after enemy air was seen; 39 of 48 `hard`
+  armies before).
+
+**Proposed exit numbers** (owner asleep; proposed here and met; land maps, four FA factions
+pooled, levels `normal` and up):
+1. At 10 min at least **60 %** of the armies have air, with sorties > 0 and air damage > 0.
+   Met: 66 / 86 / 78 / 81 % (`normal` / `hard` / Fortress / Nemesis), sorties 1.0–1.8, damage
+   908–3 257.
+2. At 20 min at least **80 %** have air, with ≥ 5 sorties, ≥ 2 000 damage dealt by air and ≥ 2
+   enemy aircraft shot down per army. Met: 84–100 %, 11.5–25.5 sorties, 7 094–9 481 damage,
+   6.1–13.2 shot down.
+3. No level below **45 %** score against its pre-change self (`pre205:LEVEL`). Met: 54.8–72.9 %
+   (below). Per map, Fortress on SCMP_013 is 37.5 % (see *Open points*).
+4. `tests/ai-bands.txt` holds without a re-pin, and refused build orders stay 0. Met.
+
+**Work.** A new profile knob `air_war`: the air share in percent of the army's mobile mass.
+`normal` 10, `hard` 20 (Fortress and Nemesis build on `hard`), and 0 for `easy`, the
+benchmarks (`hard52`, `hard19`), the stand-ins, the adaptive floor and the legacy AI.
+`Profile::before_phase205()` / `ScriptedAi::before_phase205()` turn it off; the new contestant
+prefix is `pre205:`.
+
+With `air_war > 0` (in `skirmish_ai/air.rs` unless noted):
+- **Phase 80's air control runs on every map.** It no longer runs only on water maps under
+  `air_ctl = 1`.
+- **The land opening comes first.** The air war opens (`air_war_gate`) on the first of:
+  - the first attack;
+  - the land army reaching two thirds of `min_attack_power` (the full amount for a share
+    below 15, i.e. `normal`);
+  - enemy air seen;
+  - 12 min.
+  Before that, no air factory is wanted.
+- **Air factories by income.** Once open, the AI wants 1 + income × share / 8 mass/s air
+  factories, at most 4 (`air_war_factories`). From a share of 15 (`hard` and up) the first one
+  goes before further expansion, also in a stall and also by the commander
+  (`pick_job_any`). `normal` builds it in the build order's own place.
+  Air factory upgrades follow income once a land factory has the tier. The upgrade itself is
+  Phase 203's builder rule.
+- **Scouting.** One air scout as soon as an air factory stands, replaced 3 min after it is
+  lost. It flies over the focus and enemy starts, then over every second mass point more than
+  120 m from home, nearest to the enemy first.
+- **Air superiority only when the enemy flies.** There is no standing fighter screen any more.
+  Interceptors are built while own anti-air in the air is below the enemy air seen. Unarmed
+  enemy aircraft (scouts) do not count as "the enemy flies".
+- **Strikes within the share.**
+  - Bombers and gunships are built while the air mass is below the share of the army mass, at
+    most 16.
+  - A bomber wing comes before gunships.
+  - Two planes make a wing, as in FA's early bomber pairs.
+- **Targets by the flak that covers them.** Bomber targets are scored:
+  - engineers ×3;
+  - extractors ×2;
+  - structures with at most one other structure within 25 m +50 %.
+  A target is skipped when the anti-air at the target, or at the route points 1/3 and 2/3 of
+  the way (25 m around each), exceeds half the wing's strength. With no target in sight the
+  wing attack-moves to the remembered enemy eco cell with the least anti-air (`raid_cell`).
+  Otherwise it goes home.
+- **Anti-air in the army.** While the enemy flies and the army's anti-air is below the enemy
+  air seen, the land factories add mobile AA from the full factory roster (tier ≤ the
+  factory's) to their choice. The faction tables have none.
+- **Idle aircraft go home.** A wing below strength returns to the start, as do bombers with no
+  target and no raid cell.
+- **Docked aircraft are left alone** (found by the matrix; see *Evaluation*). An aircraft in
+  air staging is carried, and the sim rejects every order for it.
+
+Rules and data:
+- `RULES_VERSION` 41 → 42 (doc comment).
+- `LEGACY_BUILDS` entry for rules 41 = `3fc4566c`, the trunk commit this branch starts from and
+  the last rules-41 commit.
+- The sample balance patch and season have `base_rules = 42`.
+- Protocol unchanged.
+
+Golden re-pin (`scripts/golden-rebaseline.sh`): 0 of 6 pins moved, only the rules line 41 → 42.
+The hand-made test catalog has no air factory, so the air war never runs in the pinned games.
+
+**Strength.** `farust ai-tune eval LEVEL pre205:LEVEL` on SCMP_009 / 013 / 023 / 004, seeds
+401–430, mirror factions, both sides, 240 games each, 36 000-tick cap:
+
+| level | W – L – D | score | lowest map | lowest faction |
+|---|---|---|---|---|
+| easy | 22 – 22 – 196 | 50.0 % | – | – (identical AI, `air_war` 0) |
+| normal | 168 – 68 – 4 | 70.8 % | SCMP_013 66.7 % | Cybran 60.2 % |
+| hard | 174 – 64 – 2 | 72.9 % | SCMP_009 56.7 % | Cybran 57.8 % |
+| fortress | 120 – 97 – 23 | 54.8 % | SCMP_013 37.5 % | Cybran 49.2 % |
+| nemesis | 164 – 73 – 3 | 69.0 % | SCMP_013 51.7 % | Cybran 57.8 % |
+
+Bomber runs per 240 games, after / `pre205:`:
+- `hard` 6 898 / 272;
+- Fortress 8 587 / 474;
+- Nemesis 6 747 / 455;
+- `normal` 6 651 / 0.
+
+**Evaluation on the way.**
+- *Share alone does not separate the levels.* Against `hard` (SCMP_016, 96 games), `normal`
+  with a share of 5 scored 32.3 % and with 10 scored 33.3 %. What separates them is when the
+  air comes. Each lever was tried alone on `normal`:
+  - without the queue jump: 27.1 %;
+  - without mobile AA: 27.1 %;
+  - with the full-strength gate: 33.3 %;
+  - all three: 19.8 %.
+  The kept compromise for `normal` is a share of 10, no queue jump and the full gate, with
+  mobile AA kept. It scores ≈ 25 % against `hard`; on rules 41 the pair scored 18.8 %.
+- *Cybran regressed in the air* with wings of three: alternating bombers and gunships never
+  filled one. Hence wings of two, bombers first.
+- *Hard's air factory came late* even with the gate open: expansion jobs went first, and the
+  "not in a mass stall" condition never held for `hard`. Hence the queue jump for shares ≥ 15.
+- *Docked aircraft*: the first full matrix showed 4.3 rejected commands per game in the
+  `hard` vs Fortress pool (0.3 on rules 41). The planner re-sent "go home" / strike orders to
+  aircraft docked in air staging. These are now left out of the planner's lists under the air
+  war: 0.0 per game in every pool. Test `docked_aircraft_get_no_orders`, which fails without
+  the fix (3 rejected).
+
+**Level matrix** (`farust ai-tune matrix --diff tests/ai-matrix/rules-41.txt`, 960 games,
+stored as `tests/ai-matrix/rules-42.txt`). Refused build orders per game: 0.0 at every level;
+rejected commands per game: 0.0 in every pool (`hard` vs Fortress was 0.3 on rules 41). Pooled rows (row level's score):
+
+| | rules 41 | rules 42 | Δ |
+|---|---|---|---|
+| easy vs normal | 3.1 | 1.0 | −2.1 |
+| easy vs hard | 8.3 | 7.3 | −1.0 |
+| easy vs fortress | 10.4 | 11.5 | +1.1 |
+| easy vs nemesis | 9.4 | 10.4 | +1.0 |
+| normal vs hard | 21.9 | 28.1 | +6.2 |
+| normal vs fortress | 17.7 | 23.4 | +5.7 |
+| normal vs nemesis | 26.0 | 31.2 | +5.2 |
+| hard vs fortress | 48.4 | 41.7 | **−6.7** (largest) |
+| hard vs nemesis | 52.1 | 52.1 | 0.0 |
+| fortress vs nemesis | 60.4 | 54.7 | −5.7 |
+
+How the level gaps moved:
+- `normal` closed in on every higher level by 5–6 points. With the full air war (`normal` at
+  `hard`'s rules, an earlier build), `normal` vs Fortress was 30.2 (+12.5). The lighter
+  `normal` air war restored half of that separation; it was kept for that reason.
+- Fortress moved further ahead of `hard` (+6.7), and Nemesis closer to Fortress (+5.7).
+- `easy` is unchanged within ±2.
+- `normal` still loses to every higher level (23–31 %), and `hard` / Nemesis stay even.
+- One map, three seeds: faction pairings move by up to 67 points on noise (64 of 160 changed).
+
+**Tests.**
+- New:
+  - `fa_aircraft_fall_into_the_probe_classes`: the probe's classes on FA data, per faction.
+    Torpedo bombers are not checked: Cybran has none, and the Aeon one is not recognised by
+    `navy::has_torpedo`.
+  - `hard_fights_in_the_air_on_a_land_map_after_its_land_opening` (SCMP_016, UEF vs Aeon,
+    `hard` vs `hard`, 12 000 ticks):
+    - the air war opens, and the air factory comes only after it;
+    - a scout is built;
+    - ≥ 3 combat aircraft;
+    - sorties and air damage > 0;
+    - no interceptor before enemy air was seen;
+    - `pre205:hard` builds no scout and never opens the air war.
+  - `docked_aircraft_get_no_orders`.
+- Updated:
+  - knob count 77 → 78;
+  - the adaptive profile equality;
+  - Phase 155's level checks: `normal` 10, `hard` 20, Fortress / Nemesis > 0, `easy`, the
+    benchmarks, stand-ins and adaptive floor 0, `before_phase205`.
+
+**Tools.** `farust ai-tune air [GAME_DIR] --maps .. --seeds .. --factions ..|all --ai CONTESTANT
+[--vs CONTESTANT] [--max-ticks N] [--threads K] [--rows]`. It prints:
+- `row` lines per army and sample minute (10 / 20 / 30);
+- `game` lines with the result and the sim's rejected commands;
+- `first` lines: first air factory, first aircraft, enemy air seen, anti-air after it, air war
+  open;
+- pooled `sum` lines per level × faction × minute.
+
+Damage from splash shells (bombs) is credited through the projectile's shooter: the sim gives
+splash damage no attacker.
+
+**Checks** (branch head): `cargo fmt --check`, `cargo clippy --release -- -D warnings`,
+`cargo build --release` clean.
+- `cargo test --release --no-fail-fast`: 1 679 passed, 0 failed, 26 ignored. Every
+  `tests/ai-bands.txt` band test passes without a re-pin; no known flake failed in this run.
+- `cargo test --release -- --ignored phase129_fc_001 phase129_fc_002 phase129_fc_003`: 3 passed.
+- `farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `scripts/golden-rebaseline.sh --check`: every pin matches.
+- `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: the same single gate
+  fails as on rules 41. "No pairing moves more than 15 points further from 50 %": uef vs cybran
+  50.0 → 66.7 %. Every other gate passes; the tuned `hard` vs `hard52` is 66.7 → 72.9 %. The
+  sample is not edited (Phase 204's open decision `p204-balance-sample-gate`).
+- Perf gate (`taskset -c 0 … perf-budget --check tests/perf-budget-baseline.json`, alternating
+  trunk = rules-41 build / branch, two pairs): all four runs pass. `sim_battle` 1.105 / 1.108 ms
+  trunk, 1.103 / 1.106 ms branch (baseline 1.140), no measurable change.
+
+**Stills** (FA art, not committed, under `/tmp/p205-stills`): SCMP_016, `hard` vs `hard`, seed
+1, Cybran vs UEF, the UEF base.
+- `uef-raid-flash-09m24.png`: a bomb flash on a UEF forward position.
+- `uef-base-anti-air-09m48.png`: flak trails over the base while the commander builds an
+  anti-air gun.
+The stills were picked by stepping through frames; no still shows a whole wing close up.
+
+**Not verified.**
+- No live match against a human. The AI's air play was judged by the probe, the evaluations
+  and a handful of stills only.
+- Aeon's torpedo bomber is classed as a bomber (the probe's torpedo test misses its label), so
+  the torpedo column is 0.
+- Rustborn builds no strike aircraft; whether its roster has none or the classes miss them was
+  not traced.
+- Content factions' strength against their pre-change selves was not measured (FA mirrors
+  only).
+- Maps: four land and two water maps for the probe, four maps for the evaluation, and SCMP_016
+  for the matrix.
+- Transports and drops are unchanged (Phase 80's island rule).
+
+**Open points for the owner.**
+1. The exit numbers above are proposals (60 % / 80 % air at 10 / 20 min, sorties, 2 000 damage,
+   2 shot down).
+2. Level gaps: `normal` gained 5–6 points against every higher level (now 23–31 %; it was 8–13 % on rules 40). Its lighter air war (share 10, no queue jump, full first wave) already gives back half of what the full air war cost. Keep, or give `normal` less air (`p205-level-gaps`)?
+3. Fortress plays worst on SCMP_013 against its pre-change self (37.5 %, 60 games; 40 % in
+   Phase 204). Phase 206 re-measures Fortress.
+4. `normal` Aeon and Seraphim have air in only 50 % of the armies at 10 min. Their
+   pre-change figure was the same; Cybran's opening has an air factory, the others do not.
 
 ### Phase 206 — Fortress AI, second pass (planned; AI only; needs the owner's notes)
 

@@ -347,6 +347,7 @@ pub const USAGE: &[&str] = &[
     "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D|mirrors] [--spread] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
     "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..|mirrors] [--spread] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
     "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
+    "  farust ai-tune air [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--ai LEVEL|FILE|pre205:LEVEL] [--vs CONTESTANT] [--max-ticks N] [--threads K] [--rows]  (Phase 205: air war probe)",
     "  farust ai-tune power [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--armies N] [--ai hard|FILE] [--max-ticks N] [--threads K]  (Phase 196: energy tech-up probe)",
     "  farust ai-tune matrix [GAME_DIR] [--levels easy,normal,hard,fortress,nemesis] [--factions uef,cybran,aeon,seraphim] [--maps SCMP_016] [--seeds 1-3] [--max-ticks N] [--synthetic] [--threads K] [--out FILE] [--save] [--diff OLD [--against NEW]]  (Phase 228: every level's win-rate matrix; --save writes tests/ai-matrix/rules-<N>.txt)",
     "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)",

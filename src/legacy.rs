@@ -98,6 +98,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "8dc0e3bdb8294d1154357a0ffe888842e4dc71e4",
         "Phase 203 builders build only what their blueprint allows + Phases 213-221 (rules 40)",
     ),
+    lb(41, "454a380d241c785777198479e6eeea14dc4ad6b8", "Phase 204 AI power (rules 41)"),
 ];
 
 /// How a replay of `rules` is played.

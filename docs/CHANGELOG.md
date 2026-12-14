@@ -8,7 +8,25 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v41 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v42 — current (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 205: AI air war** (rules bump; AI only; replays of rules 41 play in the archived
+  build `3fc4566`).
+  - The AIs from normal up now fight in the air on land maps too. Once their land army can
+    hold the first wave (or the enemy flies, or at 12 minutes), they build air factories by
+    income and send an air scout over the map. Bombers and gunships fly in pairs against
+    engineers, extractors and lone structures, and skip targets their flak covers.
+    Interceptors and mobile anti-air come only once the enemy flies. Idle aircraft go home.
+  - Land maps, four FA factions: at 10 minutes 66–86 % of the armies have air, up from
+    28–62 %. By 20 minutes they fly 11–26 sorties and shoot down 6–13 enemy aircraft per army.
+    Before, normal flew none, and hard shot down 4.5. hard's first air factory now comes at
+    7.8 minutes instead of 11.8.
+  - Every level from normal up beats its pre-change self (55–73 % score, 240 games each);
+    easy is unchanged. normal plays a lighter air war than hard (half the share, and only
+    after its full first wave). The benchmark AIs (`hard52`, `hard19`, stand-ins, adaptive
+    floor) keep the old air. Details in `docs/PLAN.md`.
+
+### rules v41 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 204: AI power — generators at the factories** (rules bump; AI only; replays of
   rules 40 play in the archived build `417472e`).
