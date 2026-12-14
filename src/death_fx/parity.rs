@@ -664,6 +664,13 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
         let dist = distance.unwrap_or_else(|| (t.radius as f32 / SCALE as f32 * 14.0).clamp(22.0, 90.0));
         let interp = crate::interp::RenderInterp::default();
         let decals = std::cell::RefCell::new(crate::decals::DecalTracker::default());
+        // The camera follows the unit (aircraft circle), then stays where it died.
+        let focus = std::cell::Cell::new(centre);
+        let follow = |w: &Skirmish| {
+            if let Some(u) = w.unit(me).filter(|u| u.alive) {
+                focus.set((u.pos.x, u.pos.y));
+            }
+        };
         let snap = |w: &Skirmish, path: &Path| -> Result<(), String> {
             let mut s = crate::play::PlaySession::new(w.clone(), 0, false, 1);
             *s.decals.borrow_mut() = decals.borrow().clone();
@@ -672,7 +679,8 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
             s.fog_of_war = false;
             let aspect = size.0 as f32 / size.1 as f32;
             let mut cam = crate::play::initial_army_camera(&s.world, &map.scmap, 0, aspect);
-            let (cx, cz) = (centre.0 as f32 / SCALE as f32, centre.1 as f32 / SCALE as f32);
+            let at = focus.get();
+            let (cx, cz) = (at.0 as f32 / SCALE as f32, at.1 as f32 / SCALE as f32);
             cam.target = [cx, crate::play::sample_terrain_y(&map.scmap, cx, cz), cz];
             cam.distance = dist;
             cam.pitch = pitch;
@@ -702,6 +710,7 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
                 u.fire_state = FireState::HoldFire;
             }
             tick_living(&w);
+            follow(&w);
             decals.borrow_mut().observe(&w);
         }
         let mut frames = Vec::new();
@@ -715,6 +724,7 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
             while k < until {
                 w.step();
                 tick_living(&w);
+                follow(&w);
                 decals.borrow_mut().observe(&w);
                 k += 1;
             }

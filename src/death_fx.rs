@@ -1264,14 +1264,18 @@ fn light(vfx: &mut VfxSystem, pos: [f32; 3], r: f32, secs: f32) {
     if r <= 0.05 {
         return;
     }
+    // A large light is a faint wash over the ground, not a solid disc.
+    let a = 0.5 * (4.0 / (4.0 + r)).sqrt();
     let mut q = Particle::from_two_colors(
         [pos[0], pos[1] + 0.25, pos[2]],
         [0.0; 3],
         0.0,
-        r * 1.4,
-        r * 2.0,
-        [1.0, 0.86, 0.55, 0.75],
-        [1.0, 0.45, 0.12, 0.0],
+        // `size` is the lit radius; the quad's size is its half-extent, the glow fades out
+        // towards the rim.
+        r * 0.55,
+        r * 0.75,
+        [1.0, 0.62, 0.28, a],
+        [0.85, 0.3, 0.06, 0.0],
         secs.max(0.1),
         0.0,
     );
