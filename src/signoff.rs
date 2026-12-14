@@ -656,7 +656,11 @@ pub fn build_scene(scene: &Scene, assets: &mut Assets) -> Result<Built, String> 
         }
     } else {
         w.set_victory_condition(VictoryCondition::Sandbox);
-        w.remove_initial_commander(0);
+        // A build row keeps army 0's commander far away at its start: its storage lets the
+        // builders work at full rate (the stores are refilled every tick, like build-looks).
+        if scene.build.is_empty() {
+            w.remove_initial_commander(0);
+        }
         w.remove_initial_commander(1);
         if !scene.line.is_empty() {
             let (lw, _hold, c) =
@@ -792,8 +796,10 @@ pub struct Overlay {
     pub look: String,
     pub how: String,
     pub options: Vec<String>,
-    /// A committed original image or an existing scratch file, if the row names one.
+    /// A committed original image or an existing scratch file, if the row names one (as the
+    /// row writes it: repo-relative, so no machine path shows in the panel).
     pub reference: Option<String>,
+    pub reference_path: Option<PathBuf>,
     pub state: State,
     pub note: String,
     pub camera: Option<View>,
@@ -805,12 +811,15 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn for_item(item: &Item, index: usize, total: usize, repo: &Path) -> Overlay {
-        let reference = [item.reference.as_str(), item.scratch.as_str()]
+        let found = [item.reference.as_str(), item.scratch.as_str()]
             .into_iter()
             .filter(|r| !r.is_empty())
-            .map(|r| if Path::new(r).is_absolute() { PathBuf::from(r) } else { repo.join(r) })
-            .find(|p| p.is_file())
-            .map(|p| p.display().to_string());
+            .map(|r| (r.to_string(), if Path::new(r).is_absolute() { PathBuf::from(r) } else { repo.join(r) }))
+            .find(|(_, p)| p.is_file());
+        let (reference, reference_path) = match found {
+            Some((shown, path)) => (Some(shown), Some(path)),
+            None => (None, None),
+        };
         Overlay {
             id: item.id.clone(),
             index,
@@ -823,6 +832,7 @@ impl Overlay {
             how: item.how.clone(),
             options: item.options.clone(),
             reference,
+            reference_path,
             state: item.state,
             note: item.note.clone(),
             ..Default::default()
@@ -872,6 +882,25 @@ impl Overlay {
 
     pub fn note_cancelled(&mut self) {
         self.pending = None;
+    }
+}
+
+/// Phase 248: the panel the UI audit and the snapshot suite draw (`HUD/*/Signoff`): a decision
+/// row whose data text names fixture data only, so the audit reads it as data, not as
+/// untranslated UI text.
+pub fn audit_fixture() -> Overlay {
+    Overlay {
+        id: "p248-fixture".into(),
+        index: 0,
+        total: 3,
+        phase: 248,
+        faction: "uef".into(),
+        area: "hud".into(),
+        kind: Kind::Decision,
+        look: "SYN_VALLEY: RENG at Alpha".into(),
+        how: "SYN_VALLEY, Beta".into(),
+        options: vec!["Alpha".into(), "Beta".into()],
+        ..Default::default()
     }
 }
 
@@ -981,8 +1010,8 @@ pub fn panel_lines(o: &Overlay, width: impl Fn(&str) -> f32, max: f32) -> Vec<(S
 // ---------------------------------------------------------------------------
 
 /// Opens a local image (png / jpg / wav) with the system viewer.
-fn open_file(path: &str) -> Result<(), String> {
-    let p = Path::new(path);
+fn open_file(p: &Path) -> Result<(), String> {
+    let path = p.display().to_string();
     let ok = p.is_file()
         && p.extension()
             .and_then(|e| e.to_str())
@@ -1120,14 +1149,12 @@ impl Host {
             }
             Outcome::Restart => self.open_row(event_loop),
             Outcome::OpenReference => {
-                so.message = match so.reference.clone() {
-                    Some(r) => match open_file(&r) {
+                so.message = match (so.reference.clone(), so.reference_path.clone()) {
+                    (Some(r), Some(p)) => match open_file(&p) {
                         Ok(()) => format!("{} {r}", crate::loc::tr("signoff.opened", "Opened")),
                         Err(e) => e,
                     },
-                    None => {
-                        crate::loc::tr("signoff.no_reference", "No reference image: compare with the original game.")
-                    }
+                    _ => crate::loc::tr("signoff.no_reference", "No reference image: compare with the original game."),
                 };
             }
         }

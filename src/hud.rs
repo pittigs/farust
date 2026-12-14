@@ -4448,7 +4448,8 @@ fn draw_signoff_panel(fg_v: &mut Vec<HudVertex>, fg_i: &mut Vec<u32>, so: &crate
     const LINE: f32 = 12.0;
     let pw = (w - 24.0).clamp(240.0, 760.0);
     let px = ((w - pw) * 0.5).round();
-    let py = 64.0;
+    // Below the economy panel's corner (FA layout: about 80 px tall at the top left).
+    let py = 86.0;
     let lines = crate::signoff::panel_lines(so, |t| text_w(t, SCALE), pw - 24.0);
     let ph = 14.0 + lines.len() as f32 * LINE;
     push_rect(fg_v, fg_i, px, py, pw, ph, [0.03, 0.06, 0.10, 0.90], w, h);
@@ -4459,7 +4460,6 @@ fn draw_signoff_panel(fg_v: &mut Vec<HudVertex>, fg_i: &mut Vec<u32>, so: &crate
         crate::signoff::State::Open => [0.98, 0.80, 0.30, 0.95],
     };
     push_rect_outline(fg_v, fg_i, px, py, pw, ph, 1.2, edge, w, h);
-    hud_audit_set_bounds(Some(Rect::new(px + 12.0, py, pw - 24.0, ph)));
     for (k, (text, tone)) in lines.iter().enumerate() {
         let col = match tone {
             crate::signoff::Tone::Header => [1.0, 0.92, 0.55, 1.0],
@@ -4468,9 +4468,9 @@ fn draw_signoff_panel(fg_v: &mut Vec<HudVertex>, fg_i: &mut Vec<u32>, so: &crate
             crate::signoff::Tone::Keys => [0.55, 0.85, 0.98, 1.0],
             crate::signoff::Tone::Alert => [1.0, 0.62, 0.45, 1.0],
         };
+        hud_audit_set_bounds(Some(Rect::new(px + 12.0, py, pw - 24.0, ph)));
         draw_text(fg_v, fg_i, px + 12.0, py + 8.0 + k as f32 * LINE, SCALE, text, col, w, h);
     }
-    hud_audit_set_bounds(None);
 }
 
 pub(crate) fn text_w(s: &str, scale: f32) -> f32 {
