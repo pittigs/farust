@@ -6,19 +6,21 @@
 //! - `air:1..3`: air factories early and many, fewer land factories;
 //! - `land:1..3`: land spam (rush), more land factories by level;
 //! - `turtle:0..3`: point defence: none at all, then the turtle style with more by level;
-//! - `arty:1..3`, `navy:1..3` (navy on `--water-maps`), `tml`.
+//! - `arty:1..3`, `navy:0..3` (on `--water-maps`; level 0 builds no ships), `tml`.
 //!
 //! Per opponent and level it prints the subject's army mass built by 10 / 20 / 30 minutes
 //! split by arm (land, air, anti-air, static defence, siege, navy; the need model's arms),
 //! bombers built, the time from the opponent's first threat to the subject's first answer,
 //! the need model's own split at the end (when the subject has one) and the result. With
-//! `--rows` one line per game (the seed spread). Read-only: games play as `ai-tune eval`
+//! `--rows` one line per game (the seed spread). It ends with the response tests
+//! ([`RESPONSES`]: per arm, the opponent that should raise it against one that should not;
+//! `--check` fails when one goes the wrong way). Read-only: games play as `ai-tune eval`
 //! plays them.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::needs::{self, AA, AIR, ARM_NAMES, ARMY, ARMS, DEF, LAND, NAVY, SIEGE};
+use super::needs::{self, AA, AIR, ARM_NAMES, ARMS, ARMY, DEF, LAND, NAVY, SIEGE};
 use super::{Script, ScriptedAi};
 use crate::ai_tune::Contestant;
 use crate::jobs;
@@ -29,7 +31,7 @@ use crate::skirmish::{ArmySetup, Catalog, GameOptions, MapContext, Role, UnitId}
 pub const SAMPLE_MIN: [u64; 3] = [10, 20, 30];
 
 /// Default opponents.
-const DEFAULT_VS: &str = "aa:0,aa:1,aa:2,aa:3,air:1,air:2,air:3,land:1,land:2,land:3,turtle:0,turtle:1,turtle:2,turtle:3,arty:1,arty:2,arty:3,navy:1,navy:2,navy:3";
+const DEFAULT_VS: &str = "aa:0,aa:1,aa:2,aa:3,air:1,air:2,air:3,land:1,land:2,land:3,turtle:0,turtle:1,turtle:2,turtle:3,arty:1,arty:2,arty:3,navy:0,navy:1,navy:2,navy:3";
 
 /// One game's numbers for the subject.
 #[derive(Debug, Clone, Default)]
@@ -52,7 +54,7 @@ fn threat_answer(sc: Script, level: u8) -> Option<(usize, usize)> {
         Script::Aa if level > 0 => Some((AA, AIR)),
         Script::Turtle if level > 0 => Some((DEF, SIEGE)),
         Script::Land => Some((LAND, DEF)),
-        Script::Navy => Some((NAVY, NAVY)),
+        Script::Navy if level > 0 => Some((NAVY, NAVY)),
         Script::Arty => Some((SIEGE, LAND)),
         _ => None,
     }
@@ -170,7 +172,8 @@ fn pct(part: i64, total: i64) -> f64 {
 
 /// `farust ai-tune respond [GAME_DIR] [--ai X] [--vs aa:0,air:2,...] [--maps ...]
 /// [--water-maps ...] [--seeds 1-4] [--factions uef,cybran,aeon,seraphim] [--max-ticks N]
-/// [--threads N] [--rows] [--by-seed]`.
+/// [--threads N] [--rows] [--by-seed] [--check]` (`--check`: fail when a response test of
+/// [`RESPONSES`] goes the wrong way).
 pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut game_dir: Option<PathBuf> = None;
     let mut maps = "SCMP_016,SCMP_004".to_string();
@@ -183,6 +186,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut threads = jobs::default_thread_count();
     let mut rows = false;
     let mut by_seed = false;
+    let mut check = false;
     let mut i = 3;
     while i < args.len() {
         let a = args[i].as_str();
@@ -201,6 +205,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--threads" => threads = val()?.parse::<usize>().map_err(|_| "invalid --threads")?.max(1),
             "--rows" => rows = true,
             "--by-seed" => by_seed = true,
+            "--check" => check = true,
             "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-tune respond")),
             p => game_dir = Some(PathBuf::from(p)),
@@ -210,7 +215,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
     let catalog = Catalog::load(&game_dir)?;
     let subject = crate::ai_matrix::level_contestant(&ai).or_else(|_| Contestant::parse(&ai))?;
-    let opps: Vec<(Script, u8)> = vs.split(',').map(str::trim).filter(|s| !s.is_empty()).map(parse_opp).collect::<Result<_, _>>()?;
+    let opps: Vec<(Script, u8)> =
+        vs.split(',').map(str::trim).filter(|s| !s.is_empty()).map(parse_opp).collect::<Result<_, _>>()?;
     let fac: Vec<usize> = factions
         .split(',')
         .map(|k| catalog.faction_index(k.trim()).ok_or_else(|| format!("unknown faction '{k}'")))
@@ -266,7 +272,11 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 ARMY.iter().map(|&a| format!("{:.0}", pct(b[a], tot))).collect::<Vec<_>>().join("/"),
                 g.bombers[2],
                 g.answer_s.map_or("-".into(), |x| x.to_string()),
-                g.share.map_or("-".into(), |sh| ARMY.iter().map(|&a| format!("{}", sh[a] / 10)).collect::<Vec<_>>().join("/")),
+                g.share.map_or("-".into(), |sh| ARMY
+                    .iter()
+                    .map(|&a| format!("{}", sh[a] / 10))
+                    .collect::<Vec<_>>()
+                    .join("/")),
                 match g.won {
                     Some(true) => "win",
                     Some(false) => "loss",
@@ -280,12 +290,29 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         "\n{}opponent\tgames\tW-L-T\tmin\tland%\tair%\taa%\tdef%\tsiege%\tnavy%\tarmy_mass\tbmb\tanswer_s\tsplit land/air/aa/def/siege/navy/eco/tech",
         if by_seed { "seed\t" } else { "" }
     );
+    // Mean army share (%) per arm at 30 minutes, per opponent (all seeds pooled).
+    let mut at30: BTreeMap<(Script, u8), ([f64; ARMS], usize)> = BTreeMap::new();
+    for ((_, o), gs) in &pooled {
+        let e = at30.entry(opps[*o]).or_insert(([0.0; ARMS], 0));
+        for g in gs {
+            let t: i64 = ARMY.iter().map(|&a| g.built[2][a]).sum();
+            for &a in &ARMY {
+                e.0[a] += pct(g.built[2][a], t);
+            }
+            e.1 += 1;
+        }
+    }
     for ((seed, o), gs) in &pooled {
         let n = gs.len() as f64;
-        let (wn, ls) = (gs.iter().filter(|g| g.won == Some(true)).count(), gs.iter().filter(|g| g.won == Some(false)).count());
+        let (wn, ls) =
+            (gs.iter().filter(|g| g.won == Some(true)).count(), gs.iter().filter(|g| g.won == Some(false)).count());
         let mut ans: Vec<i64> = gs.iter().filter_map(|g| g.answer_s).collect();
         ans.sort_unstable();
-        let answer = if ans.is_empty() { "-".to_string() } else { format!("{} ({}/{})", ans[ans.len() / 2], ans.len(), gs.len()) };
+        let answer = if ans.is_empty() {
+            "-".to_string()
+        } else {
+            format!("{} ({}/{})", ans[ans.len() / 2], ans.len(), gs.len())
+        };
         let shares: Vec<&[i64; ARMS]> = gs.iter().filter_map(|g| g.share.as_ref()).collect();
         let split = if shares.is_empty() {
             "-".to_string()
@@ -328,5 +355,52 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             );
         }
     }
+    let failed = response_checks(&at30);
+    if check && failed > 0 {
+        return Err(format!("{failed} response test(s) failed"));
+    }
     Ok(())
+}
+
+/// A scripted opponent at a strength.
+pub type Opp = (Script, u8);
+
+/// The response tests: for each arm, the opponent that should raise it against the one that
+/// should not (both must have been played). `(arm, raises it, baseline)`.
+pub const RESPONSES: [(usize, Opp, Opp); 7] = [
+    // More enemy anti-air seen: less air.
+    (AIR, (Script::Aa, 0), (Script::Aa, 3)),
+    // More enemy aircraft: more anti-air.
+    (AA, (Script::Air, 3), (Script::Turtle, 0)),
+    (AA, (Script::Air, 3), (Script::Air, 1)),
+    // More enemy point defence: more siege.
+    (SIEGE, (Script::Turtle, 3), (Script::Turtle, 0)),
+    // A land rush that hits the base: more static defence.
+    (DEF, (Script::Land, 3), (Script::Turtle, 0)),
+    // Enemy artillery: more land army to catch it.
+    (LAND, (Script::Arty, 3), (Script::Turtle, 3)),
+    // An enemy fleet: more navy than against an enemy without ships on the same maps.
+    (NAVY, (Script::Navy, 3), (Script::Navy, 0)),
+];
+
+/// Prints every response test whose opponents were played; returns how many failed.
+fn response_checks(at30: &BTreeMap<(Script, u8), ([f64; ARMS], usize)>) -> usize {
+    let mean = |o: &(Script, u8), a: usize| at30.get(o).filter(|x| x.1 > 0).map(|x| x.0[a] / x.1 as f64);
+    let mut failed = 0;
+    println!("\nresponse tests (army share at 30 min, %):");
+    for (arm, hi, lo) in RESPONSES {
+        let (Some(h), Some(l)) = (mean(&hi, arm), mean(&lo, arm)) else { continue };
+        let ok = h > l;
+        failed += usize::from(!ok);
+        println!(
+            "{}\t{}: vs {}:{} {h:.1} > vs {}:{} {l:.1}",
+            if ok { "pass" } else { "FAIL" },
+            ARM_NAMES[arm],
+            hi.0.name(),
+            hi.1,
+            lo.0.name(),
+            lo.1
+        );
+    }
+    failed
 }

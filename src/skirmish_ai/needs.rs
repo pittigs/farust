@@ -546,12 +546,8 @@ impl Smart {
         }
         for id in dead {
             let Some(s) = n.seen.remove(&id) else { continue };
-            let shell = n
-                .impacts
-                .iter()
-                .rev()
-                .find(|(_, _, at, r)| d2(s.pos, *at) <= (*r as i128) * (*r as i128))
-                .map(|x| x.1);
+            let shell =
+                n.impacts.iter().rev().find(|(_, _, at, r)| d2(s.pos, *at) <= (*r as i128) * (*r as i128)).map(|x| x.1);
             let Some(h) = shell.or(s.hitter) else { continue };
             let arm = own.get(&h).or_else(|| n.own.get(&h)).and_then(|x| x.0);
             if let Some(a) = arm {
@@ -628,8 +624,8 @@ impl Smart {
         // ... and against the own air force: anti-air seen per own aircraft mass.
         let own_air_mass = alive[AIR] + self.needs.flow[AIR] / 1_000;
         let aa_ratio = enemy_aa * 1_000 / (enemy_aa + own_air_mass + wt.prior_mass.max(1));
-        let air_mult = (1_000 + wt.air_aa_gain * (wt.prior_aa - aa_frac) / 1_000 - wt.air_aa_ratio * aa_ratio / 1_000)
-            .max(0);
+        let air_mult =
+            (1_000 + wt.air_aa_gain * (wt.prior_aa - aa_frac) / 1_000 - wt.air_aa_ratio * aa_ratio / 1_000).max(0);
         need[AIR] = (wt.base_air * air_mult / 1_000) * (1_000 + wt.air_far * (far - 500) / 1_000).max(0) / 1_000
             + wt.air_vs_navy * frac(seen[NAVY]) / 1_000
             + if land_reach { 0 } else { wt.air_unreachable };
@@ -650,7 +646,8 @@ impl Smart {
             + wt.def_vs_ratio * outnumbered / 1_000
             + wt.def_hit * hit / 1_000;
         // Siege: the enemy's static defence, and its artillery (counter-battery).
-        need[SIEGE] = wt.base_siege + wt.siege_vs_def * frac(seen[DEF]) / 1_000 + wt.siege_vs_siege * frac(seen[SIEGE]) / 1_000;
+        need[SIEGE] =
+            wt.base_siege + wt.siege_vs_def * frac(seen[DEF]) / 1_000 + wt.siege_vs_siege * frac(seen[SIEGE]) / 1_000;
         // Navy: only with a sea lane.
         need[NAVY] = if sea { wt.base_navy + wt.navy_vs_navy * frac(seen[NAVY]) / 1_000 } else { 0 };
         need[ECO] = wt.base_eco + wt.eco_free * self.free_mex_frac(v) / 1_000;

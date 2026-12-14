@@ -196,6 +196,11 @@ pub fn lerp(a: &Profile, b: &Profile, t: i64) -> Profile {
         if uncap.is_some_and(|n| v >= n) {
             v = 0;
         }
+        // Phase 250: `need` names a weight set (1 hard, 2 normal, 3 fortress), not an amount:
+        // it switches half way like the boolean knobs instead of passing through another set.
+        if *k == "need" {
+            v = if t < 500 { x } else { y };
+        }
         let _ = out.set_knob(k, v.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
     }
     out
@@ -418,6 +423,10 @@ mod tests {
         let mid = profile_at(750);
         assert_eq!(mid.think, (n.think + h.think).div_ceil(2));
         assert!(!profile_at(740).micro && profile_at(760).micro, "switches flip half-way");
+        // Phase 250: the need model's weight set is one of the anchors', never one between.
+        for l in (0..=LEVEL_MAX).step_by(25) {
+            assert!([f.need, n.need, h.need].contains(&profile_at(l).need), "level {l}");
+        }
         for l in (0..=LEVEL_MAX).step_by(50) {
             let p = profile_at(l);
             assert!(p.think >= 1 && p.max_cmds >= 1 && p.eng_max >= p.eng_base, "level {l}: {p:?}");

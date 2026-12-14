@@ -367,6 +367,8 @@ impl Script {
                 min_attack_power: (p.min_attack_power * (4 - l) / 3).max(150),
                 ..p
             },
+            // Level 0: no ships at all (the water-map baseline of the navy response).
+            Script::Navy if l == 0 => Profile { naval: false, navy: false, ..p },
             Script::Navy => Profile { max_naval_fac: (1 + 2 * l) as usize, naval_fac_income: (10 - 2 * l).max(2), ..p },
             _ => p,
         }
@@ -393,7 +395,6 @@ impl Script {
         }
     }
 }
-
 
 /// Parses `rush` (every army) or a per-army list `rush,turtle` (cycled to `armies`).
 pub fn parse_personality_list(s: &str, armies: usize) -> Result<Vec<Personality>, String> {
@@ -2540,7 +2541,10 @@ impl Smart {
         let p = if self.pre204 { p.before_phase204() } else { p };
         let p = if self.pre205 { p.before_phase205() } else { p };
         let p = if self.pre260 { p.before_phase260() } else { p };
-        let p = if self.pre250 { p.before_phase250() } else { p };
+        // Phase 250: every pre-change contestant of an earlier phase plays without the need
+        // model too (its rules-45 self, bit-identical to before this phase).
+        let older = self.pre204 || self.pre205 || self.pre260 || self.pre206 || self.pre206b;
+        let p = if self.pre250 || older { p.before_phase250() } else { p };
         if self.pre206 { p.before_phase206() } else { p }
     }
 
@@ -3462,10 +3466,19 @@ impl Smart {
         if p.navy && !need {
             self.navy_wants(v, &mut want);
         }
-        if self.script == Some(Script::Navy) && self.naval_home.is_some() && has(w, &f.naval_factory) && lands >= 1 {
-            // Phase 250 `ai-tune respond`: a level sets how many yards (1 + 2 per level at most).
-            let cap = self.script_level.map_or(5, |l| 1 + 2 * i64::from(l));
-            want.naval = want.naval.max((1 + inc / 12).min(cap) as u32);
+        if self.script == Some(Script::Navy)
+            && self.script_level != Some(0)
+            && self.naval_home.is_some()
+            && has(w, &f.naval_factory)
+            && lands >= 1
+        {
+            // Phase 250 `ai-tune respond`: a level sets how many yards (level + level per
+            // 12 mass/s, at most 1 + 2 per level).
+            let yards = match self.script_level.map(|l| i64::from(l).max(1)) {
+                None => (1 + inc / 12).min(5),
+                Some(l) => (l + inc * l / 12).min(1 + 2 * l),
+            };
+            want.naval = want.naval.max(yards as u32);
         }
         if !need && self.air.on && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
             want.air = want.air.max((2 + (inc / 30) as u32).min(4));
@@ -3527,7 +3540,12 @@ impl Smart {
         }
         // Phase 155: shields also answer what was actually seen — enemy artillery worth
         // countering (`Ai.ReactArty` trigger) or a real air force — instead of income alone.
-        if !need && p.react && inc >= 20 && has(w, &f.shield) && (self.enemy_arty_dps >= 25 || self.enemy_air_seen > 300) {
+        if !need
+            && p.react
+            && inc >= 20
+            && has(w, &f.shield)
+            && (self.enemy_arty_dps >= 25 || self.enemy_air_seen > 300)
+        {
             want.shield = want.shield.max(1 + u32::from(inc >= 50));
         }
         if p.micro && p.tech && inc >= 35 && has(w, &f.tac_missile) {
@@ -3600,15 +3618,12 @@ impl Smart {
                 }
             }
             (Script::Turtle, Some(0)) => v.want.pd = 0,
-            (Script::Turtle, Some(l)) => {
-                if has(w, &f.point_defense) && inc >= 3 {
-                    v.want.pd = v.want.pd.max((2 * l + inc * l / 15).min(8 * l) as u32);
-                }
+            (Script::Navy, Some(0)) => v.want.naval = 0,
+            (Script::Turtle, Some(l)) if has(w, &f.point_defense) && inc >= 3 => {
+                v.want.pd = v.want.pd.max((2 * l + inc * l / 15).min(8 * l) as u32);
             }
-            (Script::Air, Some(l)) => {
-                if p.air && has(w, &f.air_factory) && lands >= 1 {
-                    v.want.air = v.want.air.max((l + inc * l / 20).min(2 + 2 * l) as u32);
-                }
+            (Script::Air, Some(l)) if p.air && has(w, &f.air_factory) && lands >= 1 => {
+                v.want.air = v.want.air.max((l + inc * l / 20).min(2 + 2 * l) as u32);
             }
             _ => {}
         }
@@ -7218,8 +7233,13 @@ mod tests {
                 assert_eq!(sc.apply_level(hard, l).need, 0, "{} {l:?}", sc.name());
             }
         }
-        assert!(Script::Land.apply_level(hard, Some(3)).max_land_fac > Script::Land.apply_level(hard, Some(1)).max_land_fac);
-        assert!(Script::Navy.apply_level(hard, Some(3)).max_naval_fac > Script::Navy.apply_level(hard, Some(1)).max_naval_fac);
+        assert!(
+            Script::Land.apply_level(hard, Some(3)).max_land_fac > Script::Land.apply_level(hard, Some(1)).max_land_fac
+        );
+        assert!(
+            Script::Navy.apply_level(hard, Some(3)).max_naval_fac
+                > Script::Navy.apply_level(hard, Some(1)).max_naval_fac
+        );
     }
 
     #[test]
@@ -7327,7 +7347,7 @@ mod tests {
         // keeps the plain normal.
         assert_eq!(
             Profile::of(Difficulty::Adaptive),
-            Profile { power_site: false, power_t1_cap: 0, air_war: 0, intel: 0, ..n }
+            Profile { power_site: false, power_t1_cap: 0, air_war: 0, intel: 0, need: 0, ..n }
         );
     }
 

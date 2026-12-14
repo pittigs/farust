@@ -49,3 +49,5 @@ air_war = 0
 team_need = 0
 # Phase 206: frozen — without the scouting and intel the `normal` base gained in that phase.
 intel = 0
+# Phase 250: frozen — without the need model the `normal` base gained in that phase.
+need = 0

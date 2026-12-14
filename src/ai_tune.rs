@@ -136,11 +136,11 @@ impl Contestant {
             // (tune `plan/<faction>/<name>` for a specific faction's template).
             Kind::Plan(name) => crate::skirmish_ai::strategy_template("uef", name)
                 .map_or_else(|| Profile::of(Difficulty::Hard), |t| t.profile),
-            Kind::Pre204(c) => c.profile().before_phase204(),
-            Kind::Pre205(c) => c.profile().before_phase205(),
-            Kind::Pre260(c) => c.profile().before_phase260(),
-            Kind::Pre206(c) => c.profile().before_phase206(),
-            Kind::Pre206b(c) => c.profile(),
+            Kind::Pre204(c) => c.profile().before_phase204().before_phase250(),
+            Kind::Pre205(c) => c.profile().before_phase205().before_phase250(),
+            Kind::Pre260(c) => c.profile().before_phase260().before_phase250(),
+            Kind::Pre206(c) => c.profile().before_phase206().before_phase250(),
+            Kind::Pre206b(c) => c.profile().before_phase250(),
             Kind::Pre250(c) => c.profile().before_phase250(),
             Kind::Needs(c, _) => c.profile(),
         }
