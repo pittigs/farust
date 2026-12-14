@@ -8,7 +8,27 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v42 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v43 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 260: team sharing that works like a team** (rules and protocol bump; replays of
+  rules 42 play in the archived build `c1d280a`).
+  - Two new commands: give an ally stored mass or energy now (`Gift`), and ask your allies
+    for mass or energy (`Ask`, withdrawn with 0). Selected units can now be given to any
+    ally from the share panel (Phase 70's rules: commanders stay, orders are cleared).
+  - The AIs from normal up share by need: each think, the team's spare goes to the allies
+    that run short, split by their shortfall. They answer asks, and ask themselves when a
+    shortfall goes unhelped. No fixed percentage, storage gate or cooldown is left. In
+    AI-only 4v4 games the mass shared per game rose from 2 649 to 27 171, and the mass
+    stall while a teammate floats fell from 1 728 s to 901 s per team. An ask is first
+    answered within 2–9 s on average (it used to go unanswered). Win rates did not move.
+  - Share panel: per ally, a line with what it stalls on and what it asks for, one-click
+    MASS / ENERGY gifts and UNITS; ASK buttons at the top; the badge turns amber while an
+    ally asks. Keys G / A / U while the panel is open.
+  - `hard52`, `hard19`, the stand-ins, the adaptive floor, Legacy and easy keep the Phase
+    195 rule; `pre260:LEVEL` plays it in `ai-tune`. Games without allies play as before.
+    Details in `docs/PLAN.md`.
+
+### rules v42 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 205: AI air war** (rules bump; AI only; replays of rules 41 play in the archived
   build `3fc4566`).

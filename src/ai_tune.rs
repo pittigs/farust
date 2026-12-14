@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::jobs;
-use crate::skirmish::{Catalog, GameOptions, GameResult, MapContext, Skirmish};
+use crate::skirmish::{ArmyId, Catalog, GameOptions, GameResult, MapContext, Skirmish};
 use crate::skirmish_ai::{Difficulty, Profile, ScriptedAi, elo_ratings};
 
 /// A player in a tuning or evaluation match.
@@ -41,6 +41,9 @@ pub enum Kind {
     Pre204(Box<Contestant>),
     /// Phase 205: `pre205:<contestant>` — that contestant without Phase 205's air war.
     Pre205(Box<Contestant>),
+    /// Phase 260: `pre260:<contestant>` — that contestant with Phase 195's team sharing rule
+    /// instead of sharing by need.
+    Pre260(Box<Contestant>),
 }
 
 impl Contestant {
@@ -56,6 +59,10 @@ impl Contestant {
     /// (`plan/<name>`, or `plan/<faction>/<name>` for that faction's exact template —
     /// the form `ai-tune --start` optimises), or the path of a profile file.
     pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Some(rest) = spec.strip_prefix("pre260:") {
+            let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Pre260(Box::new(inner)) });
+        }
         if let Some(rest) = spec.strip_prefix("pre205:") {
             let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
             return Ok(Self { name: spec.to_string(), kind: Kind::Pre205(Box::new(inner)) });
@@ -99,6 +106,7 @@ impl Contestant {
                 .map_or_else(|| Profile::of(Difficulty::Hard), |t| t.profile),
             Kind::Pre204(c) => c.profile().before_phase204(),
             Kind::Pre205(c) => c.profile().before_phase205(),
+            Kind::Pre260(c) => c.profile().before_phase260(),
         }
     }
 
@@ -112,6 +120,7 @@ impl Contestant {
                 .unwrap_or_else(|_| ScriptedAi::with_difficulty(army, Difficulty::Hard)),
             Kind::Pre204(c) => c.ai(army).before_phase204(),
             Kind::Pre205(c) => c.ai(army).before_phase205(),
+            Kind::Pre260(c) => c.ai(army).before_phase260(),
         }
     }
 }
@@ -948,6 +957,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut json: Option<PathBuf> = None;
     let mut race: Option<f64> = None;
     let mut trace = 0u64;
+    let mut teams = 1usize;
     let mut knobs: Option<String> = None;
     let mut names: Vec<String> = Vec::new();
     let mut i = if eval || water { 3 } else { 2 };
@@ -971,6 +981,12 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--json" => json = Some(value(args, &mut i, a)?.into()),
             "--knobs" => knobs = Some(value(args, &mut i, a)?.into()),
             "--trace" => trace = value(args, &mut i, a)?.parse().map_err(|_| "invalid --trace")?,
+            "--teams" => {
+                teams = value(args, &mut i, a)?.parse::<usize>().map_err(|_| "invalid --teams")?;
+                if !(1..=4).contains(&teams) {
+                    return Err("--teams must be 1..=4 (armies per side)".into());
+                }
+            }
             "--race" => race = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --race")?),
             "--spread" => c.spread = true,
             "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
@@ -1005,7 +1021,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 "usage: farust ai-tune eval A B [--maps ..] [--seeds ..] (A/B: difficulty or profile file)".into()
             );
         }
-        return cmd_eval(&c, &names[0], &names[1], json.as_deref(), trace, options);
+        return cmd_eval(&c, &names[0], &names[1], json.as_deref(), trace, teams, options);
     }
     let pool: Vec<Contestant> =
         pool.split(',').map(str::trim).filter(|s| !s.is_empty()).map(Contestant::parse).collect::<Result<_, _>>()?;
@@ -1249,13 +1265,89 @@ pub fn adapt_summary(games: &[Game], out: &[Outcome], who: usize) -> Option<Stri
     ))
 }
 
-fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, options: GameOptions) -> Result<(), String> {
+/// Phase 260: `--teams N`: each side fields `N` armies of its contestant (both of the game's
+/// faction for that side), teams split along the map's wider axis as in `team-share-bench`
+/// (left plays the first half of the spots); the winner is the side whose team won. Strategy
+/// and adaptive columns come from each side's first army.
+fn play_teams(
+    l: &Loaded,
+    games: &[Game],
+    who: &[Contestant],
+    per_team: usize,
+    c: &Common,
+    options: GameOptions,
+) -> Result<Vec<(Outcome, String)>, String> {
+    jobs::par_map_ordered(games, c.threads, |_, g| {
+        let map = &l.maps[g.map];
+        let starts: Vec<(i64, i64)> = map.starts.iter().map(|s| s.1).collect();
+        let teams = crate::team_share_bench::split_teams(&starts, per_team);
+        if teams.len() < 2 * per_team {
+            return Err(format!(
+                "{} has {} start spots, {per_team} per side needs {}",
+                map.map_id,
+                starts.len(),
+                2 * per_team
+            ));
+        }
+        let setup: Vec<(usize, usize)> =
+            teams.iter().map(|&(spot, t)| (spot, if t == 0 { g.factions.0 } else { g.factions.1 })).collect();
+        let mut setups = Skirmish::on_map_setups(map, &setup)?;
+        for (s, &(_, t)) in setups.iter_mut().zip(&teams) {
+            s.team = t;
+        }
+        let mut w = crate::game_mode::build_world(l.catalog.clone(), map, setups, g.seed, options, None)?;
+        let mut ais: Vec<ScriptedAi> = teams
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, t))| who[if t == 0 { g.left } else { g.right }].ai(i as ArmyId))
+            .collect();
+        while w.tick() < c.max_ticks && w.result().is_none() {
+            for ai in &mut ais {
+                ai.think(&mut w);
+            }
+            w.step();
+        }
+        let winner = match w.result() {
+            Some(GameResult::Victory(a)) => w.army(a).map(|x| x.team.min(1)),
+            _ => None,
+        };
+        let first1 = teams.iter().position(|&(_, t)| t == 1).unwrap_or(1);
+        let o = Outcome {
+            winner,
+            ticks: w.tick(),
+            hash: w.state_hash(),
+            naval: w.naval_stats(),
+            ops: [ais[0].ops(), ais[first1].ops()],
+            strat: Default::default(),
+            adapt: [AdaptSum::of(&ais[0]), AdaptSum::of(&ais[first1])],
+            rejected: w.commands_rejected(),
+            build_refused: [w.build_rule_refusals(0), w.build_rule_refusals(first1 as ArmyId)],
+        };
+        Ok((o, String::new()))
+    })
+    .into_iter()
+    .collect()
+}
+
+fn cmd_eval(
+    c: &Common,
+    a: &str,
+    b: &str,
+    json: Option<&Path>,
+    trace: u64,
+    teams: usize,
+    options: GameOptions,
+) -> Result<(), String> {
     let who = vec![Contestant::parse(a)?, Contestant::parse(b)?];
     let l = load(c)?;
     let make = world_fn(&l, options);
     let games = mirrored(&l.slots, 0, 1);
     let t0 = Instant::now();
-    let traced = play_traced(&games, &who, c.threads, c.max_ticks, trace, &make)?;
+    let traced = if teams > 1 {
+        play_teams(&l, &games, &who, teams, c, options)?
+    } else {
+        play_traced(&games, &who, c.threads, c.max_ticks, trace, &make)?
+    };
     if trace > 0 {
         for (g, (o, log)) in games.iter().zip(&traced) {
             println!(

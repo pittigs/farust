@@ -246,3 +246,130 @@ fn score_rows_report_given_and_received() {
     assert_eq!(gm, rm);
     assert!(sum(|r| r.shared_given) > 0 && sum(|r| r.shared_received) > 0);
 }
+
+// ---------------------------------------------------------------------------
+// Phase 260: one-off gifts and asks.
+// ---------------------------------------------------------------------------
+
+use super::team_share::AskChangeKind;
+
+#[test]
+fn a_gift_moves_stored_resources_now_and_conserves_them() {
+    let mut plain = world();
+    let mut gifted = world();
+    for w in [&mut plain, &mut gifted] {
+        for _ in 0..20 {
+            w.step();
+        }
+    }
+    let before = stocks(&gifted);
+    gifted.issue(0, Command::Gift { to: 1, mass: 5_000, energy: 70_000 });
+    plain.step();
+    gifted.step();
+    let (p, g) = (stocks(&plain), stocks(&gifted));
+    assert_eq!((p[0].0 - g[0].0, p[0].1 - g[0].1), (5_000, 70_000), "the giver lost exactly the gift");
+    assert_eq!((g[1].0 - p[1].0, g[1].1 - p[1].1), (5_000, 70_000), "the ally got exactly the gift");
+    assert_eq!((p[3], p[2]), (g[3], g[2]), "nobody else changed");
+    let ts = gifted.team_shares();
+    assert_eq!(ts.gifts.len(), 1);
+    assert_eq!(ts.gifts[0].amount, [5_000, 70_000]);
+    assert_eq!((ts.totals(0, 0).0, ts.totals(1, 1).1), (5_000, 70_000), "gifts count as given / received");
+    // More than is stored: clamped to the stock.
+    let stock0 = gifted.army(0).unwrap().mass;
+    assert!(stock0 > 0 && before[0].0 > 0);
+    gifted.issue(0, Command::Gift { to: 3, mass: i64::MAX / 4, energy: 0 });
+    gifted.step();
+    assert_eq!(gifted.team_shares().gifts[1].amount[0], stock0, "everything stored, nothing more");
+    assert!(gifted.army(0).unwrap().mass >= 0);
+}
+
+#[test]
+fn invalid_gifts_are_rejected_and_a_full_ally_keeps_nothing_extra() {
+    let mut w = world();
+    for _ in 0..10 {
+        w.step();
+    }
+    let rejected0 = w.commands_rejected;
+    for cmd in [
+        Command::Gift { to: 2, mass: 100, energy: 0 },  // enemy
+        Command::Gift { to: 0, mass: 100, energy: 0 },  // itself
+        Command::Gift { to: 9, mass: 100, energy: 0 },  // no such army
+        Command::Gift { to: 1, mass: -100, energy: 0 }, // negative
+        Command::Gift { to: 1, mass: 0, energy: 0 },    // nothing
+    ] {
+        w.issue(0, cmd);
+    }
+    w.step();
+    assert_eq!(w.commands_rejected - rejected0, 5);
+    assert!(w.team_shares().gifts.is_empty());
+    // The receiver has room for 300 only: 300 move, the rest stays with the giver.
+    let cap = w.army(1).unwrap().mass_cap;
+    w.armies_mut()[1].mass = cap - 300;
+    let m0 = w.army(0).unwrap().mass;
+    w.apply_gift(0, 1, [1_000, 0]);
+    assert_eq!(w.army(1).unwrap().mass, cap);
+    assert_eq!(w.army(0).unwrap().mass, m0 - 300);
+}
+
+#[test]
+fn an_ask_is_answered_by_gifts_and_shares_and_hashed_only_while_open() {
+    let mut plain = world();
+    let mut asked = world();
+    for w in [&mut plain, &mut asked] {
+        for _ in 0..10 {
+            w.step();
+        }
+    }
+    asked.issue(1, Command::Ask { resource: SHARE_MASS, amount: 8_000 });
+    plain.step();
+    asked.step();
+    let a = *asked.team_shares().ask_of(1, SHARE_MASS).expect("open");
+    assert_eq!((a.amount, a.got), (8_000, 0));
+    assert_ne!(plain.state_hash(), asked.state_hash(), "an open ask is part of the state");
+    // A gift of 5 000 and a share flow fill it; then it closes as answered.
+    asked.issue(0, Command::Gift { to: 1, mass: 5_000, energy: 0 });
+    asked.issue(3, Command::SetShare { to: 1, resource: SHARE_MASS, pct: 100 });
+    let mut closed = false;
+    for _ in 0..40 {
+        asked.step();
+        if asked.team_shares().ask_of(1, SHARE_MASS).is_none() {
+            closed = true;
+            break;
+        }
+        assert!(asked.team_shares().ask_of(1, SHARE_MASS).unwrap().got >= 5_000);
+    }
+    assert!(closed);
+    let log = &asked.team_shares().ask_log;
+    assert_eq!(log.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![AskChangeKind::Open, AskChangeKind::Answered]);
+    assert!(log[1].amount >= 8_000);
+    // Withdraw, reject, clear on defeat.
+    let rejected0 = asked.commands_rejected;
+    asked.issue(2, Command::Ask { resource: SHARE_MASS, amount: 1_000 }); // army 2 has no ally
+    asked.issue(0, Command::Ask { resource: 2, amount: 1_000 });
+    asked.issue(0, Command::Ask { resource: SHARE_ENERGY, amount: -1 });
+    asked.step();
+    assert_eq!(asked.commands_rejected - rejected0, 3);
+    asked.issue(0, Command::Ask { resource: SHARE_ENERGY, amount: 2_000 });
+    asked.issue(3, Command::Ask { resource: SHARE_MASS, amount: 2_000 });
+    asked.step();
+    asked.issue(0, Command::Ask { resource: SHARE_ENERGY, amount: 0 });
+    asked.armies_mut()[3].defeated = true;
+    asked.step();
+    let ts = asked.team_shares();
+    assert!(ts.asks.is_empty(), "{:?}", ts.asks);
+    let tail: Vec<_> = ts.ask_log.iter().rev().take(2).map(|c| c.kind).collect();
+    assert!(tail.contains(&AskChangeKind::Withdrawn) && tail.contains(&AskChangeKind::Cleared), "{tail:?}");
+}
+
+#[test]
+fn a_withdrawn_ask_leaves_the_game_as_if_never_asked() {
+    let mut plain = world();
+    let mut toggled = world();
+    toggled.issue(0, Command::Ask { resource: SHARE_ENERGY, amount: 4_000 });
+    toggled.issue(0, Command::Ask { resource: SHARE_ENERGY, amount: 0 });
+    for _ in 0..30 {
+        plain.step();
+        toggled.step();
+    }
+    assert_eq!(plain.state_hash(), toggled.state_hash());
+}

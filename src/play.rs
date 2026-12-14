@@ -1501,10 +1501,43 @@ impl PlaySession {
         let hud::MatchMenu::TeamShare(panel) = &mut self.menu else {
             return false;
         };
-        if let Some(Command::SetShare { to, resource, pct }) = crate::team_share_ui::on_key(panel, &view, key) {
-            self.set_share(to, resource, pct);
+        match crate::team_share_ui::on_key(panel, &view, key) {
+            Some(Command::SetShare { to, resource, pct }) => self.set_share(to, resource, pct),
+            Some(Command::Gift { to, mass, energy }) => self.share_gift(to, [mass, energy]),
+            Some(Command::Ask { resource, amount }) => self.share_ask(resource, amount),
+            Some(Command::GiveUnits { to, .. }) => self.share_units(to),
+            _ => {}
         }
         true
+    }
+
+    /// Phase 260: a one-off gift `[mass, energy]` (milli) to ally `to` (players only).
+    pub fn share_gift(&mut self, to: ArmyId, amount: [i64; 2]) {
+        if hud::share_viewer(self).is_none() || amount.iter().all(|&v| v <= 0) {
+            return;
+        }
+        self.issue_local(Command::Gift { to, mass: amount[0].max(0), energy: amount[1].max(0) });
+        self.ui_sound(crate::ui_parity::UiSound::Economy);
+    }
+
+    /// Phase 260: opens (amount > 0) or withdraws (0) the player's ask for `resource`.
+    pub fn share_ask(&mut self, resource: u8, amount: i64) {
+        if hud::share_viewer(self).is_none() {
+            return;
+        }
+        self.issue_local(Command::Ask { resource, amount: amount.max(0) });
+        self.ui_sound(crate::ui_parity::UiSound::Economy);
+    }
+
+    /// Phase 260: gives the selected units (not the commander) to ally `to`.
+    pub fn share_units(&mut self, to: ArmyId) {
+        let units = hud::share_selected_units(self);
+        if units.is_empty() || !self.world.may_share_with(self.human_army, to) {
+            return;
+        }
+        self.issue_local(Command::GiveUnits { units, to });
+        self.selected.retain(|id| self.world.unit(*id).is_some_and(|u| u.role == crate::skirmish::Role::Commander));
+        self.ui_sound(crate::ui_parity::UiSound::Economy);
     }
 
     pub fn trigger_hud_action(&mut self, action: HudAction, shift: bool) {
@@ -4445,6 +4478,12 @@ impl PlayApp {
                 self.session.menu = hud::MatchMenu::None;
             }
             hud::MatchMenuAction::SetShare { to, resource, pct } => self.session.set_share(to, resource, pct),
+            hud::MatchMenuAction::ShareGift { to, resource, amount } => {
+                let a = if resource == 0 { [amount, 0] } else { [0, amount] };
+                self.session.share_gift(to, a);
+            }
+            hud::MatchMenuAction::ShareAsk { resource, amount } => self.session.share_ask(resource, amount),
+            hud::MatchMenuAction::ShareUnits { to } => self.session.share_units(to),
             hud::MatchMenuAction::FocusShare(k) => {
                 if let hud::MatchMenu::TeamShare(p) = &mut self.session.menu {
                     p.focus = k;
@@ -6208,6 +6247,10 @@ impl ApplicationHandler for PlayApp {
                         PhysicalKey::Code(KeyCode::Backspace) => Some(SK::Backspace),
                         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => Some(SK::Enter),
                         _ if ctrl || st.modifiers.alt_key() => None,
+                        // Phase 260: give, ask, give units.
+                        PhysicalKey::Code(KeyCode::KeyG) if !shift => Some(SK::Gift),
+                        PhysicalKey::Code(KeyCode::KeyA) if !shift => Some(SK::Ask),
+                        PhysicalKey::Code(KeyCode::KeyU) if !shift => Some(SK::Units),
                         _ => event
                             .text
                             .as_ref()

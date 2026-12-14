@@ -890,6 +890,7 @@ mod tests {
     /// Phase 195: a save carries team-share settings and totals. Saves are replays, the
     /// `SetShare` commands are in the command stream and the percentages are in the state
     /// hash, so no save-format change is needed: loading re-simulates to the same shares.
+    /// Phase 260's gifts and asks are commands too (save format unchanged, v3).
     #[test]
     fn save_load_restores_team_shares() {
         use crate::sim::SCALE;
@@ -908,10 +909,18 @@ mod tests {
         let mut orig = PlaySession::new(mk(), 0, false, 1);
         run(&mut orig, 30);
         orig.world.issue(0, Command::SetShare { to: 1, resource: SHARE_ENERGY, pct: 35 });
-        run(&mut orig, 200);
+        // Phase 260: an open ask and a one-off gift travel the same way (B's storage is full
+        // here, so the gift is rejected in both runs alike; B is an AI and may answer the ask).
+        orig.world.issue(0, Command::Ask { resource: 0, amount: 50 * SCALE as i64 });
+        run(&mut orig, 10);
+        orig.world.issue(0, Command::Gift { to: 1, mass: 20 * SCALE as i64, energy: 30 * SCALE as i64 });
+        run(&mut orig, 190);
         assert_eq!(orig.world.team_shares().pct_of(0, 1, SHARE_ENERGY), 35);
+        assert!(orig.world.team_shares().ask_log.iter().any(|c| c.army == 0 && c.resource == 0));
         let save = orig.build_save("TEST", "Test").unwrap();
         assert!(save.replay.commands.iter().any(|c| matches!(c.command, Command::SetShare { pct: 35, .. })));
+        assert!(save.replay.commands.iter().any(|c| matches!(c.command, Command::Gift { to: 1, .. })));
+        assert!(save.replay.commands.iter().any(|c| matches!(c.command, Command::Ask { resource: 0, .. })));
         let decoded = SaveGame::from_bytes(&save.to_bytes()).unwrap();
         let mut loaded = decoded.into_session(mk()).unwrap();
         let res = loop {
