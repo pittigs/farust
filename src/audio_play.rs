@@ -3115,7 +3115,11 @@ impl GameAudio {
                 let constructing = u.build.is_some() && (u.role.is_builder() || u.role.is_factory());
                 let tracked = self.units.get(&u.id);
                 let snd = tracked.map(|t| &t.s);
-                let finished = tracked.is_some_and(|t| !t.building);
+                // Phase 213: every live unit is finished (a unit under construction is a
+                // site, not a unit). FA starts `ActiveLoop` in `OnStopBeingBuilt` and nothing in
+                // `OnStartBuild` / `UpgradingState` stops it, so a structure keeps humming while
+                // it upgrades or builds (trunk muted it whenever the unit had a job).
+                let finished = tracked.is_some();
                 let bank = Self::voice_bank(world, u.army);
                 let bpu = match bank {
                     VoiceBank::Fa(_) => bp.as_deref().and_then(|b| b.unit(&u.type_id)),
@@ -5464,5 +5468,81 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             (Some(a), Some(b), Some(c)) => assert!(a <= b && b < c, "{a} {b} {c}"),
             _ => panic!("nuke sequence {t_fire:?} {t_flight:?} {t_impact:?}:\n{}", log.join("\n")),
         }
+    }
+
+    /// Phase 213: a half-built extractor is a site and hums nowhere; a finished T1 extractor
+    /// hums (`ActiveLoop`, FA `OnStopBeingBuilt`) and keeps humming while it upgrades to T2
+    /// (FA `UpgradingState` never stops it; trunk muted it for the whole upgrade).
+    #[test]
+    fn phase213_structures_hum_only_when_finished_and_keep_humming_while_upgrading_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Some(hum) = ga.bp.as_deref().and_then(|b| b.unit("UEB1103")).and_then(|u| u.cue("ActiveLoop")) else {
+            return;
+        };
+        let hum = hum.to_string();
+        let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
+        let mut w = Skirmish::on_map(catalog, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
+        let s0 = w.armies()[0].start;
+        let mut pts: Vec<(i64, i64)> = w.mass_points().to_vec();
+        pts.sort_by_key(|p| (p.0 - s0.0).abs() + (p.1 - s0.1).abs());
+        let (mp, site) = (pts[0], pts[1]);
+        let mex = w.spawn_unit(0, "UEB1103", mp).expect("extractor");
+        let eng = w.spawn_unit(0, "UEL0105", (site.0 - 6 * SCALE, site.1)).expect("engineer");
+        w.rebuild_spatial();
+        w.issue(0, Command::Build { builder: eng, unit_type: "UEB1103".into(), x: site.0, y: site.1, queue: false });
+        ga.set_map(&map.scmap);
+        let mut s = PlaySession::new(w, 0, true, 1);
+        let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+        let mut cam = play::battle_snapshot_camera(&s.world, &map.scmap, 16.0 / 9.0);
+        cam.target = [
+            mp.0 as f32 / SCALE as f32,
+            play::sample_terrain_y(&map.scmap, mp.0 as f32 / SCALE as f32, mp.1 as f32 / SCALE as f32),
+            mp.1 as f32 / SCALE as f32,
+        ];
+        cam.distance = 40.0;
+        let hums = |ga: &GameAudio| -> Vec<UnitId> {
+            let mut v: Vec<UnitId> = ga
+                .loops
+                .active
+                .iter()
+                .filter(|(_, a)| a.kind == LoopKind::Active && a.cue == hum)
+                .map(|(k, _)| *k)
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let (mut site_half, mut upgrading) = (false, 0u32);
+        for i in 0..4000 {
+            for a in 0..2 {
+                s.world.bench_set_resources(a, 5_000 * SCALE, 50_000 * SCALE);
+            }
+            ga.before_step(&s);
+            if s.world.result().is_none() {
+                s.step_sim();
+            }
+            ga.after_step(&mut s, &cam);
+            let _ = ga.engine.render(fpt);
+            let site_prog = s.world.unit(eng).and_then(|u| u.build.as_ref()).map(|j| j.progress_permille());
+            if site_prog.is_some_and(|p| (300..800).contains(&p)) && i > 5 {
+                site_half = true;
+                // Only the finished extractor hums; the half-built one is a site.
+                assert_eq!(hums(&ga), vec![mex], "half built: only the finished extractor hums");
+            }
+            if i == 40 {
+                s.world.issue(0, Command::Upgrade { unit: mex, target_type: "UEB1202".into() });
+            }
+            let up = s.world.unit(mex).and_then(|u| u.build.as_ref()).map(|j| j.progress_permille());
+            if up.is_some_and(|p| p > 20) {
+                upgrading += 1;
+                assert!(hums(&ga).contains(&mex), "the upgrading extractor keeps humming");
+            }
+            if site_half && upgrading > 30 {
+                break;
+            }
+        }
+        assert!(site_half && upgrading > 30, "saw the half-built site ({site_half}) and the upgrade ({upgrading})");
     }
 }
