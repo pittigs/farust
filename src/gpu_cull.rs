@@ -480,7 +480,7 @@ const ARGS_BYTES: u64 = 20;
 /// The cull shader: one invocation per record, a loop over the views (Phase 75 / 76: main
 /// view, shadow cascades, water reflection), [`CullView::emit`] per view (Phase 77 LOD chain
 /// and dither intervals), every emitted instance appended to its view's batch region.
-const CULL_WGSL: &str = r#"
+pub(crate) const CULL_WGSL: &str = r#"
 struct Inst {
     r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, tc: vec4<f32>, fl: vec4<f32>, ex: vec4<f32>, fd: vec4<f32>,
 };

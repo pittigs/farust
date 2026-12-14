@@ -2071,7 +2071,7 @@ impl Canvas<'_> {
 // Renderer
 // ---------------------------------------------------------------------------
 
-const UI_SHADER: &str = r#"
+pub(crate) const UI_SHADER: &str = r#"
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,

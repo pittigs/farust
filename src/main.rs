@@ -173,6 +173,8 @@ mod selfhost;
 mod settings;
 mod settings_migrate;
 mod sha256;
+#[cfg(test)]
+mod shader_compat;
 mod shadows;
 mod shield_fx;
 mod shield_fx_bench;
