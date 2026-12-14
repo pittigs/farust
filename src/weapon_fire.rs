@@ -1100,6 +1100,19 @@ pub(crate) fn fire_line(
     units: &[String],
     centre: Option<(i64, i64)>,
 ) -> Result<(Skirmish, Holds, (i64, i64)), String> {
+    fire_line_at(cat, map, faction, units, centre, false)
+}
+
+/// [`fire_line`] with the targets in the air (`air`): each unit fires its anti-air weapons at a
+/// held UEF interceptor (flak, SAMs and AA guns have no shot at a tank).
+pub(crate) fn fire_line_at(
+    cat: &Catalog,
+    map: &crate::skirmish::MapContext,
+    faction: &str,
+    units: &[String],
+    centre: Option<(i64, i64)>,
+    air: bool,
+) -> Result<(Skirmish, Holds, (i64, i64)), String> {
     let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
     let fe = cat.faction_index("uef").unwrap_or(0);
     let mut w = Skirmish::on_map(cat.clone(), map, &[(0, fi), (1, fe)], 7)?;
@@ -1113,7 +1126,7 @@ pub(crate) fn fire_line(
         let reach = t
             .weapons
             .iter()
-            .filter(|w| w.anti_surface && !w.naval_only && w.range >= 8 * SCALE)
+            .filter(|w| if air { w.anti_air } else { w.anti_surface && !w.naval_only } && w.range >= 8 * SCALE)
             .map(|w| w.range)
             .min()
             .unwrap_or(20 * SCALE);
@@ -1123,7 +1136,13 @@ pub(crate) fn fire_line(
         let b = (x, centre.1 + d / 2);
         let me = w.spawn_unit(0, ty, a).ok_or_else(|| format!("cannot place {ty}"))?;
         // Phase 214: ships fire at a held UEF frigate (a tank cannot stand in open water).
-        let tgt_ty = if t.domain == crate::flowfield::NavDomain::Naval { "UES0103" } else { "UEL0201" };
+        let tgt_ty = if air {
+            "UEA0102"
+        } else if t.domain == crate::flowfield::NavDomain::Naval {
+            "UES0103"
+        } else {
+            "UEL0201"
+        };
         let tgt = w.spawn_unit(1, tgt_ty, b).ok_or("cannot place target")?;
         if let Some(u) = w.bench_unit_mut(tgt) {
             // A target no gun kills inside one tick (the hold refills it every tick).
@@ -1242,7 +1261,8 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
             Some((m(x)?, m(z)?))
         })
     };
-    let (mut w, hold, centre) = fire_line(&cat, &map, &faction, &units, at)?;
+    let air = args.iter().any(|a| a == "--air");
+    let (mut w, hold, centre) = fire_line_at(&cat, &map, &faction, &units, at, air)?;
     let face = |w: &Skirmish, id: u32| -> Option<(i64, i64)> {
         let me = w.unit(id)?;
         w.units()
@@ -1511,7 +1531,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
                   weapon-fire bomb-snapshot [GAME_DIR] [--units A,B] [--content DIR] [--out DIR] [--tag T] [--size WxH] \
                   [--distance M] [--pitch RAD] [--map M] [--keep-frames] | \
                   weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B] [--out DIR] [--tag T] [--size WxH] \
-                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z]"
+                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z] [--air]"
             .into()),
     }
 }
