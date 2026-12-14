@@ -19502,3 +19502,212 @@ queue-flood and late-peer cases above. Product change: the rendezvous report hol
 Left: a real client that leaves the queue and rejoins from a new connection within
 milliseconds can still be refused "already queued" (same cross-connection ordering; human
 re-queueing is far slower, so left as is).
+
+## Roadmap — Phases 262–279: a clean interface, team play II, a deeper AI, a hard and fast backend (planned 2026-12-14)
+
+The owner after playing rules 44 (2026-12-14): team sharing "is much better but needs a better
+UI"; the frosted finish "looks cool" but the interface should be "clean, like on macOS"; plan
+further on AI and UI; "the backend has to be hardened more and be more performant".
+
+"Backend" is read here as both the servers (rendezvous, relay, matchmaking) and the engine
+core under the game (sim, netcode). Arc AP covers the servers, Arc AQ the core.
+
+### What was seen today (2026-12-14), the reasons behind the phases
+
+- **HUD.** Phase 261's three finishes differ only in border colour and a top line; the fills
+  are 85–87 % opaque and there is no blur. The dock, minimap, score table and graph each have
+  their own look (caps headings, heavy outlines, multi-colour tiles, a debug-style graph).
+- **Team panel.** Phase 260 put gifts, asks and unit hand-over into the Phase 195 slider
+  panel: it works, but it is a menu to open, three lines per ally, with sliders, quick
+  buttons and keys all at once. Nothing is visible without opening it.
+- **Server.** One OS thread per connection with no cap on connections (`rendezvous.rs`,
+  accept loop). Only lobby creation is rate limited per address. The server must be the same
+  build as the players, so every rules bump breaks multiplayer until someone redeploys (it
+  ran rules 39 against a rules 44 game today). Port 15050 does not answer over IPv6 on the
+  host while the name has an IPv6 record: every connect waits about 4 s. The default server
+  in the game is `127.0.0.1:15050`.
+- **Flak.** A render bug lived through four weapon-fire phases because the snapshot scenes
+  only had ground targets. Looks need scenes for every kind of shot.
+
+### Arc AM — A clean interface (UI)
+
+Design rule for the arc: quiet surfaces, one accent colour, few lines, sentence case, the
+same spacing and corner radius everywhere, and content first. Nothing is copied from another
+product; "like macOS" names the feel (calm, consistent, translucent where it helps reading).
+
+#### Phase 262 — Clean: the design language, shown before it is built (planned; mockups and tokens)
+- One token file for the Clean theme: spacing on a 4 px grid, two corner radii, three text
+  sizes and two weights, a neutral surface scale, one accent, state colours, shadow and blur
+  levels. Light and dark.
+- Mockups of five screens in `docs/ui-mockups/` (in-match HUD, team panel, main menu,
+  options, lobby), each beside today's screen. The owner picks before anything spreads.
+- Exit: the owner has picked; the tokens load as theme `clean`; an audit counts literal
+  colours and sizes in `hud.rs` and `menu/` that bypass tokens (the number to bring to 0).
+
+#### Phase 263 — Real translucency: blur behind panels (planned; render)
+- A backdrop blur pass for panels (downsampled, two-pass), with a tint and a hairline edge;
+  solid fallback at LOW and on adapters without the features (Phase "shader backend
+  compatibility" table).
+- `hud_finish` keeps `frosted-ice` as an option; Clean becomes the default finish.
+- Exit: text contrast at least 4.5 : 1 over the brightest and darkest map in the bench set;
+  cost at most 0.3 ms at 1080p on the reference machine; perf gate passes; stills before and
+  after.
+
+#### Phase 264 — The in-match HUD in Clean (planned; UI)
+- Top bar, dock, minimap frame, selection and unit view, score table and graphs redrawn from
+  the tokens; one icon style (line weight, size, one tint, colour only for state); tooltips
+  and the status line in the same type scale.
+- Exit: token audit at 0 for the HUD; the Phase 142 / 172 layout tests and the focus audit
+  pass; 1×–2× scale and 1280×720 to 4K stills; the owner's play check.
+
+#### Phase 265 — Menus, lobby and options in Clean (planned; UI)
+- Options as a sidebar with search; switches, sliders and lists from one widget set (Phase
+  170 kit, restyled); lobby and skirmish setup with the same list and card patterns; the
+  network page shows server state (reachable, version match) instead of raw fields only.
+- Exit: token audit at 0 for `menu/`; every screen reachable by keyboard and pad; the owner's
+  menu check.
+
+#### Phase 266 — Team panel II (planned; UI, no rules change expected)
+- An ally strip that is always visible in team games: per ally colour, name, a mass and an
+  energy bar, a mark when they stall and a badge when they ask.
+- Click an ally: a small popover with give mass / give energy (amounts as chips sized from
+  what they lack and what the viewer can spare), give selected units, and the standing share
+  as one control. The Phase 195 slider panel stays behind "more".
+- Asks and gifts arrive as notifications with a one-click answer; an ask can carry a ping on
+  the map.
+- Decisions carried over from Phase 260 for the owner: sound or chat line on an AI ask; what
+  happens to a defeated ally's units by default.
+- Exit: a gift to a stalling ally takes at most two clicks from the main view (today: open
+  panel, find row, click); usability stills; lockstep tests for every path; observers and
+  replays show the strip read-only.
+
+#### Phase 267 — One notification system (planned; UI)
+- Asks, gifts received, ally under attack, commander in danger, build done and network
+  state through one queue with priorities, a history, and per-kind sound; replaces the
+  scattered status lines.
+- Exit: no event class draws its own banner any more; the history lists the last 50; the
+  owner's play check.
+
+#### Phase 268 — Clean sign-off sweep (planned; UI)
+- Colour-blind sets, text scale, reduced motion, the focus audit and the controller pass on
+  every Clean screen; Classic stays exactly as it is.
+- Exit: `farust signoff check` rows for the arc closed or with the owner.
+
+### Arc AN — Team play and the AI as a team mate
+
+#### Phase 269 — The AI as a team mate (planned; AI only; after 250, with 233)
+- The AI lends units and engineers where an ally's need is higher than its own (Phase 260
+  left this out), answers pings (help here, attack here), says what it is doing in a short
+  line, and splits roles with allies from the need model (who takes air, who holds the
+  front) instead of every AI doing the same.
+- Exit: in 2v2 with one human-scripted ally under attack, the AI ally arrives in time in at
+  least 70 % of seeds; team win rate against `pre269:` teams at least 50 %; nothing on a
+  timer or a fixed share.
+
+#### Phase 270 — An AI that reads the player over a game (planned; AI only; after 251, 231)
+- Within one game: the need model tracks which of its attacks paid and which were stopped
+  by what, and moves mass accordingly (a failed air raid against flak lowers air, a base
+  with no anti-air raises it). Fog-honest.
+- Exit: against a scripted player who switches plan at minute 12, the AI's mix has followed
+  within four minutes in at least 80 % of seeds.
+
+#### Phase 271 — A standing AI league (planned; tooling)
+- A nightly table: every level against every other and against the `preNNN:` contestants on
+  the map pool, with the response tests of Phase 250; a drop in strength or a response test
+  that flips direction fails the run.
+- Exit: the table is in the repository's reports and a seeded regression (a deliberately
+  worse weight set) is caught.
+
+### Arc AO — Looks that are checked for every kind of shot
+
+#### Phase 272 — Weapon-fire scenes for air, sea and mixed targets (planned; render tooling)
+- `weapon-fire snapshot` scenes for anti-air (added with the flak fix as `--air`), torpedo,
+  depth charge, missile defence and bombing, for all seven factions; a contact sheet per
+  faction; a check that every projectile the sim can fire has a scene.
+- Exit: the sheet exists for every faction; the owner's look check; each fault found is a
+  row with a fix or a decision.
+
+### Arc AP — Servers: hard to break, cheap to run
+
+Measure first, as always: Phase 273 produces the numbers the other phases are judged by.
+
+#### Phase 273 — Threat model and load numbers (planned; audit, no behaviour change)
+- `docs/THREAT-MODEL.md`: every message a stranger can send to the rendezvous, relay, replay
+  store, mod index and matchmaking; for each its size limit, rate limit, memory held, and
+  what a hostile sender can make the server do. Same for what a hostile server or peer can
+  send a client.
+- Load numbers on the 512 MiB container: idle connections until refusal or memory cap, slow
+  senders, lobby and queue churn, relay throughput and added latency (p50, p95), replay and
+  mod upload floods, UDP reflection size (bytes out per byte in).
+- Fuzz coverage per message decoder (which have a target, how long they ran).
+- Exit: the table, the numbers and a ranked list of findings; nothing fixed in this phase.
+
+#### Phase 274 — Hardening I: connections and limits (planned; server, protocol bump if needed)
+- A cap on connections in total and per address, bounded worker pool instead of a thread per
+  connection, handshake and idle timeouts on every path, a rate limit for every message
+  class (not only lobby creation), bounded memory per client, UDP replies never larger than
+  the request before a cookie round trip.
+- IPv6 that works on the host or is not announced; the client tries IPv4 and IPv6 side by
+  side instead of waiting for one to time out.
+- Exit: every "high" finding of Phase 273 closed; 10 000 idle connections and a slow-sender
+  flood leave real lobbies working within 512 MiB; connect time through the name under
+  300 ms.
+
+#### Phase 275 — Hardening II: identity, data and the container (planned; server)
+- Server identity the client can verify, encrypted control channel, session tokens that
+  expire; admin token rotation and an audit log for admin actions.
+- Atomic writes and recovery from a damaged ratings, replay or mod file; backups with a
+  restore test.
+- Container: read-only file system, no capabilities, non-root (already), limits and health
+  check in the compose file; a dependency audit in CI.
+- Exit: a restore from backup is rehearsed; a tampered server is refused by the client; a
+  killed container mid-write loses at most the write in flight.
+
+#### Phase 276 — One server for every version (planned; server and client)
+- The rendezvous no longer has to be the players' build: a lobby carries its rules and
+  protocol version and the server only brings like to like; the server refuses clearly when
+  it is too old for something, with the reason shown in the network page.
+- The game ships with the public server as its default and a fallback list; the address is
+  not typed by players.
+- Exit: a rules bump needs no redeploy for unranked play; two different game versions use
+  the server at the same time without meeting each other; a fresh install reaches the
+  server with no setting changed.
+
+#### Phase 277 — Server performance (planned; server)
+- From Phase 273's profile: the relay path without copies, matchmaking and lobby listing
+  without scans under a global lock, metrics that cost nothing when not scraped.
+- Exit: 1 000 concurrent lobbies and 200 relayed matches on one core within 512 MiB; relay
+  added latency p95 at most 2 ms on loopback; numbers before and after in the PLAN.
+
+#### Phase 278 — Deploy and watch (planned; operations; the owner's go for each outward step)
+- One command (and a CI job) that builds the image, deploys it and checks the version;
+  staged so running lobbies finish; alerts on the metrics that matter (refusals, memory,
+  relay errors); the Phase 245 hosted container is the target.
+- Exit: a deploy drops no running match; a deliberate fault raises an alert.
+
+### Arc AQ — The engine core: never falls over, stays fast
+
+#### Phase 279 — Core robustness and speed (planned; sim and netcode; no rules change intended)
+- Robustness: fuzz every command and network decoder to a fixed budget in CI; a hostile peer
+  cannot crash, stall or desync others (a list of what was tried); desync is detected within
+  a turn, reported with the first differing system, and the match offers a resync or a clean
+  end; saves and replays from older rules open or say why not.
+- Speed: budgets for the sim tick at 8 armies × 1 000 units, for AI think time (with Phase
+  236), path requests and memory; the top five costs from a profile of a long 4v4 fixed or
+  written down; turn time and bandwidth per player in an 8-player match measured and cut.
+- Exit: zero crashes in the fuzz budget; the hostile-peer list all "held"; the sim tick
+  budget met on the reference machine and the Windows-on-ARM laptop; sim hash unchanged.
+
+### Order
+
+1. **Now running:** Phase 250, then the rest of Arc AK one at a time (255, 251, 258, 252,
+   253, 257, 254). These all rewrite the same AI files, so nothing else touches the AI
+   meanwhile.
+2. **In parallel with the AI arc** (different files): 262 (mockups for the owner's pick),
+   then 263 → 264 → 266 → 265 → 267 → 268; and 273 (audit), then 274 → 276 → 275 → 277 → 278.
+3. **After Arc AK:** 269, 270 (with 231 and 233), 271.
+4. **Any time, small:** 272. **After 236 and 247:** 279's speed half; its robustness half can
+   start with 273.
+
+Phases 229–236 (AI), 222–226 (rules sweeps), 237–239 (balance) and 240–249 (platforms and
+release) keep their place in the 210–249 roadmap.
