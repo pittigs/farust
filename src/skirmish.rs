@@ -1264,7 +1264,8 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      generators, never in a factory's roll-off lane (`power_site`); `normal` stops adding
 ///      T1 generators at 20 once T2 / T3 power stands (`power_t1_cap`); an idle T1 engineer
 ///      reclaims a T1 generator that touches no adjacency partner once T2 / T3 power carries
-///      the drain. Changes every game with one of those AIs.
+///      the drain; in a mass stall no more T1 generators are under way at once than the mass
+///      income feeds. Changes every game with one of those AIs.
 pub const RULES_VERSION: u32 = 41;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.

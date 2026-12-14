@@ -540,7 +540,9 @@ pub struct Profile {
     /// - never into a factory's roll-off lane (`exit_lanes`);
     /// - an idle T1 engineer reclaims a T1 generator that touches no adjacency partner once
     ///   T2 / T3 power carries the drain and the income covers the army's target without it
-    ///   (`lone_pgens`).
+    ///   (`lone_pgens`);
+    /// - in a mass stall, no more T1 generators under way at once than the mass income
+    ///   feeds (`t1_mass_paced`).
     ///
     /// On for the menu levels (easy, normal, the tuned hard and what builds on it); off for
     /// the benchmarks and stand-ins (`hard52`, `hard19`, stand-ins, adaptive floor, the coach
@@ -3646,6 +3648,9 @@ impl Smart {
         };
         let one = w.catalog().get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(1).max(1);
         let build = |s: &Self, v: &mut View, t: u8| -> Option<Work> {
+            if t == 1 && Self::t1_mass_paced(v) {
+                return None;
+            }
             let ty = types[(t - 1) as usize].clone();
             let a = s.pgen_anchor(v);
             let site = s.power_site(v, &ty, a)?;
@@ -3909,6 +3914,15 @@ impl Smart {
             })
             .map(|g| pos(g))
             .collect()
+    }
+
+    /// Phase 204 (`power_site`): in a mass stall, no more T1 generators under way at once
+    /// than the mass income feeds (a T1 generator takes about 3 mass/s from one T1
+    /// builder; at least two). Without it, flush siting gave every engineer a site at
+    /// once, and on a poor start (SCMP_023 Cybran: 3 extractors) nine generators crawled
+    /// for minutes while no engineer went for the next extractor.
+    fn t1_mass_paced(v: &View) -> bool {
+        v.p.power_site && v.mass_stall() && v.planned_gen[1] as i64 >= (v.inc_m_s() / 3).max(2)
     }
 
     /// Phase 204: the army has a T2 / T3 generator standing or under way and at least
@@ -4194,7 +4208,9 @@ impl Smart {
                 };
                 // Phase 204 (`power_t1_cap`): enough T1 generators once T2 / T3 power stands or
                 // is under way; the shortfall waits for a T2 / T3 builder (not in an emergency).
-                let capped = !t2 && !t3 && v.p.power_t1_cap > 0 && !v.energy_emergency() && self.t1_capped(v);
+                let capped = !t2
+                    && !t3
+                    && (Self::t1_mass_paced(v) || v.p.power_t1_cap > 0 && !v.energy_emergency() && self.t1_capped(v));
                 if has(w, &ty) && !capped {
                     let a = self.pgen_anchor(v);
                     if let Some(s) = self.power_site(v, &ty, a) {
@@ -7029,6 +7045,38 @@ mod tests {
         assert_eq!(job(cap - 1, true, false).as_deref(), Some("RP"), "below the cap");
         assert_eq!(job(cap, false, false).as_deref(), Some("RP"), "no T2 power yet");
         assert_eq!(job(cap, true, true).as_deref(), Some("RP"), "an emergency still gets one");
+
+        // Mass pacing (`t1_mass_paced`): in a mass stall at 6 mass/s, two T1 generators
+        // under way are all the income feeds; the next engineer gets other work. Normal
+        // (T1 path) and hard (`power_tech`), and never without `power_site`.
+        for (d, site, paced) in
+            [(Difficulty::Normal, true, true), (Difficulty::Hard, true, true), (Difficulty::Hard, false, false)]
+        {
+            for (under_way, stall) in [(2u32, true), (1, true), (2, false)] {
+                let (w, eng) = world(0, false);
+                let mut p = Profile::of(d);
+                p.power_site = site;
+                let mut ai = ScriptedAi::with_profile(0, p);
+                let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+                s.initialize(&w);
+                let f = w.faction(0).expect("faction").clone();
+                let mut v = s.view(&w, &f, p);
+                v.inc_m = 600;
+                v.dem_m = if stall { 1_500 } else { 300 };
+                v.mass = 0;
+                v.inc_e = 1_000;
+                v.dem_e = 60_000;
+                v.energy_cap = 5_000 * U;
+                v.energy = 0;
+                v.planned_gen[1] = under_way;
+                s.compute_wants(&mut v);
+                v.want.pgens = v.want.pgens.max(1);
+                let t1 = matches!(s.pick_job(&mut v, w.unit(eng).unwrap(), false),
+                    Some(Work::Build(items)) if items.first().is_some_and(|(ty, _)| ty == "RP"));
+                let want_t1 = !(paced && stall && under_way >= 2);
+                assert_eq!(t1, want_t1, "{d} power_site {site}: {under_way} under way, mass stall {stall}");
+            }
+        }
     }
 
     /// Phase 204: a T1 generator that touches no adjacency partner is reclaimed only once
