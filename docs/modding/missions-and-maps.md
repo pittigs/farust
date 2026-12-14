@@ -33,6 +33,13 @@ and every command takes its id: `farust --mod my_mod skirmish MY_MAP --ai hard,h
 Maps travel to other players in a lobby by their content hash; a changed map with the same id
 is a different map.
 
+A map script runs inside the simulation on every player's machine, so it must compute the
+same thing everywhere. The engine takes care of that for the Lua it offers: `math.random`
+comes from the match's seed, table iteration order is fixed, and `math.sin`, `cos`, `tan`,
+`atan`, `atan2`, `log`, `exp`, `pow` and the `^` operator give the same bits on Windows,
+macOS and Linux, x86_64 and ARM64 (since rules 33). The VM has no clock and no file or OS
+access. `math.asin`, `math.acos` and `math.log10` are not provided.
+
 ## Missions
 
 A mission is a line-based script. Minimal defence mission on the map above:

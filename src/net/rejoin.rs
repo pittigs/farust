@@ -190,6 +190,18 @@ impl Drop for RejoinAcceptor {
 impl PeerStream {
     /// Waits up to `slice` for the next frame; `Ok(None)` if none started arriving.
     fn poll_frame(&mut self, slice: Duration) -> Result<Option<Vec<u8>>, String> {
+        let frame = self.poll_any_frame(slice)?;
+        // Phase 200: link traffic on a link without a network thread (answered here).
+        match frame {
+            Some(f) if ping::is_link_frame(&f) => {
+                self.link_frame(&f, None);
+                Ok(None)
+            }
+            other => Ok(other),
+        }
+    }
+
+    fn poll_any_frame(&mut self, slice: Duration) -> Result<Option<Vec<u8>>, String> {
         match self {
             PeerStream::Tcp(s) => {
                 let _ = s.set_read_timeout(Some(slice));
@@ -206,13 +218,14 @@ impl PeerStream {
                 }
             }
             PeerStream::Udp(c) => c.poll_frame(slice),
+            PeerStream::Pinged(l) => l.poll_frame(slice),
         }
     }
 
     /// How long a UDP peer has been completely silent (always zero for TCP).
     fn silent_for(&self) -> Duration {
         match self {
-            PeerStream::Tcp(_) => Duration::ZERO,
+            PeerStream::Tcp(_) | PeerStream::Pinged(_) => Duration::ZERO,
             PeerStream::Udp(c) => c.silent_for(),
         }
     }
@@ -412,6 +425,7 @@ impl LockstepClient {
             next_turn: 0,
             silent_until: hs.join_turn,
             backlog: history.into(),
+            pings: Default::default(),
         };
         Ok((client, hs))
     }
@@ -588,6 +602,10 @@ impl TurnTransport for RejoiningClient {
 
     fn link_status(&self) -> Option<LinkStatus> {
         Some(self.status.clone())
+    }
+
+    fn ping_board(&self) -> Option<PingBoard> {
+        self.inner.ping_board()
     }
 }
 

@@ -79,7 +79,7 @@ BuffBlueprint {
 | `Buffs` | `{ 'Name', { inline buff }, .. }` | Permanent buffs while installed (named `BuffBlueprint`s or inline tables). |
 | `Aura / Auras` | aura table(s) | Auras while installed. |
 | `NewHealth, NewRegenRate, NewBuildRate, NewVisionRadius, NewOmniRadius` | numbers | FA keys, translated to one permanent buff (`NewHealth` adds max health). |
-| `NewMaxRadius, NewRateOfFire, NewDamageRadius, ZephyrDamageMod / NewDamageMod / AdditionalDamage` | numbers | FA keys on the primary (first) weapon: new range, new shots per second, splash, added damage. |
+| `NewMaxRadius, NewRateOfFire, NewDamageRadius / NewDamageRadiusMod, ZephyrDamageMod / NewDamageMod / AdditionalDamage` | numbers | FA keys on the primary (first) weapon: new range, new shots per second, splash, added damage. |
 | `ProductionPerSecondMass / ProductionPerSecondEnergy` | numbers | Extra production while installed. |
 | `ShieldMaxHealth, ShieldSize, ShieldRegenRate, ShieldRegenStartTime, ShieldRechargeTime, ShieldEnergyDrainRechargeTime, PersonalShield, PassOverkillDamage` | numbers / bools | A shield while installed (FA `shield.lua` timing; see Shields). |
 | `MaintenanceConsumptionPerSecondEnergy` | energy/s | Upkeep while installed — charged for shields, stealth, cloak, jammer, fields, or with `MaintenanceActive = true`. |

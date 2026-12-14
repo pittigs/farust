@@ -354,6 +354,9 @@ impl LegacyAi {
         let mut exp_planned = 0usize;
 
         let has_cat = |id: &str| !id.is_empty() && w.catalog().get(id).is_some();
+        // Phase 203: only structures the engineer's own blueprint lists (the sim refuses the rest).
+        let fi = w.army(self.army).map_or(usize::MAX, |a| a.faction);
+        let may = |e: &crate::skirmish::Unit, id: &str| w.may_build(e, fi, id);
         let me_mass = w.army(self.army).map(|a| a.mass).unwrap_or(0);
         let me_energy = w.army(self.army).map(|a| a.energy).unwrap_or(0);
 
@@ -374,6 +377,7 @@ impl LegacyAi {
                 && u.build.is_none()
         }) {
             if n_rad + rad_planned == 0
+                && may(eng, &faction.radar)
                 && let Some((rx, ry)) = Self::find_site(w, &faction.radar, start)
             {
                 rad_planned += 1;
@@ -387,6 +391,7 @@ impl LegacyAi {
                 continue;
             }
             if n_pd + pd_planned < MAX_POINT_DEFENSE
+                && may(eng, &faction.point_defense)
                 && let Some((px, py)) = Self::find_site(w, &faction.point_defense, forward)
             {
                 pd_planned += 1;
@@ -401,6 +406,7 @@ impl LegacyAi {
             }
             if n_sh + sh_planned == 0
                 && has_cat(&faction.shield)
+                && may(eng, &faction.shield)
                 && count(Role::Extractor) >= 2
                 && let Some((sx, sy)) = Self::find_site(w, &faction.shield, start)
             {
@@ -416,6 +422,7 @@ impl LegacyAi {
             }
             if n_aa + aa_planned < 2
                 && has_cat(&faction.anti_air)
+                && may(eng, &faction.anti_air)
                 && count(Role::Extractor) >= 2
                 && let Some((ax, ay)) = Self::find_site(w, &faction.anti_air, start)
             {
@@ -431,6 +438,7 @@ impl LegacyAi {
             }
             if n_tml + tml_planned == 0
                 && has_cat(&faction.tac_missile)
+                && may(eng, &faction.tac_missile)
                 && me_mass >= 350 * SCALE
                 && let Some((tx, ty)) = Self::find_site(w, &faction.tac_missile, start)
             {
@@ -446,6 +454,7 @@ impl LegacyAi {
             }
             if n_exp + exp_planned == 0
                 && has_cat(&faction.experimental)
+                && may(eng, &faction.experimental)
                 && me_mass >= 900 * SCALE
                 && me_energy >= 2500 * SCALE
                 && let Some((ex, ey)) = Self::find_site(w, &faction.experimental, start)

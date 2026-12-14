@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_carapace_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_carapace_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_carapace_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_carapace_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_carapace_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_carapace_select.wav',
     },
-    SizeX = 1.482, SizeY = 1.1, SizeZ = 1.6,
+    SizeX = 1.57, SizeY = 0.832, SizeZ = 1.456,
     Import = {
         Source = 'bloom_carapace.glb',
-        SourceSha256 = 'a6c53120dc68d7f73a423083c084ae4eb9ef86dfae830bf2d30f8e3154b6e4a0',
+        SourceSha256 = '9bb412dad072f697d7c1a38f0964d82732fcfb2dddb88d0a036d7a1c67913777',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

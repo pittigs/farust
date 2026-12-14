@@ -60,11 +60,14 @@ pub fn install() {
             std::process::exit(0);
         }
         default_hook(info);
+        let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        // Phase 117: opt-in telemetry records ONLY an anonymized signature (no paths/text);
+        // lock-free check, complete no-op while telemetry is off (default).
+        crate::telemetry::record_crash_signature_if_enabled(location.as_deref(), &msg);
         // Phase 93: Options -> Interface -> Crash reports (read at panic time).
         if !reports || !crate::settings::crash_reports() {
             return;
         }
-        let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let args: Vec<String> = std::env::args().collect();

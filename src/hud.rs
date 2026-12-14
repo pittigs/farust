@@ -27,11 +27,337 @@ struct HudAuditRecorder {
     h: f32,
     pending_bounds: Option<Rect>,
     pending_disabled: bool,
+    /// U-35: `(drawn text, characters no HUD font drew)` from the HUD's own text paths.
+    missing: Vec<(String, Vec<char>)>,
 }
 
 thread_local! {
     static HUD_AUDIT: RefCell<Option<HudAuditRecorder>> = const { RefCell::new(None) };
     static THREAD_HUD_FONTS: RefCell<Option<Option<Arc<Fonts>>>> = const { RefCell::new(None) };
+    static HUD_TEXT_CACHE: RefCell<HudTextCache> = RefCell::new(HudTextCache::default());
+    /// U-35: the fonts the 3x5 text path takes fallback glyphs from while a HUD frame builds.
+    static HUD_GLYPH_FONTS: RefCell<Option<Arc<Fonts>>> = const { RefCell::new(None) };
+}
+
+/// Fast check: true only while `farust ui-audit` is recording HUD draw calls on this thread.
+#[inline]
+pub(crate) fn hud_audit_active() -> bool {
+    HUD_AUDIT.with(|c| c.borrow().is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Phase 175a: HUD text measurement, fitting, and glyph-layout cache
+// ---------------------------------------------------------------------------
+
+const TEXT_CACHE_CAP: usize = 2048;
+
+struct WidthEntry {
+    font_ptr: usize,
+    raster_bits: u32,
+    px_bits: u32,
+    font_kind: u8,
+    text: String,
+    width: f32,
+}
+
+struct FitEntry {
+    font_ptr: usize,
+    raster_bits: u32,
+    px_bits: u32,
+    font_kind: u8,
+    max_w_bits: u32,
+    text: String,
+    fitted: String,
+}
+
+/// The exact quads [`Fonts::push_hud_text`] emitted for `text` at `(x, y)` on a
+/// `screen_w`×`screen_h` target (position + uv per vertex; colour is applied on replay), so a
+/// replayed string is bit-identical to a freshly laid out one.
+struct GlyphLayoutEntry {
+    font_ptr: usize,
+    raster_bits: u32,
+    px_bits: u32,
+    font_kind: u8,
+    pos_bits: [u32; 4],
+    text: String,
+    advance: f32,
+    line_height: f32,
+    quads: Vec<[([f32; 2], [f32; 2]); 4]>,
+}
+
+#[derive(Default)]
+struct HudTextCache {
+    /// The TrueType fonts the cached widths / glyph quads were built with. Held strongly so
+    /// the `font_ptr` keys below can never alias a later `Fonts` at the same address.
+    fonts: Option<Arc<Fonts>>,
+    /// U-35: [`Fonts::glyph_cache_resets`] the cached glyph quads were built at (fallback
+    /// glyph UVs from before a reset are stale).
+    glyph_resets: u64,
+    widths: std::collections::HashMap<u64, WidthEntry>,
+    fits: std::collections::HashMap<u64, FitEntry>,
+    glyphs: std::collections::HashMap<u64, GlyphLayoutEntry>,
+    scratch_v: Vec<HudVertex>,
+    scratch_i: Vec<u32>,
+}
+
+#[inline]
+fn fnv_u64(mut h: u64, v: u64) -> u64 {
+    for b in v.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[inline]
+fn fnv_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[inline]
+fn font_kind_id(k: crate::ui_kit::FontKind) -> u8 {
+    match k {
+        crate::ui_kit::FontKind::Body => 0,
+        crate::ui_kit::FontKind::Bold => 1,
+        crate::ui_kit::FontKind::Title => 2,
+    }
+}
+
+/// Binds the HUD text cache to this frame's TrueType fonts, dropping every cached entry when
+/// they changed (new game folder, `hud-profile --fonts`, tests), and the cached glyph quads
+/// when the fallback glyph cache started over (U-35).
+fn bind_text_cache_fonts(fonts: Option<&Arc<Fonts>>) {
+    let resets = fonts.map_or(0, |f| f.glyph_cache_resets());
+    HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let same = match (&cache.fonts, fonts) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            cache.widths.clear();
+            cache.fits.clear();
+            cache.glyphs.clear();
+            cache.fonts = fonts.cloned();
+        } else if cache.glyph_resets != resets {
+            cache.glyphs.clear();
+        }
+        cache.glyph_resets = resets;
+    });
+}
+
+/// Cached `Fonts::measure(st, s)` keyed by `(font, raster_scale, style, text)`.
+pub(crate) fn cached_measure_ttf(fonts: &Fonts, st: crate::ui_kit::TextStyle, s: &str) -> f32 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let font_ptr = fonts as *const Fonts as usize;
+    let raster_bits = fonts.raster_scale().to_bits();
+    let px_bits = st.px.to_bits();
+    let font_kind = font_kind_id(st.font);
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv_u64(h, font_ptr as u64);
+    h = fnv_u64(h, (u64::from(raster_bits) << 32) | u64::from(px_bits));
+    h = fnv_u64(h, u64::from(font_kind));
+    h = fnv_bytes(h, s.as_bytes());
+    HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(e) = cache.widths.get(&h)
+            && e.font_ptr == font_ptr
+            && e.raster_bits == raster_bits
+            && e.px_bits == px_bits
+            && e.font_kind == font_kind
+            && e.text == s
+        {
+            return e.width;
+        }
+        let width = fonts.measure(st, s);
+        if cache.widths.len() >= TEXT_CACHE_CAP {
+            cache.widths.clear();
+        }
+        cache.widths.insert(h, WidthEntry { font_ptr, raster_bits, px_bits, font_kind, text: s.to_string(), width });
+        width
+    })
+}
+
+/// Emits TrueType text quads through the thread-local `(font, size, position, text)` layout
+/// cache. Returns `(advance_width, line_height)`. Static HUD text sits at the same position
+/// every frame, so it replays stored vertices instead of re-shaping glyph by glyph.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_cached_ttf(
+    fonts: &Fonts,
+    verts: &mut Vec<HudVertex>,
+    idx: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    st: crate::ui_kit::TextStyle,
+    s: &str,
+    color: [f32; 4],
+    screen_w: f32,
+    screen_h: f32,
+) -> (f32, f32) {
+    if s.is_empty() {
+        return (0.0, fonts.line_height(st));
+    }
+    if hud_audit_active() && !s.is_ascii() {
+        hud_audit_missing(s, fonts.missing_glyphs(st, s));
+    }
+    let font_ptr = fonts as *const Fonts as usize;
+    let raster_bits = fonts.raster_scale().to_bits();
+    let px_bits = st.px.to_bits();
+    let font_kind = font_kind_id(st.font);
+    let pos_bits = [x.to_bits(), y.to_bits(), screen_w.to_bits(), screen_h.to_bits()];
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv_u64(h, font_ptr as u64);
+    h = fnv_u64(h, (u64::from(raster_bits) << 32) | u64::from(px_bits));
+    h = fnv_u64(h, (u64::from(pos_bits[0]) << 32) | u64::from(pos_bits[1]));
+    h = fnv_u64(h, (u64::from(pos_bits[2]) << 32) | u64::from(pos_bits[3]));
+    h = fnv_u64(h, u64::from(font_kind));
+    h = fnv_bytes(h, s.as_bytes());
+
+    HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let hit = cache.glyphs.get(&h).is_some_and(|e| {
+            e.font_ptr == font_ptr
+                && e.raster_bits == raster_bits
+                && e.px_bits == px_bits
+                && e.font_kind == font_kind
+                && e.pos_bits == pos_bits
+                && e.text == s
+        });
+        if !hit {
+            let c = &mut *cache;
+            c.scratch_v.clear();
+            c.scratch_i.clear();
+            let advance =
+                fonts.push_hud_text(&mut c.scratch_v, &mut c.scratch_i, x, y, st, s, color, screen_w, screen_h);
+            let line_height = fonts.line_height(st);
+            let quads = c.scratch_v.as_chunks::<4>().0.iter().map(|q| q.map(|v| (v.pos, v.uv))).collect();
+            if c.glyphs.len() >= TEXT_CACHE_CAP {
+                c.glyphs.clear();
+            }
+            c.glyphs.insert(
+                h,
+                GlyphLayoutEntry {
+                    font_ptr,
+                    raster_bits,
+                    px_bits,
+                    font_kind,
+                    pos_bits,
+                    text: s.to_string(),
+                    advance,
+                    line_height,
+                    quads,
+                },
+            );
+        }
+        let e = &cache.glyphs[&h];
+        verts.reserve(e.quads.len() * 4);
+        idx.reserve(e.quads.len() * 6);
+        for q in &e.quads {
+            let vbase = verts.len() as u32;
+            verts.extend(q.iter().map(|&(pos, uv)| HudVertex { pos, uv, color }));
+            idx.extend_from_slice(&[vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3]);
+        }
+        (e.advance, e.line_height)
+    })
+}
+
+/// Fits `s` into `max_w` (cached) and emits its cached TrueType glyph quads, recording audit
+/// data only when `hud_audit_active()` is true.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_cached_fitted_ttf(
+    fonts: &Fonts,
+    verts: &mut Vec<HudVertex>,
+    idx: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    st: crate::ui_kit::TextStyle,
+    s: &str,
+    max_w: f32,
+    color: [f32; 4],
+    screen_w: f32,
+    screen_h: f32,
+    audit_bold: bool,
+) {
+    let font_ptr = fonts as *const Fonts as usize;
+    let raster_bits = fonts.raster_scale().to_bits();
+    let px_bits = st.px.to_bits();
+    let font_kind = font_kind_id(st.font);
+    let max_w_bits = max_w.to_bits();
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv_u64(h, font_ptr as u64);
+    h = fnv_u64(h, (u64::from(raster_bits) << 32) | u64::from(px_bits));
+    h = fnv_u64(h, (u64::from(max_w_bits) << 8) | u64::from(font_kind));
+    h = fnv_bytes(h, s.as_bytes());
+
+    let auditing = hud_audit_active();
+    // Fast path: if full string already fits in cached width, skip fit table completely!
+    let full_w = cached_measure_ttf(fonts, st, s);
+    if full_w <= max_w {
+        let (tw, lh) = draw_cached_ttf(fonts, verts, idx, x, y, st, s, color, screen_w, screen_h);
+        if auditing {
+            hud_audit_text(
+                s,
+                Rect::new(x, y, tw, lh),
+                Some(Rect::new(x, y, max_w, lh)),
+                st.px,
+                audit_bold,
+                color,
+                None,
+            );
+        }
+        return;
+    }
+
+    let fitted = HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(e) = cache.fits.get(&h)
+            && e.font_ptr == font_ptr
+            && e.raster_bits == raster_bits
+            && e.px_bits == px_bits
+            && e.font_kind == font_kind
+            && e.max_w_bits == max_w_bits
+            && e.text == s
+        {
+            return e.fitted.clone();
+        }
+        let fit = fonts.fit(st, s, max_w);
+        if cache.fits.len() >= TEXT_CACHE_CAP {
+            cache.fits.clear();
+        }
+        cache.fits.insert(
+            h,
+            FitEntry {
+                font_ptr,
+                raster_bits,
+                px_bits,
+                font_kind,
+                max_w_bits,
+                text: s.to_string(),
+                fitted: fit.clone(),
+            },
+        );
+        fit
+    });
+    let (tw, lh) = draw_cached_ttf(fonts, verts, idx, x, y, st, &fitted, color, screen_w, screen_h);
+    if auditing {
+        let truncated_from = (fitted != s).then(|| s.to_string());
+        hud_audit_text(
+            &fitted,
+            Rect::new(x, y, tw, lh),
+            Some(Rect::new(x, y, max_w, lh)),
+            st.px,
+            audit_bold,
+            color,
+            truncated_from,
+        );
+    }
 }
 
 /// Records an area fill into the active thread-local HUD audit log (if auditing).
@@ -115,15 +441,50 @@ pub(crate) fn hud_audit_text(
             color,
             background,
             truncated_from,
+            inactive: false,
         });
     });
 }
 
-/// Publishes the TrueType font atlas for crisp in-match HUD tooltips and stats cards.
+/// U-35: records characters of `text` the HUD drew as `?` (no primary or fallback font has
+/// them) into the active HUD audit log.
+fn hud_audit_missing(text: &str, missing: Vec<char>) {
+    if missing.is_empty() {
+        return;
+    }
+    HUD_AUDIT.with(|cell| {
+        if let Some(rec) = cell.borrow_mut().as_mut()
+            && !rec.missing.iter().any(|(t, _)| t == text)
+        {
+            rec.missing.push((text.to_string(), missing));
+        }
+    });
+}
+
+/// Publishes the TrueType font atlas for crisp in-match HUD tooltips and stats cards. The
+/// calling thread (the one that uploaded the matching textures and builds the HUD) keeps its
+/// own fonts even when another thread (a parallel offline render or test) publishes others.
 pub fn set_hud_fonts(fonts: Option<Arc<Fonts>>) {
+    THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = Some(fonts.clone()));
     if let Ok(mut g) = HUD_FONTS.write() {
         *g = fonts;
     }
+}
+
+/// Thread-local font override guard (used by `hud-profile` and tests without disturbing other threads).
+pub(crate) struct ScopedHudFonts(Option<Option<Arc<Fonts>>>);
+
+impl Drop for ScopedHudFonts {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = prev);
+    }
+}
+
+pub(crate) fn set_hud_fonts_scoped(fonts: Option<Arc<Fonts>>) -> (ScopedHudFonts, bool) {
+    let has = fonts.as_ref().is_some_and(|f| f.has_faces());
+    let prev = THREAD_HUD_FONTS.with(|f| f.borrow_mut().replace(fonts));
+    (ScopedHudFonts(prev), has)
 }
 
 fn active_fonts() -> Option<Arc<Fonts>> {
@@ -131,6 +492,66 @@ fn active_fonts() -> Option<Arc<Fonts>> {
         return ov.filter(|f| f.has_faces());
     }
     HUD_FONTS.read().ok().and_then(|g| g.clone()).filter(|f| f.has_faces())
+}
+
+/// U-35: the fonts every HUD character no primary font has is drawn from (the Phase 170
+/// fallback chain: system CJK font when enabled, bundled Noto subsets). With TrueType faces
+/// loaded these are the HUD fonts themselves; without them (3x5 text) the published
+/// face-less fonts, else one shared [`Fonts::fallback`]. The renderer uploads their glyph
+/// cache ([`Fonts::with_glyph_cache`]) for [`HudGeometry::gl_v`].
+pub fn hud_glyph_fonts() -> Arc<Fonts> {
+    fn shared() -> Arc<Fonts> {
+        static F: std::sync::OnceLock<Arc<Fonts>> = std::sync::OnceLock::new();
+        Arc::clone(F.get_or_init(|| Arc::new(Fonts::fallback())))
+    }
+    if let Some(ov) = THREAD_HUD_FONTS.with(|f| f.borrow().clone()) {
+        return ov.unwrap_or_else(shared);
+    }
+    HUD_FONTS.read().ok().and_then(|g| g.clone()).unwrap_or_else(shared)
+}
+
+/// U-35: marked fallback glyph quads (see [`crate::ui_kit::glyph_layer_uv`]) are moved from
+/// `v`/`i` into `out_v`/`out_i` (UVs restored); returns, for remapping index positions into
+/// `i`, the `(old position, indices removed before it)` steps, empty when nothing moved.
+fn split_glyph_quads(
+    v: &[HudVertex],
+    i: &mut Vec<u32>,
+    out_v: &mut Vec<HudVertex>,
+    out_i: &mut Vec<u32>,
+) -> Vec<(usize, usize)> {
+    let marked = |k: u32| v.get(k as usize).is_some_and(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some());
+    if !v.iter().any(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some()) {
+        return Vec::new();
+    }
+    let mut kept = Vec::with_capacity(i.len());
+    let mut steps = Vec::new();
+    let mut k = 0;
+    while k < i.len() {
+        let q = &i[k..(k + 6).min(i.len())];
+        let quad = q.len() == 6
+            && q[1] == q[0] + 1
+            && q[2] == q[0] + 2
+            && q[3] == q[0]
+            && q[4] == q[0] + 2
+            && q[5] == q[0] + 3
+            && marked(q[0]);
+        if quad {
+            let base = out_v.len() as u32;
+            for vi in q[0]..q[0] + 4 {
+                let mut x = v[vi as usize];
+                x.uv = crate::ui_kit::glyph_cache_uv(x.uv).unwrap_or(x.uv);
+                out_v.push(x);
+            }
+            out_i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            k += 6;
+            steps.push((k, k - kept.len()));
+        } else {
+            kept.push(i[k]);
+            k += 1;
+        }
+    }
+    *i = kept;
+    steps
 }
 
 /// Complete 2D HUD geometry for one frame (including the optional TrueType overlay layer).
@@ -145,6 +566,12 @@ pub struct HudGeometry {
     pub fg_i: Vec<u32>,
     pub ttf_v: Vec<HudVertex>,
     pub ttf_i: Vec<u32>,
+    /// U-35: glyphs of the fallback font chain (CJK, Cyrillic on the 3x5 path, ...), textured
+    /// with [`hud_glyph_fonts`]' glyph cache and drawn after the TrueType layer.
+    pub gl_v: Vec<HudVertex>,
+    pub gl_i: Vec<u32>,
+    /// U-35: while auditing, `(text, characters)` the HUD drew as `?`.
+    pub missing_glyphs: Vec<(String, Vec<char>)>,
     /// Phase 74: minimap dot layers kept out of `fg_*` (render path only, see
     /// [`build_hud_geometry_split`]): `(fg_i.len() at the insertion point, layer)`. The renderer
     /// draws each layer at that point of the foreground pass, uploading it only when it changed.
@@ -210,6 +637,17 @@ pub enum HudAction {
     IdleFactoriesClick,
     /// Phase 172: click on a visible alert card jumps camera to its location.
     AlertItem(u8),
+    /// Phase 174: first-time hint card buttons ("Got it" / "Turn off hints").
+    HintOk,
+    HintsOff,
+    /// Phase 198: the Upgrades tab beside the tech tabs (opens / closes the enhancement panel).
+    ToggleUpgrades,
+    /// Phase 198: Remove button of an installed enhancement row (index into the panel rows).
+    EnhRemove(u16),
+    /// Phase 198: cancel button of a queued / running enhancement row.
+    EnhCancel(u16),
+    /// Phase 195: the team-share badge next to the economy panel (opens the share panel).
+    TeamShare,
 }
 
 /// Phase 21 modal match overlay.
@@ -225,11 +663,18 @@ pub enum MatchMenu {
     Score {
         series: Series,
     },
+    /// Phase 195: team resource sharing panel (does not pause the match).
+    TeamShare(crate::team_share_ui::SharePanel),
 }
 
 impl MatchMenu {
     pub fn is_open(&self) -> bool {
         !matches!(self, MatchMenu::None)
+    }
+
+    /// Phase 195: the share panel `p` with its typed entry cancelled.
+    pub fn share_without_typing(p: &crate::team_share_ui::SharePanel) -> crate::team_share_ui::SharePanel {
+        crate::team_share_ui::SharePanel { focus: p.focus, typed: None }
     }
 
     pub fn blocks_sim(&self) -> bool {
@@ -249,6 +694,14 @@ pub enum MatchMenuAction {
     WatchReplay,
     /// Phase 105: open the post-game AI coach analysis screen for this match.
     OpenAnalysis,
+    /// Phase 195: set the player's share of `resource` to ally `to` (team-share panel).
+    SetShare {
+        to: crate::skirmish::ArmyId,
+        resource: u8,
+        pct: u8,
+    },
+    /// Phase 195: focus a share value box for typed entry (cell `row * 2 + resource`).
+    FocusShare(usize),
     ContinueWatching,
     QuitToMenu,
     QuitGame,
@@ -272,6 +725,8 @@ pub struct MatchMenuLayout {
     pub buttons: Vec<MatchMenuButton>,
     pub load_rows: Vec<([f32; 4], usize)>,
     pub graph: Option<[f32; 4]>,
+    /// Phase 195: team-share cells (slider, value box, buttons) in panel order.
+    pub share: Vec<crate::team_share_ui::ShareCellLayout>,
 }
 
 impl MatchMenuLayout {
@@ -342,7 +797,14 @@ impl MatchMenuLayout {
                     buttons.push(MatchMenuButton { rect: [bx, by, bw, bh], label, action, active, disabled });
                     by += bh + gap;
                 }
-                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph: None })
+                Some(Self {
+                    scale: 1.0,
+                    panel: [px, py, pw, ph],
+                    buttons,
+                    load_rows: Vec::new(),
+                    graph: None,
+                    share: Vec::new(),
+                })
             }
             MatchMenu::LoadList { entries, selected } => {
                 let pw = (w - 80.0).min(600.0);
@@ -382,7 +844,7 @@ impl MatchMenuLayout {
                         disabled: true,
                     });
                 }
-                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None })
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None, share: Vec::new() })
             }
             MatchMenu::Score { series } => {
                 // Phase 142 (H-08/H-30): during normal play the score is the
@@ -449,7 +911,46 @@ impl MatchMenuLayout {
                         disabled,
                     });
                 }
-                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph })
+                Some(Self {
+                    scale: 1.0,
+                    panel: [px, py, pw, ph],
+                    buttons,
+                    load_rows: Vec::new(),
+                    graph,
+                    share: Vec::new(),
+                })
+            }
+            MatchMenu::TeamShare(_) => {
+                // Phase 195: sliders, value boxes, quick / step buttons and CLOSE.
+                let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+                let (panel, share) = crate::team_share_ui::layout(&view, w, h);
+                let [px, py, pw, ph] = panel;
+                let mut buttons = Vec::new();
+                for (k, c) in share.iter().enumerate() {
+                    let cur = view.rows[k / 2].pct[c.resource as usize];
+                    for (n, &(r, pct)) in c.buttons.iter().enumerate() {
+                        let label = match n {
+                            4 => "-".to_string(),
+                            5 => "+".to_string(),
+                            _ => pct.to_string(),
+                        };
+                        buttons.push(MatchMenuButton {
+                            rect: r,
+                            label,
+                            action: MatchMenuAction::SetShare { to: c.to, resource: c.resource, pct: pct.min(c.max) },
+                            active: n < 4 && pct == cur,
+                            disabled: pct > c.max && n != 4,
+                        });
+                    }
+                }
+                buttons.push(MatchMenuButton {
+                    rect: [px + pw - 158.0, py + ph - 46.0, 140.0, 32.0],
+                    label: crate::loc::tr("share.close", "CLOSE"),
+                    action: MatchMenuAction::Resume,
+                    active: true,
+                    disabled: false,
+                });
+                Some(Self { scale: 1.0, panel, buttons, load_rows: Vec::new(), graph: None, share })
             }
         }
     }
@@ -460,6 +961,17 @@ impl MatchMenuLayout {
         for &(r, idx) in &self.load_rows {
             if rect_hit(r, px, py) {
                 return Some(MatchMenuAction::SelectLoad(idx));
+            }
+        }
+        for (k, c) in self.share.iter().enumerate() {
+            // Phase 195: the track is thin; its hit box is the whole row height.
+            let track = c.slider_hit();
+            if rect_hit(track, px, py) {
+                let pct = crate::team_share_ui::slider_pct(c.slider, px).min(c.max);
+                return Some(MatchMenuAction::SetShare { to: c.to, resource: c.resource, pct });
+            }
+            if rect_hit(c.field, px, py) {
+                return Some(MatchMenuAction::FocusShare(k));
             }
         }
         for b in &self.buttons {
@@ -632,7 +1144,10 @@ const ORD_BH: f32 = 48.0;
 const ORD_COLS: usize = 6;
 const ORD_W: f32 = 6.0 + ORD_COLS as f32 * (ORD_BW + 4.0) + 2.0;
 const QUEUE_H: f32 = 64.0;
-const ENH_ROW_H: f32 = 24.0;
+/// Phase 198: enhancement rows show icon, name, cost / time and a one-line effect; the
+/// compact height (no effect line) is used when the full rows do not fit above the cluster.
+const ENH_ROW_H: f32 = 46.0;
+const ENH_ROW_H_COMPACT: f32 = 30.0;
 
 /// Command card geometry (tabs, category chips, page button, grid slots).
 #[derive(Debug, Clone)]
@@ -645,24 +1160,38 @@ pub struct CardLayout {
     pub page: Option<[f32; 4]>,
     /// One rect per entry of `model.page_items()`.
     pub slots: Vec<[f32; 4]>,
+    /// Phase 198: the Upgrades tab (selection holds a unit with enhancements).
+    pub upgrades: Option<[f32; 4]>,
 }
 
 impl CardLayout {
-    fn compute(model: CardModel, x0: f32, y0: f32) -> Self {
+    fn compute(model: CardModel, x0: f32, y0: f32, upgrades: bool) -> Self {
         let panel = [x0, y0, CARD_W, CARD_H];
         let mut tabs = Vec::new();
         let mut groups = Vec::new();
         let mut page = None;
         let mut slots = Vec::new();
+        // Phase 198: with an Upgrades tab the tech tabs narrow and the page button moves to
+        // the end of the category row, so the tab sits where FA puts the enhancement tabs.
+        let (tab_step, tab_w) = if upgrades { (43.0, 40.0) } else { (50.0, 46.0) };
+        let upgrades = upgrades.then(|| {
+            let x = x0 + 8.0 + 4.0 * tab_step;
+            [x, y0 + 4.0, x0 + CARD_W - 8.0 - x, 24.0]
+        });
         if model.source.is_some() {
             for t in 1..=4u8 {
-                tabs.push(([x0 + 8.0 + (t - 1) as f32 * 50.0, y0 + 4.0, 46.0, 24.0], t));
+                tabs.push(([x0 + 8.0 + (t - 1) as f32 * tab_step, y0 + 4.0, tab_w, 24.0], t));
             }
+            let mut inner = CARD_W - 16.0;
             if model.pages > 1 {
-                page = Some([x0 + CARD_W - 8.0 - 66.0, y0 + 4.0, 66.0, 24.0]);
+                page = Some(if upgrades.is_some() {
+                    inner -= 52.0;
+                    [x0 + CARD_W - 8.0 - 49.0, y0 + 28.0, 49.0, 24.0]
+                } else {
+                    [x0 + CARD_W - 8.0 - 66.0, y0 + 4.0, 66.0, 24.0]
+                });
             }
             let n = model.groups.len() + 1;
-            let inner = CARD_W - 16.0;
             let chip_w = ((inner - (n as f32 - 1.0) * 3.0) / n as f32).min(56.0);
             for k in 0..n {
                 let idx = if k == 0 { 255 } else { (k - 1) as u8 };
@@ -673,7 +1202,7 @@ impl CardLayout {
                 slots.push([x0 + 8.0 + c * (SLOT + SLOT_GAP), y0 + 52.0 + r * (SLOT + SLOT_GAP), SLOT, SLOT]);
             }
         }
-        Self { panel, model, tabs, groups, page, slots }
+        Self { panel, model, tabs, groups, page, slots, upgrades }
     }
 }
 
@@ -728,16 +1257,26 @@ pub struct EnhLayout {
     pub rows: Vec<([f32; 4], EnhRow, usize)>,
     /// Phase 100: queued enhancements `(rect, queue index, name)` (click / RMB cancels).
     pub queue: Vec<([f32; 4], usize, String)>,
+    /// Phase 198: row height ([`ENH_ROW_H`] or the compact [`ENH_ROW_H_COMPACT`]).
+    pub row_h: f32,
+    /// Phase 198: Remove buttons of installed rows `(rect, row index)`.
+    pub remove: Vec<([f32; 4], usize)>,
+    /// Phase 198: cancel buttons of queued / running rows `(rect, row index)`.
+    pub cancel: Vec<([f32; 4], usize)>,
+    /// Phase 198: the help line under the rows.
+    pub footer: [f32; 4],
 }
 
 impl EnhLayout {
     fn compute(session: &PlaySession, x0: f32, top: f32, full_w: f32) -> Option<Self> {
-        // Phase 142 (H-09): the enhancement panel opens deliberately
-        // (`ui.enh_open`), it is not part of the default selected-commander HUD.
+        // Phase 142 (H-09): the enhancement panel opens deliberately (`ui.enh_open`, the
+        // Phase 198 Upgrades tab or K), it is not open on mere commander selection.
         if !session.ui.enh_open {
             return None;
         }
         let (unit, rows) = session.enhancement_panel()?;
+        let u = session.world.unit(unit)?;
+        let t = session.world.catalog().get(&u.type_id)?;
         let mut slots: Vec<String> = Vec::new();
         for r in &rows {
             if !slots.contains(&r.slot) {
@@ -746,20 +1285,35 @@ impl EnhLayout {
         }
         let ncols = slots.len().clamp(1, 4);
         slots.truncate(ncols);
-        let max_rows = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
+        let most = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
         // Phase 100: a row of queued enhancements under the title.
         let queued = session.ui.enh_queue.queued(unit);
         let qh = if queued.is_empty() { 0.0 } else { 24.0 };
-        let ph = 24.0 + qh + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
+        let (head_h, foot_h) = (24.0 + qh + 18.0, 18.0);
+        // Keep the panel under the top bar: full rows when they fit, else compact rows.
+        let avail = (top - MARGIN - 84.0 - head_h - foot_h - 6.0).max(ENH_ROW_H_COMPACT + 3.0);
+        let row_h = if most as f32 * (ENH_ROW_H + 3.0) <= avail { ENH_ROW_H } else { ENH_ROW_H_COMPACT };
+        let max_rows = most.min(((avail / (row_h + 3.0)).floor() as usize).max(1));
+        let ph = head_h + max_rows as f32 * (row_h + 3.0) + foot_h + 6.0;
         let panel = [x0, top - MARGIN - ph, full_w, ph];
         let col_w = (full_w - 16.0 - (ncols as f32 - 1.0) * 6.0) / ncols as f32;
         let mut headers = Vec::new();
         let mut out = Vec::new();
+        let (mut remove, mut cancel) = (Vec::new(), Vec::new());
         for (c, s) in slots.iter().enumerate() {
             let cx = x0 + 8.0 + c as f32 * (col_w + 6.0);
-            headers.push(([cx, panel[1] + 24.0 + qh, col_w, 14.0], s.clone()));
+            headers.push(([cx, panel[1] + 24.0 + qh, col_w, 16.0], s.clone()));
             for (k, (idx, r)) in rows.iter().enumerate().filter(|(_, r)| r.slot == *s).take(max_rows).enumerate() {
-                out.push(([cx, panel[1] + 40.0 + qh + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
+                let rect = [cx, panel[1] + head_h + k as f32 * (row_h + 3.0), col_w, row_h];
+                let btn = [rect[0] + rect[2] - 27.0, rect[1] + 3.0, 24.0, 24.0];
+                if crate::upgrades::removal_for(t, r, &u.enh.installed).is_some() {
+                    remove.push((btn, idx));
+                } else if session.ui.enh_queue.position(unit, &r.name).is_some()
+                    || matches!(r.state, EnhState::InProgress(_))
+                {
+                    cancel.push((btn, idx));
+                }
+                out.push((rect, r.clone(), idx));
             }
         }
         let chip_w = 118.0;
@@ -770,7 +1324,8 @@ impl EnhLayout {
             .enumerate()
             .map(|(k, n)| ([x0 + 110.0 + k as f32 * (chip_w + 4.0), panel[1] + 22.0, chip_w, 24.0], k, n))
             .collect();
-        Some(Self { panel, unit, headers, rows: out, queue })
+        let footer = [x0 + 8.0, panel[1] + ph - foot_h - 3.0, full_w - 16.0, foot_h];
+        Some(Self { panel, unit, headers, rows: out, queue, row_h, remove, cancel, footer })
     }
 }
 
@@ -783,7 +1338,7 @@ pub struct HudLayout {
     /// Phase 90 UI scale.
     pub scale: f32,
     pub classic: bool,
-    /// Phase 179: Modern surface finish (Classic always `Solid`).
+    /// Phase 250: Modern surface finish (Classic always `Solid`).
     #[allow(dead_code)] // consumed by layout tests / audit; draw path reads `settings::hud_finish`
     pub finish: crate::settings::HudFinish,
     /// Additional chrome panels (used in `UiTheme::Classic` top-left econ & top-right clock pods).
@@ -812,8 +1367,14 @@ pub struct HudLayout {
     /// Phase 172: compact idle engineer & idle factory counter buttons next to economy.
     pub idle_eng: Option<[f32; 4]>,
     pub idle_fac: Option<[f32; 4]>,
+    /// Phase 195: team-share badge right of the idle counters (team games / shares active).
+    pub share_badge: Option<[f32; 4]>,
     /// Phase 172: visible notification feed cards `(rect, visible_index)` under economy.
     pub alerts: Vec<([f32; 4], usize)>,
+    /// Phase 174: first-time hint card `(card, "Got it", "Turn off hints")` while one shows.
+    pub hint: Option<([f32; 4], [f32; 4], [f32; 4])>,
+    /// Phase 174: the open hotkey overlay window (blocks the HUD under it).
+    pub hotkey_overlay: Option<[f32; 4]>,
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
@@ -846,6 +1407,7 @@ impl HudLayout {
         theme: crate::settings::UiTheme,
         scale: f32,
     ) -> Self {
+        let _p_layout = crate::profiler::scope("hud.layout");
         let w = (width as f32 / scale).max(480.0);
         let h = (height as f32 / scale).max(360.0);
         let classic = theme == crate::settings::UiTheme::Classic;
@@ -864,7 +1426,7 @@ impl HudLayout {
         let clock = [(w - cw - 6.0).max(econ[0] + econ[2] + 8.0), 6.0, cw, clock_h];
         let top_panels = vec![econ, clock];
 
-        // Phase 179: Modern is a centred bottom dock (unit view | build card |
+        // Phase 250: Modern is a centred bottom dock (unit view | build card |
         // orders) in the space left of a smaller minimap; Classic keeps the
         // Phase 142 FA corners exactly.
         let full_w = CARD_W + MARGIN + ORD_W;
@@ -891,7 +1453,7 @@ impl HudLayout {
                 let cx = if has_uv { dx + crate::hud_parity::UV_W + MARGIN } else { dx };
                 (mm, dx, cx + CARD_W + MARGIN, cx)
             } else {
-                // Too narrow for the dock: fall back to the pre-179 Modern corners.
+                // Too narrow for the dock: fall back to the pre-250 Modern corners.
                 (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN)
             }
         };
@@ -915,9 +1477,21 @@ impl HudLayout {
         } else {
             (None, None)
         };
+        // Phase 195: share badge — players with an ally, observers / replays once a share is set.
+        let share_badge = {
+            let w0 = &session.world;
+            let show = if share_viewer(session).is_some() {
+                w0.armies().iter().any(|a| w0.may_share_with(session.human_army, a.id))
+            } else {
+                !w0.team_shares().pct.is_empty()
+            };
+            let bx = idle_fac.map_or(econ[0] + econ[2] + 6.0, |r| r[0] + r[2] + 6.0);
+            let bw = 96.0;
+            (show && !session.menu.is_open() && bx + bw + 8.0 <= clock[0]).then_some([bx, econ[1], bw, econ[3]])
+        };
 
         let card_y = h - MARGIN - CARD_H;
-        let card = CardLayout::compute(session.card_model(), card_x, card_y);
+        let card = CardLayout::compute(session.card_model(), card_x, card_y, session.upgrades_unit().is_some());
         // Phase 142: the orders panel fits its drawn icon rows (FA: 2 rows of
         // 12 slots); empty chrome no longer swallows world clicks (H-26).
         let mut order_kinds = session.order_buttons();
@@ -963,7 +1537,7 @@ impl HudLayout {
         });
 
         let uv_rect = if has_uv {
-            // Phase 179: unit view is the dock's left segment, bottom-aligned.
+            // Phase 250: unit view is the dock's left segment, bottom-aligned.
             [dock_x, h - MARGIN - crate::hud_parity::UV_H, crate::hud_parity::UV_W, crate::hud_parity::UV_H]
         } else {
             crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]))
@@ -972,7 +1546,7 @@ impl HudLayout {
         // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
         let observer_w =
             (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
-        let idle_right = idle_eng.map(|r| r[0] + r[2]);
+        let idle_right = share_badge.or(idle_eng).map(|r| r[0] + r[2]);
         let transmission =
             crate::hud_parity::transmission_rect(session, w, classic, &top_panels, idle_right, observer_w);
         let mut alerts = Vec::new();
@@ -1035,7 +1609,12 @@ impl HudLayout {
             score_toggle,
             idle_eng,
             idle_fac,
+            share_badge,
             alerts,
+            hint: (session.ui.hints.current.is_some() && !session.menu.is_open())
+                .then(|| crate::hints::card_rects(w, h)),
+            hotkey_overlay: (session.ui.hotkey_overlay.is_some() && !session.menu.is_open())
+                .then(|| hotkey_overlay_rect(w, h)),
         }
     }
 
@@ -1071,10 +1650,12 @@ impl HudLayout {
         [Some(self.card.panel), Some(self.orders_panel)]
             .into_iter()
             .chain([self.queue.as_ref().map(|q| q.panel), self.enh.as_ref().map(|e| e.panel)])
-            .chain([self.unit_view.as_ref().map(|u| u.panel), self.idle_eng, self.idle_fac])
+            .chain([self.unit_view.as_ref().map(|u| u.panel), self.idle_eng, self.idle_fac, self.share_badge])
             .flatten()
             .chain(self.top_panels.iter().copied())
             .chain(self.alerts.iter().map(|(r, _)| *r))
+            .chain(self.hint.map(|h| h.0))
+            .chain(self.hotkey_overlay)
     }
 
     /// Physical window pixels → logical HUD pixels.
@@ -1121,6 +1702,18 @@ impl HudLayout {
     }
 
     pub(crate) fn hit_test_button_l(&self, px: f32, py: f32) -> Option<HudAction> {
+        // Phase 174: the hotkey overlay covers the HUD; the hint card sits on top of it.
+        if self.hotkey_overlay.is_some_and(|r| rect_hit(r, px, py)) {
+            return None;
+        }
+        if let Some((_, ok, off)) = self.hint {
+            if rect_hit(ok, px, py) {
+                return Some(HudAction::HintOk);
+            }
+            if rect_hit(off, px, py) {
+                return Some(HudAction::HintsOff);
+            }
+        }
         if let Some(b) = self.buttons.iter().find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
             return Some(b.action);
         }
@@ -1139,6 +1732,9 @@ impl HudLayout {
         if c.page.is_some_and(|r| rect_hit(r, px, py)) {
             return Some(HudAction::CardPage);
         }
+        if c.upgrades.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::ToggleUpgrades);
+        }
         if let Some(q) = &self.queue {
             if let Some(i) = q.entries.iter().position(|(r, _)| rect_hit(*r, px, py)) {
                 return Some(HudAction::QueueItem(i as u16));
@@ -1151,6 +1747,12 @@ impl HudLayout {
             }
         }
         if let Some(e) = &self.enh {
+            if let Some((_, idx)) = e.remove.iter().find(|(r, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhRemove(*idx as u16));
+            }
+            if let Some((_, idx)) = e.cancel.iter().find(|(r, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhCancel(*idx as u16));
+            }
             if let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
                 return Some(HudAction::EnhanceRow(*idx as u16));
             }
@@ -1167,6 +1769,9 @@ impl HudLayout {
         }
         if self.idle_fac.is_some_and(|r| rect_hit(r, px, py)) {
             return Some(HudAction::IdleFactoriesClick);
+        }
+        if self.share_badge.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::TeamShare);
         }
         if rect_hit(self.econ_rows[0], px, py) {
             return Some(HudAction::ToggleEconMass);
@@ -1309,11 +1914,13 @@ pub(crate) fn build_hud_geometry_audited(
             h: layout.height,
             pending_bounds: None,
             pending_disabled: false,
+            missing: Vec::new(),
         });
     });
     let _guard = Guard;
-    let geo = build_hud_geometry_impl(session, map, camera, width, height, theme, false);
-    let log = HUD_AUDIT.with(|c| c.borrow_mut().take().map(|r| r.log).unwrap_or_default());
+    let mut geo = build_hud_geometry_impl(session, map, camera, width, height, theme, false);
+    let (log, missing) = HUD_AUDIT.with(|c| c.borrow_mut().take().map(|r| (r.log, r.missing)).unwrap_or_default());
+    geo.missing_glyphs = missing;
     (geo, layout, match_menu, log)
 }
 
@@ -1340,33 +1947,65 @@ fn build_hud_geometry_impl(
     theme: crate::settings::UiTheme,
     split_dots: bool,
 ) -> HudGeometry {
+    struct Restore(Option<Arc<Fonts>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            HUD_GLYPH_FONTS.with(|f| *f.borrow_mut() = prev);
+        }
+    }
+    let glyphs = hud_glyph_fonts();
+    let _restore = Restore(HUD_GLYPH_FONTS.with(|f| f.borrow_mut().replace(glyphs)));
+    build_hud_geometry_layers(session, map, camera, width, height, theme, split_dots)
+}
+
+fn build_hud_geometry_layers(
+    session: &PlaySession,
+    map: &MapContext,
+    camera: &OrbitCamera,
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+    split_dots: bool,
+) -> HudGeometry {
+    let _p_hud = crate::profiler::scope("hud.build");
+    let ttf_fonts = active_fonts();
+    bind_text_cache_fonts(ttf_fonts.as_ref());
+    let scale = crate::settings::ui_scale_for(width, height);
     let mut dots: Vec<(u32, Arc<DotMesh>)> = Vec::new();
-    let layout = HudLayout::compute_with_theme(session, width, height, theme);
+    let layout = HudLayout::compute_scaled(session, width, height, theme, scale);
     let w = layout.width;
     let h = layout.height;
     // Phase 90: everything below is drawn in logical pixels; the cursor follows suit.
     let cursor_l = session.ui.cursor_px.map(|(x, y)| layout.to_logical(x, y));
 
-    let mut mm_v = Vec::new();
-    let mut mm_i = Vec::new();
-    let mut v = Vec::with_capacity(2048);
-    let mut i = Vec::with_capacity(3072);
-    let mut ic_v = Vec::with_capacity(64);
-    let mut ic_i = Vec::with_capacity(96);
-    let mut fg_v = Vec::with_capacity(4096);
-    let mut fg_i = Vec::with_capacity(6144);
-    let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(1024);
-    let mut ttf_i: Vec<u32> = Vec::with_capacity(1536);
-    let ttf_fonts = active_fonts();
+    // Perf: start each layer at last frame's size on this thread (no doubling reallocs).
+    let cap = HUD_LAYER_CAP.with(std::cell::Cell::get);
+    let mut mm_v = Vec::with_capacity(cap[0].max(8));
+    let mut mm_i = Vec::with_capacity(cap[5].max(12));
+    let mut v = Vec::with_capacity(cap[1].max(512));
+    let mut i = Vec::with_capacity(cap[6].max(768));
+    let mut ic_v = Vec::with_capacity(cap[2].max(128));
+    let mut ic_i = Vec::with_capacity(cap[7].max(192));
+    let mut fg_v = Vec::with_capacity(cap[3].max(1024));
+    let mut fg_i = Vec::with_capacity(cap[8].max(1536));
+    let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(if ttf_fonts.is_some() { cap[4].max(1024) } else { 0 });
+    let mut ttf_i: Vec<u32> = Vec::with_capacity(if ttf_fonts.is_some() { cap[9].max(1536) } else { 0 });
     if let Some(f) = &ttf_fonts {
         f.set_raster_scale(layout.scale);
     }
+    // U-35: fallback glyphs of the 3x5 path are rasterised for the UI scale too.
+    HUD_GLYPH_FONTS.with(|f| {
+        if let Some(g) = f.borrow().as_ref() {
+            g.set_raster_scale(layout.scale);
+        }
+    });
 
     // Phase 67 / 101: a scripted cinematic (NIS) shows only the letterbox and its subtitle — the
     // HUD is hidden like in FA (Esc / Space skips).
     if session.nis_letterbox() {
         push_letterbox(&mut fg_v, &mut fg_i, session, w, h);
-        return HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots };
+        return HudGeometry::new([mm_v, v, ic_v, fg_v, ttf_v], [mm_i, i, ic_i, fg_i, ttf_i], dots);
     }
 
     let pal = layout.classic.then(|| faction_palette(session));
@@ -1384,6 +2023,7 @@ fn build_hud_geometry_impl(
     // 2. Phase 172: FA-style Economy Panel (top-left), Idle Counters, Top-Right Pod
     //    (clock / speed / unit cap / score), and Unified Alert Feed.
     {
+        let _p_top = crate::profiler::scope("hud.top_bar");
         let mut hb = HudBufs {
             v: &mut v,
             i: &mut i,
@@ -1401,6 +2041,7 @@ fn build_hud_geometry_impl(
         };
         draw_economy_panel(session, &layout, &mut hb);
         draw_idle_indicators(session, &layout, &mut hb);
+        draw_share_badge(session, &layout, &mut hb);
         draw_top_right_pod(session, &layout, &mut hb);
         draw_alert_feed(session, &layout, &mut hb);
     }
@@ -1484,23 +2125,35 @@ fn build_hud_geometry_impl(
             right_y += 22.0;
         }
         // Phase 15 lockstep status (ping / turn buffer) and desync / network-failure banner.
+        // Phase 200: `PING` is the measured network round trip, coloured when it is high.
         if let Some(net) = &session.net {
-            let nline = net.hud_line();
-            let nw = text_w(&nline, 1.35) + 12.0;
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                clock[0] + clock[2] - nw,
-                right_y,
-                1.35,
-                &nline,
-                [0.60, 0.95, 0.80, 0.95],
-                w,
-                h,
-            );
+            if let Some(status) = net.hud_status() {
+                let base = [0.60, 0.95, 0.80, 0.95];
+                let parts = [
+                    (status.before.as_str(), base),
+                    (status.ping.as_str(), net_ping_color(status.level, base)),
+                    (status.after.as_str(), base),
+                ];
+                let widths = parts.map(|(t, _)| label_w(ttf_fonts.as_deref(), 1.35, t));
+                let mut nx = clock[0] + clock[2] - widths.iter().sum::<f32>() - 12.0;
+                for ((text, col), tw) in parts.into_iter().zip(widths) {
+                    draw_label(
+                        &mut fg_v,
+                        &mut fg_i,
+                        &mut ttf_v,
+                        &mut ttf_i,
+                        ttf_fonts.as_deref(),
+                        nx,
+                        right_y,
+                        1.35,
+                        text,
+                        col,
+                        w,
+                        h,
+                    );
+                    nx += tw;
+                }
+            }
             if let Some(fail) = net.failure_banner() {
                 let fail: String = fail.chars().take(60).collect();
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 88.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
@@ -1541,6 +2194,7 @@ fn build_hud_geometry_impl(
 
     // 3. Phase 23 command cluster (card, orders, queue, enhancements)
     {
+        let _p_cmd = crate::profiler::scope("hud.command_cluster");
         let mut hb = HudBufs {
             v: &mut v,
             i: &mut i,
@@ -1562,6 +2216,7 @@ fn build_hud_geometry_impl(
     // 3b. Phase 100 unit view (hovered / selected unit details or the selection grid) and
     // the transmission window; the economy overlay sits under every panel.
     {
+        let _p_par = crate::profiler::scope("hud.parity");
         let mut d = crate::hud_parity::Draw {
             v: &mut v,
             i: &mut i,
@@ -1827,7 +2482,8 @@ fn build_hud_geometry_impl(
                     crate::mission::ObjectiveState::Active if o.primary => ("[ ]", [0.95, 0.97, 1.0, 0.95]),
                     crate::mission::ObjectiveState::Active => ("[ ]", [0.75, 0.80, 0.88, 0.95]),
                 };
-                let text: String = format!("{tag} {}", o.text).chars().take(64).collect();
+                let text: String =
+                    format!("{tag} {}", crate::help::expand_key_placeholders(&o.text)).chars().take(64).collect();
                 lines.push((text, col));
             }
             let bw = lines.iter().map(|(t, _)| text_w(t, 1.35)).fold(0.0f32, f32::max) + 14.0;
@@ -1995,6 +2651,10 @@ fn build_hud_geometry_impl(
         hud_audit_set_bounds(Some(Rect::new(18.0, iy, 548.0, 22.0)));
         draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, [1.0, 0.92, 0.55, 1.0], w, h);
     }
+    // Phase 248: the owner's sign-off panel (only in `farust signoff play`).
+    if let Some(ref so) = session.signoff {
+        draw_signoff_panel(&mut fg_v, &mut fg_i, so, w, h);
+    }
 
     // 6. Phase 21 save-load progress bar (blocking sim while re-simulating)
     if let Some((cur_t, target_t)) = session.load_progress() {
@@ -2013,8 +2673,19 @@ fn build_hud_geometry_impl(
     }
 
     let _hs = crate::profiler::scope("hud.observer");
+    // Phase 176: the F1 / gamepad overlay is modal. Foreground panels that would reach under
+    // or across its edge (observer table, live graphs, PiP map) are left out while it is open,
+    // like the TrueType panels it drops (block 6d); half a graph beside the overlay read as
+    // drawn over it.
+    let modal_overlay =
+        (session.ui.hotkey_overlay.is_some() && !session.menu.is_open()).then(|| hotkey_overlay_rect(w, h));
+    let under_overlay = |r: [f32; 4]| {
+        modal_overlay
+            .is_some_and(|o| r[0] < o[0] + o[2] && r[0] + r[2] > o[0] && r[1] < o[1] + o[3] && r[1] + r[3] > o[1])
+    };
     // 6a. Phase 38 observer/caster panel: per-army economy, army size/value and APM.
     if session.spectate && session.caster.panel && !session.menu.is_open() {
+        let (fg_mark, fgi_mark) = (fg_v.len(), fg_i.len());
         let mut cache = session.hud_cache.borrow_mut();
         let rows = cache.observer_rows(&session.world);
         if let Some(ref fonts) = ttf_fonts {
@@ -2036,6 +2707,10 @@ fn build_hud_geometry_impl(
                 classic: layout.classic,
             };
             draw_observer_panel(&mut hb, rows);
+            if modal_overlay.is_some() && under_overlay(vertex_bounds(&fg_v[fg_mark..], w, h)) {
+                fg_v.truncate(fg_mark);
+                fg_i.truncate(fgi_mark);
+            }
         }
     }
 
@@ -2044,8 +2719,10 @@ fn build_hud_geometry_impl(
     if let Some(cl) = &layout.caster {
         let brd = tint.map(|p| p.border_outer);
         let mut c = crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h };
-        crate::caster::draw_graph_panel(&mut c, session, cl, brd);
-        if let Some(r) = cl.pip {
+        if !cl.graph.is_some_and(|(panel, _)| under_overlay(panel)) {
+            crate::caster::draw_graph_panel(&mut c, session, cl, brd);
+        }
+        if let Some(r) = cl.pip.filter(|r| !under_overlay([r[0], r[1] - 18.0, r[2], r[3] + 18.0])) {
             push_quad_uv(&mut mm_v, &mut mm_i, r[0], r[1], r[2], r[3], [1.0, 1.0, 1.0, 0.98], w, h);
             crate::caster::draw_pip_frame(&mut c, session, r, brd);
             let dots_out = split_dots.then_some(&mut dots);
@@ -2076,11 +2753,57 @@ fn build_hud_geometry_impl(
         crate::hud_parity::draw_ping_wheel(&mut d, session);
     }
 
+    // 6a'''. Phase 111: gamepad radial menu and the placement / target prompt.
+    if !session.menu.is_open() && (session.ui.pad.radial.is_some() || crate::pad_input::pad_active()) {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal: tint,
+        };
+        crate::pad_match::draw_radial(&mut d, session);
+        crate::pad_match::draw_mode_prompt(&mut d, session);
+    }
+
+    // 6a2. Phase 174: first-time hint card (top centre; tooltips draw over it).
+    if let Some((card, _, _)) = layout.hint
+        && let Some((hint, _)) = session.ui.hints.current
+        && session.ui.hotkey_overlay.is_none()
+    {
+        drop_quads_inside(&ttf_v, &mut ttf_i, card, w, h);
+        hide_fg_glyphs(&fg_v, &mut fg_i, card, w, h, false);
+        hud_audit_push_layer();
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hints::draw_card(&mut d, hint);
+    }
+
     // 6b. Phase 23/37 tooltip and targeting-mode label at the cursor
     if !session.menu.is_open()
         && session.ui.ping_wheel.is_none()
         && let Some(cur) = cursor_l
     {
+        let _p_tt = crate::profiler::scope("hud.tooltip");
         let mut hb = HudBufs {
             v: &mut v,
             i: &mut i,
@@ -2100,6 +2823,20 @@ fn build_hud_geometry_impl(
             let lines = hud_tooltip(session, &layout, hit);
             // Cluster elements show their tooltip above the whole cluster.
             let anchor = if rect_hit(layout.cluster, cur.0, cur.1) { (cur.0, layout.cluster[1]) } else { cur };
+            if let Some(ref fonts) = ttf_fonts {
+                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, anchor, &lines, tint, w, h);
+            } else {
+                draw_tooltip(&mut hb, anchor, &lines);
+            }
+        } else if let Some(lines) = structure_hover_tooltip(session) {
+            // Phase 180: own / allied structure economy under the cursor.
+            if let Some(ref fonts) = ttf_fonts {
+                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, cur, &lines, tint, w, h);
+            } else {
+                draw_tooltip(&mut hb, cur, &lines);
+            }
+        } else if let Some((lines, anchor)) = passive_tooltip(&layout, cur) {
+            // Phase 174: minimap / timeline / caster panel tooltips.
             if let Some(ref fonts) = ttf_fonts {
                 draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, anchor, &lines, tint, w, h);
             } else {
@@ -2137,8 +2874,16 @@ fn build_hud_geometry_impl(
     }
 
     // 7. Phase 21 Modal Menus (Pause, Load Save List, End-of-game Score Screen & Graphs)
-    if let Some(ml) = MatchMenuLayout::compute(session, width, height) {
-        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.52], w, h);
+    // Phase 175a: the menu slides down while its backdrop fades in (and back out on close).
+    let menu_layout = MatchMenuLayout::compute(session, width, height);
+    let menu_open = menu_layout.is_some();
+    let menu_slide = session.hud_motion.borrow_mut().slide(crate::hud_motion::Panel::MatchMenu, menu_open);
+    if menu_open || menu_slide.vis > 0.0 {
+        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.52 * menu_slide.vis], w, h);
+    }
+    let menu_mark: crate::hud_motion::Mark =
+        [(v.len(), i.len()), (ic_v.len(), ic_i.len()), (fg_v.len(), fg_i.len()), (ttf_v.len(), ttf_i.len())];
+    if let Some(ml) = menu_layout {
         let [px, py, pw, ph] = ml.panel;
         push_rect(&mut fg_v, &mut fg_i, px, py, pw, ph, panel_bg_default, w, h);
         push_rect(&mut fg_v, &mut fg_i, px + 1.0, py + 1.0, pw - 2.0, 34.0, darken(hdr_bg_default, 0.55), w, h);
@@ -2163,6 +2908,7 @@ fn build_hud_geometry_impl(
                 Some(GameResult::Draw) => crate::loc::tr("hud.score.draw", "DRAW - SCORE & STATS"),
                 None => crate::loc::tr("hud.score.title", "MATCH STATISTICS"),
             },
+            MatchMenu::TeamShare(_) => crate::loc::tr("share.title", "TEAM RESOURCE SHARING"),
             MatchMenu::None => String::new(),
         };
         hud_audit_set_bounds(Some(Rect::new(px + 16.0, py, (pw - 32.0).max(4.0), 34.0)));
@@ -2218,7 +2964,7 @@ fn build_hud_geometry_impl(
         if let MatchMenu::Score { series } = &session.menu {
             let rows = session.stats.rows(&session.world);
             let ty = py + 48.0;
-            let hdr = format!(
+            let mut hdr = format!(
                 "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
                 crate::loc::tr("hud.score.col_army", "ARMY"),
                 crate::loc::tr("hud.score.col_built", "BUILT"),
@@ -2229,6 +2975,15 @@ fn build_hud_geometry_impl(
                 crate::loc::tr("hud.score.col_energy", "ENGY+"),
                 "APM"
             );
+            // Phase 195: given / received through team sharing, only when anyone shared.
+            let shared = rows.iter().any(|r| r.shared_any());
+            if shared {
+                hdr.push_str(&format!(
+                    " {:>13} {:>13}",
+                    crate::loc::tr("hud.score.col_share_m", "MASS -/+"),
+                    crate::loc::tr("hud.score.col_share_e", "ENGY -/+")
+                ));
+            }
             hud_audit_set_bounds(Some(Rect::new(px + 18.0, ty, (pw - 36.0).max(4.0), 20.0)));
             draw_label(
                 &mut fg_v,
@@ -2244,15 +2999,52 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
+            // Phase 197: one line of resources gained from economy ranks, when the
+            // match used the option and anyone gained anything.
+            if session.world.options().eco_ranks && rows.iter().any(|r| r.rank_gain_mass > 0 || r.rank_gain_energy > 0)
+            {
+                let parts: Vec<String> = rows
+                    .iter()
+                    .filter(|r| r.rank_gain_mass > 0 || r.rank_gain_energy > 0)
+                    .map(|r| {
+                        format!(
+                            "{} M +{} E +{}",
+                            r.name.chars().take(9).collect::<String>(),
+                            r.rank_gain_mass,
+                            r.rank_gain_energy
+                        )
+                    })
+                    .collect();
+                let line = format!("{}: {}", crate::loc::tr("hud.score.rank_bonus", "RANK BONUS"), parts.join("   "));
+                let ry = ty + 20.0 + rows.len().min(8) as f32 * 22.0 + 2.0;
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    px + 18.0,
+                    ry,
+                    1.3,
+                    &line,
+                    [0.62, 0.95, 0.75, 1.0],
+                    w,
+                    h,
+                );
+            }
             for (ri, r) in rows.iter().take(8).enumerate() {
                 let ry = ty + 20.0 + ri as f32 * 22.0;
                 let rgb = army_rgb(&session.world, r.army);
                 push_rect(&mut fg_v, &mut fg_i, px + 18.0, ry + 2.0, 8.0, 12.0, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
                 let nm: String = r.name.chars().take(9).collect();
-                let line = format!(
+                let mut line = format!(
                     "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4.0}",
                     nm, r.built, r.lost, r.kills, r.damage, r.mass_collected, r.energy_collected, r.apm
                 );
+                if shared {
+                    let gr = |k: usize| format!("-{}/+{}", r.shared_given[k], r.shared_received[k]);
+                    line.push_str(&format!(" {:>13} {:>13}", gr(0), gr(1)));
+                }
                 let col = if r.defeated { [0.62, 0.66, 0.72, 1.0] } else { [0.92, 0.96, 1.0, 1.0] };
                 hud_audit_set_bounds(Some(Rect::new(px + 30.0, ry, (pw - 48.0).max(4.0), 22.0)));
                 draw_label(
@@ -2314,6 +3106,24 @@ fn build_hud_geometry_impl(
             }
         }
 
+        if let MatchMenu::TeamShare(panel) = &session.menu {
+            let mut hb = HudBufs {
+                v: &mut v,
+                i: &mut i,
+                ic_v: &mut ic_v,
+                ic_i: &mut ic_i,
+                fg_v: &mut fg_v,
+                fg_i: &mut fg_i,
+                ttf_v: &mut ttf_v,
+                ttf_i: &mut ttf_i,
+                fonts: ttf_fonts.as_deref(),
+                w,
+                h,
+                pal: tint,
+                classic: layout.classic,
+            };
+            draw_share_panel(session, &ml, panel, &mut hb);
+        }
         for b in &ml.buttons {
             let bg = if b.disabled {
                 [0.08, 0.10, 0.12, 0.85]
@@ -2377,11 +3187,62 @@ fn build_hud_geometry_impl(
         }
     }
 
+    finish_panel_slide(
+        session,
+        crate::hud_motion::Panel::MatchMenu,
+        menu_slide,
+        menu_open,
+        &menu_mark,
+        &mut crate::hud_motion::Layers {
+            v: [&mut v, &mut ic_v, &mut fg_v, &mut ttf_v],
+            i: [&mut i, &mut ic_i, &mut fg_i, &mut ttf_i],
+            w,
+            h,
+        },
+    );
+    // 7b. Phase 174: tooltip of the hovered pause / load / score menu button.
+    if let Some(ml) = MatchMenuLayout::compute(session, width, height)
+        && let Some(cur) = cursor_l
+    {
+        let lines = if let Some(b) = ml.buttons.iter().find(|b| rect_hit(b.rect, cur.0, cur.1)) {
+            match_menu_tooltip(&b.action)
+        } else if ml.load_rows.iter().any(|(r, _)| rect_hit(*r, cur.0, cur.1)) {
+            match_menu_tooltip(&MatchMenuAction::SelectLoad(0))
+        } else if let Some(a) = ml.hit(cur.0 * ml.scale, cur.1 * ml.scale) {
+            match_menu_tooltip(&a)
+        } else {
+            Vec::new()
+        };
+        if !lines.is_empty() {
+            if let Some(ref fonts) = ttf_fonts {
+                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, cur, &lines, tint, w, h);
+            } else {
+                let mut hb = HudBufs {
+                    v: &mut v,
+                    i: &mut i,
+                    ic_v: &mut ic_v,
+                    ic_i: &mut ic_i,
+                    fg_v: &mut fg_v,
+                    fg_i: &mut fg_i,
+                    ttf_v: &mut ttf_v,
+                    ttf_i: &mut ttf_i,
+                    fonts: ttf_fonts.as_deref(),
+                    w,
+                    h,
+                    pal: tint,
+                    classic: layout.classic,
+                };
+                draw_tooltip(&mut hb, cur, &lines);
+            }
+        }
+    }
+
     // 6c. Phase 101 transmission log: drawn last, on top of every panel (their text under it is
     // dropped, its opaque backdrop covers the rest).
     if session.ui.transmission_log.is_some() && !session.menu.is_open() {
         let r = crate::hud_parity::transmission_log_rect(w, h);
         drop_quads_inside(&ttf_v, &mut ttf_i, r, w, h);
+        hide_fg_glyphs(&fg_v, &mut fg_i, r, w, h, false);
         hud_audit_push_layer();
         let mut d = crate::hud_parity::Draw {
             v: &mut v,
@@ -2400,7 +3261,91 @@ fn build_hud_geometry_impl(
         crate::hud_parity::draw_transmission_log(&mut d, session);
     }
 
-    HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots }
+    // 6d. Phase 174: hotkey overlay (F1), on top of everything else.
+    if let Some(ov) = session.ui.hotkey_overlay.as_ref()
+        && !session.menu.is_open()
+    {
+        let r = hotkey_overlay_rect(w, h);
+        // TrueType-layer panels (drawn above the overlay's background) under or across its
+        // edge go entirely: the overlay is modal.
+        drop_quads_touching(&ttf_v, &mut ttf_i, r, w, h);
+        hide_fg_glyphs(&fg_v, &mut fg_i, r, w, h, true);
+        hud_audit_push_layer();
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        // Phase 111: the pad version while the pad is the last input.
+        if crate::pad_input::pad_active() {
+            crate::pad_match::draw_pad_overlay(&mut d, session);
+        } else {
+            crate::help::draw_overlay(&mut d, ov);
+        }
+    }
+
+    HUD_LAYER_CAP.with(|c| {
+        c.set([
+            mm_v.len(),
+            v.len(),
+            ic_v.len(),
+            fg_v.len(),
+            ttf_v.len(),
+            mm_i.len(),
+            i.len(),
+            ic_i.len(),
+            fg_i.len(),
+            ttf_i.len(),
+        ])
+    });
+    HudGeometry::new([mm_v, v, ic_v, fg_v, ttf_v], [mm_i, i, ic_i, fg_i, ttf_i], dots)
+}
+
+thread_local! {
+    /// Perf: the HUD layer sizes (`[mm, bg, ic, fg, ttf]` vertices, then indices) of the last
+    /// full HUD built on this thread: the next frame's buffers start at that capacity.
+    static HUD_LAYER_CAP: std::cell::Cell<[usize; 10]> = const { std::cell::Cell::new([0; 10]) };
+}
+
+impl HudGeometry {
+    /// The layers (`[minimap, bg, icons, fg, ttf]`) with the fallback glyph quads split out of
+    /// `fg` and `ttf` into `gl` (dot insertion points into `fg_i` remapped).
+    fn new(v: [Vec<HudVertex>; 5], i: [Vec<u32>; 5], mut dots: Vec<(u32, Arc<DotMesh>)>) -> Self {
+        let [mm_v, bg_v, ic_v, fg_v, ttf_v] = v;
+        let [mm_i, bg_i, ic_i, mut fg_i, mut ttf_i] = i;
+        let (mut gl_v, mut gl_i) = (Vec::new(), Vec::new());
+        let steps = split_glyph_quads(&fg_v, &mut fg_i, &mut gl_v, &mut gl_i);
+        for (pos, _) in &mut dots {
+            let removed = steps.iter().take_while(|(at, _)| *at <= *pos as usize).last().map_or(0, |s| s.1);
+            *pos -= removed as u32;
+        }
+        split_glyph_quads(&ttf_v, &mut ttf_i, &mut gl_v, &mut gl_i);
+        Self {
+            mm_v,
+            mm_i,
+            bg_v,
+            bg_i,
+            ic_v,
+            ic_i,
+            fg_v,
+            fg_i,
+            ttf_v,
+            ttf_i,
+            gl_v,
+            gl_i,
+            missing_glyphs: Vec::new(),
+            dots,
+        }
+    }
 }
 
 /// Phase 67: NIS letterbox bars, the current subtitle and the skip hint.
@@ -2428,6 +3373,88 @@ fn drop_quads_inside(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f3
     };
     let kept: Vec<u32> =
         idx.chunks(6).filter(|q| q.len() < 6 || !q.iter().all(|k| inside(*k))).flatten().copied().collect();
+    *idx = kept;
+}
+
+/// Phase 176: logical-px bounding box `[x, y, w, h]` of HUD vertices (NDC positions).
+fn vertex_bounds(verts: &[HudVertex], w: f32, h: f32) -> [f32; 4] {
+    if verts.is_empty() {
+        return [0.0; 4];
+    }
+    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for v in verts {
+        x0 = x0.min(v.pos[0]);
+        x1 = x1.max(v.pos[0]);
+        y0 = y0.min(v.pos[1]);
+        y1 = y1.max(v.pos[1]);
+    }
+    let px = |x: f32| (x + 1.0) * 0.5 * w;
+    let py = |y: f32| (1.0 - y) * 0.5 * h;
+    [px(x0), py(y1), px(x1) - px(x0), py(y0) - py(y1)]
+}
+
+/// Phase 111: the F1 overlay's rect — the gamepad version when a pad was the last input.
+fn hotkey_overlay_rect(w: f32, h: f32) -> [f32; 4] {
+    if crate::pad_input::pad_active() {
+        crate::pad_match::pad_overlay_rect(w, h)
+    } else {
+        crate::help::overlay_rect(w, h)
+    }
+}
+
+/// U-35: 3x5-path fallback glyphs live in `fg` until [`HudGeometry::new`] moves them into the
+/// glyph layer drawn on top, so the windows that drop TrueType text under them hide these too
+/// (`touching`: any overlap, else all four corners inside). Hidden quads collapse to one
+/// vertex in place, so the Phase 74 dot insertion points into `fg_i` stay valid.
+fn hide_fg_glyphs(verts: &[HudVertex], idx: &mut [u32], r: [f32; 4], w: f32, h: f32, touching: bool) {
+    if !verts.iter().any(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some()) {
+        return;
+    }
+    let (a, b) = (to_ndc(r[0], r[1], w, h), to_ndc(r[0] + r[2], r[1] + r[3], w, h));
+    let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+    let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+    let mut k = 0;
+    while k + 6 <= idx.len() {
+        let q0 = idx[k];
+        let quad = idx[k + 1] == q0 + 1
+            && idx[k + 2] == q0 + 2
+            && idx[k + 3] == q0
+            && idx[k + 4] == q0 + 2
+            && idx[k + 5] == q0 + 3
+            && verts.get(q0 as usize + 3).is_some()
+            && crate::ui_kit::glyph_cache_uv(verts[q0 as usize].uv).is_some();
+        if !quad {
+            k += 1;
+            continue;
+        }
+        let pts = &verts[q0 as usize..q0 as usize + 4];
+        let hit = if touching {
+            let (qx0, qx1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.pos[0]), hi.max(p.pos[0])));
+            let (qy0, qy1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.pos[1]), hi.max(p.pos[1])));
+            qx1 > x0 && qx0 < x1 && qy1 > y0 && qy0 < y1
+        } else {
+            pts.iter().all(|p| p.pos[0] >= x0 && p.pos[0] <= x1 && p.pos[1] >= y0 && p.pos[1] <= y1)
+        };
+        if hit {
+            idx[k..k + 6].fill(q0);
+        }
+        k += 6;
+    }
+}
+
+/// Phase 174: drops the indexed quads that overlap `r` at all (logical pixels).
+fn drop_quads_touching(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f32, h: f32) {
+    let (a, b) = (to_ndc(r[0], r[1], w, h), to_ndc(r[0] + r[2], r[1] + r[3], w, h));
+    let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+    let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+    let touches = |q: &[u32]| {
+        let pts: Vec<[f32; 2]> =
+            q.iter().filter_map(|k| verts.get(*k as usize)).map(|v| [v.pos[0], v.pos[1]]).collect();
+        let (qx0, qx1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+        let (qy0, qy1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        qx1 > x0 && qx0 < x1 && qy1 > y0 && qy0 < y1
+    };
+    let kept: Vec<u32> = idx.chunks(6).filter(|q| q.len() < 6 || !touches(q)).flatten().copied().collect();
     *idx = kept;
 }
 
@@ -2626,6 +3653,42 @@ struct HudBufs<'a> {
     classic: bool,
 }
 
+impl HudBufs<'_> {
+    /// Phase 175a: the four vertex layers, for panel slides.
+    fn layers(&mut self) -> crate::hud_motion::Layers<'_> {
+        crate::hud_motion::Layers {
+            v: [&mut *self.v, &mut *self.ic_v, &mut *self.fg_v, &mut *self.ttf_v],
+            i: [&mut *self.i, &mut *self.ic_i, &mut *self.fg_i, &mut *self.ttf_i],
+            w: self.w,
+            h: self.h,
+        }
+    }
+}
+
+/// Phase 175a: finishes a sliding panel drawn since `mark`: an open panel is captured (for its
+/// close) and offset / faded while it opens; a closed one replays its last open frame.
+fn finish_panel_slide(
+    session: &PlaySession,
+    panel: crate::hud_motion::Panel,
+    slide: crate::hud_motion::Slide,
+    open: bool,
+    mark: &crate::hud_motion::Mark,
+    layers: &mut crate::hud_motion::Layers,
+) {
+    let mut motion = session.hud_motion.borrow_mut();
+    let dy = slide.offset_px(panel.dir());
+    if open {
+        if crate::hud_motion::enabled() {
+            layers.capture_since(mark, motion.ghost_mut(panel));
+        }
+        if !slide.settled() {
+            layers.transform_since(mark, dy, slide.vis);
+        }
+    } else if slide.vis > 0.0 {
+        layers.replay(motion.ghost_mut(panel), dy, slide.vis);
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_brackets(
     verts: &mut Vec<HudVertex>,
@@ -2709,7 +3772,7 @@ impl HudBufs<'_> {
                 self.outline(r, 1.5, p.border_outer);
             }
         } else {
-            // Phase 179: Modern finish (solid / liquid-glass / frosted-ice).
+            // Phase 250: Modern finish (solid / liquid-glass / frosted-ice).
             let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
             self.bg(r, fill);
             self.outline(r, 1.2, brd);
@@ -2725,8 +3788,10 @@ impl HudBufs<'_> {
         if let Some(f) = self.fonts {
             let px = (scale * 7.5).clamp(9.0, 26.0);
             let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
-            let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
-            hud_audit_text(s, Rect::new(x, y, tw, f.line_height(st)), None, px, scale >= 1.55, c, None);
+            let (tw, lh) = draw_cached_ttf(f, self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
+            if hud_audit_active() {
+                hud_audit_text(s, Rect::new(x, y, tw, lh), None, px, scale >= 1.55, c, None);
+            }
         } else {
             draw_text(self.fg_v, self.fg_i, x, y, scale, s, c, self.w, self.h);
         }
@@ -2734,7 +3799,8 @@ impl HudBufs<'_> {
     /// Width of `s` at bitmap `scale` in the active font.
     fn text_w2(&self, s: &str, scale: f32) -> f32 {
         match self.fonts {
-            Some(f) => f.measure(
+            Some(f) => cached_measure_ttf(
+                f,
                 if scale >= 1.55 {
                     ttf_bold((scale * 7.5).clamp(9.0, 26.0))
                 } else {
@@ -2752,38 +3818,12 @@ impl HudBufs<'_> {
         match self.fonts {
             Some(f) => {
                 let st = if strong { ttf_bold(px) } else { ttf_body(px) };
-                let fit = f.fit(st, s, mw);
-                let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
-                let lh = f.line_height(st);
-                let truncated_from = (fit != s).then(|| s.to_string());
-                hud_audit_text(
-                    &fit,
-                    Rect::new(x, y, tw, lh),
-                    Some(Rect::new(x, y, mw, lh)),
-                    px,
-                    strong,
-                    c,
-                    truncated_from,
-                );
+                draw_cached_fitted_ttf(f, self.ttf_v, self.ttf_i, x, y, st, s, mw, c, self.w, self.h, strong);
             }
             None => {
                 let sc = (px / 8.5).clamp(1.05, 2.2);
-                let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
-                let upper = s.to_uppercase();
-                let truncated = upper.chars().count() > max_chars;
-                let t: String = upper.chars().take(max_chars).collect();
                 let ty = y + (px - 5.0 * sc) * 0.3;
-                draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
-                let rec_text = if truncated { t.as_str() } else { s };
-                hud_audit_text(
-                    rec_text,
-                    Rect::new(x, ty, text_w(&t, sc), 5.0 * sc),
-                    Some(Rect::new(x, ty, mw, 5.0 * sc)),
-                    px,
-                    strong,
-                    c,
-                    truncated.then(|| s.to_string()),
-                );
+                draw_fitted_3x5(self.fg_v, self.fg_i, x, ty, sc, (px, strong), s, max_w, c, (self.w, self.h));
             }
         }
     }
@@ -2797,7 +3837,7 @@ impl HudBufs<'_> {
         match self.fonts {
             Some(f) => {
                 let st = if strong { ttf_bold(px) } else { ttf_body(px) };
-                f.measure(st, s)
+                cached_measure_ttf(f, st, s)
             }
             None => text_w(s, (px / 8.5).clamp(1.05, 2.2)),
         }
@@ -2871,6 +3911,220 @@ impl HudBufs<'_> {
     }
 }
 
+/// Phase 195: whose shares the panel edits (`None`: observers and replays see all, read-only).
+pub(crate) fn share_viewer(session: &PlaySession) -> Option<crate::skirmish::ArmyId> {
+    (!session.spectate && !session.is_replay()).then_some(session.human_army)
+}
+
+/// Phase 195: the team-share panel body (summary, ally rows with sliders and flows, or the
+/// observer table); the buttons are drawn by the match-menu loop.
+fn draw_share_panel(
+    session: &PlaySession,
+    ml: &MatchMenuLayout,
+    panel: &crate::team_share_ui::SharePanel,
+    b: &mut HudBufs,
+) {
+    use crate::team_share_ui::{ROW_H, SUMMARY_H, ShareView, fmt_rate};
+    let tr = crate::loc::tr;
+    let view = ShareView::compute(&session.world, share_viewer(session));
+    let [px, py, pw, _] = ml.panel;
+    let pal = crate::colorblind::hud_palette();
+    let res_col = [crate::colorblind::rgba(pal.mass, 1.0), crate::colorblind::rgba(pal.energy, 1.0)];
+    let res_name = [tr("hud.econ.mass", "Mass"), tr("hud.econ.energy", "Energy")];
+    let dim = [0.62, 0.70, 0.80, 1.0];
+    let text = [0.92, 0.96, 1.0, 1.0];
+    let out_col = [1.0, 0.70, 0.36, 1.0];
+    let in_col = [0.56, 0.96, 0.52, 1.0];
+    let label = |b: &mut HudBufs, x: f32, y: f32, px_size: f32, strong: bool, s: &str, mw: f32, c: [f32; 4]| {
+        hud_audit_set_bounds(Some(Rect::new(x, y - 1.0, mw.max(4.0), px_size + 6.0)));
+        b.draw_px(x, y, px_size, strong, s, mw, c);
+    };
+    // Summary: gross, out, in, net per resource (players), or the hint for observers.
+    let sy = py + 46.0;
+    b.fg([px + 14.0, sy, pw - 28.0, SUMMARY_H - 8.0], [0.03, 0.05, 0.08, 0.9]);
+    if view.editable() {
+        let cols = [tr("share.gross", "GROSS"), tr("share.out", "OUT"), tr("share.in", "IN"), tr("share.net", "NET")];
+        let cw = ((pw - 28.0 - 90.0) / 4.0).max(60.0);
+        for (k, c) in cols.iter().enumerate() {
+            label(b, px + 104.0 + k as f32 * cw, sy + 4.0, 10.5, true, c, cw - 6.0, dim);
+        }
+        for r in 0..2 {
+            let y = sy + 20.0 + r as f32 * 18.0;
+            label(b, px + 22.0, y, 12.0, true, &res_name[r], 76.0, res_col[r]);
+            let vals = [
+                (format!("+{}/s", fmt_rate(view.gross_s[r])), text),
+                (format!("-{}/s", fmt_rate(view.out_s[r])), out_col),
+                (format!("+{}/s", fmt_rate(view.in_s[r])), in_col),
+                (format!("{}/s", crate::hud_alerts::fmt_signed_rate(view.net_s[r])), text),
+            ];
+            for (k, (v, c)) in vals.iter().enumerate() {
+                label(b, px + 104.0 + k as f32 * cw, y, 12.0, false, v, cw - 6.0, *c);
+            }
+        }
+    } else {
+        label(
+            b,
+            px + 22.0,
+            sy + 8.0,
+            12.0,
+            false,
+            &tr("share.observer", "Every army's shares (read-only)"),
+            pw - 44.0,
+            dim,
+        );
+        let n = view.pairs.len().to_string();
+        label(
+            b,
+            px + 22.0,
+            sy + 28.0,
+            12.0,
+            true,
+            &tr("share.active_n", "{n} active").replace("{n}", &n),
+            pw - 44.0,
+            text,
+        );
+    }
+    let y0 = py + 52.0 + SUMMARY_H;
+    if view.rows.is_empty() {
+        label(b, px + 22.0, y0 + 8.0, 12.0, false, &tr("share.no_allies", "No allies to share with"), pw - 44.0, dim);
+        return;
+    }
+    if !view.editable() {
+        // Observer table: army, out / in per resource (per second).
+        let cols = [tr("share.out", "OUT"), tr("share.in", "IN")];
+        let cw = ((pw - 220.0) / 4.0).max(60.0);
+        for (k, rn) in [&res_name[0], &res_name[0], &res_name[1], &res_name[1]].iter().enumerate() {
+            let hdr = format!("{} {}", rn, cols[k % 2]);
+            label(b, px + 200.0 + k as f32 * cw, y0 + 4.0, 10.5, true, &hdr, cw - 6.0, dim);
+        }
+        for (ri, row) in view.rows.iter().enumerate() {
+            let y = y0 + 26.0 + ri as f32 * 22.0;
+            b.fg([px + 20.0, y + 2.0, 10.0, 12.0], [row.rgb[0], row.rgb[1], row.rgb[2], 1.0]);
+            label(b, px + 36.0, y, 12.0, false, &format!("{} ({})", row.name, row.faction), 160.0, text);
+            let vals = [
+                (row.pct[0], row.out_s[0], out_col),
+                (0, row.in_s[0], in_col),
+                (row.pct[1], row.out_s[1], out_col),
+                (0, row.in_s[1], in_col),
+            ];
+            for (k, (pct, v, c)) in vals.iter().enumerate() {
+                let s = if k % 2 == 0 { format!("{pct}% {}/s", fmt_rate(*v)) } else { format!("{}/s", fmt_rate(*v)) };
+                label(b, px + 200.0 + k as f32 * cw, y, 12.0, false, &s, cw - 6.0, *c);
+            }
+        }
+        return;
+    }
+    // The typed-entry caret blinks only where HUD motion is on (steady under reduced motion and in audits).
+    let blink = !crate::hud_motion::enabled() || stall_blink_on();
+    for (k, row) in view.rows.iter().enumerate() {
+        let ry = y0 + k as f32 * ROW_H;
+        b.fg([px + 14.0, ry + 2.0, pw - 28.0, ROW_H - 4.0], [0.05, 0.07, 0.10, 0.85]);
+        b.fg([px + 20.0, ry + 7.0, 12.0, 12.0], [row.rgb[0], row.rgb[1], row.rgb[2], 1.0]);
+        label(b, px + 38.0, ry + 5.0, 13.0, true, &format!("{} ({})", row.name, row.faction), pw * 0.42, text);
+        // What this ally gives me.
+        if row.in_s.iter().any(|v| *v > 0.0) {
+            let g = tr("share.gives_you", "gives you {m} M / {e} E per s")
+                .replace("{m}", &fmt_rate(row.in_s[0]))
+                .replace("{e}", &fmt_rate(row.in_s[1]));
+            b.draw_px_right(px + pw - 22.0, ry + 6.0, 11.0, false, &g, pw * 0.46, in_col);
+        }
+        for (ci, c) in ml.share.iter().enumerate().skip(k * 2).take(2) {
+            let r = c.resource as usize;
+            let y = c.field[1];
+            label(b, px + 24.0, y + 4.0, 11.5, true, &res_name[r], 52.0, res_col[r]);
+            // Slider: track, fill to the value, headroom limit mark.
+            let t = c.slider;
+            b.fg(t, [0.10, 0.13, 0.18, 1.0]);
+            b.fg([t[0], t[1], t[2] * row.pct[r] as f32 / 100.0, t[3]], res_col[r]);
+            if c.max < 100 {
+                let mx = t[0] + t[2] * c.max as f32 / 100.0;
+                b.fg([mx, t[1] - 3.0, 2.0, t[3] + 6.0], [1.0, 0.40, 0.30, 0.9]);
+            }
+            b.outline(t, 1.0, [0.30, 0.40, 0.52, 0.95]);
+            let knob = t[0] + t[2] * row.pct[r] as f32 / 100.0;
+            b.fg([knob - 3.0, t[1] - 4.0, 6.0, t[3] + 8.0], [0.94, 0.97, 1.0, 1.0]);
+            // Value box (typed entry when focused).
+            let focused = panel.focus == ci;
+            let fr = c.field;
+            b.fg(fr, if focused { [0.06, 0.19, 0.32, 0.96] } else { [0.08, 0.10, 0.14, 0.95] });
+            b.outline(
+                fr,
+                if focused { 1.6 } else { 1.0 },
+                if focused { [0.48, 0.90, 1.0, 1.0] } else { [0.30, 0.40, 0.52, 0.95] },
+            );
+            let val = match (&panel.typed, focused) {
+                (Some(t), true) => format!("{t}{}", if blink { "_" } else { " " }),
+                _ => format!("{}%", row.pct[r]),
+            };
+            label(b, fr[0] + 6.0, fr[1] + 4.0, 12.0, true, &val, fr[2] - 10.0, text);
+            // Flow out to this ally.
+            let fx = c.flow_x;
+            let fw = (px + pw - 18.0 - fx).max(40.0);
+            let flow = format!("-{}/s", fmt_rate(row.out_s[r]));
+            label(b, fx, y + 4.0, 11.5, false, &flow, fw, if row.out_s[r] > 0.0 { out_col } else { dim });
+        }
+    }
+    // Footer: keyboard hint.
+    let fy = ml.panel[1] + ml.panel[3] - 40.0;
+    label(
+        b,
+        px + 18.0,
+        fy,
+        10.5,
+        false,
+        &tr("share.keys", "Up / Down: choose, Left / Right: -/+ 5, digits + Enter: type, Esc: close"),
+        pw - 200.0,
+        dim,
+    );
+}
+
+/// Phase 195: the share badge next to the economy panel — out / in per second while any
+/// share is active, a plain SHARE button otherwise; observers see the number of shares.
+fn draw_share_badge(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    let Some(r) = layout.share_badge else {
+        return;
+    };
+    let tr = crate::loc::tr;
+    let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+    let active = view.active();
+    let hover = session.ui.hud_hover == Some(HudAction::TeamShare);
+    let accent = [0.50, 0.84, 1.0, 1.0];
+    b.panel(r);
+    // Hover shows as the outline only: a lighter fill drops the small text under 4.5:1.
+    if active {
+        b.bg(r, [accent[0], accent[1], accent[2], 0.08]);
+    }
+    if active || hover {
+        b.outline(r, if hover { 2.0 } else { 1.4 }, accent);
+    }
+    let title_col = if active { accent } else { [0.62, 0.70, 0.80, 1.0] };
+    let iw = r[2] - 12.0;
+    hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, r[1] + 3.0, iw, 16.0)));
+    b.draw_px(r[0] + 6.0, r[1] + 4.0, 11.0, true, &tr("share.badge", "SHARE"), iw, title_col);
+    let pal = crate::colorblind::hud_palette();
+    let (mc, ec) = (crate::colorblind::rgba(pal.mass, 1.0), crate::colorblind::rgba(pal.energy, 1.0));
+    if view.viewer.is_none() {
+        let n = tr("share.active_n", "{n} active").replace("{n}", &view.pairs.len().to_string());
+        hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, r[1] + 26.0, iw, 16.0)));
+        b.draw_px(r[0] + 6.0, r[1] + 26.0, 11.0, false, &n, iw, [0.92, 0.96, 1.0, 1.0]);
+        return;
+    }
+    if !active {
+        hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, r[1] + 26.0, iw, 16.0)));
+        b.draw_px(r[0] + 6.0, r[1] + 26.0, 10.5, false, &tr("share.off", "off"), iw, [0.46, 0.52, 0.60, 0.9]);
+        return;
+    }
+    // Rows are language-free (`-` out, `+` in, mass left, energy right); the tooltip names them.
+    let fmt = crate::team_share_ui::fmt_rate;
+    for (k, (sign, vals)) in [("-", view.out_s), ("+", view.in_s)].iter().enumerate() {
+        let y = r[1] + 22.0 + k as f32 * 22.0;
+        let colw = (r[2] - 12.0) * 0.5;
+        hud_audit_set_bounds(Some(Rect::new(r[0] + 6.0, y - 1.0, colw * 2.0, 16.0)));
+        b.draw_px(r[0] + 6.0, y, 10.5, false, &format!("{sign}{}", fmt(vals[0])), colw - 2.0, mc);
+        b.draw_px_right(r[0] + r[2] - 6.0, y, 10.5, false, &format!("{sign}{}", fmt(vals[1])), colw - 2.0, ec);
+    }
+}
+
 fn stall_blink_on() -> bool {
     // Two-level blink in 0.3 s steps (not a smooth pulse) so consecutive HUD builds within a
     // frame stay byte-identical (the split-dot cache test compares them).
@@ -2886,9 +4140,11 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     b.panel(econ);
     // Subtle dark inner backing so rate numbers keep crisp contrast over bright water/snow.
     b.bg([econ[0] + 2.0, econ[1] + 2.0, (econ[2] - 4.0).max(0.0), (econ[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
-    let Some(view) = crate::hud_alerts::EconPanelView::compute(session) else {
+    let Some(mut view) = crate::hud_alerts::EconPanelView::compute(session) else {
         return;
     };
+    // Phase 175a: the numbers roll to their new values (≤ 150 ms; off under reduced motion).
+    session.hud_motion.borrow_mut().tick_econ(session.human_army, &mut view);
     let metrics = crate::hud_alerts::active_fa_metrics();
     let div_y = econ[1] + econ[3] * 0.5;
     let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.45], |p| p.border_inner);
@@ -3055,10 +4311,13 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     let Some(&pod) = layout.top_panels.get(1) else {
         return;
     };
+    // Phase 175a: expanding / collapsing rolls the pod's height (≤ 150 ms; hit tests use the
+    // final layout). Rows show once the rolling backdrop covers them.
+    let pod = [pod[0], pod[1], pod[2], session.hud_motion.borrow_mut().score_pod_height(pod[3])];
     b.panel(pod);
     b.bg([pod[0] + 2.0, pod[1] + 2.0, (pod[2] - 4.0).max(0.0), (pod[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
     let view = crate::hud_alerts::ScorePodView::compute(session);
-    let [px, py, pw, _ph] = pod;
+    let [px, py, pw, _] = pod;
     let hover_hdr = session.ui.hud_hover == Some(HudAction::ToggleScorePod);
     if hover_hdr {
         b.bg([px + 2.0, py + 2.0, pw - 4.0, 25.0], [1.0, 1.0, 1.0, 0.06]);
@@ -3101,14 +4360,20 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     let unit_col = if view.near_cap { [1.0, 0.28, 0.22, 1.0] } else { [1.0, 0.66, 0.16, 1.0] };
     b.draw_px_right(rx, py + 7.0, 12.5, true, &view.units_text, 78.0, unit_col);
 
-    if view.collapsed {
+    let ph = pod[3];
+    if view.collapsed || ph < 29.0 {
         return;
     }
     let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.50], |p| p.border_inner);
     b.fg([px + 6.0, py + 28.0, (pw - 12.0).max(0.0), 1.0], sep_col);
+    // Phase 200: networked matches show each other player's round trip left of the score.
+    let ping_col_w = if view.armies.iter().any(|a| a.ping_ms.is_some()) { 36.0 } else { 0.0 };
 
     for (k, army) in view.armies.iter().take(4).enumerate() {
         let ry = py + 31.0 + k as f32 * 15.0;
+        if ry + 13.0 > py + ph {
+            break;
+        }
         let alpha = if army.defeated { 0.45 } else { 1.0 };
         b.fg([px + 8.0, ry + 2.5, 8.0, 9.0], [army.rgb[0], army.rgb[1], army.rgb[2], alpha]);
         let name_col = if army.defeated {
@@ -3124,8 +4389,13 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
         } else {
             [0.84, 0.90, 0.96, alpha]
         };
-        b.draw_px(px + 20.0, ry, 11.5, army.is_human, &army.name, (pw - 86.0).max(40.0), name_col);
+        b.draw_px(px + 20.0, ry, 11.5, army.is_human, &army.name, (pw - 86.0 - ping_col_w).max(40.0), name_col);
         b.draw_px_right(px + pw - 8.0, ry, 11.5, true, &score_s, 58.0, score_col);
+        if let Some(ms) = army.ping_ms {
+            let txt = crate::net::format_ms(Some(ms));
+            let col = net_ping_color(crate::net::ping_level(ms), [0.66, 0.74, 0.82, 0.95 * alpha]);
+            b.draw_px_right(px + pw - 68.0, ry + 1.5, 9.5, false, &txt, ping_col_w - 2.0, col);
+        }
     }
 }
 
@@ -3136,7 +4406,7 @@ fn draw_alert_feed(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
         return;
     }
     let visible = session.alerts.visible(session.world.tick());
-    let keymap = crate::keymap::active();
+    let keymap = crate::keymap::active_arc();
     let jump_lbl = keymap.display_label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
     let first_spatial = visible.iter().position(|e| e.world_pos.is_some());
 
@@ -3201,22 +4471,55 @@ fn mode_hud_line(session: &PlaySession) -> Option<String> {
         .or_else(|| session.world.field_hud_line(session.human_army))
 }
 
-fn text_w(s: &str, scale: f32) -> f32 {
-    s.chars().count() as f32 * 4.0 * scale
+/// Phase 248: the sign-off panel, top centre under the top bar: the row's header, what to look
+/// at, how to get there, the options of a decision, the reference and the key legend.
+fn draw_signoff_panel(fg_v: &mut Vec<HudVertex>, fg_i: &mut Vec<u32>, so: &crate::signoff::Overlay, w: f32, h: f32) {
+    const SCALE: f32 = 1.5;
+    const LINE: f32 = 12.0;
+    let pw = (w - 24.0).clamp(240.0, 760.0);
+    let px = ((w - pw) * 0.5).round();
+    // Below the economy panel's corner (FA layout: about 80 px tall at the top left).
+    let py = 86.0;
+    let lines = crate::signoff::panel_lines(so, |t| text_w(t, SCALE), pw - 24.0);
+    let ph = 14.0 + lines.len() as f32 * LINE;
+    push_rect(fg_v, fg_i, px, py, pw, ph, [0.03, 0.06, 0.10, 0.90], w, h);
+    let edge = match so.state {
+        crate::signoff::State::Pass => [0.40, 0.90, 0.45, 0.95],
+        crate::signoff::State::Fail => [0.98, 0.40, 0.35, 0.95],
+        crate::signoff::State::Waived => [0.70, 0.70, 0.75, 0.95],
+        crate::signoff::State::Open => [0.98, 0.80, 0.30, 0.95],
+    };
+    push_rect_outline(fg_v, fg_i, px, py, pw, ph, 1.2, edge, w, h);
+    for (k, (text, tone)) in lines.iter().enumerate() {
+        let col = match tone {
+            crate::signoff::Tone::Header => [1.0, 0.92, 0.55, 1.0],
+            crate::signoff::Tone::Body => [0.95, 0.97, 1.0, 1.0],
+            crate::signoff::Tone::Dim => [0.72, 0.80, 0.88, 1.0],
+            crate::signoff::Tone::Keys => [0.55, 0.85, 0.98, 1.0],
+            crate::signoff::Tone::Alert => [1.0, 0.62, 0.45, 1.0],
+        };
+        hud_audit_set_bounds(Some(Rect::new(px + 12.0, py, pw - 24.0, ph)));
+        draw_text(fg_v, fg_i, px + 12.0, py + 8.0 + k as f32 * LINE, SCALE, text, col, w, h);
+    }
+}
+
+pub(crate) fn text_w(s: &str, scale: f32) -> f32 {
+    if s.is_ascii() {
+        return s.len() as f32 * 4.0 * scale;
+    }
+    if s.chars().all(has_3x5_glyph) {
+        return s.chars().count() as f32 * 4.0 * scale;
+    }
+    s.chars().map(|c| char_w_3x5(c, scale)).sum()
 }
 
 fn trunc(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn fmt_cost(v: i64) -> String {
-    let whole = v / SCALE;
-    if whole >= 10_000 { format!("{}K", whole / 1000) } else { whole.to_string() }
-}
-
 /// Phase 23 bottom command cluster: command card, orders, queue / upgrade, enhancements.
 fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
-    let keymap = crate::keymap::active();
+    let keymap = crate::keymap::active_arc();
     let card_keys = crate::settings::card_hotkeys_enabled();
     let (slot_bg, slot_hover, slot_active, slot_brd, slot_brd_active, title_col) = match b.pal {
         Some(p) => (p.btn, p.btn_hover, darken(p.btn_active, 0.35), p.border_outer, p.bracket, p.title_gold),
@@ -3231,6 +4534,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     };
 
     // --- Command card -------------------------------------------------------
+    let _p_card = crate::profiler::scope("hud.cmd.card");
     let c = &layout.card;
     b.panel(c.panel);
     match c.model.source {
@@ -3242,7 +4546,9 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             } else {
                 crate::loc::tr("hud.card.select_builder", "Select a builder or factory")
             };
-            b.text(c.panel[0] + 14.0, c.panel[1] + 14.0, 1.6, &msg, [0.55, 0.62, 0.70, 1.0]);
+            // Phase 198: under the Upgrades tab when a non-builder with enhancements is selected.
+            let my = if c.upgrades.is_some() { 40.0 } else { 14.0 };
+            b.text(c.panel[0] + 14.0, c.panel[1] + my, 1.6, &msg, [0.55, 0.62, 0.70, 1.0]);
         }
         Some(src) => {
             for (r, t) in &c.tabs {
@@ -3306,7 +4612,38 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
     }
 
+    // Phase 198: the Upgrades tab (FA shows the enhancement tabs beside the tech tabs).
+    if let Some(r) = c.upgrades {
+        let on = layout.enh.is_some();
+        let hover = session.ui.hud_hover == Some(HudAction::ToggleUpgrades);
+        b.bg(
+            r,
+            if on {
+                slot_active
+            } else if hover {
+                slot_hover
+            } else {
+                slot_bg
+            },
+        );
+        b.outline(r, 1.2, if on || hover { slot_brd_active } else { slot_brd });
+        if session.ui.hints.current.is_some_and(|(h, _)| h == crate::hints::HintId::Enhancement) {
+            // The first-time hint points here.
+            b.outline([r[0] - 2.0, r[1] - 2.0, r[2] + 4.0, r[3] + 4.0], 2.0, [1.0, 0.78, 0.22, 1.0]);
+        }
+        let ir = [r[0] + 3.0, r[1] + 4.0, 16.0, 16.0];
+        if !b.icon("enh:tab", ir, 1.0) {
+            b.fg([ir[0] + 5.0, ir[1] + 7.0, 6.0, 8.0], [1.0, 0.84, 0.35, 1.0]);
+            b.fg([ir[0] + 2.0, ir[1] + 4.0, 12.0, 3.0], [1.0, 0.84, 0.35, 1.0]);
+            b.fg([ir[0] + 5.0, ir[1] + 1.0, 6.0, 3.0], [1.0, 0.84, 0.35, 1.0]);
+        }
+        let label = crate::loc::tr("hud.upgrades", "Upgrades");
+        b.draw_px(r[0] + 21.0, r[1] + 7.0, 10.0, true, &label, r[2] - 23.0, [1.0, 0.92, 0.62, 1.0]);
+    }
+
+    drop(_p_card);
     // --- Orders panel -------------------------------------------------------
+    let _p_orders = crate::profiler::scope("hud.cmd.orders");
     b.panel(layout.orders_panel);
     for btn in &layout.buttons {
         let r = [btn.x, btn.y, btn.w, btn.h];
@@ -3329,7 +4666,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         // (`orders/<stem>_btn_up.dds`), original pictograms without it;
         // name + hotkey live in the tooltip, never letter monograms.
         if !b.icon(
-            &crate::command_card::order_icon_id(kind),
+            crate::command_card::order_icon_id_str(kind),
             [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
             if btn.active { 1.0 } else { 0.92 },
         ) {
@@ -3356,7 +4693,9 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
     }
 
+    drop(_p_orders);
     // --- Factory queue / upgrade -------------------------------------------
+    let _p_queue = crate::profiler::scope("hud.cmd.queue");
     if let Some(q) = &layout.queue {
         b.panel(q.panel);
         let title = match session.queue_panel_unit().and_then(|id| session.world.unit(id)) {
@@ -3420,7 +4759,12 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
     }
 
+    drop(_p_queue);
     // --- Enhancements -------------------------------------------------------
+    let _p_enh = crate::profiler::scope("hud.cmd.enh");
+    let enh_open = layout.enh.is_some();
+    let enh_slide = session.hud_motion.borrow_mut().slide(crate::hud_motion::Panel::Enhancements, enh_open);
+    let enh_mark = b.layers().mark();
     if let Some(e) = &layout.enh {
         b.panel(e.panel);
         let enh_uid = session.world.unit(e.unit).map(|u| u.type_id.clone()).unwrap_or_default();
@@ -3432,49 +4776,126 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             .unwrap_or_default();
         let enh_hdr = crate::loc::tr("hud.enhancements", "ENHANCEMENTS");
         b.text(e.panel[0] + 8.0, e.panel[1] + 7.0, 1.5, &format!("{enh_hdr}  {}", trunc(&name, 30)), title_col);
+        let enh_unit = session.world.unit(e.unit);
+        let enh_type = session.world.catalog().get(&enh_uid);
+        let installed: Vec<(String, String)> = enh_unit.map(|u| u.enh.installed.clone()).unwrap_or_default();
+        // FA: enhancement time = BuildTime / the unit's own build rate.
+        let own_rate = enh_unit
+            .map(|u| if u.enh.build_rate > 0 { u.enh.build_rate } else { enh_type.map_or(1, |t| t.build_rate) })
+            .unwrap_or(1)
+            .max(1);
         for (r, slot) in &e.headers {
-            b.text(
-                r[0] + 2.0,
-                r[1] + 2.0,
-                1.3,
-                &crate::command_card::localized_slot_label(slot),
-                [0.55, 0.72, 0.90, 1.0],
-            );
+            let cur = installed
+                .iter()
+                .find(|(s, _)| s == slot)
+                .and_then(|(_, n)| enh_type.and_then(|t| t.ext.enhancement(n)))
+                .map(|sp| crate::loc::enhancement_name(&enh_uid, &sp.name, &sp.display));
+            let head = match cur {
+                Some(n) => format!("{}: {n}", crate::command_card::localized_slot_label(slot)),
+                None => crate::command_card::localized_slot_label(slot),
+            };
+            b.draw_px(r[0] + 2.0, r[1] + 2.0, 10.5, true, &head.to_uppercase(), r[2] - 4.0, [0.55, 0.72, 0.90, 1.0]);
         }
+        let full = e.row_h >= ENH_ROW_H;
+        let has_btn = |idx: usize| e.remove.iter().chain(&e.cancel).any(|(_, k)| *k == idx);
         for (r, row, idx) in &e.rows {
             let hover = session.ui.hud_hover == Some(HudAction::EnhanceRow(*idx as u16));
+            let focus = session.ui.enh_focus == Some(*idx);
             let (bg, txt) = match row.state {
-                EnhState::Installed => ([0.10, 0.30, 0.16, 0.95], [0.70, 1.0, 0.72, 1.0]),
+                EnhState::Installed => ([0.025, 0.10, 0.045, 0.95], [0.70, 1.0, 0.72, 1.0]),
                 EnhState::Available => (if hover { slot_hover } else { slot_bg }, [0.94, 0.97, 1.0, 1.0]),
-                EnhState::Locked => ([0.07, 0.08, 0.10, 0.90], [0.45, 0.50, 0.56, 1.0]),
+                EnhState::Locked => {
+                    (if hover { [0.10, 0.12, 0.15, 0.92] } else { [0.07, 0.08, 0.10, 0.90] }, [0.58, 0.62, 0.68, 1.0])
+                }
                 EnhState::InProgress(_) => (slot_bg, [1.0, 0.95, 0.70, 1.0]),
             };
             b.bg(*r, bg);
             if let EnhState::InProgress(p) = row.state {
-                b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.035, 0.15, 0.065, 0.95]);
             }
             // Phase 100: queued rows carry their queue position and an amber border.
             let queued = session.ui.enh_queue.position(e.unit, &row.name);
-            let brd = if queued.is_some() {
+            let brd = if focus {
+                [0.45, 0.92, 1.0, 1.0]
+            } else if queued.is_some() {
                 [1.0, 0.74, 0.20, 0.95]
             } else if hover {
                 slot_brd_active
             } else {
                 slot_brd
             };
-            b.outline(*r, 1.0, brd);
-            let cost = match (row.state, queued) {
-                (EnhState::Installed, _) => "OK".to_string(),
+            b.outline(*r, if focus { 2.0 } else { 1.0 }, brd);
+            let spec = enh_type.and_then(|t| t.ext.enhancement(&row.name));
+            let kind = match (enh_type, spec) {
+                (Some(t), Some(sp)) => crate::upgrades::EnhKind::of(session.world.catalog(), t, sp),
+                _ => crate::upgrades::EnhKind::Other,
+            };
+            // Icon: FA's own enhancement button when the install has it, else the original
+            // pictogram of the effect kind, else a tinted tile.
+            let isz = if full { 34.0 } else { 24.0 };
+            let ir = [r[0] + 4.0, r[1] + (r[3] - isz) * 0.5, isz, isz];
+            let alpha = if row.state == EnhState::Locked { 0.55 } else { 1.0 };
+            let fa_icon = crate::upgrades::fa_icon_id(&enh_uid, &row.name);
+            if !fa_icon.is_some_and(|id| b.icon(&id, ir, alpha)) && !b.icon(kind.icon_id(), ir, alpha) {
+                let k = kind.tint();
+                b.fg(ir, [k[0] * 0.16, k[1] * 0.16, k[2] * 0.16, 0.95]);
+                b.outline(ir, 1.0, [k[0], k[1], k[2], alpha]);
+                b.fg([ir[0] + isz * 0.3, ir[1] + isz * 0.3, isz * 0.4, isz * 0.4], [k[0], k[1], k[2], alpha]);
+            }
+            let tx = ir[0] + isz + 6.0;
+            let right = r[0] + r[2] - if has_btn(*idx) { 31.0 } else { 5.0 };
+            let badge = match (row.state, queued) {
+                (EnhState::Installed, _) => crate::loc::tr("hud.enh.installed", "Installed"),
                 (EnhState::InProgress(p), _) => format!("{}%", p / 10),
                 (_, Some(q)) => format!("#{q}"),
-                _ => format!("M{}", fmt_cost(row.cost_mass)),
+                _ => String::new(),
             };
-            let cw = text_w(&cost, 1.3);
-            let max_chars = (((r[2] - cw - 14.0) / (4.0 * 1.3)).floor().max(3.0)) as usize;
+            let bw = if badge.is_empty() { 0.0 } else { b.measure_px(&badge, 10.0, true) + 6.0 };
+            if !badge.is_empty() {
+                b.draw_px_right(right, r[1] + 4.0, 10.0, true, &badge, bw, txt);
+            }
             let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
-            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl, max_chars), txt);
-            b.text(r[0] + r[2] - cw - 5.0, r[1] + 8.0, 1.3, &cost, txt);
+            b.draw_px(tx, r[1] + 3.0, 11.5, true, &enh_lbl, (right - bw - tx).max(8.0), txt);
+            let cost = crate::loc::tr("hud.enh.cost", "M {m}  E {e}  {t} s")
+                .replace("{m}", &(row.cost_mass / SCALE).to_string())
+                .replace("{e}", &(row.cost_energy / SCALE).to_string())
+                .replace("{t}", &crate::upgrades::build_secs(row.build_work, own_rate).to_string());
+            let sub = if row.state == EnhState::Locked { [0.70, 0.74, 0.80, 1.0] } else { [0.84, 0.90, 0.96, 1.0] };
+            b.draw_px(tx, r[1] + 17.0, 10.0, false, &cost, (r[0] + r[2] - 5.0 - tx).max(8.0), sub);
+            if full && let (Some(t), Some(sp)) = (enh_type, spec) {
+                let (line, col) = match crate::upgrades::lock_reason(t, row, &installed) {
+                    Some(why) => (why, [1.0, 0.70, 0.42, 1.0]),
+                    None => (crate::upgrades::effect_summary(session.world.catalog(), t, sp), [0.78, 0.86, 0.92, 1.0]),
+                };
+                b.draw_px(tx, r[1] + 30.0, 10.0, false, &line, (r[0] + r[2] - 5.0 - tx).max(8.0), col);
+            }
         }
+        // Phase 198: Remove (installed) and cancel (queued / running) buttons.
+        for (list, is_remove) in [(&e.remove, true), (&e.cancel, false)] {
+            for (r, idx) in list {
+                let act = if is_remove { HudAction::EnhRemove(*idx as u16) } else { HudAction::EnhCancel(*idx as u16) };
+                let hover = session.ui.hud_hover == Some(act);
+                b.bg(*r, if hover { [0.42, 0.14, 0.12, 0.96] } else { [0.16, 0.07, 0.07, 0.94] });
+                b.outline(*r, 1.0, if hover { [1.0, 0.55, 0.45, 1.0] } else { [0.70, 0.32, 0.28, 0.95] });
+                // Remove: the removal pictogram (a minus without the atlas); cancel: a stop square.
+                if !is_remove {
+                    b.fg([r[0] + 7.0, r[1] + 7.0, 10.0, 10.0], [1.0, 0.85, 0.80, 1.0]);
+                } else if !b.icon(
+                    crate::upgrades::EnhKind::Removal.icon_id(),
+                    [r[0] + 3.0, r[1] + 3.0, 18.0, 18.0],
+                    1.0,
+                ) {
+                    b.fg([r[0] + 5.0, r[1] + 11.0, 14.0, 2.0], [1.0, 0.85, 0.80, 1.0]);
+                }
+            }
+        }
+        let foot = crate::loc::tr(
+            "hud.enh.footer",
+            "LMB: install (requirements queue first)   RMB: cancel   {cycle}: choose   {key}: install",
+        )
+        .replace("{cycle}", &keymap.label(crate::keymap::Action::EnhanceCycle).unwrap_or_default())
+        .replace("{key}", &keymap.label(crate::keymap::Action::Enhance).unwrap_or_default());
+        b.draw_px(e.footer[0], e.footer[1] + 3.0, 10.0, false, &foot, e.footer[2], [0.55, 0.64, 0.74, 1.0]);
         // Phase 100: the enhancement queue (click / RMB cancels an entry).
         if !e.queue.is_empty() {
             let ql = crate::loc::tr("hud.queue", "QUEUE");
@@ -3489,7 +4910,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 );
                 if running && let Some(j) = unit.and_then(|u| u.build.as_ref()) {
                     let p = j.progress_permille() as f32 / 1000.0;
-                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.035, 0.15, 0.065, 0.95]);
                 }
                 b.outline(*r, 1.0, if hover { slot_brd_active } else { [1.0, 0.74, 0.20, 0.9] });
                 let spec = spec_of(name);
@@ -3504,12 +4925,38 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             }
         }
     }
+    finish_panel_slide(
+        session,
+        crate::hud_motion::Panel::Enhancements,
+        enh_slide,
+        enh_open,
+        &enh_mark,
+        &mut b.layers(),
+    );
+}
+
+/// Phase 180: economy tooltip of the hovered own or allied structure, shown
+/// without any selection (enemy structures show nothing).
+pub fn structure_hover_tooltip(session: &PlaySession) -> Option<Vec<String>> {
+    let id = session.ui.hover_unit?;
+    let u = session.world.unit(id)?;
+    if !u.role.is_structure() {
+        return None;
+    }
+    let human_team = session.world.army(session.human_army)?.team;
+    if session.world.army(u.army)?.team != human_team {
+        return None;
+    }
+    let view = crate::ui_parity::UnitView::of(&session.world, id, 1, None)?;
+    let mut v = vec![view.name.clone()];
+    v.extend(view.econ_lines());
+    Some(v)
 }
 
 /// Tooltip lines for the HUD element `hit` (localized via [`crate::loc`]).
 pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) -> Vec<String> {
     let cat = session.world.catalog();
-    let keymap = crate::keymap::active();
+    let keymap = crate::keymap::active_arc();
     match hit {
         HudAction::CardItem(i) => {
             let Some(item) = layout.card.model.page_items().get(i as usize) else {
@@ -3559,11 +5006,13 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             None => Vec::new(),
         },
         HudAction::EnhanceRow(i) => match session.enhancement_panel().and_then(|(uid, rows)| {
-            let type_id = session.world.unit(uid).map(|u| u.type_id.clone()).unwrap_or_default();
-            rows.get(i as usize).cloned().map(|r| (type_id, r))
+            let u = session.world.unit(uid)?;
+            rows.get(i as usize).cloned().map(|r| (u, r))
         }) {
-            Some((type_id, r)) => {
-                let rate = session.card_build_rate().max(1);
+            Some((u, r)) => {
+                let type_id = u.type_id.clone();
+                let t = cat.get(&type_id);
+                let rate = if u.enh.build_rate > 0 { u.enh.build_rate } else { t.map_or(1, |t| t.build_rate) };
                 let enh_title = crate::loc::enhancement_name(&type_id, &r.name, &r.display);
                 let slot_lbl = crate::command_card::localized_slot_label(&r.slot);
                 let l_mass = crate::loc::tr("tt.mass", "Mass");
@@ -3572,33 +5021,82 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                 let mut v = vec![
                     format!("{enh_title} ({slot_lbl})"),
                     format!(
-                        "{l_mass} {}  {l_energy} {}  {l_time} {:.0}s",
+                        "{l_mass} {}  {l_energy} {}  {l_time} {}s",
                         r.cost_mass / SCALE,
                         r.cost_energy / SCALE,
-                        r.build_work as f64 / rate as f64 / TICK_HZ as f64
+                        crate::upgrades::build_secs(r.build_work, rate)
                     ),
                 ];
+                // Phase 198: the effect from the blueprint data, then FA's own description.
+                if let Some((t, sp)) = t.and_then(|t| t.ext.enhancement(&r.name).map(|sp| (t, sp))) {
+                    for line in crate::loc::word_wrap(&crate::upgrades::effect_summary(cat, t, sp), 48) {
+                        v.push(line);
+                    }
+                    if sp.upkeep_per_tick > 0 || sp.shield.as_ref().is_some_and(|s| s.upkeep_per_tick > 0) {
+                        let up = sp.upkeep_per_tick + sp.shield.as_ref().map_or(0, |s| s.upkeep_per_tick);
+                        v.push(
+                            crate::loc::tr("tt.enh_upkeep", "Upkeep: {v} energy/s while active")
+                                .replace("{v}", &(up * TICK_HZ as i64 / SCALE).to_string()),
+                        );
+                    }
+                }
                 if let Some(desc) = crate::loc::enhancement_description(&type_id, &r.name) {
                     for line in crate::loc::word_wrap(&desc, 48).into_iter().take(4) {
                         v.push(line);
                     }
                 }
-                v.push(match (r.state, &r.prerequisite) {
-                    (EnhState::Installed, _) => crate::loc::tr("tt.installed", "Installed"),
-                    (EnhState::InProgress(p), _) => {
-                        format!("{} {}%", crate::loc::tr("tt.installing", "Installing"), p / 10)
-                    }
-                    (EnhState::Locked, Some(p)) => {
-                        let pre_name = crate::loc::enhancement_name(&type_id, p, p);
-                        format!("{} {pre_name}", crate::loc::tr("tt.requires", "Requires"))
-                    }
-                    (EnhState::Locked, None) => crate::loc::tr("tt.slot_occupied", "Slot occupied"),
-                    (EnhState::Available, _) => crate::loc::tr("tt.click_install", "Click to install"),
+                let queued = session.ui.enh_queue.position(u.id, &r.name).is_some();
+                v.push(match r.state {
+                    EnhState::Installed => crate::loc::tr("tt.installed", "Installed"),
+                    EnhState::InProgress(p) => format!(
+                        "{} {}%  -  {}",
+                        crate::loc::tr("tt.installing", "Installing"),
+                        p / 10,
+                        crate::loc::tr("tt.enh_rmb_cancel", "RMB: cancel")
+                    ),
+                    _ if queued => crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel"),
+                    EnhState::Locked => t
+                        .and_then(|t| crate::upgrades::lock_reason(t, &r, &u.enh.installed))
+                        .unwrap_or_else(|| crate::loc::tr("tt.slot_occupied", "Slot occupied")),
+                    EnhState::Available => crate::loc::tr("tt.click_install", "Click to install"),
                 });
                 v
             }
             None => Vec::new(),
         },
+        HudAction::ToggleUpgrades => {
+            let mut v = vec![crate::loc::tr("hud.upgrades", "Upgrades")];
+            for line in crate::loc::word_wrap(
+                &crate::loc::tr(
+                    "tt.upgrades_desc",
+                    "Commander enhancements: engineering suites for T2 / T3 construction, weapons, shields, sensors, economy and teleporter, fitted to the left arm, right arm and back.",
+                ),
+                46,
+            ) {
+                v.push(line);
+            }
+            let kl = crate::loc::tr("tt.key", "Key");
+            v.push(format!(
+                "{kl}: {}  /  {}",
+                keymap.label(crate::keymap::Action::Enhance).unwrap_or_default(),
+                keymap.label(crate::keymap::Action::EnhanceCycle).unwrap_or_default()
+            ));
+            v
+        }
+        HudAction::EnhRemove(i) | HudAction::EnhCancel(i) => {
+            let Some((uid, rows)) = session.enhancement_panel() else { return Vec::new() };
+            let Some(r) = rows.get(i as usize) else { return Vec::new() };
+            let type_id = session.world.unit(uid).map(|u| u.type_id.clone()).unwrap_or_default();
+            let name = crate::loc::enhancement_name(&type_id, &r.name, &r.display);
+            if matches!(hit, HudAction::EnhRemove(_)) {
+                vec![
+                    crate::loc::tr("tt.enh_remove", "Remove {name}").replace("{name}", &name),
+                    crate::loc::tr("tt.enh_remove_desc", "Uninstalls it to free the slot for another upgrade."),
+                ]
+            } else {
+                vec![crate::loc::tr("tt.enh_cancel", "Cancel {name}").replace("{name}", &name)]
+            }
+        }
         HudAction::CardTab(t) => {
             let entries = crate::loc::tr("tt.entries", "entries");
             let next_tab = crate::loc::tr("tt.next_tab", "Next tab");
@@ -3643,7 +5141,7 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
         HudAction::SelGroup(i) => match session.selection_grid_groups().get(i as usize) {
             Some(g) => {
                 let fb = cat.get(&g.type_id).map(|t| t.name.as_str()).unwrap_or(&g.type_id);
-                vec![
+                let mut v = vec![
                     format!("{} x {}", g.units.len(), crate::loc::unit_display_name(&g.type_id, fb)),
                     crate::loc::tr("tt.sel_group_hint", "Click: only these  Shift: deselect  Ctrl: one unit"),
                     format!(
@@ -3651,7 +5149,10 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                         crate::loc::tr("tt.sel_cycle", "Cycle sub-groups"),
                         keymap.label(crate::keymap::Action::CycleSubgroup).unwrap_or_default()
                     ),
-                ]
+                ];
+                // Phase 180: this group's summed production / consumption on hover.
+                v.extend(crate::ui_parity::selection_econ(&session.world, &g.units).econ_lines());
+                v
             }
             None => Vec::new(),
         },
@@ -3739,6 +5240,28 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             v.push(crate::loc::tr("hud.idle.eng_hint", "Click: select all idle engineers (RMB: cycle)"));
             v
         }
+        HudAction::TeamShare => {
+            let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+            let mut v = vec![crate::loc::tr("share.title_tt", "Team resource sharing")];
+            if view.viewer.is_some() {
+                // The badge's two rows: total out and in per second (mass, energy).
+                let f = crate::team_share_ui::fmt_rate;
+                let (m, e) = (crate::loc::tr("hud.econ.mass", "Mass"), crate::loc::tr("hud.econ.energy", "Energy"));
+                for (key, def, sign, s) in [("share.out", "OUT", "-", view.out_s), ("share.in", "IN", "+", view.in_s)] {
+                    v.push(format!("{}: {m} {sign}{}/s  {e} {sign}{}/s", crate::loc::tr(key, def), f(s[0]), f(s[1])));
+                }
+            }
+            let lines = view.flow_lines(&session.world);
+            if lines.is_empty() {
+                v.push(crate::loc::tr("share.none", "No shares active"));
+            }
+            v.extend(lines);
+            if let Some(k) = keymap.label(crate::keymap::Action::TeamShare) {
+                v.push(format!("{}: {k}", crate::loc::tr("tt.key", "Key")));
+            }
+            v.push(crate::loc::tr("share.click_open", "Click: open the share panel"));
+            v
+        }
         HudAction::IdleFactoriesClick => {
             let n = session.hud_cache.borrow_mut().idle_factories(session);
             vec![
@@ -3759,8 +5282,146 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             }
             v
         }
+        // Phase 174: first-time hint card buttons.
+        HudAction::HintOk => vec![
+            crate::loc::tr("hint.ok", "Got it"),
+            crate::loc::tr("tt.hint_ok", "Hide this hint (each hint shows only once)"),
+        ],
+        HudAction::HintsOff => vec![
+            crate::loc::tr("hint.off", "Turn off hints"),
+            crate::loc::tr("tt.hints_off", "No more first-time hints; Options > Interface turns them back on"),
+        ],
         _ => Vec::new(),
     }
+}
+
+/// Phase 174: "Key: …" line for `action` (none when unbound).
+fn key_line(action: crate::keymap::Action) -> Option<String> {
+    crate::keymap::active().display_label(action).map(|k| format!("{}: {k}", crate::loc::tr("tt.key", "Key")))
+}
+
+/// Phase 174: tooltip of the minimap.
+pub fn minimap_tooltip() -> Vec<String> {
+    vec![
+        crate::loc::tr("tt.minimap", "Minimap"),
+        crate::loc::tr("tt.minimap_hint", "LMB: move the camera there  RMB: order to that spot"),
+    ]
+}
+
+/// Phase 174: tooltip of a pause / load / score menu button.
+pub fn match_menu_tooltip(a: &MatchMenuAction) -> Vec<String> {
+    use crate::keymap::Action as KA;
+    let tr = crate::loc::tr;
+    let (text, key) = match a {
+        MatchMenuAction::Resume => (tr("tt.mm.resume", "Back to the match"), Some(KA::CancelOrMenu)),
+        MatchMenuAction::QuickSave => (tr("tt.mm.quicksave", "Save the match now"), Some(KA::QuickSave)),
+        MatchMenuAction::OpenLoadList => (tr("tt.mm.load", "Load a saved match"), Some(KA::QuickLoad)),
+        MatchMenuAction::OpenScore => (tr("tt.mm.score", "Scores and statistics of every army"), Some(KA::ScoreScreen)),
+        MatchMenuAction::SelectLoad(_) => (tr("tt.mm.select_load", "Select this save"), None),
+        MatchMenuAction::LoadSelected(_) => (tr("tt.mm.load_selected", "Load the selected save"), None),
+        MatchMenuAction::SwitchScoreSeries(_) => (tr("tt.mm.series", "Show this statistic in the graph"), None),
+        MatchMenuAction::WatchReplay => (tr("tt.mm.replay", "Watch the replay of this match"), None),
+        MatchMenuAction::OpenAnalysis => (tr("tt.mm.analysis", "Open the AI coach analysis of this match"), None),
+        MatchMenuAction::ContinueWatching => (tr("tt.mm.continue", "Keep watching the battlefield"), None),
+        MatchMenuAction::SetShare { .. } => {
+            (tr("tt.share.set", "Share this percentage of your gross income of this resource with this ally"), None)
+        }
+        MatchMenuAction::FocusShare(_) => {
+            (tr("tt.share.field", "Click, type a percentage and press Enter (Left / Right: -/+ 5, Shift: 1)"), None)
+        }
+        MatchMenuAction::QuitToMenu => (tr("tt.mm.quit_menu", "Leave the match and return to the main menu"), None),
+        MatchMenuAction::QuitGame => (tr("tt.mm.quit_game", "Leave the match and close the game"), None),
+    };
+    let mut v = crate::loc::word_wrap(&text, 46);
+    v.extend(key.and_then(key_line));
+    v
+}
+
+/// Phase 174: tooltip of a replay timeline control.
+pub fn timeline_tooltip(hit: TimelineHit) -> Vec<String> {
+    use crate::keymap::Action as KA;
+    let tr = crate::loc::tr;
+    let (text, key) = match hit {
+        TimelineHit::Seek(_) | TimelineHit::Bookmark(_) => {
+            (tr("tt.tl.seek", "Click or drag to jump in the replay"), None)
+        }
+        TimelineHit::TogglePause => (tr("tt.tl.pause", "Pause / resume the replay"), Some(KA::Pause)),
+        TimelineHit::Slower => (tr("tt.tl.slower", "Slower"), Some(KA::SpeedDown)),
+        TimelineHit::Faster => (tr("tt.tl.faster", "Faster"), Some(KA::SpeedUp)),
+        TimelineHit::Perspective => (tr("tt.tl.view", "Change whose view you watch"), Some(KA::ReplayPerspective)),
+        TimelineHit::PrevBookmark => (tr("tt.tl.prev", "Previous bookmark"), Some(KA::ReplayBack)),
+        TimelineHit::NextBookmark => (tr("tt.tl.next", "Next bookmark"), Some(KA::ReplayForward)),
+    };
+    let mut v = vec![text];
+    v.extend(key.and_then(key_line));
+    v
+}
+
+/// Phase 174: tooltip of a caster graph tab (`None`) or the overview minimap (`Some(())`).
+pub fn caster_tooltip(tab: bool) -> Vec<String> {
+    use crate::keymap::Action as KA;
+    let (text, key) = if tab {
+        (crate::loc::tr("tt.caster_tab", "Show this series in the live graph"), KA::CasterGraphSeries)
+    } else {
+        (crate::loc::tr("tt.caster_pip", "Overview minimap of the whole map"), KA::CasterPip)
+    };
+    let mut v = vec![text];
+    v.extend(key_line(key));
+    v
+}
+
+/// Phase 174: tooltip (and its anchor) of the passive HUD widgets under logical `cur`:
+/// minimap, replay timeline, caster tabs / overview.
+/// Phase 174: the tooltip lines the HUD shows with the cursor at `cur` (logical px), the
+/// same choice the draw makes: match-menu button, HUD button, then minimap / timeline /
+/// caster panel. `ui-audit` checks every HUD widget has one.
+pub fn tooltip_at(
+    session: &PlaySession,
+    layout: &HudLayout,
+    menu: Option<&MatchMenuLayout>,
+    cur: (f32, f32),
+) -> Vec<String> {
+    if let Some(ml) = menu {
+        if let Some(b) = ml.buttons.iter().find(|b| rect_hit(b.rect, cur.0, cur.1)) {
+            return match_menu_tooltip(&b.action);
+        }
+        if ml.load_rows.iter().any(|(r, _)| rect_hit(*r, cur.0, cur.1)) {
+            return match_menu_tooltip(&MatchMenuAction::SelectLoad(0));
+        }
+        if let Some(a) = ml.hit(cur.0 * ml.scale, cur.1 * ml.scale) {
+            return match_menu_tooltip(&a);
+        }
+        return Vec::new();
+    }
+    if let Some(hit) = layout.hit_test_button_l(cur.0, cur.1) {
+        return hud_tooltip(session, layout, hit);
+    }
+    passive_tooltip(layout, cur).map(|(l, _)| l).unwrap_or_default()
+}
+
+fn passive_tooltip(layout: &HudLayout, cur: (f32, f32)) -> Option<(Vec<String>, (f32, f32))> {
+    if layout.hotkey_overlay.is_some_and(|r| rect_hit(r, cur.0, cur.1)) {
+        return None;
+    }
+    if let Some(t) = &layout.timeline
+        && let Some(hit) = t.hit(cur.0, cur.1)
+    {
+        return Some((timeline_tooltip(hit), cur));
+    }
+    if let Some(c) = &layout.caster {
+        if c.hit_tab(cur.0, cur.1).is_some() {
+            return Some((caster_tooltip(true), cur));
+        }
+        if let Some(p) = c.pip
+            && rect_hit(p, cur.0, cur.1)
+        {
+            return Some((caster_tooltip(false), (cur.0, p[1])));
+        }
+    }
+    if layout.hit_test_minimap_l(cur.0, cur.1).is_some() {
+        return Some((minimap_tooltip(), (cur.0, layout.minimap[1])));
+    }
+    None
 }
 
 fn push_ttf_rect(
@@ -3804,7 +5465,7 @@ fn draw_tooltip_ttf(
     let max_line_w = lines
         .iter()
         .enumerate()
-        .map(|(k, l)| fonts.measure(if k == 0 { title_st } else { body_st }, l))
+        .map(|(k, l)| cached_measure_ttf(fonts, if k == 0 { title_st } else { body_st }, l))
         .fold(0.0f32, f32::max);
     let tw = (max_line_w + 22.0).clamp(150.0, (w - 16.0).min(420.0));
     let th = lines.len() as f32 * lh + 14.0;
@@ -3841,20 +5502,9 @@ fn draw_tooltip_ttf(
         } else {
             (body_st, [0.90, 0.94, 0.98, 1.0])
         };
-        let fit = fonts.fit(st, l, tw - 18.0);
         let tx = x + 10.0;
         let ty = y + 6.0 + k as f32 * lh;
-        let tw_line = fonts.push_hud_text(verts, idx, tx, ty, st, &fit, col, w, h);
-        let line_h = fonts.line_height(st);
-        hud_audit_text(
-            &fit,
-            Rect::new(tx, ty, tw_line, line_h),
-            Some(Rect::new(tx, ty, (tw - 18.0).max(4.0), line_h)),
-            st.px,
-            k == 0,
-            col,
-            (fit != *l).then(|| l.clone()),
-        );
+        draw_cached_fitted_ttf(fonts, verts, idx, tx, ty, st, l, (tw - 18.0).max(4.0), col, w, h, k == 0);
     }
 }
 
@@ -3868,6 +5518,9 @@ pub(crate) struct ObserverRow {
     pub defeated: bool,
 }
 
+/// The English 3×5 header (Phase 176: drawn from [`observer_header_line`]; kept as the test
+/// reference for the column widths).
+#[cfg(test)]
 pub(crate) const OBSERVER_HEADER: &str = "ARMY           MASS  ENERGY  UNITS  VALUE  APM  T1  T2  T3 EXP";
 const OBSERVER_NCOLS: usize = 10;
 /// Column titles and their right edges (in TTF ems of 7 px) for the proportional-font panel.
@@ -3875,6 +5528,38 @@ const OBSERVER_NCOLS: usize = 10;
 const OBSERVER_COLS: [&str; OBSERVER_NCOLS] =
     ["ARMY", "MASS", "ENERGY", "UNITS", "VALUE", "APM", "T1", "T2", "T3", "EXP"];
 const OBSERVER_COL_X: [f32; OBSERVER_NCOLS] = [0.0, 138.0, 196.0, 244.0, 294.0, 330.0, 358.0, 384.0, 410.0, 442.0];
+/// Phase 176: loc keys of the first six column titles (T1..EXP stay as they are).
+const OBSERVER_COL_KEYS: [&str; 6] =
+    ["hud.obs.army", "hud.obs.mass", "hud.obs.energy", "hud.obs.units", "hud.obs.value", "hud.obs.apm"];
+/// Character widths of the 3×5 header columns (the rows' `format!` widths).
+const OBSERVER_COL_W: [usize; OBSERVER_NCOLS] = [12, 6, 7, 6, 6, 4, 3, 3, 3, 3];
+
+/// Phase 176: the observer column titles in the HUD language.
+fn observer_titles() -> [String; OBSERVER_NCOLS] {
+    std::array::from_fn(|c| match OBSERVER_COL_KEYS.get(c) {
+        Some(k) => crate::loc::tr(k, OBSERVER_COLS[c]),
+        None => OBSERVER_COLS[c].to_string(),
+    })
+}
+
+/// The 3×5 header line: each title cut to its column and aligned like the rows (the
+/// English titles give exactly [`OBSERVER_HEADER`]).
+fn observer_header_line(t: &[String; OBSERVER_NCOLS]) -> String {
+    let c = |i: usize| -> String { t[i].chars().take(OBSERVER_COL_W[i]).collect() };
+    format!(
+        "{:<12} {:>6} {:>7} {:>6} {:>6} {:>4} {:>3} {:>3} {:>3} {:>3}",
+        c(0),
+        c(1),
+        c(2),
+        c(3),
+        c(4),
+        c(5),
+        c(6),
+        c(7),
+        c(8),
+        c(9)
+    )
+}
 
 /// Phase 38: rows of the observer panel, one per army, in army order.
 pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRow> {
@@ -3958,6 +5643,8 @@ pub struct HudCache {
     own_total_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 100: the army's summed per-unit income / drain (economy bar).
     army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
+    /// Phase 175a: cached energy-maintenance stall flag for `EconPanelView::compute`.
+    any_energy_maint_stalled: Option<(WorldStamp, crate::skirmish::ArmyId, bool)>,
     idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     idle_factories: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 145: every live adjacency giver → receiver pair (the always-on link effect).
@@ -4047,6 +5734,23 @@ impl HudCache {
         }
     }
 
+    /// Phase 175a: cached energy-maintenance stall flag for `army`.
+    pub(crate) fn any_energy_maint_stalled(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> bool {
+        let stamp = WorldStamp::of(world);
+        match self.any_energy_maint_stalled {
+            Some((s, a, v)) if s == stamp && a == army => v,
+            _ => {
+                let v = world.units().any(|u| u.alive && u.army == army && (u.maint_stalled || u.enh.stalled));
+                self.any_energy_maint_stalled = Some((stamp, army, v));
+                v
+            }
+        }
+    }
+
     /// Phase 145: the adjacency pair list, rebuilt when the world stamp moves.
     pub(crate) fn adjacency_pairs(&mut self, world: &crate::skirmish::Skirmish) -> crate::adjacency_view::PairList {
         let stamp = WorldStamp::of(world);
@@ -4128,22 +5832,31 @@ fn draw_observer_panel_ttf(
                 style: crate::ui_kit::TextStyle,
                 s: &str,
                 col: [f32; 4]| {
-        let cx = if c == 0 { x0 } else { x0 + OBSERVER_COL_X[c] - fonts.measure(style, s) };
-        let fit = if c == 0 { fonts.fit(style, s, OBSERVER_COL_X[1] - 52.0) } else { s.to_string() };
-        let tw_c = fonts.push_hud_text(verts, idx, cx, ty, style, &fit, col, w, h);
-        let lh_c = fonts.line_height(style);
-        let bounds = (c == 0).then(|| Rect::new(cx, ty, (OBSERVER_COL_X[1] - 52.0).max(4.0), lh_c));
-        hud_audit_text(
-            &fit,
-            Rect::new(cx, ty, tw_c, lh_c),
-            bounds,
-            style.px,
-            style.font != crate::ui_kit::FontKind::Body,
-            col,
-            (fit != s).then(|| s.to_string()),
-        );
+        let bold = style.font != crate::ui_kit::FontKind::Body;
+        if c == 0 {
+            draw_cached_fitted_ttf(
+                fonts,
+                verts,
+                idx,
+                x0,
+                ty,
+                style,
+                s,
+                (OBSERVER_COL_X[1] - 52.0).max(4.0),
+                col,
+                w,
+                h,
+                bold,
+            );
+        } else {
+            let cx = x0 + OBSERVER_COL_X[c] - cached_measure_ttf(fonts, style, s);
+            let (tw_c, lh_c) = draw_cached_ttf(fonts, verts, idx, cx, ty, style, s, col, w, h);
+            if hud_audit_active() {
+                hud_audit_text(s, Rect::new(cx, ty, tw_c, lh_c), None, style.px, bold, col, None);
+            }
+        }
     };
-    for (c, title) in OBSERVER_COLS.iter().enumerate() {
+    for (c, title) in observer_titles().iter().enumerate() {
         cell(verts, idx, c, y + 6.0, hdr, title, hdr_col);
     }
     for (k, r) in rows.iter().enumerate() {
@@ -4162,7 +5875,8 @@ fn draw_observer_panel(b: &mut HudBufs, rows: &[ObserverRow]) {
     }
     let ts = 1.4;
     let lh = 5.0 * ts + 6.0;
-    let tw = rows.iter().map(|r| text_w(&r.text, ts)).fold(text_w(OBSERVER_HEADER, ts), f32::max);
+    let header = observer_header_line(&observer_titles());
+    let tw = rows.iter().map(|r| text_w(&r.text, ts)).fold(text_w(&header, ts), f32::max);
     let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, tw + 30.0, b.w);
     b.fg([x, y, pw, ph], [0.02, 0.03, 0.05, 0.86]);
     let (brd, hdr_col) = match b.pal {
@@ -4170,7 +5884,7 @@ fn draw_observer_panel(b: &mut HudBufs, rows: &[ObserverRow]) {
         None => ([0.45, 0.80, 0.96, 0.9], [1.0, 0.92, 0.55, 1.0]),
     };
     b.outline([x, y, pw, ph], 1.2, brd);
-    b.text(x + 22.0, y + 7.0, ts, OBSERVER_HEADER, hdr_col);
+    b.text(x + 22.0, y + 7.0, ts, &header, hdr_col);
     for (k, r) in rows.iter().enumerate() {
         let ry = y + 7.0 + (k + 1) as f32 * lh;
         let a = if r.defeated { 0.45 } else { 1.0 };
@@ -4298,6 +6012,29 @@ pub(crate) fn push_rect_outline(
     push_rect(verts, indices, x + rw - t, y, t, rh, color, w, h);
 }
 
+/// Phase 200: width [`draw_label`] gives `text` (TTF when loaded, else the 3×5 font).
+pub(crate) fn label_w(fonts: Option<&Fonts>, scale: f32, text: &str) -> f32 {
+    match fonts {
+        Some(f) => {
+            let px = (scale * 7.5).clamp(9.0, 26.0);
+            let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
+            cached_measure_ttf(f, st, text)
+        }
+        None => text_w(text, scale),
+    }
+}
+
+/// Phase 200: colour of a network round trip: the line's own colour when fine, the UI kit's
+/// warning gold above 150 ms, its "bad" colour (colour-blind aware) above 300 ms
+/// ([`crate::net::ping_level`]).
+pub(crate) fn net_ping_color(level: crate::net::PingLevel, normal: [f32; 4]) -> [f32; 4] {
+    match level {
+        crate::net::PingLevel::Good => normal,
+        crate::net::PingLevel::Warn => crate::ui_kit::theme::GOLD,
+        crate::net::PingLevel::Bad => crate::ui_kit::theme::bad(),
+    }
+}
+
 /// Phase 142: HUD label through the one TrueType font when loaded
 /// (mixed case, logical-px size from the bitmap `scale`), else `draw_text`.
 #[allow(clippy::too_many_arguments)]
@@ -4319,8 +6056,10 @@ pub(crate) fn draw_label(
         Some(f) => {
             let px = (scale * 7.5).clamp(9.0, 26.0);
             let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
-            let tw = f.push_hud_text(ttf_v, ttf_i, x, y, st, text, color, w, h);
-            hud_audit_text(text, Rect::new(x, y, tw, f.line_height(st)), None, px, scale >= 1.55, color, None);
+            let (tw, lh) = draw_cached_ttf(f, ttf_v, ttf_i, x, y, st, text, color, w, h);
+            if hud_audit_active() {
+                hud_audit_text(text, Rect::new(x, y, tw, lh), None, px, scale >= 1.55, color, None);
+            }
         }
         None => draw_text(fg_v, fg_i, x, y, scale, text, color, w, h),
     }
@@ -4338,8 +6077,10 @@ pub(crate) fn draw_text(
     w: f32,
     h: f32,
 ) {
-    let px = (scale * 7.5).clamp(9.0, 26.0);
-    hud_audit_text(text, Rect::new(x, y, text_w(text, scale), 5.0 * scale), None, px, scale >= 1.55, color, None);
+    if hud_audit_active() {
+        let px = (scale * 7.5).clamp(9.0, 26.0);
+        hud_audit_text(text, Rect::new(x, y, text_w(text, scale), 5.0 * scale), None, px, scale >= 1.55, color, None);
+    }
     draw_text_raw(verts, indices, x, y, scale, text, color, w, h);
 }
 
@@ -4355,9 +6096,58 @@ pub(crate) fn draw_text_raw(
     w: f32,
     h: f32,
 ) {
+    draw_text_chars(verts, indices, x, y, scale, text.chars(), color, w, h);
+}
+
+/// Phase 175a: [`draw_text_raw`] over a char iterator, so callers can upper-case and
+/// truncate without building intermediate `String`s (identical quads).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_text_chars(
+    verts: &mut Vec<HudVertex>,
+    indices: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    scale: f32,
+    text: impl Iterator<Item = char>,
+    color: [f32; 4],
+    w: f32,
+    h: f32,
+) {
     let mut cx = x;
-    for ch in text.chars() {
-        let g = glyph_3x5_char(ch);
+    // U-35: characters outside the 3x5 set come from the fallback font chain while a HUD
+    // frame builds (`?` when no font has them).
+    let mut chain: Option<Option<Arc<Fonts>>> = None;
+    let mut audit: Option<(String, Vec<char>)> = hud_audit_active().then(Default::default);
+    for ch in text {
+        let mut g = glyph_3x5_char(ch);
+        if let Some((s, _)) = audit.as_mut() {
+            s.push(ch);
+        }
+        if g == [0; 5] && !ch.is_ascii() {
+            let fonts = chain.get_or_insert_with(|| HUD_GLYPH_FONTS.with(|f| f.borrow().clone()));
+            if let Some(fb) = fonts.as_deref().and_then(|f| fallback_3x5(f, ch, scale)) {
+                let g = fb.glyph;
+                if g.width > 0.0 {
+                    let base = (y + fb.baseline).round();
+                    let r = [
+                        (cx + g.left * fb.k * fb.fx).round(),
+                        base + g.top * fb.k,
+                        g.width * fb.k * fb.fx,
+                        g.height * fb.k,
+                    ];
+                    let uv = crate::ui_kit::glyph_layer_uv(g.uv);
+                    crate::ui_kit::push_glyph_quad(verts, indices, r, uv, color, w, h);
+                }
+                cx += fb.advance;
+                continue;
+            }
+            if let Some((_, miss)) = audit.as_mut()
+                && !miss.contains(&ch)
+            {
+                miss.push(ch);
+            }
+            g = glyph_3x5(b'?');
+        }
         for (row, &bits) in g.iter().enumerate() {
             for col in 0..3usize {
                 if (bits >> (2 - col)) & 1 != 0 {
@@ -4376,6 +6166,125 @@ pub(crate) fn draw_text_raw(
             }
         }
         cx += 4.0 * scale;
+    }
+    if let Some((s, miss)) = audit {
+        hud_audit_missing(&s, miss);
+    }
+}
+
+/// U-35: advance of `ch` on the 3x5 text path at `scale` (a fallback font glyph's advance for
+/// characters outside the 3x5 set while a HUD frame builds).
+fn char_w_3x5(ch: char, scale: f32) -> f32 {
+    if has_3x5_glyph(ch) || !is_wide_char(ch) {
+        return 4.0 * scale;
+    }
+    HUD_GLYPH_FONTS
+        .with(|f| f.borrow().as_deref().and_then(|f| fallback_3x5(f, ch, scale)).map(|fb| fb.advance))
+        .unwrap_or(4.0 * scale)
+}
+
+/// U-35: full-width scripts (Hangul, CJK punctuation / kana / ideographs, fullwidth forms).
+pub(crate) fn is_wide_char(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF)
+}
+
+/// U-35: a fallback font glyph on the 3x5 text path.
+struct Fallback3x5 {
+    glyph: crate::ttf::AtlasGlyph,
+    /// Raster px -> logical px.
+    k: f32,
+    /// Horizontal squeeze into the cell.
+    fx: f32,
+    /// Baseline below the text's top.
+    baseline: f32,
+    advance: f32,
+}
+
+/// U-35: how the 3x5 path draws `ch` from the fallback chain. The 3x5 font is a monospaced
+/// capitals font: narrow scripts (Cyrillic, Polish / Czech letters, Greek) are drawn as
+/// capitals in its 4-unit cell on its baseline (layouts and fits measured in cells stay
+/// valid); full-width CJK / Hangul glyphs keep their natural advance at a legible size.
+fn fallback_3x5(fonts: &Fonts, ch: char, scale: f32) -> Option<Fallback3x5> {
+    if is_wide_char(ch) {
+        let px = 7.5 * scale;
+        let (glyph, k, _) = fonts.fallback_glyph(ch, px)?;
+        return Some(Fallback3x5 { glyph, k, fx: 1.0, baseline: 2.5 * scale + 0.36 * px, advance: glyph.advance * k });
+    }
+    let mut up = ch.to_uppercase();
+    let cap = match (up.next(), up.next()) {
+        (Some(u), None) => u,
+        _ => ch,
+    };
+    let px = 6.5 * scale;
+    let (glyph, k, _) = fonts.fallback_glyph(cap, px).or_else(|| fonts.fallback_glyph(ch, px))?;
+    let cell = 4.0 * scale;
+    let fx = if glyph.advance * k > cell { cell / (glyph.advance * k) } else { 1.0 };
+    Some(Fallback3x5 { glyph, k, fx, baseline: 5.0 * scale, advance: cell })
+}
+
+/// Phase 172 / U-35: upper-case 3x5 text fitted into `max_w` (cut off, no "..."), shared by the
+/// command interface and the parity panels; records the audit text like the TrueType path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_fitted_3x5(
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    x: f32,
+    ty: f32,
+    sc: f32,
+    (px, strong): (f32, bool),
+    s: &str,
+    max_w: f32,
+    c: [f32; 4],
+    (w, h): (f32, f32),
+) {
+    let mw = max_w.max(4.0);
+    let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
+    let plain = s.chars().all(has_3x5_glyph);
+    if !plain {
+        // Fallback glyphs are wider than a 3x5 cell: cut by width (at least one character).
+        let upper = s.to_uppercase();
+        let mut t = String::new();
+        let mut tw = 0.0;
+        for ch in upper.chars() {
+            let cw = char_w_3x5(ch, sc);
+            if !t.is_empty() && tw + cw > max_w.max(4.0 * sc) {
+                break;
+            }
+            t.push(ch);
+            tw += cw;
+        }
+        let truncated = t.chars().count() < upper.chars().count();
+        draw_text_raw(fg_v, fg_i, x, ty, sc, &t, c, w, h);
+        if hud_audit_active() {
+            let rec_text = if truncated { t.as_str() } else { s };
+            hud_audit_text(
+                rec_text,
+                Rect::new(x, ty, tw, 5.0 * sc),
+                Some(Rect::new(x, ty, mw, 5.0 * sc)),
+                px,
+                strong,
+                c,
+                truncated.then(|| s.to_string()),
+            );
+        }
+    } else if hud_audit_active() {
+        let upper = s.to_uppercase();
+        let truncated = upper.chars().count() > max_chars;
+        let t: String = upper.chars().take(max_chars).collect();
+        draw_text_raw(fg_v, fg_i, x, ty, sc, &t, c, w, h);
+        let rec_text = if truncated { t.as_str() } else { s };
+        hud_audit_text(
+            rec_text,
+            Rect::new(x, ty, text_w(&t, sc), 5.0 * sc),
+            Some(Rect::new(x, ty, mw, 5.0 * sc)),
+            px,
+            strong,
+            c,
+            truncated.then(|| s.to_string()),
+        );
+    } else {
+        let chars = s.chars().flat_map(char::to_uppercase).take(max_chars);
+        draw_text_chars(fg_v, fg_i, x, ty, sc, chars, c, w, h);
     }
 }
 
@@ -4480,6 +6389,91 @@ mod tests {
     use crate::scmap::{ScMap, WaterInfo};
     use crate::skirmish::tests::test_world;
 
+    /// U-35: marked fallback glyph quads move into their own layer with their UVs restored;
+    /// everything else (and the Phase 74 dot insertion points) stays in place.
+    #[test]
+    fn glyph_quads_split_into_their_own_layer() {
+        let mut v = Vec::new();
+        let mut i = Vec::new();
+        push_quad_uv(&mut v, &mut i, 0.0, 0.0, 10.0, 10.0, [1.0; 4], 100.0, 100.0);
+        let marked = crate::ui_kit::glyph_layer_uv([0.0, 0.25, 0.5, 0.75]);
+        crate::ui_kit::push_glyph_quad(&mut v, &mut i, [20.0, 0.0, 5.0, 5.0], marked, [1.0; 4], 100.0, 100.0);
+        let dot_at = i.len() as u32;
+        push_quad_uv(&mut v, &mut i, 40.0, 0.0, 10.0, 10.0, [1.0; 4], 100.0, 100.0);
+        let dots = vec![(dot_at, Arc::new(DotMesh { id: 1, v: Vec::new(), i: Vec::new() }))];
+        let e = || (Vec::new(), Vec::new());
+        let ((mm_v, mm_i), (bg_v, bg_i), (ic_v, ic_i), (t_v, t_i)) = (e(), e(), e(), e());
+        let g = HudGeometry::new([mm_v, bg_v, ic_v, v, t_v], [mm_i, bg_i, ic_i, i, t_i], dots);
+        assert_eq!(g.fg_i.len(), 12, "both plain quads stay");
+        assert_eq!(g.gl_i, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(g.gl_v[0].uv, [0.0, 0.25]);
+        assert_eq!(g.gl_v[2].uv, [0.5, 0.75]);
+        assert_eq!(g.dots[0].0, 6, "dot layer still drawn after the first quad");
+        // English text never carries the marker: nothing moves.
+        let mut v2 = Vec::new();
+        let mut i2 = Vec::new();
+        draw_text_raw(&mut v2, &mut i2, 0.0, 0.0, 2.0, "HUD 42", [1.0; 4], 100.0, 100.0);
+        assert!(v2.iter().all(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_none()));
+    }
+
+    /// U-35: on the 3x5 path, characters outside its set come from the fallback chain while a
+    /// HUD frame builds: Cyrillic in the 4-unit cell (layouts stay valid), CJK wider; `?`
+    /// only when no font has the character.
+    #[test]
+    fn three_by_five_text_takes_fallback_glyphs() {
+        let fonts = Arc::new(Fonts::fallback());
+        let prev = HUD_GLYPH_FONTS.with(|f| f.borrow_mut().replace(fonts));
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        draw_text_raw(&mut v, &mut i, 0.0, 0.0, 2.0, "\u{041F}\u{0423}\u{0421}\u{041A}", [1.0; 4], 100.0, 100.0);
+        assert_eq!(v.len(), 16, "four fallback glyph quads");
+        assert!(v.iter().all(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some()));
+        assert_eq!(text_w("\u{041F}\u{0423}\u{0421}\u{041A}", 2.0), text_w("PYCK", 2.0), "Cyrillic keeps the 3x5 cell");
+        assert!(text_w("\u{4E2D}\u{6587}", 2.0) > text_w("AB", 2.0), "CJK is wider than a cell");
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        draw_text_raw(&mut v, &mut i, 0.0, 0.0, 2.0, "\u{E000}", [1.0; 4], 100.0, 100.0);
+        assert!(
+            !v.is_empty() && v.iter().all(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_none()),
+            "`?` from the 3x5 font"
+        );
+        HUD_GLYPH_FONTS.with(|f| *f.borrow_mut() = prev);
+    }
+
+    /// U-35: the HUD word wrap breaks Chinese between characters (never before closing
+    /// punctuation) and Korean only at its spaces.
+    #[test]
+    fn hud_wrap_breaks_chinese_between_characters_and_korean_at_spaces() {
+        let prev = HUD_GLYPH_FONTS.with(|f| f.borrow_mut().replace(Arc::new(Fonts::fallback())));
+        let (mut v, mut i, mut icv, mut ici, mut fv, mut fi, mut tv, mut ti) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut icv,
+            ic_i: &mut ici,
+            fg_v: &mut fv,
+            fg_i: &mut fi,
+            ttf_v: &mut tv,
+            ttf_i: &mut ti,
+            w: 1280.0,
+            h: 720.0,
+            fonts: None,
+            pal: None,
+        };
+        let zh = "相邻建筑互相加成：工厂旁的发电机降低其运行成本，采集器旁的存储提高产量。";
+        let lines = crate::hud_parity::wrap(&d, zh, 11.0, 200.0, 9);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert_eq!(lines.concat(), zh, "no spaces added");
+        for l in &lines {
+            assert!(d.measure(l, 11.0, false) <= 200.0, "{l} fits");
+            assert!(!l.starts_with(['，', '。', '：']), "{l}");
+        }
+        let ko = "붙어 있는 건물은 서로 돕습니다 공장 옆 발전기는 운영비를 줄이고";
+        let lines = crate::hud_parity::wrap(&d, ko, 11.0, 90.0, 9);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert_eq!(lines.join(" "), ko, "Korean words stay whole");
+        HUD_GLYPH_FONTS.with(|f| *f.borrow_mut() = prev);
+    }
+
     fn dummy_map() -> MapContext {
         MapContext {
             map_id: "TEST".into(),
@@ -4546,12 +6540,12 @@ mod tests {
         assert_eq!(layout.hit_test_button(t1[0] + 2.0, t1[1] + 2.0), Some(HudAction::CardTab(1)));
         let (t2, _) = layout.card.tabs[1];
         assert_eq!(layout.hit_test_button(t2[0] + 2.0, t2[1] + 2.0), None, "empty tab is inert");
-        // Phase 179: the dock's top-left corner above the unit view is empty
+        // Phase 250: the dock's top-left corner above the unit view is empty
         // chrome and must not swallow clicks; the card panel itself does.
         assert!(layout.over_hud(layout.card.panel[0] + 2.0, layout.card.panel[1] + 2.0));
         assert!(!layout.over_hud(layout.cluster[0] + 2.0, layout.cluster[1] + 2.0));
         assert!(!layout.over_hud(640.0, 300.0));
-        // Phase 179 dock: unit view is left of the card, finish is glass (Modern).
+        // Phase 250 dock: unit view is left of the card, finish is glass (Modern).
         let uv = layout.unit_view.as_ref().expect("ACU unit view in dock");
         assert!(uv.panel[0] + uv.panel[2] <= layout.card.panel[0] + 0.5);
         assert_eq!(layout.finish, crate::settings::HudFinish::LiquidGlass);
@@ -4575,6 +6569,115 @@ mod tests {
         assert!(fg_v.iter().all(|vx| vx.pos.iter().all(|c| c.is_finite())));
     }
 
+    /// Phase 175a: the enhancement panel and the pause menu slide in / out within 150 ms,
+    /// end bit-identical to the settled HUD, and snap instantly under reduced motion.
+    #[test]
+    fn phase175_panels_slide_within_150ms_and_snap_under_reduced_motion() {
+        use crate::hud_motion::{MOTION_SECS, SLIDE_PX, force_for_thread, set_clock_for_thread};
+        type Flat = Vec<[u32; 8]>;
+        let flat = |g: &HudGeometry| -> Flat {
+            [&g.bg_v, &g.ic_v, &g.fg_v, &g.ttf_v]
+                .iter()
+                .flat_map(|l| l.iter())
+                .map(|v| {
+                    [v.pos[0], v.pos[1], v.uv[0], v.uv[1], v.color[0], v.color[1], v.color[2], v.color[3]]
+                        .map(f32::to_bits)
+                })
+                .collect()
+        };
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let theme = crate::settings::UiTheme::Modern;
+        let (mut s, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        s.selected = vec![acu];
+        let geo = |s: &PlaySession| flat(&build_hud_geometry_split(s, &map, &cam, 1280, 800, theme));
+
+        type Toggle = fn(&mut PlaySession, bool);
+        let toggles: [(&str, Toggle); 2] = [
+            ("enhancements", |s, on| s.ui.enh_open = on),
+            ("pause menu", |s, on| s.menu = if on { MatchMenu::Pause } else { MatchMenu::None }),
+        ];
+        for (name, set) in toggles {
+            // Settled references (motion off).
+            force_for_thread(Some(false));
+            set(&mut s, true);
+            let open = geo(&s);
+            set(&mut s, false);
+            let closed = geo(&s);
+            assert!(open.len() > closed.len(), "{name}: opening adds geometry");
+
+            // Reduced motion: opening and closing are instant.
+            set(&mut s, true);
+            assert_eq!(geo(&s), open, "{name}: reduced motion opens instantly");
+            set(&mut s, false);
+            assert_eq!(geo(&s), closed, "{name}: reduced motion closes instantly");
+
+            // Motion on: half-way through the open slide the panel is offset and faded ...
+            force_for_thread(Some(true));
+            set_clock_for_thread(Some(10.0));
+            assert_eq!(geo(&s), closed);
+            set(&mut s, true);
+            geo(&s);
+            set_clock_for_thread(Some(10.0 + MOTION_SECS * 0.5));
+            let mid = geo(&s);
+            assert_eq!(mid.len(), open.len(), "{name}: same geometry while sliding");
+            let moved = mid.iter().zip(&open).filter(|(a, b)| a != b).count();
+            assert!(moved > 0, "{name}: panel moves while opening");
+            let dy_ndc = |a: &[u32; 8], b: &[u32; 8]| f32::from_bits(a[1]) - f32::from_bits(b[1]);
+            let max_dy = mid.iter().zip(&open).map(|(a, b)| dy_ndc(a, b).abs()).fold(0.0f32, f32::max);
+            assert!(max_dy > 0.0 && max_dy <= 2.0 * SLIDE_PX / 800.0 + 1e-6, "{name}: slide ≤ {SLIDE_PX} px: {max_dy}");
+            // ... and after 150 ms it is bit-identical to the settled panel.
+            set_clock_for_thread(Some(10.0 + MOTION_SECS));
+            assert_eq!(geo(&s), open, "{name}: settled after 150 ms");
+
+            // Closing replays the last open frame while it slides out, then it is gone.
+            set_clock_for_thread(Some(20.0));
+            set(&mut s, false);
+            let closing = geo(&s);
+            // (The pause menu hides other HUD parts, so compare against the closed HUD.)
+            assert!(closing.len() > closed.len(), "{name}: the closing panel is still drawn");
+            set_clock_for_thread(Some(20.0 + MOTION_SECS));
+            assert_eq!(geo(&s), closed, "{name}: gone after 150 ms");
+        }
+        force_for_thread(None);
+        set_clock_for_thread(None);
+    }
+
+    /// Phase 175a: economy numbers roll to new values within 150 ms (and snap when reduced).
+    #[test]
+    fn phase175_economy_tickers_roll_within_150ms() {
+        use crate::hud_motion::{MOTION_SECS, force_for_thread, set_clock_for_thread};
+        let sess = PlaySession::new(test_world(53), 0, false, 1);
+        let view = |stored: i64| {
+            let mut v = crate::hud_alerts::EconPanelView::compute(&sess).expect("army");
+            v.mass.stored = stored;
+            v
+        };
+        let mut m = crate::hud_motion::HudMotion::default();
+        force_for_thread(Some(true));
+        set_clock_for_thread(Some(5.0));
+        let mut v = view(100);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 100, "first sight is exact");
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 100, "starts from the shown value");
+        set_clock_for_thread(Some(5.0 + MOTION_SECS * 0.5));
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert!(v.mass.stored > 350 && v.mass.stored < 600, "rolling: {}", v.mass.stored);
+        set_clock_for_thread(Some(5.0 + MOTION_SECS));
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 600, "exact after 150 ms");
+        force_for_thread(Some(false));
+        let mut v = view(42);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 42, "reduced motion: no ticker");
+        force_for_thread(None);
+        set_clock_for_thread(None);
+    }
+
     #[test]
     fn observer_panel_lists_every_army_only_while_spectating() {
         let w = test_world(52);
@@ -4587,6 +6690,8 @@ mod tests {
             assert!(r.text.starts_with(&a.name.chars().take(12).collect::<String>()));
             // Columns line up under the header.
             assert_eq!(r.text.len(), OBSERVER_HEADER.len());
+            // Phase 176: the English titles build exactly the fixed header.
+            assert_eq!(observer_header_line(&OBSERVER_COLS.map(String::from)), OBSERVER_HEADER);
         }
         let on = build_hud_geometry(&sess, &map, &cam, 1280, 800).6.len();
         sess.spectate = false;
@@ -4661,6 +6766,42 @@ mod tests {
         assert!(HudLayout::compute_with_theme(&sess, 1280, 800, theme).caster.is_none());
         assert_eq!(player.mm_v.len(), 4);
         assert!(player.fg_v.len() < base.fg_v.len());
+    }
+
+    /// Phase 176: the F1 overlay is modal: the live graph panel, PiP map and the 3x5 observer
+    /// table are not drawn half beside it (they read as drawn over the overlay).
+    #[test]
+    fn hotkey_overlay_hides_observer_panels_it_touches() {
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        for _ in 0..600 {
+            sess.step_sim();
+        }
+        sess.caster.pip = true;
+        let theme = crate::settings::UiTheme::Modern;
+        let geo = |s: &PlaySession| build_hud_geometry_ex(s, &map, &cam, 1280, 800, theme);
+        let to_px = |v: &HudVertex| ((v.pos[0] + 1.0) * 640.0, (1.0 - v.pos[1]) * 400.0);
+        let layout = HudLayout::compute_with_theme(&sess, 1280, 800, theme);
+        let (_, plot) = layout.caster.as_ref().and_then(|c| c.graph).expect("graph panel");
+        let line_col = |s: &PlaySession| {
+            let rgb = army_rgb(&s.world, 0);
+            [rgb[0], rgb[1], rgb[2], 0.98]
+        };
+        let lines_in_plot = |g: &HudGeometry, c: [f32; 4]| {
+            g.fg_v.iter().filter(|v| v.color == c).any(|v| {
+                let (x, y) = to_px(v);
+                x >= plot[0] && x <= plot[0] + plot[2] && y >= plot[1] && y <= plot[1] + plot[3]
+            })
+        };
+        let before = geo(&sess);
+        assert!(lines_in_plot(&before, line_col(&sess)), "graph drawn without the overlay");
+        sess.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        let ov = hotkey_overlay_rect(1280.0, 800.0);
+        assert!(plot[0] < ov[0] + ov[2], "the graph reaches under the overlay at 1280x800");
+        let after = geo(&sess);
+        assert!(!lines_in_plot(&after, line_col(&sess)), "no graph lines beside the F1 overlay");
+        assert_eq!(after.mm_v.len() + 4, before.mm_v.len(), "PiP map quad left out");
     }
 
     #[test]
@@ -4831,8 +6972,7 @@ mod tests {
         }
 
         // Switching active language to German localizes order tooltips and unit card stats.
-        let prev = crate::loc::active_language();
-        crate::loc::set_language("de");
+        crate::loc::set_thread_language(Some("de"));
         let ovc = hud_tooltip(&sess, &layout, HudAction::Order(OrderKind::Overcharge));
         assert!(ovc[0].contains("Überladen"), "{ovc:?}");
         assert!(ovc.iter().any(|l| l.contains("Überladungsschuss")), "{ovc:?}");
@@ -4840,7 +6980,7 @@ mod tests {
         assert!(grp_all[0].contains("Alle Kategorien"), "{grp_all:?}");
         let slot0 = hud_tooltip(&sess, &layout, HudAction::CardItem(0));
         assert!(slot0.iter().any(|l| l.contains("Masse")), "{slot0:?}");
-        crate::loc::set_language(&prev);
+        crate::loc::set_thread_language(None);
     }
 
     /// Phase 90 exit: the match HUD (command card, orders, queue / enhancement panels, minimap,
@@ -5046,7 +7186,7 @@ mod tests {
                         };
                         if *name == "player" {
                             // Classic: in a replay the unit view sits above the timeline.
-                            // Phase 179 Modern: the unit view stays in the dock (already
+                            // Phase 250 Modern: the unit view stays in the dock (already
                             // in `panels`) and the timeline sits above the dock.
                             if l.classic && l.unit_view.is_some() {
                                 panels.retain(|(n, _)| n != "unit view");

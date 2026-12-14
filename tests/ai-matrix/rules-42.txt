@@ -1,0 +1,190 @@
+# farust ai-tune matrix (Phase 228): every AI level against every other
+# rules 42
+# data Forged Alliance install
+# settings --maps SCMP_016 --seeds 1-3 --levels easy,normal,hard,fortress,nemesis --factions uef,cybran,aeon,seraphim --max-ticks 36000
+# games 960 (96 per level pair), wall 151 s on 20 threads (wall time is not compared)
+#
+# Row level's score against the column level, % (win 1, draw 0.5), all pairings and
+# both sides pooled:
+#
+#                easy    normal      hard  fortress   nemesis
+#      easy         -       1.0       7.3      11.5      10.4
+#    normal      99.0         -      28.1      23.4      31.2
+#      hard      92.7      71.9         -      41.7      52.1
+#  fortress      88.5      76.6      58.3         -      54.7
+#   nemesis      89.6      68.8      47.9      45.3         -
+#
+# build orders refused by the builder rule, per game: easy 0.0 normal 0.0 hard 0.0 fortress 0.0 nemesis 0.0
+#
+# pool / pair: row-level column-level row-faction column-faction wins losses draws
+# score% mean-ticks capped rejected-commands-per-game (both AIs)
+pool easy      normal    *         *           1  95   0   1.0   9959  0 0.0
+pool easy      hard      *         *           7  89   0   7.3   9248  0 0.0
+pool easy      fortress  *         *          11  85   0  11.5  10018  0 0.0
+pool easy      nemesis   *         *          10  86   0  10.4   9558  0 0.0
+pool normal    hard      *         *          27  69   0  28.1  11457  0 0.0
+pool normal    fortress  *         *          22  73   1  23.4  14938  1 0.0
+pool normal    nemesis   *         *          30  66   0  31.2  11628  0 0.0
+pool hard      fortress  *         *          39  55   2  41.7  16421  2 0.0
+pool hard      nemesis   *         *          50  46   0  52.1  11143  0 0.0
+pool fortress  nemesis   *         *          52  43   1  54.7  14287  1 0.0
+pair easy      normal    uef       uef         0   6   0   0.0  10003  0 0.0
+pair easy      normal    uef       cybran      0   6   0   0.0  10757  0 0.0
+pair easy      normal    uef       aeon        0   6   0   0.0   9514  0 0.0
+pair easy      normal    uef       seraphim    0   6   0   0.0   8488  0 0.0
+pair easy      normal    cybran    uef         0   6   0   0.0   9186  0 0.0
+pair easy      normal    cybran    cybran      0   6   0   0.0   9766  0 0.0
+pair easy      normal    cybran    aeon        0   6   0   0.0   9696  0 0.0
+pair easy      normal    cybran    seraphim    0   6   0   0.0   9383  0 0.0
+pair easy      normal    aeon      uef         0   6   0   0.0  10211  0 0.0
+pair easy      normal    aeon      cybran      0   6   0   0.0  10796  0 0.0
+pair easy      normal    aeon      aeon        0   6   0   0.0   9494  0 0.0
+pair easy      normal    aeon      seraphim    0   6   0   0.0   9199  0 0.0
+pair easy      normal    seraphim  uef         0   6   0   0.0  10334  0 0.0
+pair easy      normal    seraphim  cybran      1   5   0  16.7  10819  0 0.0
+pair easy      normal    seraphim  aeon        0   6   0   0.0  11653  0 0.0
+pair easy      normal    seraphim  seraphim    0   6   0   0.0  10053  0 0.0
+pair easy      hard      uef       uef         0   6   0   0.0   8851  0 0.0
+pair easy      hard      uef       cybran      0   6   0   0.0  11192  0 0.0
+pair easy      hard      uef       aeon        1   5   0  16.7   7935  0 0.0
+pair easy      hard      uef       seraphim    0   6   0   0.0   8290  0 0.0
+pair easy      hard      cybran    uef         0   6   0   0.0   9710  0 0.0
+pair easy      hard      cybran    cybran      0   6   0   0.0  10242  0 0.0
+pair easy      hard      cybran    aeon        0   6   0   0.0   8722  0 0.0
+pair easy      hard      cybran    seraphim    0   6   0   0.0   8553  0 0.0
+pair easy      hard      aeon      uef         0   6   0   0.0   9826  0 0.0
+pair easy      hard      aeon      cybran      0   6   0   0.0  10487  0 0.0
+pair easy      hard      aeon      aeon        2   4   0  33.3   6561  0 0.0
+pair easy      hard      aeon      seraphim    0   6   0   0.0   9298  0 0.0
+pair easy      hard      seraphim  uef         2   4   0  33.3   8466  0 0.0
+pair easy      hard      seraphim  cybran      0   6   0   0.0  11666  0 0.0
+pair easy      hard      seraphim  aeon        2   4   0  33.3   8729  0 0.0
+pair easy      hard      seraphim  seraphim    0   6   0   0.0   9450  0 0.0
+pair easy      fortress  uef       uef         0   6   0   0.0   9393  0 0.0
+pair easy      fortress  uef       cybran      0   6   0   0.0  10846  0 0.0
+pair easy      fortress  uef       aeon        1   5   0  16.7   8632  0 0.0
+pair easy      fortress  uef       seraphim    0   6   0   0.0   9482  0 0.0
+pair easy      fortress  cybran    uef         0   6   0   0.0   9202  0 0.0
+pair easy      fortress  cybran    cybran      0   6   0   0.0  10982  0 0.0
+pair easy      fortress  cybran    aeon        0   6   0   0.0   9236  0 0.0
+pair easy      fortress  cybran    seraphim    0   6   0   0.0   9577  0 0.0
+pair easy      fortress  aeon      uef         1   5   0  16.7   9432  0 0.0
+pair easy      fortress  aeon      cybran      0   6   0   0.0  10172  0 0.0
+pair easy      fortress  aeon      aeon        2   4   0  33.3   8829  0 0.0
+pair easy      fortress  aeon      seraphim    1   5   0  16.7  11820  0 0.0
+pair easy      fortress  seraphim  uef         2   4   0  33.3   9626  0 0.0
+pair easy      fortress  seraphim  cybran      0   6   0   0.0  14329  0 0.0
+pair easy      fortress  seraphim  aeon        2   4   0  33.3   9062  0 0.0
+pair easy      fortress  seraphim  seraphim    2   4   0  33.3   9665  0 0.0
+pair easy      nemesis   uef       uef         1   5   0  16.7   9058  0 0.0
+pair easy      nemesis   uef       cybran      0   6   0   0.0  10978  0 0.0
+pair easy      nemesis   uef       aeon        1   5   0  16.7   8857  0 0.0
+pair easy      nemesis   uef       seraphim    0   6   0   0.0   8660  0 0.0
+pair easy      nemesis   cybran    uef         0   6   0   0.0   9373  0 0.0
+pair easy      nemesis   cybran    cybran      0   6   0   0.0  10620  0 0.0
+pair easy      nemesis   cybran    aeon        1   5   0  16.7   8951  0 0.0
+pair easy      nemesis   cybran    seraphim    0   6   0   0.0   8361  0 0.0
+pair easy      nemesis   aeon      uef         1   5   0  16.7   8512  0 0.0
+pair easy      nemesis   aeon      cybran      1   5   0  16.7   9868  0 0.0
+pair easy      nemesis   aeon      aeon        3   3   0  50.0   7946  0 0.0
+pair easy      nemesis   aeon      seraphim    0   6   0   0.0   8930  0 0.0
+pair easy      nemesis   seraphim  uef         2   4   0  33.3   9906  0 0.0
+pair easy      nemesis   seraphim  cybran      0   6   0   0.0  12272  0 0.0
+pair easy      nemesis   seraphim  aeon        0   6   0   0.0  10065  0 0.0
+pair easy      nemesis   seraphim  seraphim    0   6   0   0.0  10565  0 0.0
+pair normal    hard      uef       uef         2   4   0  33.3  12176  0 0.0
+pair normal    hard      uef       cybran      2   4   0  33.3  15904  0 0.0
+pair normal    hard      uef       aeon        3   3   0  50.0   9350  0 0.0
+pair normal    hard      uef       seraphim    0   6   0   0.0   8739  0 0.0
+pair normal    hard      cybran    uef         2   4   0  33.3  12540  0 0.0
+pair normal    hard      cybran    cybran      2   4   0  33.3  13457  0 0.0
+pair normal    hard      cybran    aeon        3   3   0  50.0   9672  0 0.0
+pair normal    hard      cybran    seraphim    2   4   0  33.3  14119  0 0.0
+pair normal    hard      aeon      uef         0   6   0   0.0  12172  0 0.0
+pair normal    hard      aeon      cybran      0   6   0   0.0  11092  0 0.0
+pair normal    hard      aeon      aeon        1   5   0  16.7  11525  0 0.0
+pair normal    hard      aeon      seraphim    0   6   0   0.0   8237  0 0.0
+pair normal    hard      seraphim  uef         2   4   0  33.3   9684  0 0.0
+pair normal    hard      seraphim  cybran      3   3   0  50.0  12207  0 0.0
+pair normal    hard      seraphim  aeon        3   3   0  50.0   7770  0 0.0
+pair normal    hard      seraphim  seraphim    2   4   0  33.3  14669  0 0.0
+pair normal    fortress  uef       uef         1   5   0  16.7  17937  0 0.0
+pair normal    fortress  uef       cybran      1   5   0  16.7  15470  0 0.0
+pair normal    fortress  uef       aeon        2   4   0  33.3  12089  0 0.0
+pair normal    fortress  uef       seraphim    1   5   0  16.7  15043  0 0.0
+pair normal    fortress  cybran    uef         1   5   0  16.7  14369  0 0.0
+pair normal    fortress  cybran    cybran      1   5   0  16.7  16034  0 0.0
+pair normal    fortress  cybran    aeon        3   3   0  50.0  13993  0 0.0
+pair normal    fortress  cybran    seraphim    2   4   0  33.3  15990  0 0.0
+pair normal    fortress  aeon      uef         0   6   0   0.0  10270  0 0.0
+pair normal    fortress  aeon      cybran      1   5   0  16.7  13213  0 0.0
+pair normal    fortress  aeon      aeon        2   4   0  33.3  10957  0 0.0
+pair normal    fortress  aeon      seraphim    0   6   0   0.0  12211  0 0.0
+pair normal    fortress  seraphim  uef         1   5   0  16.7  22148  0 0.0
+pair normal    fortress  seraphim  cybran      3   2   1  58.3  19743  1 0.0
+pair normal    fortress  seraphim  aeon        3   3   0  50.0  12104  0 0.0
+pair normal    fortress  seraphim  seraphim    0   6   0   0.0  17432  0 0.0
+pair normal    nemesis   uef       uef         2   4   0  33.3  15013  0 0.0
+pair normal    nemesis   uef       cybran      2   4   0  33.3  12685  0 0.0
+pair normal    nemesis   uef       aeon        2   4   0  33.3  11830  0 0.0
+pair normal    nemesis   uef       seraphim    1   5   0  16.7  10797  0 0.0
+pair normal    nemesis   cybran    uef         2   4   0  33.3  10647  0 0.0
+pair normal    nemesis   cybran    cybran      4   2   0  66.7  15680  0 0.0
+pair normal    nemesis   cybran    aeon        3   3   0  50.0  11852  0 0.0
+pair normal    nemesis   cybran    seraphim    2   4   0  33.3  12149  0 0.0
+pair normal    nemesis   aeon      uef         0   6   0   0.0  10067  0 0.0
+pair normal    nemesis   aeon      cybran      0   6   0   0.0   9214  0 0.0
+pair normal    nemesis   aeon      aeon        0   6   0   0.0  11612  0 0.0
+pair normal    nemesis   aeon      seraphim    0   6   0   0.0   8381  0 0.0
+pair normal    nemesis   seraphim  uef         2   4   0  33.3  13019  0 0.0
+pair normal    nemesis   seraphim  cybran      3   3   0  50.0  14133  0 0.0
+pair normal    nemesis   seraphim  aeon        4   2   0  66.7   9570  0 0.0
+pair normal    nemesis   seraphim  seraphim    3   3   0  50.0   9398  0 0.0
+pair hard      fortress  uef       uef         2   3   1  41.7  22622  1 0.0
+pair hard      fortress  uef       cybran      5   1   0  83.3  21210  0 0.0
+pair hard      fortress  uef       aeon        4   2   0  66.7  10862  0 0.0
+pair hard      fortress  uef       seraphim    1   5   0  16.7  15319  0 0.0
+pair hard      fortress  cybran    uef         1   5   0  16.7  21132  0 0.0
+pair hard      fortress  cybran    cybran      2   4   0  33.3  19447  0 0.0
+pair hard      fortress  cybran    aeon        2   4   0  33.3  13261  0 0.0
+pair hard      fortress  cybran    seraphim    0   5   1   8.3  15778  1 0.0
+pair hard      fortress  aeon      uef         0   6   0   0.0  16024  0 0.0
+pair hard      fortress  aeon      cybran      2   4   0  33.3  15372  0 0.0
+pair hard      fortress  aeon      aeon        3   3   0  50.0  12072  0 0.0
+pair hard      fortress  aeon      seraphim    3   3   0  50.0  10228  0 0.0
+pair hard      fortress  seraphim  uef         4   2   0  66.7  18980  0 0.0
+pair hard      fortress  seraphim  cybran      4   2   0  66.7  21442  0 0.0
+pair hard      fortress  seraphim  aeon        5   1   0  83.3  10394  0 0.0
+pair hard      fortress  seraphim  seraphim    1   5   0  16.7  18597  0 0.0
+pair hard      nemesis   uef       uef         2   4   0  33.3  12928  0 0.0
+pair hard      nemesis   uef       cybran      5   1   0  83.3  11458  0 0.0
+pair hard      nemesis   uef       aeon        3   3   0  50.0  11874  0 0.0
+pair hard      nemesis   uef       seraphim    3   3   0  50.0  10495  0 0.0
+pair hard      nemesis   cybran    uef         2   4   0  33.3  10079  0 0.0
+pair hard      nemesis   cybran    cybran      3   3   0  50.0  12043  0 0.0
+pair hard      nemesis   cybran    aeon        3   3   0  50.0  12110  0 0.0
+pair hard      nemesis   cybran    seraphim    3   3   0  50.0  12114  0 0.0
+pair hard      nemesis   aeon      uef         2   4   0  33.3   7678  0 0.0
+pair hard      nemesis   aeon      cybran      3   3   0  50.0   9225  0 0.0
+pair hard      nemesis   aeon      aeon        3   3   0  50.0   7496  0 0.0
+pair hard      nemesis   aeon      seraphim    3   3   0  50.0   9916  0 0.0
+pair hard      nemesis   seraphim  uef         3   3   0  50.0  15544  0 0.0
+pair hard      nemesis   seraphim  cybran      4   2   0  66.7  13681  0 0.0
+pair hard      nemesis   seraphim  aeon        4   2   0  66.7  10773  0 0.0
+pair hard      nemesis   seraphim  seraphim    4   2   0  66.7  10878  0 0.0
+pair fortress  nemesis   uef       uef         5   1   0  83.3  14404  0 0.0
+pair fortress  nemesis   uef       cybran      5   1   0  83.3  16151  0 0.0
+pair fortress  nemesis   uef       aeon        4   2   0  66.7  13655  0 0.0
+pair fortress  nemesis   uef       seraphim    3   2   1  58.3  22690  1 0.0
+pair fortress  nemesis   cybran    uef         3   3   0  50.0  14520  0 0.0
+pair fortress  nemesis   cybran    cybran      4   2   0  66.7  17964  0 0.0
+pair fortress  nemesis   cybran    aeon        3   3   0  50.0  18033  0 0.0
+pair fortress  nemesis   cybran    seraphim    2   4   0  33.3  16051  0 0.0
+pair fortress  nemesis   aeon      uef         2   4   0  33.3   9563  0 0.0
+pair fortress  nemesis   aeon      cybran      3   3   0  50.0  11240  0 0.0
+pair fortress  nemesis   aeon      aeon        3   3   0  50.0  10338  0 0.0
+pair fortress  nemesis   aeon      seraphim    0   6   0   0.0  14678  0 0.0
+pair fortress  nemesis   seraphim  uef         4   2   0  66.7  15173  0 0.0
+pair fortress  nemesis   seraphim  cybran      4   2   0  66.7  13395  0 0.0
+pair fortress  nemesis   seraphim  aeon        4   2   0  66.7   9634  0 0.0
+pair fortress  nemesis   seraphim  seraphim    3   3   0  50.0  11100  0 0.0

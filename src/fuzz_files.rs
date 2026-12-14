@@ -38,6 +38,7 @@ fn sample_replay(rng: &mut Rng, cmds: usize) -> Replay {
                 victory,
                 unit_cap: 500 + rng.below(1000) as u32,
                 share: [ShareCondition::Destroy, ShareCondition::FullShare, ShareCondition::UntilDeath][rng.below(3)],
+                eco_ranks: rng.below(2) == 0,
             },
             mods: Vec::new(),
             rules: crate::skirmish::RULES_VERSION,

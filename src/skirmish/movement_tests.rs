@@ -293,3 +293,125 @@ fn formation_detour_field_leads_around_the_wall_through_the_gap() {
     w.run(1500);
     assert!(ids.iter().all(|id| w.unit(*id).unwrap().orders.is_empty()), "everyone arrived");
 }
+
+/// Hostile coordinates are clamped where commands enter the sim; real orders pass unchanged.
+#[test]
+fn command_coordinates_are_bounded() {
+    use crate::skirmish::{COMMAND_COORD_BOUND, Command};
+    let m = Command::FormationMove {
+        units: vec![1],
+        x: i64::MAX,
+        y: i64::MIN,
+        facing_mrad: 7,
+        spacing: i64::MAX,
+        queue: false,
+    };
+    let Command::FormationMove { x, y, facing_mrad, spacing, .. } = m.bounded() else { unreachable!() };
+    assert_eq!((x, y, facing_mrad, spacing), (COMMAND_COORD_BOUND, -COMMAND_COORD_BOUND, 7, COMMAND_COORD_BOUND));
+    let real = Command::Move { units: vec![1], x: 81_920_000, y: -5, queue: true };
+    assert_eq!(real.clone().bounded(), real);
+    let f = Command::Ferry { transports: vec![], from: (i64::MIN, 3), to: (4, i64::MAX), queue: false };
+    let Command::Ferry { from, to, .. } = f.bounded() else { unreachable!() };
+    assert_eq!((from, to), ((-COMMAND_COORD_BOUND, 3), (4, COMMAND_COORD_BOUND)));
+}
+
+/// Distance of formation member `id` from its moving slot this tick (milli), or `None` once it
+/// left its formation.
+fn slot_lag(w: &Skirmish, id: UnitId) -> Option<i64> {
+    let u = w.unit(id)?;
+    let f = w.formations.get(&u.formation)?;
+    let m = f.members.iter().find(|m| m.id == id)?;
+    let g = w.layer_grid(f.layer);
+    let (t, _) = f.member_target(m, (u.pos.x, u.pos.y), g);
+    Some(isqrt(dist_sq(t, (u.pos.x, u.pos.y))))
+}
+
+/// Phase 152 (rules 34), the Phase 151 leftover "Cybran / Bloom formation catch-up drift": a
+/// formation marches at its slowest member's speed and its anchor starts far enough forward
+/// that nobody begins ahead of its moving slot, so a slowest member that starts behind its slot
+/// (here a 3 m/s direct-fire unit at the back of the block, ranked into the front row) had no
+/// speed to spare and never closed the gap (rules 33: 17.0 m behind at 3 s, 17.1 m at 30 s).
+/// The anchor now paces for it (farust design, see `formation`), so the gap closes, while no
+/// member moves faster than 5 % over its top speed in any tick and nobody reverses.
+#[test]
+fn formation_slowest_member_closes_a_start_lag() {
+    let mut w = test_world(21);
+    let mut slow = w.catalog.types["RT"].clone();
+    slow.id = "RSLOWT".into();
+    slow.speed_per_tick = 300;
+    slow.motion = MotionSpec::default_for(NavDomain::Land, 300, false);
+    w.catalog.types.insert("RSLOWT".into(), slow);
+    // The slow tank first (lowest id: front-row slot), behind the three fast ones.
+    let s = w.spawn_unit(0, "RSLOWT", (48 * SCALE, 62 * SCALE)).unwrap();
+    let mut ids = vec![s];
+    for y in [58, 62, 66] {
+        ids.push(w.spawn_unit(0, "RT", (60 * SCALE, y * SCALE)).unwrap());
+    }
+    w.issue(0, Command::Move { units: ids.clone(), x: 200 * SCALE, y: 62 * SCALE, queue: false });
+    let pos = |w: &Skirmish, id: UnitId| {
+        let u = w.unit(id).unwrap();
+        (u.pos.x, u.pos.y)
+    };
+    let mut prev: Vec<(i64, i64)> = ids.iter().map(|&id| pos(&w, id)).collect();
+    let mut prev_step: Vec<Option<(i64, i64)>> = vec![None; ids.len()];
+    let (mut early, mut reversals, mut worst_pct) = (0, 0, 0);
+    for tick in 1..=300 {
+        w.step();
+        for (i, &id) in ids.iter().enumerate() {
+            let now = pos(&w, id);
+            let v = (now.0 - prev[i].0, now.1 - prev[i].1);
+            let speed = w.unit(id).unwrap().speed;
+            worst_pct = worst_pct.max(isqrt(dist_sq(prev[i], now)) * 100 / speed);
+            let moving = v.0.abs() + v.1.abs() > 5;
+            if let Some(p) = prev_step[i]
+                && moving
+                && (v.0 as i128) * (p.0 as i128) + (v.1 as i128) * (p.1 as i128) < 0
+            {
+                reversals += 1;
+            }
+            prev_step[i] = if moving { Some(v) } else { None };
+            prev[i] = now;
+        }
+        if tick == 30 {
+            early = slot_lag(&w, s).expect("in formation");
+        }
+    }
+    let late = slot_lag(&w, s).expect("still in formation");
+    let fast_late: Vec<i64> = ids[1..].iter().filter_map(|&id| slot_lag(&w, id)).collect();
+    eprintln!(
+        "slow member lag {early} -> {late}; fast {fast_late:?}; peak {worst_pct} % of top speed; reversals {reversals}"
+    );
+    assert!(early > 8 * SCALE, "starts well behind its slot: {early}");
+    assert!(late < SCALE, "the gap closes: {early} -> {late}");
+    assert!(fast_late.iter().all(|&l| l < SCALE), "faster members settle: {fast_late:?}");
+    assert!(worst_pct <= 105, "a member ran {worst_pct} % of its top speed");
+    assert_eq!(reversals, 0, "no member reverses");
+}
+
+/// Phase 152 (rules 34): the anchor paces only for members within the block's reach (`depth +
+/// 4 spacings`): once the block itself has formed up it marches at full speed, although a
+/// straggler of the same speed is still ~80 m behind (it never closes, as before rules 34).
+#[test]
+fn formation_far_straggler_does_not_slow_the_block() {
+    let mut w = test_world(26);
+    let mut ids: Vec<UnitId> = (0..4)
+        .map(|i| w.spawn_unit(0, "RT", ((100 + 4 * (i % 2)) * SCALE, (120 + 4 * (i / 2)) * SCALE)).unwrap())
+        .collect();
+    let straggler = w.spawn_unit(0, "RT", (20 * SCALE, 120 * SCALE)).unwrap();
+    ids.push(straggler);
+    w.issue(0, Command::Move { units: ids.clone(), x: 300 * SCALE, y: 120 * SCALE, queue: false });
+    w.run(70);
+    let fid = w.unit(ids[0]).unwrap().formation;
+    assert_ne!(fid, 0, "moving as a formation");
+    let block: Vec<i64> = ids[..4].iter().filter_map(|&id| slot_lag(&w, id)).collect();
+    assert!(block.iter().all(|&l| l < SCALE), "the block has formed up: {block:?}");
+    let x0 = w.formations[&fid].travelled;
+    w.run(50);
+    let moved = w.formations[&fid].travelled - x0;
+    let speed = w.formations[&fid].speed;
+    let behind = slot_lag(&w, straggler).expect("straggler still in formation");
+    assert!(behind > 60 * SCALE, "straggler far behind: {behind}");
+    // Members a few centimetres behind their slot still pace by `lag / 10`; a straggler inside
+    // the reach would hold the block near half speed.
+    assert!(moved >= 49 * speed, "anchor held back by the straggler: {moved} in 50 ticks at {speed}/tick");
+}

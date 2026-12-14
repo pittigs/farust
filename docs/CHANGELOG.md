@@ -8,8 +8,761 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v29 — current (protocol v31, replay header v9, settings schema 16)
+### rules v42 — current (protocol v34, replay header v11, save v3, settings schema 20)
 
+- **Phase 205: AI air war** (rules bump; AI only; replays of rules 41 play in the archived
+  build `3fc4566`).
+  - The AIs from normal up now fight in the air on land maps too. Once their land army can
+    hold the first wave (or the enemy flies, or at 12 minutes), they build air factories by
+    income and send an air scout over the map. Bombers and gunships fly in pairs against
+    engineers, extractors and lone structures, and skip targets their flak covers.
+    Interceptors and mobile anti-air come only once the enemy flies. Idle aircraft go home.
+  - Land maps, four FA factions: at 10 minutes 66–86 % of the armies have air, up from
+    28–62 %. By 20 minutes they fly 11–26 sorties and shoot down 6–13 enemy aircraft per army.
+    Before, normal flew none, and hard shot down 4.5. hard's first air factory now comes at
+    7.8 minutes instead of 11.8.
+  - Every level from normal up beats its pre-change self (55–73 % score, 240 games each);
+    easy is unchanged. normal plays a lighter air war than hard (half the share, and only
+    after its full first wave). The benchmark AIs (`hard52`, `hard19`, stand-ins, adaptive
+    floor) keep the old air. Details in `docs/PLAN.md`.
+
+### rules v41 (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 204: AI power — generators at the factories** (rules bump; AI only; replays of
+  rules 40 play in the archived build `417472e`).
+  - The menu AIs (easy, normal, hard, Fortress, Nemesis) put every generator flush against
+    a land or air factory side while one is free (FA adjacency: cheaper production), then
+    in compact rows against their other generators. They no longer scatter singles across
+    the base and never build into a factory's roll-off lane. Generators touching a factory
+    or another adjacency partner at 10 minutes: 6–9 % → 90–100 % (the four FA factions).
+    Factory exits sealed by the AI's own buildings at 10 minutes: 83 of 1 067 → 15 of 1 061.
+  - `normal` stops adding T1 generators at 20 once T2 / T3 power stands: 32 → 25 T1
+    generators on average at 30 minutes; the T1 share of its energy income at 30 minutes
+    falls from 38 % to 24 %.
+  - Late game: an idle T1 engineer reclaims a T1 generator that touches nothing once T2 /
+    T3 power carries the drain and the income stays above the AI's target without it.
+  - Stuck on a poor start (past 4 minutes on fewer than 4 extractors, in a mass stall),
+    the AIs no longer start more T1 generators at once than their mass income feeds, so
+    engineers keep taking extractors (Varga Pass).
+  - Every level plays at least even against its pre-change self (240 games each on four
+    maps: 50–54 % score). In the 960-game level matrix the largest move is normal against
+    Nemesis (8 → 26 %). The benchmark AIs (`hard52`, `hard19`, stand-ins, adaptive floor)
+    keep the old siting. Details in `docs/PLAN.md`.
+
+### rules v40 (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 203: builders build only what their blueprint allows** (rules bump; replays of
+  rules 39 play in the archived build `9a3d38f`).
+  - A construction order is accepted only if the builder's own blueprint lists the structure
+    (FA `Economy.BuildableCategory`, plus the engineering-suite upgrades for commanders). Any
+    engineer used to be able to place any of its faction's main structures, so a T1 engineer
+    could start a T2 shield, a T2 / T3 generator, missile sites or the experimental (owner
+    report). The player's build card already followed the blueprint (except Cybran's T2 / T3
+    engineers, which showed an upgrade-only shield stage) and now uses the same rule as the
+    sim. Engineering drones build nothing. Assisting a build stays open to every engineer.
+  - Every AI level, the campaign base managers and the content factions' AI pick an engineer
+    that may start the job and make one of the needed tier first. The commander no longer
+    orders T2 structures without its engineering upgrade, so the AIs' refused orders fell
+    from 3–38 to 0–0.2 per game. Strength against rules 39 (all levels against each other,
+    960 games): no pooled row moved more than 6 points. T2 power timing in 8-army games is
+    unchanged (median 14.6 min).
+  - Campaign bases whose only builders were engineering drones (X1CA_006 Fletcher) or T2
+    engineers next to a T3 generator (X1CA_001) no longer rebuild those structures.
+  - Details in `docs/PLAN.md`.
+
+### rules v39 (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 190: commander pathing and construction sites** (rules bump; replays of rules 38
+  play in the archived build `4ea1124`).
+  - **Construction sites** block once their builder starts them, as in FA. Units standing on
+    a started site are pushed off. A builder standing on its own site steps off first (the
+    commander used to build under itself: 124 of 800 ticks in a scripted queue). Mobile
+    builders still lay eggs under themselves.
+  - **Buildings are obstacles.** Every structure blocks the 4 m path cell under its centre
+    and the cells its FA footprint (+ 0.5 m) covers; 1 × 1 and 2 × 2 buildings used to block
+    nothing. Ground units keep out of every footprint: they steer round it and are pushed
+    off it, never shoved in by a crowd. Commanders on SCMP_009 (8 AIs, first 10 minutes,
+    7 seeds) spent 5 696 ticks inside buildings and 18 028 inside sites; now 0 and 0, with
+    fewer stalls (3 579 → 3 179). They walk round bases now, so legs are longer (mean 114 %
+    → 130 % of the straight line; worst 765 % → 402 %).
+  - **Builders** a few metres short of build range walk straight in when the line is clear,
+    instead of looping round the base on the 4 m grid.
+  - **Hover shake fixed.** A group move re-issued where the block already stands flipped the
+    formation 180° each time (the AI re-issues every few seconds), so blocks of hovers swapped
+    sides on the spot (~480 m shuffled per type per minute in a probe; now 1–28 m). Re-issues
+    keep the facing and, for a re-issue where the block stands, each member's slot; slots moved off buildings no longer land on a
+    neighbour's.
+  - **Hovering.** Content hover units (Lattice drones, Hopper, …) render as hovers at their
+    blueprint elevation; they were drawn on the ground (presentation only).
+  - **Sealed-in factories.** A factory whose exit lies in a pocket that dense base buildings
+    seal off at a map edge no longer rolls units into it (one FA-vs-FA game had 828 UEF units
+    stuck at home and drew).
+  - **FA-vs-FA balance** (hard AI, 100 games per pairing against rules 38): UEF vs Aeon
+    41 % → 36 %, UEF vs Seraphim 17 % → 17 %. No faction data changed. The two `nemesis`
+    climb tests are red on this rule set: hard now holds the Phase 134 stand-in's rush
+    (details in `docs/PLAN.md`).
+  - Details in `docs/PLAN.md`.
+
+### rules v38 (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 200: real network ping in the multiplayer status line** (protocol v34; rules,
+  replays, saves and sim hashes unchanged).
+  - **What was wrong.** `PING` was the time from sending a turn to receiving that turn's
+    bundle. That includes the wait for the other players to reach the same turn: each game
+    runs its own clock, and the one that finished loading first stays ahead. Two games on
+    one machine showed about 100 ms although the network round trip was 0.2 ms.
+  - **Now `PING` is the real network round trip.**
+    - Direct, relayed and Steam games (TCP) send a small echo request once per second. The
+      other side's network thread answers it at once.
+    - UDP games use the round trip the reliable channel already measures.
+    - In games with more than two players the line shows the slowest other player.
+  - **The old number is still there, named `TURN`:** `NET A0 P2 PING 1MS TURN 98MS BUF 2/2
+    LAG 2`. `TURN` is new in all eleven languages.
+  - **Colours.** The ping turns gold above 150 ms and red (orange in colour-blind mode)
+    above 300 ms.
+  - **Per player.** In multiplayer the top-right score pod shows each other player's ping
+    left of their score. Clients and observers see players beyond the host as their own
+    round trip plus the host's.
+  - **Not compatible with protocol 33.** This build does not connect to protocol-33 builds
+    (the current game-night build) or Steam lobbies of protocol 33. Ship it together with a
+    matching rendezvous / relay server build.
+  - **New: `farust net-ping-check`** shows the real ping next to `TURN` on loopback (TCP,
+    UDP, relay; optional delay and a late peer), without a window.
+
+- **Phase 197: economy ranks + death-explosion audit.**
+  - **New lobby option "ECO RANKS" (on by default in the lobby; headless tools and
+    tests keep it off).** Economy buildings that produce — power generators of every
+    tier, hydrocarbon plants, mass extractors and mass fabricators of all seven
+    factions — earn up to 5 ranks by producing (4/9/15/22/30 minutes of full-rate
+    production of their own blueprint rate). Each rank adds +5 % output (at most
+    +25 %), shown as teal pips in the selection panel and in the end-of-match
+    statistics. Upgrades restart at rank 0; captured buildings keep their rank.
+    With the option off the game plays exactly by the original rules (hashes and
+    replays of older versions are unaffected; the option is in the replay and the
+    multiplayer handshake).
+  - **Death explosions audited against the original.** Every FA death weapon,
+    experimental death blast and air-crash value now matches the install, and
+    `balance-parity` checks all 206 death/crash values. One fix: aircraft that die
+    while landed no longer deal crash damage; only aircraft killed in the air do
+    (as in the original). Hydrocarbon plants and mass storage correctly do not
+    explode; energy storage does.
+
+### rules v37 (protocol v32, replay header v10, settings schema 20)
+
+- **Phase 196: the hard AI techs up its power** (AI only; rules, replays and sim hashes
+  unchanged).
+  - **Problem.** The hard AI answered every energy shortfall with the tier of whichever
+    builder went idle. Its T1 engineers filled the engineer cap, so an 8-army game ended with
+    80+ T1 generators per army and often no T2 or T3 generator.
+  - **New rules** (profile knob `power_tech`, on for `hard` and so for Nemesis and the strategy
+    plans; `normal`, `easy` and the benchmarks are unchanged):
+    - power is built at the army's highest affordable generator tier, by a builder of that
+      tier;
+    - lower-tier engineers assist it instead of adding T1;
+    - T1 is built only in the opening or in a real energy emergency;
+    - the frontier land factory goes T2 at 10 T1 generators;
+    - each new factory tier first makes its own engineers;
+    - stale generator orders are re-tasked;
+    - T1 generators are reclaimed near the unit cap.
+  - **SCMP_009, 8 armies.**
+    - T1 generators per army at 40 min: 84 → 23.
+    - T1 share of energy at 30 min: 87 % → 31 %.
+    - First T2 engineer: 21.6 → 8.9 min (median). First T2 generator: 32.2 → 14.9 min.
+  - **Strength.** Held-out seeds 301–310, 300 mirror games:
+    - 56.7 % (+30 Elo) against the previous hard, no map or faction below 42 %;
+    - 49.8 % against `hard52`.
+  - **Lattice Wells.** With `power_tech`, Wells still under construction count against the
+    energy income. Without that, the hard Lattice AI on rules 37 ordered Wells until they took
+    all stored energy every tick and nothing could be built again.
+  - **Coach suite.** `farust coach suite` and the Phase 105 exit tests now play a frozen
+    profile, `data/ai/coach-suite.profile` (the hard AI before this phase), so tuning the
+    hard AI no longer moves the coach's detection test.
+  - **Network.** The AI digest changes, so online peers on older builds are refused.
+  - **New command.** `farust ai-tune power` measures any AI's power build-up per army over
+    time.
+
+- **Phase 195: team resource sharing.**
+  - **What it does.** In a team game you can give each ally a share of your income: per ally,
+    separately for mass and energy, a whole percentage of what you produce. It keeps flowing
+    every tick until you change it. Your shares of one resource add up to at most 100 %.
+  - **The rule.** The share is taken from your own gross production only (extractors,
+    generators, fabricators and the like, not reclaim or what allies send you), after your
+    structures' upkeep and before storage fills. You never go into debt to pay a share, and
+    an ally whose storage is full leaves the rest with you. Shares to a defeated army, or to
+    an army that is no longer your ally, end by themselves. The maths is integer-only and
+    conserves every unit, so lockstep games and replays stay in sync.
+  - **Panel.** `Ctrl+Shift+T`, or click the **SHARE** badge on the economy bar, opens the
+    team-share panel: per ally a mass and an energy slider, a typed value, quick buttons
+    0 / 10 / 25 / 50 and −/+ 5, and the flow per second. A summary shows gross income, what
+    goes out (and to whom), what comes in (and from whom), and net. Keyboard: Up / Down pick
+    a slider, Left / Right step 5 (Shift: 1), digits + Enter type a value, Esc closes.
+    Gamepads reach it through the pad key menu.
+  - **Badge.** The economy bar shows what you give and receive per second. The tooltip names
+    every ally and percentage. Observers and replays see every army's shares, read-only.
+  - **AI.** Normal, hard and Nemesis AIs share part of a sustained surplus with a stalling
+    teammate, and stop before they would starve themselves. In AI team matches this changes
+    who wins within the noise. 1v1 games are bit-identical.
+  - **Stats.** The score screen adds MASS −/+ and ENGY −/+ columns (given / received) when
+    anyone shared. The coach report and the Analysis summary show the same totals. Share
+    changes appear as SHARE bookmarks on the replay timeline.
+  - **Versions.** Rules 34 → 35, protocol 31 → 32 (new command `SetShare`). Replays from
+    rules 34 play in the archived build (`farust legacy`). Saves carry the shares without a
+    format change.
+
+### rules v36 (protocol v31, replay header v10, settings schema 20)
+
+- **Phase 199: Fortress AI** (no rules, protocol or settings change; the existing AI
+  levels play exactly as before). A new AI level for every faction that builds layered
+  defences and attacks well. Pick **Fortress** for an AI slot in the skirmish lobby, or use
+  `--ai fortress`.
+  - **Defence rings.** It plans rings on the paths the enemy actually walks to its base and
+    strengthens the side it is attacked from.
+  - **Defences by tech.** Point defence, anti-air and walls; then flak, shields, missile
+    defence and artillery; T3 defences later. Each extractor cluster gets a small outpost.
+  - **Building crew.** A crew of engineers rebuilds lost defences first and repairs damaged
+    ones.
+  - **Siege.** From T2 it pushes forward artillery firebases toward your base.
+  - **Attacks.** It attacks as hard does, but only with a clearer edge and a bigger army.
+    It also counter-attacks right after beating off your attack, and pushes when T3 or an
+    experimental arrives.
+  - **Commander.** It upgrades its commander.
+  - **Fair play.** No resource or vision bonus.
+  - **Strength against hard.** Against hard on Varga Pass, Open Palms and Winter Duel, with
+    the four FA factions mirrored, it wins 58 % of 36 games, loses 36 % and reaches the
+    time limit in 6 %. Hard wins 67 % on the same seeds and starts; the gap is within
+    sampling noise.
+  - **Defences in place.** It has 14 defences standing at 20 minutes, against hard's 6. It
+    spends 2.5 times hard's share of mass on defences. Its defences score 9 times as many
+    kills.
+  - **Other opponents.** It beats normal in 79 % of 24 games and Nemesis in 62 % of 24.
+    Hard's figures are 92 % and 58 %.
+  - **Known gaps.** It reaches T3 about 2 minutes later than hard, and its artillery
+    firebases mostly pay off only for Cybran (`docs/PLAN.md`, Phase 199).
+  - **New command.** `farust fortress-report` measures it: win rates, defences standing,
+    waves, a base report, `--team` 2v2 and `--trace`.
+
+- **Phase 193: mobile artillery and missile launchers match FA** (rules 36; rules-35 replays
+  play in the archived build).
+  - **Units.** The T1 and T3 mobile artillery of all four factions and the T2 mobile missile
+    launchers. The owner reported that their attacks and look were wrong; checked against
+    the original game's data.
+  - **Shells.** They now fly FA's ballistic arc (gravity 4.9, high arc, slower muzzle
+    velocity up close). A Lobo shell at 28 m takes 5.2 s and climbs 17 m; before, 2.0 s and
+    7 m.
+  - **Spread and leading.** Shells land inside FA's `FiringRandomness` spread and lead
+    moving targets. Before, they never missed a standing target and never hit a moving one.
+  - **Fragments.** Lobo and Zthuee shells split into their five fragments.
+  - **Dead zone.** No weapon fires inside its `MinRadius`.
+  - **Unpacking.** The Demolisher, Trebuchet and Suthanus stop and unpack (1.0 / 1.6 / 1.0 s)
+    before their first shot. The UEF missile launcher opens its hatch (3.3 s).
+  - **Missiles.** They accelerate from 3 to 12 m/s, follow their target and can be shot down
+    by tactical missile defence. Before, they were slow lobbed shells.
+  - **Medusa stun.** It hits only T1 and T2 units, as in FA.
+  - **Look.** Barrels elevate to the real launch angle (T3 up to 75°), so shells visibly
+    climb and fall.
+  - **New command.** `farust balance-parity --artillery` checks 58 rows against FA
+    (58 / 58; the old sim: 5 / 58).
+  - **AI win rates move.** Lobo and Zthuee now do their full five-fragment damage, so
+    UEF and Seraphim gain. Hard AI FA vs FA, 200 games each:
+    - UEF beats Aeon 12.5 → 55.5 %;
+    - Aeon beats Seraphim 86 → 41.5 %;
+    - Cybran beats Seraphim 100 → 69 %;
+    - UEF beats Cybran 0.5 → 17 %.
+
+    No faction data was changed to compensate.
+  - **Not changed.** Numbers where FAF differs from the original game, such as the 25 m dead
+    zone of FAF's T3 artillery, stay at the original's values.
+  - **Known issue.** The Trebuchet's impact still shows a dark fan of quads. This comes from
+    the particle blend mode and is not new; see `docs/PLAN.md` Phase 193.
+
+### rules v35 (protocol v31, replay header v10, settings schema 20)
+
+- **Phase 191: faction symbols, unique build looks, lobby faction fallback** (presentation and
+  UI only; rules, replays and sim hashes unchanged).
+  - **Symbols.** The original factions' commanders draw a figure instead of an octagon, which
+    read as FA's experimental symbol. Only real experimentals keep that symbol. Mobile
+    factories, network nodes, haulers and the Spore Bearer get their role glyph instead of the
+    generic one. A test and a `farust presentation --coverage` line guard it.
+  - **Construction looks.** Each original faction builds its own way:
+    - Bloom: roots grip the ground, a stalk grows and the plates unfold; builders graft with
+      sap tendrils.
+    - Rustborn: a girder cage goes up, then plates are welded on; builders use a welding arc
+      with sparks.
+    - Lattice: crystal fills a violet wireframe from the core outwards; builders spin light
+      threads.
+
+    The style is selected by `ConstructionStyle` in the faction definition. There is no
+    measurable frame-time cost. New tools: `farust construction snapshot` and
+    `bench-render --construction`.
+  - **Fix.** Aeon and Seraphim build beams no longer turn into white planks when a second
+    renderer shares the unit cache.
+  - **Lobby.** Saved setups and presets keep factions by key (settings schema 20, with
+    migration). A setup naming an unavailable faction marks the slot "(missing)", names the
+    package and disables START; it never silently becomes UEF. SELECT FOR SKIRMISH on Faction
+    Select saves the content package as enabled. A stale absolute content path falls back to
+    the bundled package.
+
+- **Phase 198: visible commander upgrades.**
+  - **Upgrades tab.** Selecting a commander or support commander shows an **Upgrades** tab
+    beside the T1–T4 tech tabs, in the Modern and Classic HUD.
+  - **Controls.** K toggles the panel. Shift+K picks the next installable upgrade and K
+    installs it; Esc closes the panel. The gamepad build radial has an Upgrades ring.
+  - **Panel.** Grouped by slot. Each row shows:
+    - icon, name, mass, energy and build time at the commander's own build rate;
+    - a one-line effect, or why the row is locked;
+    - remove and cancel buttons.
+
+    Tooltips carry FA's full description.
+  - **Hint.** A first-time hint points at the tab after 3 minutes of play.
+  - **Audit.** A scripted audit runs every enhancement of every commander: cost, time,
+    effect, prerequisites, slots and replay. Results and open gaps are in `docs/PLAN.md`.
+  - **Sim fixes (rules 35).** Rustborn Overclock now costs the documented 5 hp/s of
+    regeneration. The Aeon support commander's Stability Suppressant now widens its gun's
+    blast radius. Games without these two upgrades are unchanged.
+
+### rules v34 (protocol v31, replay header v10, settings schema 19)
+
+- **Phase 192: FA factories no longer swing invented door parts** (presentation only; rules,
+  replays and sim hashes unchanged). A name-based "procedural door" guess left over from
+  Phase 61 rotated factory rings, pads, pods and build arms on every production cycle —
+  producing Cybran and Aeon factories showed pale, displaced sub-parts (the owner's
+  screenshots). FA factories now move only through their blueprint clips (Cybran build-arm
+  loops, the Cybran/UEF air-factory platform), as in the original game; the new factions'
+  factories are unchanged.
+
+- **Phase 194: naval units and moving water** (presentation only; rules, replays and sim
+  hashes unchanged — `sim-run` hash stays `35db8f2bd7a6faf2`).
+  - **Water moves again.** The shader clock sat in a camera uniform that was only rewritten
+    when the camera moved, so waves, shore surf, reflections and wakes froze between
+    scrolls. The clock now advances every frame (also while paused or at speed 0, unless
+    reduced-motion is set), with a regression test that renders a fixed-camera water view
+    one second apart at every water quality.
+  - **Every turret aims on its own.** A ship's weapons each slew at their blueprint speed,
+    elevate within their FA pitch arc, stay inside their yaw arc about the turret's bind
+    facing (stern turrets face aft), and rest when their weapon cannot hit the current
+    target — a battleship's AA no longer follows its main guns. Muzzle flashes come from
+    the firing weapon's own muzzle bones.
+  - **Submarines ride submerged** (FA `SUBMERSIBLE` units and the Bloom Eel / Rustborn
+    Diver): hull under the waterline, no bow wake and no wake ribbon.
+  - Two sim faults are documented in `docs/PLAN.md` and left open for a rules-35 change:
+    turrets can still fire outside their yaw arc, and surface guns can still hit submerged
+    submarines.
+
+- **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
+  and sim hashes unchanged).
+  - **Formats.** Original-faction textures ship block-compressed:
+    - albedo DXT1;
+    - SpecTeam DXT5 (team mask in the alpha block);
+    - normals DXT5nm, FA's own layouts.
+  - **Sizes.** Package 541.9 → 180.5 MiB. The shareable bundle is 180.7 MiB, back under its
+    512 MiB cap.
+  - **Encoder.** Original and deterministic (integer maths, same bytes on every platform). A
+    PSNR gate is checked at import and by `farust art-audit --textures`.
+  - **Exceptions.** Three albedos (Generator, Shard, Hopper) stay uncompressed: DXT1 moved
+    their audit results just across a bar.
+  - **New command.** `farust asset reimport` regenerates the whole roster from its sources in
+    about 4 s.
+  - **Loading.** The content scene loads in 334 ms instead of 396 ms. Peak heap is 336 MiB
+    instead of 605 MiB: each content art is now decoded once, not cached next to its per-type
+    copies. Close-up renders show no visible block artefacts at 1:1.
+  - The Phase 140 readability count is unchanged (20 colour-blind misses, the same renders).
+
+- **Phase 186: Rustborn roster on the art standard** (presentation only; rules, replays and
+  sim hashes unchanged).
+  - All 57 Rustborn units now pass `art-audit` (before 3).
+  - 38 arts were rebuilt in the welded-scrap look: rust-orange and hazard yellow over dark
+    gunmetal, near-black running gear, thick barrels and a clear team area. One new art was
+    added: the reactor truck no longer borrows the Generator mesh.
+  - Each rebuilt unit has move / idle / death clips. Armed units also have fire, builders
+    build, and economy structures their own working loops. The Scrap Leviathan is now a
+    three-segment crawler with a smelting pit, gantry crane and bow howitzers.
+  - Contact sheets are in `docs/art/phase186/`.
+  - The perf baseline was refreshed: the content scene loads more 512² textures.
+- **Phase 188: rim light and scrolling treads for content units** (presentation only; rules,
+  replays and sim hashes unchanged; FA units render as before).
+  - Content units on dark ground get a subtle edge light: sky light on surfaces seen at a
+    grazing angle, in proportion to their own colour. It scales with the darkness of the
+    ground under the unit and is off on mid-tone and light ground.
+  - The five pilot renders that missed the readability gate on geothermal and wet crystalline
+    ground now pass (worst 9.35 → 10.16). There are no new misses.
+  - Tracked content units can scroll their tread belts with speed (`tread_*` bones, see
+    `docs/art/PIPELINE.md` §3.4). The Rustborn Clanker is the first: its belt was rebuilt for
+    it.
+  - `asset view` gained `--no-rim` and `--tread METRES`; `art-audit` gained `--rim`. Before /
+    after sheets are in `docs/art/phase188/`.
+- **Phase 185: Bloom roster on the art standard** (presentation only; rules, replays and sim
+  hashes unchanged).
+  - All 66 Verdant Bloom units now pass `farust art-audit` (was 11 / 66). 50 art meshes were
+    rebuilt from one generator (`src/bloom/kit/author_bloom185.py`) with walker, structure,
+    flyer and new naval-hull archetypes.
+  - Every unit has 512² PBR textures and LODs, plus `move` / `fire` / `build` / `idle` /
+    `death` clips as its role needs. Armed units have turret, pitch, barrel and muzzle bones.
+  - Distinct T3 and strategic silhouettes: Antibody Spire fork, Rot Seed Silo with opening
+    petals, Wandering Grove walking tree, and five different naval hull forms.
+  - Contact sheets per batch are in `docs/art/phase185/`.
+  - `art-audit` now treats `COMMANDER` / `SUBCOMMANDER` units as the commander tier.
+  - The perf baseline was refreshed: the content scene holds 50 more 512² unit textures.
+- **Phase 187: the Lattice roster on the art standard** (presentation only; rules, replays and
+  sim hashes unchanged).
+  - All 56 Lattice art ids, covering the 71 units, are rebuilt to the Phase 184 standard.
+    `art-audit --faction lattice` goes from 5 / 71 to 71 / 71 passing.
+  - Every unit has new meshes, 512² textures and clips: move or hover, fire with turret
+    aim, recoil and muzzles, build, idle life, deploy and death.
+  - Silhouettes follow the tier grammar: drones go dart → split shells → tri-hull, and nodes
+    go one → two → three rings.
+  - New archetype module `src/lattice/lattice187.py`, with one author script per unit.
+  - Contact sheets are in `docs/art/phase187/`.
+  - The perf baseline was refreshed: the content scene's memory and load time roughly
+    double with the 512² textures.
+  - Known gaps:
+    - T2 / T3 buildings still reuse the T1 mesh at a larger scale.
+    - 10 more readability misses, all in colour-blind modes on the darkest grounds, are
+      left for the unit rim light.
+- **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
+  replays and sim hashes unchanged).
+  - New `farust art-audit` scores units against FA's own units of the same role: triangles,
+    hard edges, silhouette, texture detail, weapon geometry, move amplitude and clip
+    coverage. Thresholds come from FA percentiles, or from `data/art_audit/thresholds.json`
+    without FA.
+  - New shared art kit (`src/artkit.py`) plus a Phase 184 section in each faction kit.
+  - Nine pilot units rebuilt to it, 0 → 9 passing: Bloom Thornback, Land Nursery and Wasp;
+    Rustborn Clanker, Generator and Buzzard; Lattice Prism Drone, Land Matrix and Needle.
+    Ten more units share their art.
+  - Every content unit now runs through the same rig path as FA units: move / idle / fire /
+    build / death clips, turret aim, barrel recoil, muzzle and build-beam points from
+    reserved bone names.
+  - Before / after sheets in `docs/art/phase184/`. The perf baseline was refreshed: the
+    content scene holds more rigs and the pilots' 512² textures.
+  - Second pass after review: FA-range values instead of washed-out light art.
+    - `art-audit` adds look metrics with FA-derived bars: median luminance, dark and blown
+      share, colour, team share, army-colour chroma, play-zoom detail, contrast on light and
+      dark ground, and a texture-noise cap.
+    - The kits got lit / dark face variants, region value gains and calmer, wider panel
+      lines. Lattice moved to deep violet ceramic with bright edges; team panels are dark
+      paint under a partial mask.
+    - The Thornback is heavier, and the Clanker's road wheels spin.
+    - The play client frees the CPU copies of unit textures after GPU upload.
+    - `asset view --ground` was added; the sheets show light and dark ground in two army
+      colours.
+- **Phase 152: formation catch-up** (rules bump; replays of rules 33 play in the archived
+  build `cf88180`). Groups moving in formation kept a drifting shape: the formation marches
+  at its slowest member's speed, so a slow unit that started behind its slot (the block
+  re-ranks direct-fire units to the front) could never catch up (Cybran and Bloom blocks:
+  shape drift 1.92 / 1.97, over the audit's limit). Now the formation's leader slows for
+  members that are behind, never below half speed, until they have caught up; members match
+  the leader's actual pace, may run faster than it only as fast as their own `MaxBrake` lets
+  them stop back onto their slot, and a member ahead of its slot keeps driving on, slower,
+  instead of turning back or standing. In a choke and on short moves the formation keeps full
+  speed. Shape drift is 0.00–0.01 for all seven factions and no unit exceeds its top speed by
+  more than 1.5 % in the formation audit (limit 5 %). FA's own rule is not in the game data;
+  this rule is farust's own design. Mixed 200-unit marches take ~8 % longer.
+  FA-vs-FA win rates (hard AI) shift by at most 3 points on seeds 1–20 and swing back on
+  fresh seeds (≤ 1.5 points pooled over 400 games): noise from the changed games. Details in
+  `docs/PLAN.md`.
+- **Phase 183: hard AI expansion fix** (no rules change; replay format unchanged; the
+  network handshake's AI digest changes, so **peers on older builds are refused** in online
+  games).
+  - On maps whose start area holds about six extractors (the Phase 124 maps), the hard AI
+    could stop expanding for the whole game. It waited for a new factory before taking more
+    extractors, but never started a factory while it was short of mass. A new AI profile
+    setting, `stall_expand`, lets it keep expanding while mass-stalled.
+  - The setting is on only in `hard`, so also in Nemesis and the strategy plans, which build
+    on hard; `normal`, `easy` and the benchmarks play as before.
+  - On held-out seeds over 15 maps and all seven factions (300 games), hard now scores
+    46.7 % against the Phase 52 benchmark (`hard52`; was 42.2 %) and 57.3 % against the
+    previous hard. The Phase 124 maps SCMP_012 / SCMP_016 went from 10 % to 22.5 % / 25 %.
+  - The phase's goal (at least 50 % against both, no map or faction below 30 %) is **not
+    met**. A full self-play re-tune did no better against `hard52` (46.8 %), and it lost to
+    the synthetic human stand-in, so it is not shipped. It is kept as
+    `data/ai/hard-phase183-candidate.profile`.
+  - `farust ai-tune` gains `--factions mirrors` (every faction as a mirror pair) and
+    `--spread` (pairs spread over maps and seeds). `ai-tune eval` adds score % per map and a
+    per-faction tally.
+  - Details in `docs/PLAN.md`.
+
+### rules v33 (protocol v31)
+
+- **Phase 182: deterministic Lua maths** (rules bump; replays of rules 32 play in the
+  archived build `d655799`). Map scripts run inside the simulation, but the Lua VM's
+  `math.sin`, `cos`, `tan`, `atan`, `atan2`, `log`, `exp`, `pow` and the `^` operator called
+  the platform C maths library, which rounds differently on glibc, musl, Windows and macOS
+  (Phase 114 found it). They now use the engine's own copy of the FreeBSD / musl algorithms
+  (`src/det_math/`, from the MIT-licensed `libm` crate 0.2.15), which gives the same bits on
+  every platform; tests pin the exact output bits, and `farust platform-proof` fails if any
+  platform differs (`math.lua_maths`, formerly the advisory `advisory.lua_host_libm`). New:
+  `farust platform-proof lua-maths [--out FILE]`. No stock FA map script, campaign mission
+  or bundled mod uses these functions, so nothing measurable moved here; scripts that do use
+  them can now differ by about one unit in the last place from what a given C library gave.
+
+### rules v32 (protocol v31)
+
+- **Phase 152: movement leftovers** (rules bump; replays of rules 31 play in the archived
+  build `2350fb3`). Hover / VTOL aircraft (transports, cruising gunships, hover attackers,
+  pod drones) no longer slide sideways at queued corners: their ground velocity is steered
+  and changes by at most the craft's acceleration per tick, as FA's engine flies them with a
+  separate horizontal-motion controller (`Air.KMove` / `KMoveDamping`) — the craft swings out
+  and flies the turn (T1 gunship: velocity jump at a corner 972 → 96 mm per tick, peak
+  sideways speed 0.99 → 0.43 × top speed). A craft hovering over its attack target brakes onto
+  it. FA-vs-FA win rates (hard AI) move by at most 1 point. Land and naval movement and
+  formations are unchanged; the Cybran / Bloom formation drift is traced (the slowest member
+  starting behind its slot can never close the gap) but stays open, because FA's rule for
+  members out of position is not in the game data.
+
+### rules v31 (protocol v31)
+
+- **Phase 152: gameplay parity leftovers** (rules bump; replays of rules 30 play in the
+  archived build `e8ad159`): the ACU death nuke's and strategic missiles' outer rings, FA
+  armour types for `Overcharge` / `Deathnuke`, manual Overcharge from the blueprint,
+  proportional resource stalls, ground units coasting to a halt with `MaxBrake`. Details in
+  `docs/PLAN.md`. Phases merged without a rules change while rules 30 / 31 were current are
+  listed under rules v29 below.
+
+### rules v30 (protocol v31)
+
+- **Phase 131: strategy portfolio** (AI-only rules bump; replays of rules 29 play in the
+  archived build `3b1e570`). Details in `docs/PLAN.md`.
+
+### rules v29 (protocol v31, replay header v9, settings schema 16)
+
+- **Phase 112: distribution channel manifests and signing hooks** (no rules or protocol
+  change; nothing submitted to any channel yet). `packaging/channels/generate_manifests.py`
+  writes AUR (`frontier-rift-bin`, `frontier-rift`), Homebrew tap, winget, Scoop and Flathub
+  manifests from one version plus the release files' URLs and SHA-256 sums;
+  `validate_manifests.py` checks them offline. The release workflow attaches them and a
+  `SHA256SUMS.txt` to the draft release, and signs macOS and Windows builds once signing
+  secrets exist (skipped while none are set, refused if only some are). Linux tarballs now
+  include the desktop file, AppStream metadata and icons under `share/`. Both AUR packages
+  were built with `makepkg` and run locally; the other channels and clean-VM installs are
+  untested. Manual submission steps: `docs/RELEASE.md`.
+- **Phase 114: platform proof** (no rules or protocol change). New `farust platform-proof`
+  (`run`, `record-match`, `verify-match`, `compare`, `display-probe`) and the workflow
+  `.github/workflows/platform-proof.yml`:
+  - Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 run the same eight
+    deterministic scenarios without game data. These include the golden pins, a synthetic
+    AI match played to its result, and an 18000-tick three-faction content match.
+  - The same platforms replay two recorded loopback lockstep matches and check every
+    per-turn hash. This is replay-equivalence, not a live cross-OS match.
+  - A final job requires one hash everywhere and the pins from `tests/golden-hashes.txt`.
+  - Display checks: HiDPI and multi-monitor layout tests on synthetic monitors, and a window
+    start-up probe under Xvfb and headless weston.
+  - The workflow has not run on GitHub yet. Locally, glibc and musl builds agree on every
+    sim hash.
+  - Found and documented, not fixed (it needs a rules change): the Lua VM's
+    trig/exp/pow functions use the host libm, which differs between platforms (glibc and
+    musl already differ). Fixed in Phase 182 (rules v33).
+  - Small fixes: lobby rows follow DPI changes; the menu falls back to a software GPU
+    adapter; map option files are picked in sorted order.
+- **Phase 117: opt-in anonymous telemetry & perf dashboards** (no rules or protocol change;
+  settings schema 19). Strictly **off by default** (`telemetry=false`, `telemetry_url=` empty
+  with no hard-coded production server; Options → Network, `FARUST_TELEMETRY`,
+  `FARUST_TELEMETRY_URL`). When opted in, finished sessions queue stateless anonymous JSON
+  summaries matching the single published schema `docs/telemetry-schema-v1.json` (frame-time
+  percentiles, GPU model, graphics preset, OS/arch, build version and path-free anonymized
+  crash signatures — no install ID, player name, account/Steam ID, IP, file paths, replays or
+  chat). Players can inspect the exact payload (`SHOW PAYLOAD` / `farust telemetry show`) and
+  delete the local queue (`DELETE QUEUE` / `farust telemetry clear`). Adds a hostile-input-hardened
+  self-hostable receiver (`farust telemetry serve`) that enforces 90-day retention without
+  storing or logging sender IP addresses and serves an aggregates-only public dashboard (`GET /`,
+  `GET /v1/summary.json`, plus static export `farust telemetry dashboard`), documented in
+  `docs/PRIVACY.md`.
+- **Phase 118: balance patch pipeline** (no rules or protocol change). Balance changes can
+  now be shipped as small balance patches. A patch is a directory with a manifest
+  (version, changelog, gates, cited evidence) and merge-only unit blueprint edits. It is
+  loaded like a mod, and replays record it. `farust balance-patch run DIR` checks it in one
+  go and writes release notes. The checks are: the data diff and changelog coverage; the
+  Phase 97 parity harness on the changed units before and after; and Phase 79 self-play
+  on the old and new rules (win rate per pairing, plus the tuned AI against its tuning
+  anchor). `--synthetic` runs the same without FA data, and a new CI workflow does so for
+  every sample. A / B ladder seasons are defined in `balance/seasons/`.
+  `farust balance-patch season` sums up results per arm, so later patches can cite player
+  data. The matchmaker does not assign arms yet. The shipped balance is unchanged: the
+  sample (MA12 Striker health 300 → 330) is a sample only. How-to:
+  `docs/BALANCE-PATCHES.md`.
+- **Phase 120: performance & memory budget gates II** (no rules or protocol change). New
+  `farust perf-budget` measures frame time, render/sim split, load time, and exact peak live
+  heap bytes (`HeapTracker` in the global allocator) across four zero-FA-data bench scenes
+  (`sim_battle`, `render_crowd`, `content_factions` using `content/farust-content`, and
+  `menu_shell` with software rasterisation) using `CLOCK_THREAD_CPUTIME_ID` on Linux/macOS to
+  filter out scheduler preemption. `scripts/perf-budget-gate.sh` enforces `≤ +10 %` frame-time
+  and `≤ +15 %` heap-memory budgets against the checked-in `tests/perf-budget-baseline.json`
+  (refreshed explicitly via `scripts/perf-budget-rebaseline.sh`) and interleaved base-vs-head
+  rounds; `scripts/perf-bisect.sh` wraps `git bisect run` to isolate regressing commits locally
+  or from `.github/workflows/perf-budget.yml`. New `farust cold-start` measures process launch
+  to interactive menu (0.51–0.78 s on the Linux RTX 5080 reference machine with 60 FA maps,
+  against the 5 s budget). Details in `docs/PERF-BUDGET.md`.
+- **Phase 138: Nemesis for the new factions** (no rules or protocol change, replay format
+  unchanged; partial, see docs/PLAN.md). Nemesis now has its own plan sets for Bloom,
+  Rustborn and Lattice (8 plans each, `data/ai/strategies.txt`). It learns which of their
+  mechanics you use (root networks and biomass, salvage haulers and deploys, control fields
+  and phase gates), and once it knows your style it hunts them: raids and pushes go for
+  haulers, field nodes and root seeds first, and it raids earlier against salvage and
+  biomass players. Hover and amphibious armies (every content faction's land army) are no
+  longer mistaken for navies. A forced `--ai-plan` on a content faction now plays that
+  faction's own plan instead of plain hard; every other AI level plays exactly as before.
+  Measured in seven-faction mirrors against a fixed-plan hard stand-in: Nemesis beats plain
+  hard on the same seeds by 2–8 games of 18 in games 13–15 for every faction, but Phase 134's
+  full exit holds for Rustborn only (hard already beats the stand-in more than half the time
+  for the other six, and Bloom/Lattice end at 72 %/78 %).
+- **Phase 136: Nemesis micro learning** (no rules or protocol change, replay format
+  unchanged). After each game against the Nemesis level (with learning on) it now also
+  learns how you fight: how often your units step back from an enemy that closes in
+  (kiting), how often you order focus fire, when you pull hurt units out and at what
+  health, and how often your commander joins the fight. It answers with engagement
+  settings trained offline against stand-ins with those habits
+  (`data/ai/micro.txt`): when to fall back as a group, when hurt units leave, how far to
+  chase an enemy that backs off, whether to give ground to an enemy creeping into range,
+  and how much room to give an attacking commander. Every other AI level plays exactly
+  as before. New commands: `farust nemesis micro show|forget|rebuild` (your data),
+  `micro arena|train|test|matrix` (the 20-unit micro test bench). Measured on held-out
+  games: against a kiting stand-in Nemesis's trade efficiency goes from 0.79 to 1.06
+  (+35 %), and it improves against every other stand-in too.
+- **Phase 135: Nemesis robustness against adaptive players** (no rules or protocol
+  change). Nemesis now learns from your newest 15 games only and forgets an old style at
+  once when your last three games all play differently (new opening, another attack
+  target, or a much earlier or later first attack). It also checks its own predictions:
+  when the matches in which it acted on a predicted attack target or time keep going
+  wrong, it stops pre-positioning against them, keeping them only in some matches (at
+  random, at least one in ten) so baiting does not pay. The plan choice weighs recent
+  results more (old games fade) and tries a random plan one game in ten. Measured
+  against scripted players: one that switches style after two losses — Nemesis 87.5 %
+  (hard 36 %); one that baits the prediction — Nemesis 84 % (hard 29 %).
+- **Phase 113: dedicated servers and self-hosting** (no rules or protocol change).
+  - Container: `packaging/docker/` has a container image and a `docker compose` setup for
+    the rendezvous and a relay node. Admin token and relay key are compose secrets. Includes
+    backup and restore scripts. Guide: `docs/SELF-HOSTING.md` (ports, firewall/NAT,
+    Tailscale, public VPS).
+  - Relay nodes: `farust relay` runs a relay node. Nodes register with a rendezvous using a
+    shared key, and new relayed games go to the least-loaded node. Fifty concurrent matches
+    through one node added 0.1–0.4 ms of latency (p95) on one machine.
+  - Monitoring: `farust rendezvous --metrics ADDR` serves `/metrics` (aggregate counts only)
+    and `/healthz`. New `farust healthcheck` and `farust server-info`, and `--name`,
+    `--motd`, `--data-dir`, `--lobbies-per-ip-per-min`.
+  - In the game, the new ONLINE > SERVERS screen lists community servers with their name,
+    message, ping, open games and relay nodes; add your own and pick the one to play on.
+  - Not yet checked: the image has not been built outside CI yet.
+- **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
+  show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
+  or naval factory has one under the unit on its pad. The mesh, textures and sizes come
+  from your FA install (`AeonBuildEffect01`, sized by the unit's mesh extents). The pool
+  shrinks away when the build ends (factories: at 80 %). Upgrades and the quantum gate
+  have none, as in FA. Without the mesh a plain silver pool is drawn. Content factions
+  have no pool. `FARUST_AEON_POOL=0` turns it off. How it looks next to FA still needs the
+  owner's check.
+- **Phase 137: Nemesis difficulty and UI** (no rules or protocol change). The learning AI
+  is now a menu level: pick **Nemesis** for an AI in the skirmish lobby. The new NEMESIS
+  screen (PLAY hub) turns learning on or off (opt-in, stored only on this computer), sets
+  its strength with a slider, picks the profile it plays against, and after every game
+  against it shows what it expected of you against what you did, the plan it chose and
+  the weak spot it played against. VIEW DATA, EXPORT and DELETE cover everything it
+  stores. Online and co-op lobbies do not offer the level. Fixed: `farust nemesis forget`
+  left the plan record on disk when a model existed.
+- **Phase 176: UI sign-off, scriptable part** (no rules or protocol change). New
+  `farust ui-snapshots --check | --write-approved`: every menu screen and the HUD at
+  1920x1080, 2560x1440 and 1280x800 in English and German, drawn headless and compared
+  with the approved thumbnails in `docs/ui-snapshots/` (Phase 147 tolerance); CI runs it.
+  `ui-audit` now covers 1280x800 too. Untranslated 1173 → 0, clipped 197 → 0, overlap
+  12 → 0, contrast 78 → 0, pseudo-locale overflow 34 → 22: the multiplayer lobby, friends,
+  lobby browser, replay and mod details, map styles, campaign difficulty and the
+  observer panel header are
+  translated in all 11 languages; long labels wrap onto two lines; the lobby browser
+  filters use two rows; buttons, hover and faint text are darker or brighter where they
+  fell below 4.5 : 1. The score graph, observer panel and PiP no longer show beside the
+  F1 hotkey overlay or the gamepad overlay, and the Gamepad tab header counts pad
+  buttons. New README screenshot; `docs/PLAY-SESSION.md` is the owner's checklist for the
+  two play sessions that finish the sign-off.
+- **Hostile command coordinates are clamped** (no rules or protocol change). Every command
+  now has its coordinates and formation spacing bounded to 2^28 sim units (about three times
+  the largest map) where it enters the sim. A corrupt replay or a hostile peer could send any
+  `i64`, which overflowed formation and pathing maths before the map clamp ran (debug builds
+  panicked; the CI-sized `sim.commands` fuzz run found it). Real orders never come near the
+  bound, so the sim hash and every golden pin are unchanged.
+- **Phase 180: building economy readout** (no rules or protocol change). The unit view
+  now shows mass and energy as separate produced and consumed rates per second, live,
+  with upkeep, build / upgrade / enhancement drain and the adjacency base plus bonus;
+  while the army stalls it shows requested versus actual in the stall colour. The
+  selection grid sums the whole selection and shows each group's totals on hover,
+  hovering an own or allied structure shows the same lines as a tooltip (enemy
+  structures show nothing), and the Ctrl+Shift+E economy overlay draws the same
+  numbers above buildings. Bloom biomass, Lattice wells and fields, and the Rustborn
+  salvage hold appear as their own lines; the salvage delivery rate is split out
+  because holds empty into storage in one sim step, so no per-unit rate exists to read.
+- **Phase 181: projectiles that look right** (no rules or protocol change). Eliminated the
+  cross-map cyan-white lines seen during fights and replays (unselected builders no longer draw
+  full-map beams to queued build ghosts, and replays/spectate hide player build ghosts) and
+  removed the legacy flat opaque shot-slab drawn for non-beam weapons. Projectiles now render
+  at blueprint scale with `*_SpecTeam.dds` glow maps and true 3D interpolation, curved layered
+  FA `PolyTrails` and `BeamName` thruster/laser bolts strictly bounded to blueprint length with
+  soft-core ribbons and Phase 140 pixel floors at every zoom, muzzle flashes at the muzzle,
+  impacts at the real hit point, bounded shield-clipped weapon beams, and matching per-faction
+  styles for UEF, Cybran, Aeon, Seraphim, Verdant Bloom, The Lattice, and Rustborn (including
+  without an FA install). Added `farust effects strip projectile:<UNIT_ID>` and before/after
+  combat evidence plus 35 per-faction strips in `docs/phase181/`.
+- **Phase 179: living structures** (no rules or protocol change). Finished structures now
+  come alive: FA power generators spin and glow (the UEF T1 turbines, Aeon and Seraphim
+  ambient effects, the Seraphim T3 orb, Cybran status lights and exhaust), radar dishes
+  turn, sonar buoys ping, mass fabricators open and spin, and status lights blink. All of
+  it is read from the FA unit scripts and blueprints (184 structures, 100 % drawn or
+  named as a waiver in `farust anim --coverage --idle`). Effects that FA stops when a unit
+  is paused, short of power or has its intel off stop here too. Every Bloom, Lattice and
+  Rustborn economy and intel structure has its own idle motion and effects, also without
+  FA data. Mods declare the same thing in a blueprint as `Display.IdleLife` (see the
+  modding guide, "Living structures").
+- **Phase 175b: menu motion and UI performance** (no rules or protocol change). Menu
+  buttons now press in, the main-menu hub panel and dropdown / dialog overlays slide and
+  fade in (all at most 150 ms, all off with reduced motion), and dropdown lists ease
+  their scroll. `farust menu-profile` measures every menu screen (worst 1.07 ms, median
+  0.14 ms at 1920×1080 against a 2.0 ms budget) and checks that menu clicks and keys
+  show feedback in the next frame; CI gates both.
+- **Phase 111: controller and handheld** (no rules or protocol change). The whole game can
+  be played with a gamepad. In the menus the D-pad or left stick moves between buttons, A
+  selects, B goes back, LB / RB switch tabs, the triggers page lists, Start returns to the
+  main menu, and text fields open an on-screen keyboard (QWERTY, QWERTZ, AZERTY and Cyrillic;
+  for Chinese, Japanese and Korean use the system input method or the Steam keyboard). In a
+  match, hold X for a radial build menu and Y for a radial order menu; the cursor snaps to
+  units, the D-pad cycles control groups, selects factories and idle engineers and jumps to
+  the last alert, R3 selects every unit of the type, and Back shows the gamepad controls. Pad
+  button prompts appear in tooltips and hints when you use a pad. Options > Key bindings has a
+  Gamepad tab to rebind every button, and a new HANDHELD UI scale suits the Steam Deck
+  (1280×800).
+- **Phase 171: skirmish and lobby setup II** (no rules or protocol change). The skirmish
+  map list is now a browser: switch between list and thumbnail grid, search by name,
+  filter by players / size / land-water / stock-mod-generated / favourites, and sort by
+  name, size, players or recently played; rows are taller, long names shrink instead of
+  being cut off, and the preview shows mass and hydro counts with the map description.
+  Every AI slot has its own difficulty (the start hands each AI its level), colours no
+  longer repeat, team presets (1v1 to 4v4, free-for-all, me+AI vs AI) set the teams in
+  one click, players can be swapped between slots, factions can be randomised and slots
+  closed. The setup is remembered: reopening skirmish restores the last one (the same
+  record a future Rematch / Continue uses), favourites and recently-played maps are
+  kept, and the multiplayer lobby shares the same per-slot AI, colour and team-preset
+  controls. The unit-cap label no longer runs into its field.
+- **Phase 174: help and learning in place** (no rules or protocol change; settings schema
+  18). `F1` in a match shows every hotkey, grouped (camera, selection, orders, build, groups,
+  interface) and searchable, with your own bindings; Toggle AI moved to `Ctrl+F1` (old
+  settings are moved for you). The Keys screen has search, context tabs, a conflicts filter,
+  reset per section, localized key names and presets for the Frontier Rift, Forged Alliance
+  and FAF layouts. Short first-time hints explain adjacency, full storage, stalls,
+  enhancements, transports and shields once each; turn them off on the card or in Options >
+  Interface, where they can also be shown again. Every menu and HUD control now has a
+  tooltip, and the tutorial teaches the economy panel, alerts, idle counters, factory groups
+  and queue copy / paste.
+- **Phase 169: new main menu** (no rules or protocol change). The main menu is four hubs —
+  PLAY (Continue, Campaign, Skirmish, Challenges, Tutorial), ONLINE (Quick match, Lobbies,
+  Friends, Watch live, Tournaments), LIBRARY (Replays, Maps, Mods, Patch notes, Playtest
+  reports) and COMMANDER (Profile, Achievements, Factions) — plus Options and Quit. CONTINUE
+  picks up whatever you played last: the campaign operation, the quicksave or a rematch with
+  your last skirmish setup. Esc and every BACK button now go back exactly one step, the
+  header shows where you are (`PLAY › CAMPAIGN › BRIEFING`), leaving Options with unsaved
+  changes asks first, and Esc on the main menu asks before quitting. The right-hand panel
+  shows your last match (watch it or open the analysis), open challenges, friends online and
+  what's new; resolution, maps, replays, mods and volume moved to the new Options → ABOUT
+  tab. The menu has its own Frontier Rift backdrop instead of the original game's art, with
+  three choices in Options → Interface → Menu Backdrop (horizon, faction emblems, or a scene
+  from your latest battle). Options → Accessibility → Reduced Motion turns off the screen
+  fades and the backdrop's pan. Many menu screens that still showed English in Italian,
+  Polish, Czech, Russian, Chinese and Korean are translated (mod browser, profile, Steam,
+  replays, mods, multiplayer), and the briefing map's objective markers no longer sit on top
+  of each other.
 - **Phase 170: menu widgets II** (no rules or protocol change). Chinese and Korean menus no
   longer show `???`: the game ships small Noto Sans subsets (Latin, CJK and Arabic, SIL OFL)
   and draws every character its main font lacks from them, and text fields take input

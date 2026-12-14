@@ -1,0 +1,291 @@
+# Phase 114: cross-platform determinism proof, lockstep replay-equivalence and headless display
+# probes (docs/PLAN.md "Phase 114 — Platform proof"; closes Phase 63).
+#
+# Own workflow file so it merges cleanly next to ci.yml / release.yml / nightly.yml. No Forged
+# Alliance data (`FA_PATH=/nonexistent`): every scenario uses the built-in synthetic maps and
+# catalogs and the repository's original `content/farust-content` factions.
+#
+# Jobs:
+#   record-lockstep        ubuntu-latest plays two live TCP-loopback lockstep matches (2 AI
+#                          players + a live observer on SYNTH_PROBE; 3 AI players on the
+#                          Bloom / Lattice / Rustborn content factions), 9000 ticks each; every
+#                          peer must agree live. Uploads the command streams (.farust-replay)
+#                          and the per-turn hash trails.
+#   platform-matrix (x6)   Linux x86_64 + ARM64, Windows x86_64 + ARM64, macOS ARM64 + x86_64:
+#                            1) `platform-proof run`: 7 deterministic headless scenarios (Phase 4
+#                               self-test, both golden AI matches, a synthetic AI skirmish played
+#                               to its result, an 18000-tick 3-faction content AI match, the
+#                               Phase 98 choke crowd, math primitives + mapgen) at 1 and 4 sim
+#                               threads, hashes at fixed ticks;
+#                            2) `platform-proof verify-match`: replays the recorded command streams
+#                               and checks EVERY per-turn hash against the recording.
+#                          This is replay-equivalence (each platform would have stayed in sync as
+#                          a client in that match), not a live cross-OS match: runners cannot
+#                          reach each other. The live check is the owner's (Phase 157).
+#   verify-all-platforms   Fails unless all six platforms produced identical hashes at every
+#                          checkpoint and every recorded turn, and the golden scenarios match
+#                          tests/golden-hashes.txt (read at run time, never copied here).
+#   linux-display          Independent of the verdict above: HiDPI / multi-monitor layout tests
+#                          on synthetic monitors, plus the real window start-up probe under
+#                          Xvfb (X11) and weston --backend=headless (Wayland, scale 1 and 2)
+#                          with Mesa software rendering. Real HiDPI panels and real
+#                          multi-monitor desks stay a manual check.
+#
+# Not run before it was first pushed: written 2026-12-11 and only checked locally (see PLAN).
+name: Platform proof
+
+on:
+  push:
+    branches: [main, 'roadmap-*']
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
+  schedule:
+    - cron: '11 4 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: platform-proof-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  FA_PATH: /nonexistent
+
+jobs:
+  record-lockstep:
+    name: record loopback lockstep matches (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Record live TCP loopback lockstep matches (zero FA data)
+        run: >-
+          target/release/farust platform-proof record-match
+          --out target/platform-proof/recorded-match
+      - name: Upload recorded lockstep matches
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-proof-recorded-match
+          path: target/platform-proof/recorded-match
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Linux binary for aggregator job
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-proof-compare-bin
+          path: target/release/farust
+          if-no-files-found: error
+          retention-days: 1
+
+  platform-matrix:
+    name: determinism & replay-equivalence (${{ matrix.label }})
+    needs: [record-lockstep]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: linux-x86_64, os: ubuntu-latest }
+          - { label: linux-arm64, os: ubuntu-24.04-arm }
+          - { label: windows-x86_64, os: windows-latest }
+          - { label: windows-arm64, os: windows-11-arm }
+          - { label: macos-arm64, os: macos-latest }
+          - { label: macos-x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: platform-proof-recorded-match
+          path: target/platform-proof/recorded-match
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Run deterministic scenario suite & verify recorded lockstep matches (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p target/platform-proof/out
+          # Run both checks even if the first fails, so both artifacts reach the compare job.
+          rc=0
+          target/release/farust platform-proof run \
+            --label "${{ matrix.label }}" \
+            --threads 1,4 \
+            --golden tests/golden-hashes.txt \
+            --out "target/platform-proof/out/proof-${{ matrix.label }}.json" || rc=$?
+          target/release/farust platform-proof verify-match \
+            --dir target/platform-proof/recorded-match \
+            --label "${{ matrix.label }}" \
+            --threads 1,4 \
+            --out "target/platform-proof/out/match-${{ matrix.label }}.json" || rc=$?
+          exit "$rc"
+      - name: Run deterministic scenario suite & verify recorded lockstep matches (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target/platform-proof/out | Out-Null
+          & target/release/farust.exe platform-proof run `
+            --label "${{ matrix.label }}" `
+            --threads 1,4 `
+            --golden tests/golden-hashes.txt `
+            --out "target/platform-proof/out/proof-${{ matrix.label }}.json"
+          $rc = $LASTEXITCODE
+          & target/release/farust.exe platform-proof verify-match `
+            --dir target/platform-proof/recorded-match `
+            --label "${{ matrix.label }}" `
+            --threads 1,4 `
+            --out "target/platform-proof/out/match-${{ matrix.label }}.json"
+          if ($LASTEXITCODE -ne 0) { $rc = $LASTEXITCODE }
+          exit $rc
+      - name: Upload platform proof artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-proof-${{ matrix.label }}
+          path: target/platform-proof/out/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-display:
+    name: Wayland / X11 headless probe & HiDPI / multi-monitor tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install headless Wayland (weston), Xvfb and Mesa software Vulkan (lavapipe)
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          xvfb weston mesa-vulkan-drivers libvulkan1
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: HiDPI & multi-monitor layout maths unit tests
+        run: "cargo test --release --locked -- display::"
+      - name: Startup probe under headless X11 (Xvfb)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/platform-proof/display
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+          xvfb_pid=$!
+          trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            [ -S /tmp/.X11-unix/X99 ] && break
+            sleep 0.1
+          done
+          env -u WAYLAND_DISPLAY DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 \
+            target/release/farust platform-proof display-probe \
+            --expect-backend x11 --size 1280x800 --timeout-secs 30 \
+            --out target/platform-proof/display/display-x11.json
+      - name: Startup probe under headless Wayland 1x & HiDPI 2x (weston)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/platform-proof/display
+          run_wayland_probe() {
+            local tag="$1" size="$2" w="$3" h="$4" scale="$5"
+            local rt
+            rt="$(mktemp -d)"
+            chmod 700 "$rt"
+            local sock="farust-wl-${tag}"
+            local renderer_flag=""
+            if weston --help 2>&1 | grep -q -- '--renderer'; then
+              renderer_flag="--renderer=pixman"
+            elif weston --help 2>&1 | grep -q -- '--use-pixman'; then
+              renderer_flag="--use-pixman"
+            fi
+            XDG_RUNTIME_DIR="$rt" weston --backend=headless $renderer_flag \
+              --no-config --idle-time=0 --socket="$sock" \
+              --width="$w" --height="$h" --scale="$scale" \
+              >"target/platform-proof/display/weston-${tag}.log" 2>&1 &
+            local wp=$!
+            local rc=0
+            for _ in $(seq 1 50); do
+              [ -S "$rt/$sock" ] && break
+              sleep 0.1
+            done
+            if [ ! -S "$rt/$sock" ]; then
+              echo "weston ($tag) failed to open socket $rt/$sock:" >&2
+              cat "target/platform-proof/display/weston-${tag}.log" >&2 || true
+              kill "$wp" 2>/dev/null || true
+              rm -rf "$rt"
+              return 1
+            fi
+            env -u DISPLAY XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="$sock" LIBGL_ALWAYS_SOFTWARE=1 \
+              target/release/farust platform-proof display-probe \
+              --expect-backend wayland --size "$size" --timeout-secs 30 \
+              --out "target/platform-proof/display/display-wayland-${tag}.json" || rc=$?
+            kill "$wp" 2>/dev/null || true
+            wait "$wp" 2>/dev/null || true
+            rm -rf "$rt"
+            return "$rc"
+          }
+          run_wayland_probe 1x 1280x800 1280 800 1
+          run_wayland_probe 2x 1920x1080 1920 1080 2
+      - name: Upload display probe artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-proof-display-linux
+          path: target/platform-proof/display/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verify-all-platforms:
+    name: verify all 6 platforms agree & match golden-hashes.txt
+    needs: [record-lockstep, platform-matrix]
+    if: always() && needs.record-lockstep.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: platform-proof-compare-bin
+          path: target/release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: platform-proof-{linux,windows,macos}-*
+          path: target/platform-proof/collected
+          merge-multiple: true
+      - name: Compare every platform hash, lockstep turn, and golden pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x target/release/farust
+          expected=(linux-x86_64 linux-arm64 windows-x86_64 windows-arm64 macos-arm64 macos-x86_64)
+          proof_args=()
+          match_args=()
+          missing=0
+          for p in "${expected[@]}"; do
+            pf="target/platform-proof/collected/proof-${p}.json"
+            mf="target/platform-proof/collected/match-${p}.json"
+            if [ -f "$pf" ]; then proof_args+=("$pf"); else echo "::error::missing proof artifact for $p"; missing=1; fi
+            if [ -f "$mf" ]; then match_args+=("$mf"); else echo "::error::missing match-verify artifact for $p"; missing=1; fi
+          done
+          # Compare whatever arrived (so a failing platform still shows its diff), then fail
+          # if any platform is missing.
+          status=0
+          target/release/farust platform-proof compare \
+            --golden tests/golden-hashes.txt \
+            --proof "${proof_args[@]}" \
+            --matches "${match_args[@]}" \
+            --summary-md target/platform-proof/summary.md || status=$?
+          cat target/platform-proof/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          [ "$missing" -eq 0 ] || { echo "not every platform produced its artifacts" >&2; exit 1; }
+          exit "$status"
+      - name: Upload cross-platform proof summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-proof-summary
+          path: target/platform-proof/summary.md
+          if-no-files-found: ignore
+          retention-days: 30

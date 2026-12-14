@@ -41,6 +41,7 @@ UnitBlueprint {
         },
         AnimationIdle = 'factions/lattice/anims/lattice_naval_matrix_idle.sca',
         Clips = {
+            { Name = 'build', File = 'factions/lattice/anims/lattice_naval_matrix_build.sca', Loop = true },
             { Name = 'death', File = 'factions/lattice/anims/lattice_naval_matrix_death.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_naval_matrix_idle.sca', Loop = true },
         },
@@ -49,10 +50,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_naval_matrix_select.wav',
     },
-    SizeX = 1.96, SizeY = 1.306, SizeZ = 1.96,
+    SizeX = 1.856, SizeY = 1.12, SizeZ = 2.026,
     Import = {
         Source = 'lattice_naval_matrix.glb',
-        SourceSha256 = '91806946877dc9bb8b02a3b452df01c0f6b069551c8737ca84278feb472a802d',
+        SourceSha256 = 'ae16b49a501f706bd0bd5ccbcf92f309b4a216052e149d371403a50a47d6a910',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

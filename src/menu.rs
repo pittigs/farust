@@ -12,20 +12,27 @@
 //! `farust playthrough`.
 
 mod analysis_screen;
+mod backdrop;
 mod campaign_screens;
 mod challenge_screens;
 mod faction_select_screen;
 mod first_run_screens;
 mod focus_audit;
 mod friends_screen;
+mod keys_screen;
 mod lobby_ii_screens;
 mod mod_browser_screen;
+mod nemesis_screen;
 mod options_screen;
+mod pad_menu;
 mod patch_notes_screen;
 mod playtest_screen;
 mod playthrough;
 mod profile_screen;
+mod servers_screen;
+mod shell;
 mod steam_screen;
+mod tooltips;
 mod tournament_screen;
 mod watch_live_screen;
 mod widget_glue;
@@ -36,6 +43,7 @@ use widget_glue::ai_level_label;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -63,13 +71,13 @@ use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 pub use first_run_screens::FirstRunStep;
 #[cfg(test)]
 pub use focus_audit::FocusWalk;
-pub use focus_audit::{AuditState, audit_states};
+pub use focus_audit::{
+    AuditState, MenuLatencyRow, audit_states, bench_menu_shell, pad_states_wanted, run_menu_latency_probe,
+    run_menu_profile,
+};
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 
-/// Phase 104: main menu entries and their vertical pitch.
-const MAIN_ENTRIES: usize = 10;
-const MAIN_PITCH: f32 = 44.0;
 /// Phase 166: side of the main-menu emblem (logical px; 192 px source covers UI scale 200 %).
 const MENU_EMBLEM_SIZE: f32 = 96.0;
 
@@ -108,8 +116,22 @@ pub(crate) fn share_tooltip(s: crate::skirmish::ShareCondition) -> String {
     }
 }
 
+/// Phase 197: display name of the economy-rank option.
+pub(crate) fn eco_ranks_label(on: bool) -> String {
+    if on { crate::loc::tr("ui.on", "ON") } else { crate::loc::tr("ui.off", "OFF") }
+}
+
+/// Phase 197: tooltip of the economy-rank option.
+pub(crate) fn eco_ranks_tooltip() -> String {
+    crate::loc::tr(
+        "tt.eco_ranks",
+        "Economy buildings (power, hydrocarbon, extractors, fabricators) gain up to 5 ranks by producing: +5% output per rank. Off = original rules.",
+    )
+}
+
 /// Phase 103: the multiplayer lobby's option row (mode, unit cap, share) right of the
-/// `SLOTS & PLAYERS` label.
+/// `SLOTS & PLAYERS` label. Phase 197: the economy-rank toggle sits beside NEW SEED
+/// on the map row (a fourth cell here would clip at narrow sizes, per ui-audit).
 fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 3] {
     let x0 = c.x + 160.0;
     let total = (left_w - 172.0).max(150.0);
@@ -120,6 +142,45 @@ fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 3] {
         (Rect::new(x0 + w + 6.0, y, w, 24.0), Action::MpHostCycleUnitCap),
         (Rect::new(x0 + 2.0 * (w + 6.0), y, w, 24.0), Action::MpHostCycleShare),
     ]
+}
+
+/// Phase 176: lobby system chat lines (sent as English text by the host) in the menu language.
+fn localize_system_chat(text: &str) -> String {
+    if let Some(a) = text.strip_prefix("Lobby open on ") {
+        return crate::loc::tr("ui.mp.chat_open", "Lobby open on {a}").replace("{a}", a);
+    }
+    if let Some(c) = text.strip_prefix("Invite code: ") {
+        return crate::loc::tr("ui.mp.chat_code", "Invite code: {c}").replace("{c}", c);
+    }
+    if let Some(n) = text.strip_suffix(" joined") {
+        return crate::loc::tr("ui.mp.chat_joined", "{n} joined").replace("{n}", n);
+    }
+    if let Some(n) = text.strip_suffix(" left") {
+        return crate::loc::tr("ui.mp.chat_left", "{n} left").replace("{n}", n);
+    }
+    text.to_string()
+}
+
+/// Phase 176: [`crate::net_lobby::NetLobbyState::start_check`] reasons in the menu language.
+fn localize_start_error(why: &str) -> String {
+    match why {
+        "waiting for players to join" => return crate::loc::tr("ui.mp.err_waiting", "waiting for players to join"),
+        "need at least 2 armies" => return crate::loc::tr("ui.mp.err_two_armies", "need at least 2 armies"),
+        "all armies are on one team" => return crate::loc::tr("ui.mp.err_one_team", "all armies are on one team"),
+        _ => {}
+    }
+    if let Some(n) = why.strip_suffix(" is not ready") {
+        return crate::loc::tr("ui.mp.err_not_ready", "{n} is not ready").replace("{n}", n);
+    }
+    if let Some(n) = why.strip_suffix(" has no slot") {
+        return crate::loc::tr("ui.mp.err_no_slot", "{n} has no slot").replace("{n}", n);
+    }
+    if let Some((n, files)) = why.split_once("'s Forged Alliance data differs from the host's: ") {
+        return crate::loc::tr("ui.mp.err_data", "{n}'s Forged Alliance data differs from the host's: {f}")
+            .replace("{n}", n)
+            .replace("{f}", files);
+    }
+    why.to_string()
 }
 
 /// Phase 103: a lobby mode's display name (localized for built-in ids).
@@ -213,6 +274,10 @@ pub enum ScreenId {
     WatchLive,
     /// Phase 108: tournaments and brackets on the rendezvous.
     Tournaments,
+    /// Phase 113: community rendezvous servers (ONLINE -> COMMUNITY SERVERS).
+    CommunityServers,
+    /// Phase 137: the learning AI's settings, privacy controls and post-game report.
+    Nemesis,
 }
 
 impl FromStr for ScreenId {
@@ -250,8 +315,10 @@ impl FromStr for ScreenId {
             "friends" | "party" => Ok(ScreenId::Friends),
             "watch-live" | "watch" | "live" | "broadcasts" => Ok(ScreenId::WatchLive),
             "tournaments" | "tournament" => Ok(ScreenId::Tournaments),
+            "servers" | "community-servers" | "community" => Ok(ScreenId::CommunityServers),
+            "nemesis" => Ok(ScreenId::Nemesis),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live, servers, nemesis)"
             )),
         }
     }
@@ -265,6 +332,26 @@ fn watch_live_button(f: &Frame) -> Rect {
 
 /// Phase 107: minimum broadcast delays a hub host can pick (seconds; 0 = server default).
 const BROADCAST_MIN_DELAYS: [u64; 6] = [0, 30, 60, 120, 300, 600];
+
+/// Phase 120: cold-start measurement mode for `farust cold-start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupProbe {
+    /// Open the real interactive menu window, present the first frame, print timings and exit.
+    Window,
+    /// Run full menu init + first Canvas draw + CPU software rasterise without a window/GPU.
+    Headless,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StartupTimings {
+    settings_loc_ms: f64,
+    fonts_ms: f64,
+    images_ms: f64,
+    scan_maps_ms: f64,
+    state_other_ms: f64,
+    replays_mods_ms: f64,
+    window_gpu_ms: f64,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct MenuOptions {
@@ -284,6 +371,20 @@ pub struct MenuOptions {
     /// and an IME composition after it (`--preedit`).
     pub type_text: Option<String>,
     pub preedit: Option<String>,
+    /// Phase 169: main-menu hub to open (`--hub play|online|library|commander`).
+    pub hub: Option<shell::Hub>,
+    /// Phase 120: measure cold start to interactive menu and exit after the first frame.
+    pub startup_probe: Option<StartupProbe>,
+    /// Phase 228: ignore the user's `settings.ini` (defaults, nothing read or migrated), so a
+    /// measurement does not depend on whose machine it runs on. Used by the `menu_shell`
+    /// perf scene and `menu-profile`: an owner's settings that enable the content package
+    /// made the scene's cold init 72 ms instead of 28 ms.
+    pub hermetic: bool,
+}
+
+/// Phase 169: parses a main-menu hub name (`--hub`).
+pub fn parse_hub(s: &str) -> Result<shell::Hub, String> {
+    shell::Hub::parse(s).ok_or_else(|| format!("unknown hub '{s}' (use play, online, library or commander)"))
 }
 
 /// Phase 93: parses an Options tab name (`--tab`).
@@ -315,6 +416,9 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
 
     if let Some(ref out_path) = opts.snapshot {
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
+        if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_PAD") {
+            state.snapshot_pad(&spec);
+        }
         if opts.type_text.is_some() || opts.preedit.is_some() {
             state.snapshot_type(
                 w as f32,
@@ -340,7 +444,39 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         return crate::play::run_play_window(Some(game_dir), session, map, meshes, w, h);
     }
 
+    if opts.startup_probe == Some(StartupProbe::Headless) {
+        let (w, h) = opts.size.unwrap_or(state.settings.resolution);
+        let t_frame = Instant::now();
+        let ui_scale = settings::ui_scale_for(w, h);
+        let mut canvas = Canvas::new_scaled(w as f32, h as f32, ui_scale, &state.fonts, &state.images, None);
+        state.draw(&mut canvas);
+        let img = crate::ui_audit::rasterize(&canvas.batches, &state.fonts, &state.images, w, h);
+        std::hint::black_box(img.pixels.first());
+        let first_frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+        let t = &state.startup_timings;
+        let sample = crate::perf_budget::ColdStartSample {
+            mode: "headless".into(),
+            external_wall_ms: 0.0,
+            process_total_ms: crate::process_start().elapsed().as_secs_f64() * 1000.0,
+            settings_loc_ms: t.settings_loc_ms,
+            fonts_ms: t.fonts_ms,
+            images_ms: t.images_ms,
+            scan_maps_ms: t.scan_maps_ms,
+            state_other_ms: t.state_other_ms,
+            replays_mods_ms: t.replays_mods_ms,
+            window_gpu_ms: 0.0,
+            first_frame_ms,
+            peak_rss_kib: crate::perf_budget::peak_rss_kib(),
+            screen: format!("{:?}", state.screen),
+            adapter: "cpu-raster".into(),
+            maps_found: state.map_count,
+        };
+        println!("{}", sample.to_json());
+        return Ok(());
+    }
+
     let size = opts.size.unwrap_or(state.settings.resolution);
+    let t_ev = Instant::now();
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     let mut app = ShellApp {
         state,
@@ -358,6 +494,9 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         ime_on: false,
         last_typed: None,
         tip_wait: false,
+        pad: MenuPad::default(),
+        startup_probe_window: opts.startup_probe == Some(StartupProbe::Window),
+        ev_loop_create_ms: t_ev.elapsed().as_secs_f64() * 1000.0,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
@@ -404,9 +543,12 @@ pub(crate) enum FocusField {
     OptLastHost,
     /// Phase 93: Options -> Network / Interface text rows.
     OptRendezvous,
+    OptTelemetryUrl,
     OptMapsDir,
     OptModsDir,
     ReplaySearch,
+    /// Phase 171: skirmish map-browser search.
+    LobbySearch,
     ReplayDownloadCode,
     ProfileName,
     /// Phase 85: lobby password (hub: host sets / join presents; browser: join).
@@ -419,6 +561,10 @@ pub(crate) enum FocusField {
     FriendName,
     /// Phase 107: broadcast code typed on WATCH LIVE.
     WatchCode,
+    /// Phase 174: Keys screen search.
+    KeySearch,
+    /// Phase 113: address typed on COMMUNITY SERVERS.
+    ServerAddr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,6 +603,8 @@ enum Action {
     CycleUnitCap,
     /// Phase 103: share condition.
     CycleShare,
+    /// Phase 197: economy-rank option.
+    CycleEcoRanks,
     // Multiplayer Hub
     Focus(FocusField),
     ToggleMpUseCode,
@@ -473,8 +621,13 @@ enum Action {
     MpHostCycleMode,
     MpHostCycleUnitCap,
     MpHostCycleShare,
+    /// Phase 197: economy-rank option.
+    MpHostCycleEcoRanks,
     MpHostMoveSlot(usize),
     MpHostCycleKind(usize),
+    MpHostCycleAi(usize),
+    MpHostTeamPreset,
+    MpHostCycleColor(usize),
     MpHostCycleFaction(usize),
     MpHostCycleTeam(usize),
     MpHostKick(u8),
@@ -516,6 +669,8 @@ enum Action {
     SteamJoin,
     SteamInviteDialog,
     SteamInvite(usize),
+    /// Phase 137: the NEMESIS screen's widgets.
+    Nemesis(nemesis_screen::NemAct),
     // Phase 96 patch notes / update notice
     PatchNotesScroll(i32),
     OpenReleasePage,
@@ -560,9 +715,14 @@ enum Action {
     // Phase 23 key bindings
     /// Start capturing a key for row `i` of [`crate::keymap::actions`].
     KeyRow(usize),
+    /// Phase 174: reset the shown section (all sections on the "All" tab).
     KeysReset,
     KeysBack,
-    KeysScroll(i32),
+    /// Phase 174 Keys screen II: context tab (`0` = all, else `KeyGroup::ALL[i - 1]`),
+    /// "conflicts only" filter, preset dropdown.
+    KeysGroup(u8),
+    KeysConflicts,
+    KeysPreset,
     /// Phase 106: FRIENDS page clicks.
     Friends(friends_screen::FriendAct),
     /// Phase 107: WATCH LIVE page clicks.
@@ -572,6 +732,8 @@ enum Action {
     CycleMpBroadcastMinDelay,
     /// Phase 108: TOURNAMENTS page clicks.
     Tournaments(tournament_screen::TournAct),
+    /// Phase 113: COMMUNITY SERVERS page clicks.
+    Servers(servers_screen::ServersAct),
     // Phase 84 profile page
     ProfileRefresh,
     ProfileMode,
@@ -602,6 +764,12 @@ enum Action {
     DropItem(usize),
     DialogButton(usize),
     ReplaySort(usize),
+    /// Phase 111: key `i` of the on-screen keyboard; pad button `i` on the Key bindings
+    /// screen's Gamepad tab.
+    OskKey(u16),
+    PadRow(u8),
+    /// Phase 169: main-menu hubs, Continue, side panel.
+    Shell(shell::ShellAct),
 }
 
 struct MenuState {
@@ -613,6 +781,7 @@ struct MenuState {
     images: ImageStore,
     lobby: Option<LobbyState>,
     ai_difficulty: Difficulty,
+    mp_preset_idx: usize,
     game_options: GameOptions,
     /// Phase 103: the skirmish game mode and every mode offered (built-in, mods, user).
     game_mode: crate::game_mode::GameMode,
@@ -633,6 +802,10 @@ struct MenuState {
     /// Phase 23 Keys screen: action being rebound (`add` = keep existing chords).
     keys_capture: Option<(crate::keymap::Action, bool)>,
     keys_scroll: usize,
+    /// Phase 174 Keys screen II: search text, context tab (`0` = all), conflicts filter.
+    keys_search: String,
+    keys_group: u8,
+    keys_conflicts_only: bool,
     /// Shift held at the last click (Shift+click adds an alternative binding).
     shift_held: bool,
     mp_session: MpSession,
@@ -665,6 +838,8 @@ struct MenuState {
     mp_broadcast_min: usize,
     /// Phase 108: tournaments listing (fetched from the rendezvous on a worker thread).
     tournaments: tournament_screen::TournamentsPage,
+    /// Phase 113: community rendezvous servers and their probe results.
+    servers: servers_screen::ServersPage,
     /// Phase 85: lobby password typed on the hub / browser.
     mp_password: String,
     /// Phase 85: client-side chat mute list (persisted).
@@ -687,6 +862,8 @@ struct MenuState {
     challenges: challenge_screens::ChallengePage,
     /// Phase 105: post-game AI coach analysis screen.
     analysis: analysis_screen::AnalysisPage,
+    /// Phase 137: NEMESIS screen (learning settings, privacy, post-game report).
+    nemesis: nemesis_screen::NemesisPage,
     /// Phase 147: cached playtest reports (refreshed on navigation).
     playtest_reports: Vec<crate::playtest::Report>,
     playtest_selected: usize,
@@ -698,30 +875,82 @@ struct MenuState {
     menu_report: crate::playtest::PlaytestState,
     /// Phase 170: dropdown, dialog, text editing, tooltip and table sort state.
     kit: widget_glue::KitState,
+    /// Phase 169: screen stack, open hub, transitions, Continue sources, backdrop render.
+    nav: shell::Nav,
+    /// Phase 175b: menu motion state (press / hub / overlay / scroll easing).
+    motion: std::cell::RefCell<crate::menu_motion::MenuMotion>,
+    /// Phase 169: menu sound queued by the last input (the window plays it).
+    cue: Option<&'static str>,
+    /// Phase 120: stage-by-stage cold-start timings recorded during `MenuState::new`.
+    startup_timings: StartupTimings,
 }
 
 impl MenuState {
     fn new(game_dir: &Path, opts: &MenuOptions) -> Result<Self, String> {
+        let mut timings = StartupTimings::default();
+        let t_stage = Instant::now();
         #[cfg(not(test))]
-        let settings = {
+        let settings = if opts.hermetic {
+            // Active too: `mods::enabled_specs` and other readers fall back to the file
+            // when no settings are active.
+            settings::set_active(Some(Settings::default()));
+            Settings::default()
+        } else {
             let s = settings::settings_path().map(|p| settings::load_upgrading(&p)).unwrap_or_default();
             settings::set_active(Some(s.clone()));
             s
         };
+        // Tests never read the user's settings, hermetic or not.
         #[cfg(test)]
-        let settings = Settings::default();
+        let settings = {
+            let _ = opts.hermetic;
+            Settings::default()
+        };
 
         #[cfg(not(test))]
         crate::loc::init(game_dir);
+        timings.settings_loc_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
 
+        let t_stage = Instant::now();
         let fonts = Fonts::load(game_dir);
-        let images = first_run_screens::load_menu_images(game_dir);
+        timings.fonts_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
 
+        let t_stage = Instant::now();
+        let images = first_run_screens::load_menu_images(game_dir);
+        timings.images_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
+
+        let t_stage = Instant::now();
         let seed = opts.seed.unwrap_or(crate::sim::DEFAULT_SEED);
         let initial_map = opts.initial_map.as_deref().unwrap_or("SCMP_001");
         let lobby = lobby::scan_maps(game_dir).ok().map(|maps| {
-            LobbyState::with_maps(game_dir, maps, initial_map, seed, &settings.player_name, settings.default_faction)
+            let mut l = LobbyState::with_maps(
+                game_dir,
+                maps,
+                initial_map,
+                seed,
+                &settings.player_name,
+                settings.default_faction,
+            );
+            // Phase 171: restore last setup, favourites and recents on open.
+            l.favourites = settings.favourite_maps.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+            for part in settings.recent_maps.split(',').filter(|s| !s.contains('=')) {
+                let _ = part;
+            }
+            for part in settings.recent_maps.split(',') {
+                if let Some((id, ts)) = part.rsplit_once('=')
+                    && let (Some(m), Ok(ts)) =
+                        (l.maps.iter_mut().find(|m| m.id.eq_ignore_ascii_case(id)), ts.parse::<u64>())
+                {
+                    m.meta.last_played = ts;
+                }
+            }
+            if let Some(saved) = crate::lobby::SavedSetup::decode(&settings.last_skirmish) {
+                l.apply_saved(&saved);
+            }
+            l
         });
+        timings.scan_maps_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
+        let t_other = Instant::now();
         let map_count = lobby.as_ref().map(|l| l.maps.len()).unwrap_or(0);
         let vault_dir = vault::default_vault_dir();
         let rendezvous = settings::effective_rendezvous(Some(&settings));
@@ -735,7 +964,9 @@ impl MenuState {
             images,
             lobby,
             ai_difficulty: Difficulty::Normal,
-            game_options: GameOptions::default(),
+            mp_preset_idx: 0,
+            // Phase 197: the skirmish lobby defaults economy ranks on.
+            game_options: GameOptions { eco_ranks: true, ..Default::default() },
             game_mode: crate::game_mode::builtin_modes().remove(0),
             modes: crate::game_mode::all_modes().0,
             vault_dir,
@@ -752,6 +983,9 @@ impl MenuState {
             mods_scroll: 0,
             keys_capture: None,
             keys_scroll: 0,
+            keys_search: String::new(),
+            keys_group: 0,
+            keys_conflicts_only: false,
             shift_held: false,
             mp_session: MpSession::None,
             mp_host_addr: "0.0.0.0:15000".to_string(),
@@ -778,6 +1012,7 @@ impl MenuState {
             mp_broadcast: false,
             mp_broadcast_min: 2,
             tournaments: tournament_screen::TournamentsPage::new(),
+            servers: servers_screen::ServersPage::new(),
             mp_password: String::new(),
             mutes: if cfg!(test) {
                 crate::lobby_ii::MuteList::in_memory()
@@ -797,19 +1032,26 @@ impl MenuState {
             steam: steam_screen::SteamUi::default(),
             challenges: challenge_screens::ChallengePage::new(&settings.player_name, !cfg!(test)),
             analysis: analysis_screen::AnalysisPage::default(),
+            nemesis: nemesis_screen::NemesisPage::default(),
             playtest_reports: crate::playtest::list_reports(&crate::playtest::playtest_dir()),
             playtest_selected: 0,
             factions: faction_select_screen::FactionSelectPage::new(),
             kb_focus: Default::default(),
             menu_report: Default::default(),
             kit: Default::default(),
+            nav: Default::default(),
+            motion: Default::default(),
+            cue: None,
+            startup_timings: timings,
         };
+        st.startup_timings.state_other_ms = t_other.elapsed().as_secs_f64() * 1000.0;
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
             st.update.start(settings::update_check());
+            crate::telemetry::spawn_flush_if_enabled();
         }
         match st.screen {
-            ScreenId::Playtest => st.navigate(st.screen),
+            ScreenId::Playtest | ScreenId::Nemesis => st.navigate(st.screen),
             ScreenId::Factions => st.navigate(st.screen),
             ScreenId::Challenges | ScreenId::Achievements | ScreenId::ChallengeResult => st.navigate(st.screen),
             ScreenId::Analysis => {
@@ -891,12 +1133,21 @@ impl MenuState {
             }
             _ => {}
         }
+        let t_rm = Instant::now();
         #[cfg(not(test))]
         {
             st.refresh_replays(opts.screen == ScreenId::Replays);
             st.refresh_mods();
         }
+        // Phase 169: what Continue offers, the battle backdrop (cached render or a worker).
+        st.refresh_continue();
+        if st.screen == ScreenId::Main {
+            st.nav.hub = opts.hub;
+        }
+        st.seed_nav_stack();
+        st.ensure_battle_backdrop();
         st.ensure_lobby_preview_image();
+        st.startup_timings.replays_mods_ms = t_rm.elapsed().as_secs_f64() * 1000.0;
         if let Some(lobby) = opts.connect_lobby.as_deref().and_then(crate::steam_net::parse_connect_string) {
             // Phase 86: `+connect_lobby <Steam lobby id>` (Steam launch / invite).
             st.join_steam_lobby(lobby);
@@ -953,7 +1204,13 @@ impl MenuState {
 
     fn available_maps(&self) -> Vec<LobbyMap> {
         self.lobby.as_ref().map(|l| l.maps.clone()).unwrap_or_else(|| {
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }]
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }]
         })
     }
 
@@ -1044,16 +1301,24 @@ impl MenuState {
                 host.set_mod_pool(pool);
             }
         }
-        let mut status_msg = format!("Hosting lobby on {}", self.mp_host_addr);
+        let mut status_msg =
+            crate::loc::tr("ui.mp.hosting_lobby", "Hosting lobby on {a}").replace("{a}", &self.mp_host_addr);
         if self.mp_use_code && (!self.snapshot_mode || std::env::var_os("FARUST_RENDEZVOUS").is_some()) {
             match host.register_invite(&self.mp_rendezvous, Duration::from_millis(250)) {
                 Ok(code) => {
-                    status_msg = format!("Hosting on {} - Invite Code: {code} (listed in LOBBIES)", self.mp_host_addr);
+                    status_msg =
+                        crate::loc::tr("ui.mp.hosting_code", "Hosting on {a} - Invite Code: {c} (listed in LOBBIES)")
+                            .replace("{a}", &self.mp_host_addr)
+                            .replace("{c}", &code);
                     // Phase 85: list publicly and rate the players (both via the rendezvous).
                     let _ = host.set_public(true);
                     host.fetch_ratings(&self.mp_rendezvous);
                 }
-                Err(_) => status_msg = format!("Hosting on {} (direct IP; rendezvous offline)", self.mp_host_addr),
+                Err(_) => {
+                    status_msg =
+                        crate::loc::tr("ui.mp.hosting_direct", "Hosting on {a} (direct IP; rendezvous offline)")
+                            .replace("{a}", &self.mp_host_addr)
+                }
             }
         }
         self.mp_session = MpSession::Host(Box::new(host));
@@ -1233,8 +1498,11 @@ impl MenuState {
                         Err(e) => (Vec::new(), Some(e)),
                     };
                     let dir = m.dir.clone();
+                    // Phase 191: the bundled package is stored by uid from now on (a path
+                    // into one checkout breaks once that folder is gone).
+                    let spec = if crate::mods::is_bundled(&m) { m.uid.clone() } else { sp.clone() };
                     items.push(ModListItem {
-                        spec: sp.clone(),
+                        spec,
                         loaded: Some(m),
                         error: bp_err,
                         dir,
@@ -1311,6 +1579,8 @@ impl MenuState {
     fn navigate(&mut self, to: ScreenId) {
         self.focus = FocusField::None;
         let from = self.screen;
+        // Phase 169: screen stack, breadcrumb trail, transition.
+        self.nav_on_navigate(from, to);
         self.screen = to;
         self.keys_capture = None;
         // Phase 93: leaving Options / Keys without SAVE & APPLY drops the live preview.
@@ -1332,6 +1602,7 @@ impl MenuState {
                 }
                 self.set_status("Click a binding and press a key (Shift+click adds an alternative)", false);
             }
+            ScreenId::Nemesis => self.open_nemesis(),
             ScreenId::Replays => {
                 #[cfg(not(test))]
                 self.refresh_replays(true);
@@ -1387,12 +1658,14 @@ impl MenuState {
                 }
                 self.ensure_briefing_view();
                 self.set_status(
-                    format!("Difficulty {} - START OPERATION when ready", self.campaign.difficulty().label()),
+                    crate::loc::tr("ui.camp.briefing_status", "Difficulty {d} - START OPERATION when ready")
+                        .replace("{d}", &campaign_screens::diff_label(self.campaign.difficulty())),
                     false,
                 );
             }
             ScreenId::Friends => self.friends_entered(),
             ScreenId::WatchLive => self.watch_entered(),
+            ScreenId::CommunityServers => self.servers_entered(),
             ScreenId::Tournaments => {
                 self.set_status(crate::loc::tr("ui.tournaments.loading", "Loading tournaments..."), false);
                 #[cfg(not(test))]
@@ -1527,7 +1800,16 @@ impl MenuState {
     }
 
     fn draw(&self, c: &mut Canvas) {
+        let _p = crate::profiler::scope("menu.draw");
+        // Phase 175b: press animation state for this frame (settled in audits).
+        {
+            let animate = crate::menu_motion::enabled() && !self.snapshot_mode;
+            let now = crate::menu_motion::now();
+            c.press = self.motion.borrow().press_state(now, animate);
+        }
         c.set_classic(self.preview_classic_palette());
+        // Phase 169: the breadcrumb trail in front of the header title.
+        c.crumb = self.crumb(&self.preview_lang());
         match self.screen {
             ScreenId::Main => self.draw_main(c),
             ScreenId::Skirmish => self.draw_skirmish(c),
@@ -1544,10 +1826,12 @@ impl MenuState {
             ScreenId::Friends => self.draw_friends(c),
             ScreenId::WatchLive => self.draw_watch(c),
             ScreenId::Tournaments => self.draw_tournaments(c),
+            ScreenId::CommunityServers => self.draw_servers(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
             ScreenId::PatchNotes => self.draw_patch_notes(c),
+            ScreenId::Nemesis => self.draw_nemesis(c),
             ScreenId::Steam => self.draw_steam(c),
             ScreenId::Challenges => self.draw_challenges(c),
             ScreenId::ChallengeResult => self.draw_challenge_result(c),
@@ -1555,6 +1839,11 @@ impl MenuState {
             ScreenId::Analysis => self.draw_analysis(c),
             ScreenId::Playtest => self.draw_playtest(c),
             ScreenId::Factions => self.draw_factions(c),
+        }
+        // Phase 169: the screen fades in after a change.
+        let fade = self.transition_now();
+        if fade > 0.0 {
+            c.rect(Rect::new(0.0, 0.0, c.w, c.h), [0.0, 0.0, 0.0, fade]);
         }
         // Phase 168: keyboard focus ring and the F9 note box on top of every screen.
         if self.kit.dropdown.is_none()
@@ -1564,13 +1853,46 @@ impl MenuState {
             c.focus_ring(r);
         }
         // Phase 170: dropdown list, dialog, tooltip, toasts.
+        // Phase 175b: overlays slide/fade in (<=150 ms); a closing overlay replays its
+        // last open frame. Hit tests use the final layout; audits stay settled.
+        let overlay_mark = c.batch_mark();
         self.draw_kit_overlays(c);
+        {
+            let animate = crate::menu_motion::enabled() && !self.snapshot_mode;
+            let now = crate::menu_motion::now();
+            let open = self.kit.dropdown.is_some() || self.kit.dialog.is_some();
+            let mut m = self.motion.borrow_mut();
+            let vis = m.overlay_vis(open, now, animate);
+            if open {
+                crate::menu_motion::capture_since(&c.batches, &overlay_mark, (c.w, c.h), m.overlay_ghost());
+                // List scroll easing: the popup lags the final offset, then settles.
+                let scroll_dy = if let Some((_, _, dd)) = &self.kit.dropdown {
+                    let eased = m.scroll_rows(dd.list.offset as f32, now, animate);
+                    (eased - dd.list.offset as f32) * crate::ui_kit::DROPDOWN_ROW_H
+                } else {
+                    0.0
+                };
+                let dy = crate::menu_motion::MenuMotion::slide_offset(vis) + scroll_dy;
+                crate::menu_motion::transform_since(&mut c.batches, &overlay_mark, c.h, dy, vis);
+            } else if vis > 0.0 && !m.overlay_ghost().is_empty() {
+                let dy = crate::menu_motion::MenuMotion::slide_offset(vis);
+                let ghost = std::mem::take(m.overlay_ghost());
+                crate::menu_motion::replay_into(&mut c.batches, &ghost, c.w, c.h, dy, vis);
+                *m.overlay_ghost() = ghost;
+            }
+        }
+        // Phase 111: on-screen keyboard and the pad's glyph hints.
+        self.draw_pad_layer(c);
         self.draw_menu_report(c);
     }
 
     /// Interactive widgets: the open dialog's buttons or dropdown's rows (focus trap), else
     /// the screen's widgets.
     fn widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
+        // Phase 111: the on-screen keyboard is a focus trap like a dialog.
+        if let Some(keys) = self.osk_widgets(w, h) {
+            return keys;
+        }
         if let Some((d, _)) = &self.kit.dialog {
             let (_, btns) = d.layout(&self.fonts, w, h);
             return btns.into_iter().enumerate().map(|(i, r)| (r, Action::DialogButton(i))).collect();
@@ -1600,10 +1922,12 @@ impl MenuState {
             ScreenId::Friends => self.friends_widgets(w, h),
             ScreenId::WatchLive => self.watch_widgets(w, h),
             ScreenId::Tournaments => self.tournaments_widgets(w, h),
+            ScreenId::CommunityServers => self.servers_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
             ScreenId::PatchNotes => self.patch_notes_widgets(w, h),
+            ScreenId::Nemesis => self.nemesis_widgets(w, h),
             ScreenId::Steam => self.steam_widgets(w, h),
             ScreenId::Challenges => self.challenge_widgets(w, h),
             ScreenId::ChallengeResult => self.challenge_result_widgets(w, h),
@@ -1614,170 +1938,7 @@ impl MenuState {
         }
     }
 
-    // ---- Main Menu -----------------------------------------------------------
-
-    /// Phase 147: the playtest-reports link under the patch-notes link.
-    fn playtest_link_rect(w: f32, h: f32) -> Rect {
-        let bx = (w * 0.08).max(48.0);
-        let by0 = (h * 0.30).max(185.0);
-        Rect::new(bx, (by0 + MAIN_ENTRIES as f32 * MAIN_PITCH + 38.0).min(h - 26.0), 280.0, 24.0)
-    }
-
-    /// Phase 128: FACTIONS button inside the right-hand Commander Profile card on Main.
-    fn main_factions_btn_rect(w: f32, h: f32) -> Option<Rect> {
-        let bx = (w * 0.08).max(48.0);
-        let by0 = (h * 0.30).max(185.0);
-        let nav_y = by0 - 18.0;
-        let nav_h = MAIN_ENTRIES as f32 * MAIN_PITCH - 6.0 + 36.0;
-        let rx = (w - 430.0).max(bx + 340.0);
-        if rx + 380.0 <= w - 24.0 && nav_y + nav_h <= h - 10.0 {
-            let y = nav_y + nav_h - 108.0;
-            if y >= nav_y + 255.0 {
-                return Some(Rect::new(rx + 12.0, y, 380.0 - 24.0, 38.0));
-            }
-        }
-        None
-    }
-
-    fn main_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
-        let bx = (w * 0.08).max(48.0);
-        let bw = 280.0;
-        // Phase 104: ten entries (CHALLENGES added) at a 44 px pitch so they fit 1280x720.
-        let bh = MAIN_PITCH - 6.0;
-        let gap = 6.0;
-        let by0 = (h * 0.30).max(185.0);
-        let items = [
-            ("CAMPAIGN", Action::Go(ScreenId::Campaign)),
-            ("SKIRMISH", Action::Go(ScreenId::Skirmish)),
-            ("TUTORIAL", Action::StartTutorial),
-            ("CHALLENGES", Action::Go(ScreenId::Challenges)),
-            ("MULTIPLAYER", Action::Go(ScreenId::Multiplayer)),
-            ("PROFILE", Action::Go(ScreenId::Profile)),
-            ("REPLAYS", Action::Go(ScreenId::Replays)),
-            ("MODS", Action::Go(ScreenId::Mods)),
-            ("OPTIONS", Action::Go(ScreenId::Options)),
-            ("QUIT TO DESKTOP", Action::Quit),
-        ];
-        let mut out: Vec<(Rect, Action)> = items
-            .into_iter()
-            .enumerate()
-            .map(|(i, (_, act))| (Rect::new(bx, by0 + i as f32 * (bh + gap), bw, bh), act))
-            .collect();
-        // Phase 147: playtest reports entry (number of open reports in the label).
-        out.push((Self::playtest_link_rect(w, h), Action::Go(ScreenId::Playtest)));
-        // Phase 96: PATCH NOTES link and the new-version notice.
-        out.push((self.patch_notes_link_rect(w, h), Action::Go(ScreenId::PatchNotes)));
-        if let Some(r) = self.update_notice_rect(w) {
-            out.push((r, Action::Go(ScreenId::PatchNotes)));
-        }
-        if let Some(r) = Self::main_factions_btn_rect(w, h) {
-            out.push((r, Action::OpenFactions(ScreenId::Main)));
-        }
-        out
-    }
-
-    fn draw_main(&self, c: &mut Canvas) {
-        let (w, h) = (c.w, c.h);
-        c.backdrop(0.70);
-        let bx = (w * 0.08).max(48.0);
-        // Phase 165: the game's own title as text (never the Supreme Commander logo from the FA
-        // data) and a neutral tagline; the engine name is credited in `farust version` and docs.
-        // Phase 166: the Frontier Rift emblem to the left of both, like the horizontal logo
-        // (the text stays text, so it is translated and sharp at every UI scale).
-        let tx =
-            if c.image(crate::branding::MENU_EMBLEM, Rect::new(bx, 30.0, MENU_EMBLEM_SIZE, MENU_EMBLEM_SIZE), [1.0; 4])
-            {
-                bx + MENU_EMBLEM_SIZE + 18.0
-            } else {
-                bx
-            };
-        c.text(tx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
-        c.text(tx + 4.0, 104.0, bold(16.0), &crate::loc::tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
-
-        let lang = self.preview_lang();
-        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
-        let by0 = (h * 0.30).max(185.0);
-        // Phase 104: ten entries at MAIN_PITCH (6 px gaps), plus 18 px padding top and bottom.
-        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, MAIN_ENTRIES as f32 * MAIN_PITCH - 6.0 + 36.0);
-        c.panel(nav_box);
-        let labels = [
-            tr("ui.campaign", "CAMPAIGN"),
-            tr("ui.skirmish", "SKIRMISH"),
-            tr("ui.tutorial", "TUTORIAL"),
-            tr("ui.challenges", "CHALLENGES"),
-            tr("ui.multiplayer", "MULTIPLAYER"),
-            tr("ui.ranked_profile", "PROFILE"),
-            tr("ui.replays", "REPLAYS"),
-            tr("ui.mods", "MODS"),
-            tr("ui.options", "OPTIONS"),
-            tr("ui.quit_desktop", "QUIT TO DESKTOP"),
-        ];
-        for (i, (r, _)) in self.main_widgets(w, h).into_iter().enumerate().take(labels.len()) {
-            let st = WState { hover: c.is_hover(r), primary: i == 0, ..Default::default() };
-            c.button(r, &labels[i], st);
-        }
-        // Phase 147: open playtest reports, below the main entries.
-        {
-            let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
-            let r = Self::playtest_link_rect(w, h);
-            let st = WState { hover: c.is_hover(r), ..Default::default() };
-            let label = format!("{} ({open})", tr("ui.playtest", "PLAYTEST REPORTS"));
-            c.button(r, &label, st);
-        }
-        self.draw_update_notice(c);
-
-        // Right-hand profile & engine overview card
-        let rx = (w - 430.0).max(bx + 340.0);
-        if rx + 380.0 <= w - 24.0 {
-            let rp = Rect::new(rx, nav_box.y, 380.0, nav_box.h);
-            let inner = c.titled_panel(rp, &tr("ui.profile", "COMMANDER PROFILE"));
-            let mut y = inner.y + 4.0;
-            let mods_lbl = if self.settings.mods.is_empty() {
-                "Stock FA".to_string()
-            } else {
-                format!("{} enabled", self.settings.mods.len())
-            };
-            for (k, v) in [
-                (crate::loc::tr("ui.menu.card_commander", "Commander"), self.settings.player_name.clone()),
-                (crate::loc::tr("ui.menu.card_faction", "Faction"), faction_label(self.settings.default_faction)),
-                (
-                    crate::loc::tr("ui.menu.card_resolution", "Resolution"),
-                    format!("{}x{}", self.settings.resolution.0, self.settings.resolution.1),
-                ),
-                (crate::loc::tr("ui.menu.card_maps", "Installed Maps"), self.map_count.to_string()),
-                (crate::loc::tr("ui.menu.card_replays", "Local Replays"), self.replays.len().to_string()),
-                (crate::loc::tr("ui.menu.card_mods", "Active Mods"), mods_lbl),
-                (crate::loc::tr("ui.menu.card_volume", "Audio Volume"), format!("{}%", self.settings.master_volume)),
-            ] {
-                c.text(inner.x, y, bold(14.0), &k, theme::DIM);
-                c.text_in(
-                    Rect::new(inner.x + 150.0, y - 2.0, inner.w - 150.0, 22.0),
-                    body(15.0),
-                    &v,
-                    theme::TEXT,
-                    Align::Right,
-                );
-                y += 30.0;
-            }
-            if let Some(r) = Self::main_factions_btn_rect(w, h) {
-                c.button(r, &tr("ui.factions", "FACTIONS"), WState { hover: c.is_hover(r), ..Default::default() });
-            }
-            c.text(
-                inner.x,
-                inner.bottom() - 44.0,
-                body(13.0),
-                &crate::loc::tr("ui.menu.hint_keys2", "In-match: F6 Quicksave | F9 Report a problem"),
-                theme::DIM,
-            );
-            c.text(
-                inner.x,
-                inner.bottom() - 22.0,
-                body(13.0),
-                &crate::loc::tr("ui.menu.hint_keys", "Enter Chat | Esc Pause Menu | Tab Score"),
-                theme::DIM,
-            );
-        }
-    }
+    // ---- Main Menu: see `shell.rs` (Phase 169) ------------------------------
 
     // ---- Skirmish (Lobby + AI Difficulty / Victory / Unit Cap) ---------------
 
@@ -1789,8 +1950,18 @@ impl MenuState {
                 (f.footer_button(1, false, 160.0), Action::OpenFactions(ScreenId::Skirmish)),
             ];
         };
-        let mut out: Vec<(Rect, Action)> =
-            lobby::widgets(lob, w, h).into_iter().map(|(r, a)| (r, Action::Skirmish(a))).collect();
+        let mut out: Vec<(Rect, Action)> = lobby::widgets(lob, w, h)
+            .into_iter()
+            .map(|(r, a)| {
+                if a == LobbyAction::FocusSearch {
+                    (r, Action::Focus(FocusField::LobbySearch))
+                } else if a == LobbyAction::GenerateCard {
+                    (r, Action::Skirmish(LobbyAction::GenerateMap))
+                } else {
+                    (r, Action::Skirmish(a))
+                }
+            })
+            .collect();
         out.push((f.footer_button(1, false, 160.0), Action::OpenFactions(ScreenId::Skirmish)));
         // Extra cyclers placed neatly in the info block above the seed bar
         let c = Frame::new(w, h).content;
@@ -1806,21 +1977,25 @@ impl MenuState {
         let seed_y = info_y + size - 34.0;
         let mut cy = lobby::info_options_top(info_y, size);
         let cw = (info_w - 110.0).max(90.0);
+        let cw2 = (info_w - 130.0).max(80.0);
         if info_w >= 210.0 && cy + 90.0 <= seed_y - 4.0 {
             // Phase 103: AI / mode / unit cap always; the share condition when it fits, else
             // beside the unit cap.
             for act in [Action::CycleAiDiff, Action::CycleMode, Action::CycleUnitCap] {
-                out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), act));
+                out.push((Rect::new(info_x + 126.0, cy, cw2, 26.0), act));
                 cy += 30.0;
             }
             if cy + 26.0 <= seed_y - 4.0 {
-                out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), Action::CycleShare));
+                // Phase 197: share and economy ranks share this row.
+                let half = (cw2 - 6.0) * 0.5;
+                out.push((Rect::new(info_x + 126.0, cy, half, 26.0), Action::CycleShare));
+                out.push((Rect::new(info_x + 126.0 + half + 6.0, cy, half, 26.0), Action::CycleEcoRanks));
             } else if cw >= 200.0 {
                 let half = (cw - 6.0) * 0.5;
                 if let Some((r, _)) = out.iter_mut().find(|(_, a)| matches!(a, Action::CycleUnitCap)) {
                     r.w = half;
                 }
-                out.push((Rect::new(info_x + 106.0 + half + 6.0, cy - 30.0, half, 26.0), Action::CycleShare));
+                out.push((Rect::new(info_x + 126.0 + half + 6.0, cy - 30.0, half, 26.0), Action::CycleShare));
             }
         }
         out
@@ -1835,6 +2010,7 @@ impl MenuState {
                 "Most units (and started constructions) each army may have at once.",
             )),
             Action::CycleShare => Some(share_tooltip(self.game_options.share)),
+            Action::CycleEcoRanks => Some(eco_ranks_tooltip()),
             _ => None,
         }
     }
@@ -1875,10 +2051,18 @@ impl MenuState {
                     let lbl = crate::loc::tr("ui.factions", "FACTIONS");
                     c.button(r, &lbl, st);
                 }
+                Action::Focus(FocusField::LobbySearch) => {
+                    let f = FocusField::LobbySearch;
+                    let edit = (self.focus == f && self.kit.edit_field == f).then_some(&self.kit.edit);
+                    let ph = crate::loc::tr("ui.lobby.search_maps", "Search maps...");
+                    if let Some(ref lob) = self.lobby {
+                        c.search_field(r, &lob.search, edit, &ph, st);
+                    }
+                }
                 Action::CycleAiDiff => {
                     c.text_in(
-                        Rect::new(r.x - 106.0, r.y, 100.0, r.h),
-                        bold(13.0),
+                        Rect::new(r.x - 126.0, r.y, 120.0, r.h),
+                        bold(11.0),
                         &crate::loc::tr("ui.menu.ai_level", "AI LEVEL"),
                         theme::DIM,
                         Align::Left,
@@ -1887,26 +2071,43 @@ impl MenuState {
                 }
                 Action::CycleMode => {
                     let lbl = crate::loc::tr("ui.mode", "MODE");
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
                     c.dropdown(r, &self.game_mode.label(), self.dropdown_open(act), st);
                 }
                 Action::CycleUnitCap => {
                     let lbl = crate::loc::tr("ui.unit_cap", "UNIT CAP");
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    // Phase 171 (U-09): shrink the label to its box instead of running into the field.
+                    let (lsty, lbl) = c.fonts.fit_shrink(bold(10.0), &lbl, 118.0, 7.0);
+                    c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), lsty, &lbl, theme::DIM, Align::Left);
                     c.dropdown(r, &unit_cap_label(self.game_options.unit_cap), self.dropdown_open(act), st);
+                }
+                Action::CycleEcoRanks => {
+                    let lbl = crate::loc::tr("ui.eco_ranks", "ECO RANKS");
+                    let value = eco_ranks_label(self.game_options.eco_ranks);
+                    if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
+                        let full = format!("{lbl}: {value}");
+                        let px = (r.h * 0.55).clamp(11.0, 17.0);
+                        let (_, fitted) = c.fonts.fit_shrink(body(px), &full, r.w - 40.0, 10.0);
+                        let shown = if fitted == full { full } else { value };
+                        c.dropdown(r, &shown, self.dropdown_open(act), st);
+                    } else {
+                        c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
+                        c.dropdown(r, &value, self.dropdown_open(act), st);
+                    }
                 }
                 Action::CycleShare => {
                     let lbl = crate::loc::tr("ui.share", "SHARE");
                     if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
-                        // Beside the unit cap: the label goes into the cycler.
-                        c.dropdown(
-                            r,
-                            &format!("{lbl}: {}", share_label(self.game_options.share)),
-                            self.dropdown_open(act),
-                            st,
-                        );
+                        // Beside the unit cap: the label goes into the cycler (Phase 176: only
+                        // the value when both do not fit; the tooltip names the option).
+                        let value = share_label(self.game_options.share);
+                        let full = format!("{lbl}: {value}");
+                        let px = (r.h * 0.55).clamp(11.0, 17.0);
+                        let (_, fitted) = c.fonts.fit_shrink(body(px), &full, r.w - 40.0, 10.0);
+                        let shown = if fitted == full { full } else { value };
+                        c.dropdown(r, &shown, self.dropdown_open(act), st);
                     } else {
-                        c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                        c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
                         c.dropdown(r, &share_label(self.game_options.share), self.dropdown_open(act), st);
                     }
                 }
@@ -1926,7 +2127,7 @@ impl MenuState {
     /// Phase 103: a client's tooltip for the lobby's game options.
     fn mp_options_tooltip(&self, ls: &crate::net_lobby::NetLobbyState) -> String {
         let mode = mode_tooltip(&self.modes, &ls.mode_id);
-        format!("{} {}", mode, share_tooltip(ls.options.share)).trim().to_string()
+        format!("{} {} {}", mode, share_tooltip(ls.options.share), eco_ranks_tooltip()).trim().to_string()
     }
 
     /// Left edge of the option cyclers' labels on the skirmish screen.
@@ -1981,10 +2182,7 @@ impl MenuState {
         c.chrome(
             &f,
             &crate::loc::tr("ui.multiplayer", "MULTIPLAYER"),
-            &crate::loc::tr(
-                "ui.menu.mp_sub",
-                "TCP Deterministic Lockstep (v16) - Direct + Invite Code Relay + Auto Mod Sync",
-            ),
+            &crate::loc::tr("ui.menu.mp_sub", "Host a game or join one - mods are synced automatically"),
         );
         let cnt = f.content;
         let col_w = ((cnt.w - 28.0) * 0.5).min(540.0);
@@ -2041,18 +2239,19 @@ impl MenuState {
             &crate::loc::tr("ui.menu.host_addr", "HOST ADDRESS OR INVITE CODE"),
             theme::DIM,
         );
-        c.text(
-            rin.x + 12.0,
-            rin.y + 106.0,
+        // Phase 176: fitted to the panel (two lines when long).
+        c.text_in_2lines(
+            Rect::new(rin.x + 12.0, rin.y + 101.0, rin.w - 24.0, 24.0),
             body(13.0),
             &crate::loc::tr("ui.menu.join_hint2", "Direct TCP tried first; relays through rendezvous if NAT blocks."),
             theme::DIM,
+            Align::Left,
         );
         c.text(
             rin.x + 12.0,
             rin.y + 128.0,
             body(13.0),
-            "Self-host relay: `farust rendezvous 0.0.0.0:15050`",
+            &crate::loc::tr("ui.menu.self_host", "Run your own relay: farust rendezvous 0.0.0.0:15050"),
             theme::ACCENT,
         );
         c.text(
@@ -2158,9 +2357,12 @@ impl MenuState {
                 }
                 // Phase 70: a co-op lobby plays the host's briefed operation (no map choice).
                 if st.coop.is_none() {
-                    out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
+                    out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 278.0, 28.0), Action::MpHostNextMap));
                 }
+                // Phase 197: economy-rank toggle beside the seed button.
+                out.push((Rect::new(c.x + 12.0 + mw - 270.0, c.y + 44.0, 150.0, 28.0), Action::MpHostCycleEcoRanks));
                 out.push((Rect::new(c.x + 12.0 + mw - 112.0, c.y + 44.0, 112.0, 28.0), Action::MpHostSeedRandom));
+                out.push((f.footer_button(1, false, 190.0), Action::MpHostTeamPreset));
                 if st.coop.is_none() {
                     out.extend(mp_option_rects(c, left_w));
                 }
@@ -2169,15 +2371,17 @@ impl MenuState {
                     let y = c.y + 116.0 + i as f32 * 32.0;
                     let sx = c.x + 48.0;
                     let sw = mw - 36.0;
-                    out.push((Rect::new(sx, y, sw * 0.36, 26.0), Action::MpHostCycleKind(i)));
-                    out.push((Rect::new(sx + sw * 0.38, y, sw * 0.24, 26.0), Action::MpHostCycleFaction(i)));
-                    out.push((Rect::new(sx + sw * 0.64, y, sw * 0.16, 26.0), Action::MpHostCycleTeam(i)));
+                    out.push((Rect::new(sx, y, sw * 0.28, 26.0), Action::MpHostCycleKind(i)));
+                    out.push((Rect::new(sx + sw * 0.30, y, sw * 0.20, 26.0), Action::MpHostCycleFaction(i)));
+                    out.push((Rect::new(sx + sw * 0.52, y, sw * 0.08, 26.0), Action::MpHostCycleTeam(i)));
+                    out.push((Rect::new(sx + sw * 0.62, y, sw * 0.16, 26.0), Action::MpHostCycleAi(i)));
+                    out.push((Rect::new(sx + sw * 0.80, y, sw * 0.05, 26.0), Action::MpHostCycleColor(i)));
                     if let NetSlotKind::Peer(pid) = st.slots[i].kind {
                         if pid == HOST_ID {
-                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.18, 26.0), Action::MpHostMoveSlot(i)));
+                            out.push((Rect::new(sx + sw * 0.85, y, sw * 0.15, 26.0), Action::MpHostMoveSlot(i)));
                         } else {
-                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.09 - 2.0, 26.0), Action::MpHostKick(pid)));
-                            out.push((Rect::new(sx + sw * 0.91, y, sw * 0.09, 26.0), Action::MpHostBan(pid)));
+                            out.push((Rect::new(sx + sw * 0.85, y, sw * 0.07 - 2.0, 26.0), Action::MpHostKick(pid)));
+                            out.push((Rect::new(sx + sw * 0.93, y, sw * 0.07, 26.0), Action::MpHostBan(pid)));
                         }
                     }
                 }
@@ -2209,16 +2413,25 @@ impl MenuState {
     fn draw_mp_lobby(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
         let subtitle = match &self.mp_session {
-            MpSession::Host(h) => match &h.invite_code {
-                Some(code) => format!("CODE: {code}  |  Hosting on {}", h.local_addr),
-                None => format!("Hosting on {}", h.local_addr),
-            },
+            MpSession::Host(h) => {
+                let hosting =
+                    crate::loc::tr("ui.mp.hosting_on", "Hosting on {a}").replace("{a}", &h.local_addr.to_string());
+                match &h.invite_code {
+                    Some(code) => {
+                        format!(
+                            "{}  |  {hosting}",
+                            crate::loc::tr("ui.mp.code_label", "CODE: {c}").replace("{c}", code)
+                        )
+                    }
+                    None => hosting,
+                }
+            }
             MpSession::Client(cl) => match cl.via_relay {
-                Some(true) => format!("Relayed ({})", cl.addr),
-                Some(false) => format!("Direct ({})", cl.addr),
-                None => format!("Connecting to {}", cl.addr),
+                Some(true) => crate::loc::tr("ui.mp.relayed", "Relayed ({a})").replace("{a}", &cl.addr),
+                Some(false) => crate::loc::tr("ui.mp.direct", "Direct ({a})").replace("{a}", &cl.addr),
+                None => crate::loc::tr("ui.mp.connecting_to", "Connecting to {a}").replace("{a}", &cl.addr),
             },
-            MpSession::None => "Disconnected".to_string(),
+            MpSession::None => crate::loc::tr("ui.mp.disconnected", "Disconnected"),
         };
         let subtitle = match self.steam_lobby_suffix() {
             Some(s) => format!("{s}  |  {subtitle}"),
@@ -2241,18 +2454,23 @@ impl MenuState {
         if let Some(st) = lobby_state {
             let max_map_w = if is_host { left_w - 156.0 } else { left_w - 28.0 };
             let hdr = match &st.coop {
-                Some(op) => {
-                    format!("CO-OP: {} ({}) · {}   SEED: {}", op.title, op.op_id, op.difficulty.label(), st.seed)
-                }
-                None => format!("MAP: {} ({})   SEED: {}", st.map_name, st.map_id, st.seed),
+                Some(op) => crate::loc::tr("ui.mp.coop_header", "CO-OP: {t} ({o}) · {d}   SEED: {s}")
+                    .replace("{t}", &op.title)
+                    .replace("{o}", &op.op_id)
+                    .replace("{d}", &campaign_screens::diff_label(op.difficulty))
+                    .replace("{s}", &st.seed.to_string()),
+                None => crate::loc::tr("ui.mp.map_header", "MAP: {m} ({i})   SEED: {s}")
+                    .replace("{m}", &st.map_name)
+                    .replace("{i}", &st.map_id)
+                    .replace("{s}", &st.seed.to_string()),
             };
             let hdr_txt = c.fonts.fit(bold(16.0), &hdr, max_map_w);
             c.text(cnt.x + 14.0, cnt.y + 12.0, bold(16.0), &hdr_txt, theme::GOLD);
             let mods_line = if st.mods.is_empty() {
-                "MODS: Stock FA".to_string()
+                crate::loc::tr("ui.menu.mods_stock", "MODS: none")
             } else {
                 let names: Vec<String> = st.mods.iter().map(|m| format!("{} v{}", m.name, m.version)).collect();
-                format!("MODS (auto-sync): {}", names.join(", "))
+                crate::loc::tr("ui.menu.mods_sync", "MODS (auto-sync): {n}").replace("{n}", &names.join(", "))
             };
             let mods_fit = c.fonts.fit(body(12.5), &mods_line, left_w - 28.0);
             c.text(
@@ -2262,13 +2480,10 @@ impl MenuState {
                 &mods_fit,
                 if st.mods.is_empty() { theme::DIM } else { theme::ACCENT },
             );
-            c.text(
-                cnt.x + 14.0,
-                cnt.y + 88.0,
-                bold(13.0),
-                &crate::loc::tr("ui.menu.slots", "SLOTS & PLAYERS"),
-                theme::DIM,
-            );
+            // Phase 176: fitted to the room left of the host's option row.
+            let (ss, slots_lbl) =
+                c.fonts.fit_shrink(bold(13.0), &crate::loc::tr("ui.menu.slots", "SLOTS & PLAYERS"), 138.0, 10.0);
+            c.text(cnt.x + 14.0, cnt.y + 88.0 + (13.0 - ss.px) * 0.5, ss, &slots_lbl, theme::DIM);
 
             let mw = left_w - 24.0;
             for (i, slot) in st.slots.iter().enumerate() {
@@ -2286,12 +2501,16 @@ impl MenuState {
                     let sx = cnt.x + 48.0;
                     let sw = mw - 36.0;
                     let who = match slot.kind {
-                        NetSlotKind::Open => "Open".to_string(),
-                        NetSlotKind::Closed => "Closed".to_string(),
-                        NetSlotKind::Ai => "AI: Scripted".to_string(),
+                        NetSlotKind::Open => crate::loc::tr("ui.mp.open_slot", "Open"),
+                        NetSlotKind::Closed => crate::loc::tr("ui.mp.closed_slot", "Closed"),
+                        NetSlotKind::Ai => crate::loc::tr("ui.mp.ai_scripted", "AI: Scripted"),
                         NetSlotKind::Peer(pid) => {
                             let p = st.peer(pid);
-                            let tag = if p.is_some_and(|p| p.ready) { "[READY]" } else { "[...]" };
+                            let tag = if p.is_some_and(|p| p.ready) {
+                                format!("[{}]", crate::loc::tr("ui.mp.ready", "READY"))
+                            } else {
+                                "[...]".to_string()
+                            };
                             format!("{} {tag}", p.map(|p| p.name.as_str()).unwrap_or("Peer"))
                         }
                     };
@@ -2324,7 +2543,8 @@ impl MenuState {
             }
             let mut py = cnt.y + 42.0;
             for p in &st.peers {
-                let tag = if p.ready { "READY" } else { "WAIT" };
+                let tag =
+                    if p.ready { crate::loc::tr("ui.mp.ready", "READY") } else { crate::loc::tr("ui.mp.wait", "WAIT") };
                 let col = if p.ready { theme::good() } else { theme::GOLD };
                 let relay_tag = match &self.mp_session {
                     MpSession::Host(h) if p.id != HOST_ID => {
@@ -2339,9 +2559,9 @@ impl MenuState {
                 // Phase 85: rating, host mute and local mute markers.
                 let rating = p.rating.map(|r| format!(" {r}")).unwrap_or_default();
                 let marks = match (p.silenced, self.mutes.is_muted(&p.name)) {
-                    (true, _) => " (hushed)",
-                    (false, true) => " (muted)",
-                    _ => "",
+                    (true, _) => format!(" ({})", crate::loc::tr("ui.mp.hushed", "hushed")),
+                    (false, true) => format!(" ({})", crate::loc::tr("ui.mp.muted", "muted")),
+                    _ => String::new(),
                 };
                 let shown = format!("{}{}{rating}{marks}", p.name, relay_tag);
                 let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 408.0 };
@@ -2353,9 +2573,9 @@ impl MenuState {
                     theme::TEXT,
                 );
                 c.text_in(
-                    Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0),
+                    Rect::new(right_x + right_w - 92.0, py - 2.0, 80.0, 20.0),
                     bold(12.0),
-                    tag,
+                    &tag,
                     col,
                     Align::Right,
                 );
@@ -2365,7 +2585,7 @@ impl MenuState {
             c.text_in(
                 Rect::new(cnt.x, cnt.y + 120.0, left_w, 40.0),
                 bold(16.0),
-                "Connecting to host lobby...",
+                &crate::loc::tr("ui.mp.connecting_lobby", "Connecting to host lobby..."),
                 theme::ACCENT,
                 Align::Center,
             );
@@ -2385,7 +2605,11 @@ impl MenuState {
             let y = cin.y + idx as f32 * 20.0;
             // Phase 110: the opt-in word filter (blocked players are hidden by `visible`).
             let shown = crate::chat_filter::filter_text(&line.text);
-            let text = if line.from.is_empty() { format!("* {shown}") } else { format!("{}: {shown}", line.from) };
+            let text = if line.from.is_empty() {
+                format!("* {}", localize_system_chat(&shown))
+            } else {
+                format!("{}: {shown}", line.from)
+            };
             let col = if line.from.is_empty() { theme::GOLD } else { theme::TEXT };
             let fit = c.fonts.fit(body(13.0), &text, cin.w);
             c.text(cin.x, y, body(13.0), &fit, col);
@@ -2403,7 +2627,9 @@ impl MenuState {
                     c.button(r, &crate::loc::tr("ui.menu.steam_invite", "STEAM INVITE"), WState { primary: true, ..st })
                 }
                 Action::MpHostNextMap => {
-                    let lbl = lobby_state.map(|s| format!("Map: {}", s.map_name)).unwrap_or_default();
+                    let lbl = lobby_state
+                        .map(|s| crate::loc::tr("ui.menu.map_colon", "Map: {m}").replace("{m}", &s.map_name))
+                        .unwrap_or_default();
                     c.dropdown(r, &lbl, self.dropdown_open(act), st);
                 }
                 Action::MpHostSeedRandom => c.button(r, &crate::loc::tr("ui.menu.new_seed", "NEW SEED"), st),
@@ -2416,7 +2642,8 @@ impl MenuState {
                     if let Some(ls) = lobby_state {
                         c.dropdown(
                             r,
-                            &format!("CAP {}", unit_cap_label(ls.options.unit_cap)),
+                            &crate::loc::tr("ui.mp.cap", "CAP {n}")
+                                .replace("{n}", &unit_cap_label(ls.options.unit_cap)),
                             self.dropdown_open(act),
                             st,
                         );
@@ -2427,12 +2654,18 @@ impl MenuState {
                         c.dropdown(r, &share_label(ls.options.share), self.dropdown_open(act), st);
                     }
                 }
+                Action::MpHostCycleEcoRanks => {
+                    if let Some(ls) = lobby_state {
+                        let lbl = crate::loc::tr("ui.eco_ranks", "ECO RANKS");
+                        c.button(r, &format!("{lbl}: {}", eco_ranks_label(ls.options.eco_ranks)), st);
+                    }
+                }
                 Action::MpHostCycleKind(i) => {
                     if let Some(ls) = lobby_state {
                         let lbl = match ls.slots[i].kind {
-                            NetSlotKind::Open => "Open".to_string(),
-                            NetSlotKind::Closed => "Closed".to_string(),
-                            NetSlotKind::Ai => "AI: Scripted".to_string(),
+                            NetSlotKind::Open => crate::loc::tr("ui.mp.open_slot", "Open"),
+                            NetSlotKind::Closed => crate::loc::tr("ui.mp.closed_slot", "Closed"),
+                            NetSlotKind::Ai => crate::loc::tr("ui.mp.ai_scripted", "AI: Scripted"),
                             NetSlotKind::Peer(pid) => {
                                 let p = ls.peer(pid);
                                 let ready = if p.is_some_and(|x| x.ready) { " [R]" } else { "" };
@@ -2440,6 +2673,21 @@ impl MenuState {
                             }
                         };
                         c.cycler(r, &lbl, 3, st);
+                    }
+                }
+                Action::MpHostTeamPreset => {
+                    let p = crate::lobby::TeamPreset::ALL[self.mp_preset_idx % crate::lobby::TeamPreset::ALL.len()];
+                    c.button(r, &crate::loc::tr("ui.lobby.team_preset", "TEAM: {p}").replace("{p}", p.key()), st);
+                }
+                Action::MpHostCycleAi(i) => {
+                    if let Some(ls) = lobby_state {
+                        let d = Difficulty::ALL[(ls.slots[i].ai as usize) % Difficulty::ALL.len()];
+                        c.dropdown(r, &ai_level_label(d), false, st);
+                    }
+                }
+                Action::MpHostCycleColor(i) => {
+                    if let Some(ls) = lobby_state {
+                        c.button(r, &format!("C{}", ls.slots[i].color + 1), st);
                     }
                 }
                 Action::MpHostCycleFaction(i) => {
@@ -2451,11 +2699,8 @@ impl MenuState {
                     if let Some(ls) = lobby_state {
                         let n = ls.slots.len().max(2);
                         let t = format!("T{}", ls.slots[i].team + 1);
-                        if n > 3 {
-                            c.dropdown(r, &t, self.dropdown_open(act), st);
-                        } else {
-                            c.cycler(r, &t, n, st);
-                        }
+                        let _ = n;
+                        c.dropdown(r, &t, self.dropdown_open(act), st);
                     }
                 }
                 Action::MpHostMoveSlot(_) => c.button(r, &crate::loc::tr("ui.menu.move", "MOVE"), st),
@@ -2546,8 +2791,10 @@ impl MenuState {
 
         let bar_msg = match lobby_state {
             Some(ls) if is_host => match ls.start_check() {
-                Ok(()) => "All players ready - click START MATCH".to_string(),
-                Err(why) => format!("Lobby: {why}"),
+                Ok(()) => crate::loc::tr("ui.mp.all_ready", "All players ready - click START MATCH"),
+                Err(why) => {
+                    crate::loc::tr("ui.mp.lobby_status", "Lobby: {e}").replace("{e}", &localize_start_error(&why))
+                }
             },
             _ => self.status.clone(),
         };
@@ -2689,7 +2936,10 @@ impl MenuState {
                 cnt.x + 16.0,
                 cnt.y + 118.0,
                 body(13.0),
-                "Filter tips: map:SCMP_009  faction:uef  winner:cybran  from:2026-01-01",
+                &crate::loc::tr(
+                    "ui.menu.filter_tips",
+                    "Filter tips: map:SCMP_009  faction:uef  winner:cybran  from:2026-01-01",
+                ),
                 theme::FAINT,
             );
         }
@@ -2718,46 +2968,83 @@ impl MenuState {
 
             let rules_col = if e.needs_older_build() { theme::bad() } else { theme::good() };
             let win_col = if e.winner.is_some() { theme::good() } else { theme::DIM };
-            let rows: Vec<(&str, String, [f32; 4])> = vec![
-                ("Date", vault::format_utc_datetime(e.mtime_secs), theme::TEXT),
-                ("Duration", format!("{} ({} ticks)", e.duration_mmss(), e.duration_ticks), theme::ACCENT),
-                ("Winner", e.winner_label(), win_col),
-                ("Rules", e.rules_status(), rules_col),
-                ("Size", format!("{:.1} KiB · {} cmds", e.file_size as f64 / 1024.0, e.commands), theme::TEXT),
+            let tr = crate::loc::tr;
+            let victory = tr(&format!("mode.{}.name", e.victory.label()), e.victory.label());
+            let winner = match &e.winner {
+                Some(vault::VaultWinner::Draw) => tr("ui.menu.winner_draw", "Draw"),
+                Some(w) => w.label(),
+                None if e.needs_older_build() => tr("ui.menu.winner_old", "Unknown (older rules)"),
+                None if !e.sim_indexed => tr("ui.menu.winner_unindexed", "Unindexed"),
+                None => tr("ui.menu.winner_unfinished", "Unfinished"),
+            };
+            let rules = if e.needs_older_build() {
+                tr("ui.menu.rules_old", "v{v} (needs older build; current v{c})")
+                    .replace("{v}", &e.rules.to_string())
+                    .replace("{c}", &crate::skirmish::RULES_VERSION.to_string())
+            } else {
+                tr("ui.menu.rules_ok", "v{v} (compatible)").replace("{v}", &e.rules.to_string())
+            };
+            let rows: Vec<(String, String, [f32; 4])> = vec![
+                (tr("ui.menu.date", "Date"), vault::format_utc_datetime(e.mtime_secs), theme::TEXT),
                 (
-                    "Mode",
+                    tr("ui.menu.duration", "Duration"),
+                    tr("ui.menu.duration_val", "{d} ({t} ticks)")
+                        .replace("{d}", &e.duration_mmss())
+                        .replace("{t}", &e.duration_ticks.to_string()),
+                    theme::ACCENT,
+                ),
+                (tr("ui.menu.winner", "Winner"), winner, win_col),
+                (tr("ui.menu.rules", "Rules"), rules, rules_col),
+                (
+                    tr("ui.mod.size", "Size"),
+                    tr("ui.menu.size_val", "{s} KiB · {n} cmds")
+                        .replace("{s}", &format!("{:.1}", e.file_size as f64 / 1024.0))
+                        .replace("{n}", &e.commands.to_string()),
+                    theme::TEXT,
+                ),
+                (
+                    tr("ui.menu.mode_label", "Mode"),
                     match &e.mission_name {
-                        Some(m) => format!("Mission: {m}"),
-                        None if !e.mods.is_empty() => format!("{} · {} mod(s)", e.victory.label(), e.mods.len()),
-                        None => format!(
-                            "{} · Cap {}",
-                            e.victory.label(),
-                            if e.unit_cap == 0 { "Unlim".into() } else { e.unit_cap.to_string() }
+                        Some(m) => tr("ui.menu.mission", "Mission: {m}").replace("{m}", m),
+                        None if !e.mods.is_empty() => tr("ui.menu.mods_count", "{v} · {n} mod(s)")
+                            .replace("{v}", &victory)
+                            .replace("{n}", &e.mods.len().to_string()),
+                        None => tr("ui.menu.cap_line", "{v} · Cap {c}").replace("{v}", &victory).replace(
+                            "{c}",
+                            &if e.unit_cap == 0 { tr("ui.menu.unlim", "Unlim") } else { e.unit_cap.to_string() },
                         ),
                     },
                     theme::TEXT,
                 ),
             ];
+            // Label column as wide as the longest translated label.
+            let lab_w = rows.iter().map(|(k, _, _)| c.fonts.measure(bold(13.0), k)).fold(64.0f32, f32::max) + 10.0;
             for (k, v, col) in rows {
-                c.text(mx, my, bold(13.0), k, theme::DIM);
-                let val_r = Rect::new(mx + 74.0, my - 1.0, (mw - 74.0).max(40.0), 19.0);
+                c.text(mx, my, bold(13.0), &k, theme::DIM);
+                let val_r = Rect::new(mx + lab_w, my - 1.0, (mw - lab_w).max(40.0), 19.0);
                 let fit = c.fonts.fit(body(13.0), &v, val_r.w);
                 c.text_in(val_r, body(13.0), &fit, col, Align::Left);
                 my += 20.0;
             }
             let saved_clips = self.vault_clips.for_entry(e).len();
+            // Phase 176: its own key (`ui.share` is the unit-share rule, "transfer" in pl/ru)
+            // and the value after the label column, not at a fixed 74 px.
             if let Some(ref code) = e.share_code {
-                c.text(mx, my, bold(13.0), &crate::loc::tr("ui.share", "Share"), theme::DIM);
+                let k = crate::loc::tr("ui.menu.share_code", "Share");
+                c.text(mx, my, bold(13.0), &k, theme::DIM);
                 let label = if saved_clips > 0 {
                     format!("{code} · {saved_clips} {}", crate::loc::tr("ui.menu.clips_suffix", "clip(s)"))
                 } else {
                     code.clone()
                 };
-                c.text(mx + 74.0, my, bold(13.0), &label, theme::GOLD);
+                let vx = lab_w.max(c.fonts.measure(bold(13.0), &k) + 10.0);
+                c.text(mx + vx, my, bold(13.0), &label, theme::GOLD);
             } else if saved_clips > 0 {
-                c.text(mx, my, bold(13.0), &crate::loc::tr("ui.menu.clips", "Clips"), theme::DIM);
+                let k = crate::loc::tr("ui.menu.clips", "Clips");
+                c.text(mx, my, bold(13.0), &k, theme::DIM);
                 let saved = format!("{saved_clips} {}", crate::loc::tr("ui.menu.clips_saved", "saved"));
-                c.text(mx + 74.0, my, bold(13.0), &saved, theme::GOLD);
+                let vx = lab_w.max(c.fonts.measure(bold(13.0), &k) + 10.0);
+                c.text(mx + vx, my, bold(13.0), &saved, theme::GOLD);
             }
 
             // Armies section below thumbnail.
@@ -2785,25 +3072,30 @@ impl MenuState {
                 det_in.x,
                 bm_y,
                 bold(13.0),
-                &format!("EVENT BOOKMARKS ({}) — click to jump", e.bookmarks.len()),
+                &crate::loc::tr("ui.menu.bookmarks", "EVENT BOOKMARKS ({n}) — click to jump")
+                    .replace("{n}", &e.bookmarks.len().to_string()),
                 theme::GOLD,
             );
             if e.bookmarks.is_empty() {
                 let hint = if e.needs_older_build() {
-                    "Re-sim unavailable: recorded under older sim rules."
+                    crate::loc::tr("ui.menu.bm_old", "Re-sim unavailable: recorded under older sim rules.")
                 } else if !e.sim_indexed {
-                    "Click REFRESH to analyze match events."
+                    crate::loc::tr("ui.menu.bm_refresh", "Click REFRESH to analyze match events.")
                 } else {
-                    "No major bookmark events recorded in this replay."
+                    crate::loc::tr("ui.menu.bm_none", "No major bookmark events recorded in this replay.")
                 };
-                c.text(det_in.x, bm_y + 22.0, body(13.0), hint, theme::DIM);
+                let hint = c.fonts.fit(body(13.0), &hint, det_in.w);
+                c.text(det_in.x, bm_y + 22.0, body(13.0), &hint, theme::DIM);
             }
         } else {
             c.text(
                 det_in.x,
                 det_in.y + 12.0,
                 body(15.0),
-                "Select a replay on the left, or download by share code below.",
+                &crate::loc::tr(
+                    "ui.menu.select_replay",
+                    "Select a replay on the left, or download by share code below.",
+                ),
                 theme::DIM,
             );
         }
@@ -2959,7 +3251,10 @@ impl MenuState {
         // Phase 87: the online mod index, below the list.
         out.push((Rect::new(c.x + 12.0, c.bottom() - 46.0, list_w - 24.0, 34.0), Action::Go(ScreenId::ModBrowser)));
         if self.mods_items.iter().any(|m| m.enabled) {
-            out.push((f.footer_button(1, true, 165.0), Action::DisableAllMods));
+            // Phase 176: left of the 185 px toggle button (`footer_button(1, ..)` steps by
+            // its own width and overlapped it by 8 px).
+            let t = f.footer_button(0, true, 185.0);
+            out.push((Rect::new(t.x - 12.0 - 165.0, t.y, 165.0, t.h), Action::DisableAllMods));
         }
         if self.mods_items.get(self.mods_selected).is_some() {
             out.push((f.footer_button(0, true, 185.0), Action::ToggleSelectedMod));
@@ -3049,17 +3344,26 @@ impl MenuState {
             c.text(det_in.x, my, bold(16.0), &c.fonts.fit(bold(16.0), &title_str, det_in.w), theme::GOLD);
             my += 24.0;
 
-            let rows: Vec<(&str, String, [f32; 4])> = if let Some(ref m) = it.loaded {
+            let tr = crate::loc::tr;
+            let rows: Vec<(String, String, [f32; 4])> = if let Some(ref m) = it.loaded {
                 vec![
                     (
-                        "Status",
-                        if it.enabled { "Enabled (persisted)".into() } else { "Disabled".into() },
+                        tr("ui.mod.status", "Status"),
+                        if it.enabled {
+                            tr("ui.menu.enabled_persisted", "Enabled (persisted)")
+                        } else {
+                            tr("ui.menu.disabled", "Disabled")
+                        },
                         if it.enabled { theme::good() } else { theme::DIM },
                     ),
-                    ("UID", m.uid.clone(), theme::TEXT),
-                    ("Author", if m.author.is_empty() { "-".into() } else { m.author.clone() }, theme::TEXT),
+                    ("UID".to_string(), m.uid.clone(), theme::TEXT),
                     (
-                        "Depends on",
+                        tr("ui.mod.author", "Author"),
+                        if m.author.is_empty() { "-".into() } else { m.author.clone() },
+                        theme::TEXT,
+                    ),
+                    (
+                        tr("ui.mod.depends", "Depends on"),
                         {
                             let (deps, _) = crate::mod_index::declared(&m.mod_info);
                             if deps.is_empty() { "-".into() } else { deps.join(", ") }
@@ -3067,39 +3371,42 @@ impl MenuState {
                         theme::TEXT,
                     ),
                     (
-                        "Blueprints",
-                        format!(
-                            "{} file(s): {}",
-                            m.files.len(),
-                            if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") }
+                        tr("ui.menu.blueprints", "Blueprints"),
+                        tr("ui.menu.bp_files", "{n} file(s): {l}").replace("{n}", &m.files.len().to_string()).replace(
+                            "{l}",
+                            &if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") },
                         ),
                         theme::ACCENT,
                     ),
-                    ("Content Hash", format!("#{:016x}", m.hash), theme::DIM),
+                    (tr("ui.menu.content_hash", "Content Hash"), format!("#{:016x}", m.hash), theme::DIM),
                     (
-                        "Path",
-                        it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "(in-memory)".into()),
+                        tr("ui.menu.path", "Path"),
+                        it.dir
+                            .as_ref()
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_else(|| tr("ui.menu.in_memory", "(in-memory)")),
                         theme::DIM,
                     ),
                 ]
             } else {
                 vec![
-                    ("Status", "Load Error".into(), theme::bad()),
-                    ("Spec", it.spec.clone(), theme::TEXT),
+                    (tr("ui.mod.status", "Status"), tr("ui.menu.load_error", "Load Error"), theme::bad()),
+                    (tr("ui.menu.spec", "Spec"), it.spec.clone(), theme::TEXT),
                     (
-                        "Path",
+                        tr("ui.menu.path", "Path"),
                         it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "-".into()),
                         theme::DIM,
                     ),
                 ]
             };
-
+            // Label column as wide as the longest translated label.
+            let lab_w = rows.iter().map(|(k, _, _)| c.fonts.measure(bold(13.0), k)).fold(92.0f32, f32::max) + 10.0;
             for (k, v, col) in rows {
                 if my + 20.0 > conflict_top - 48.0 {
                     break;
                 }
-                c.text(det_in.x, my, bold(13.0), k, theme::DIM);
-                let val_r = Rect::new(det_in.x + 102.0, my - 1.0, (det_in.w - 102.0).max(60.0), 19.0);
+                c.text(det_in.x, my, bold(13.0), &k, theme::DIM);
+                let val_r = Rect::new(det_in.x + lab_w, my - 1.0, (det_in.w - lab_w).max(60.0), 19.0);
                 let fit = c.fonts.fit(body(13.0), &v, val_r.w);
                 c.text_in(val_r, body(13.0), &fit, col, Align::Left);
                 my += 21.0;
@@ -3118,7 +3425,11 @@ impl MenuState {
                 && my + 22.0 < conflict_top - 10.0
             {
                 my += 4.0;
-                let err_fit = c.fonts.fit(body(13.0), &format!("Error: {err}"), det_in.w);
+                let err_fit = c.fonts.fit(
+                    body(13.0),
+                    &crate::loc::tr("ui.menu.error_prefix", "Error: {e}").replace("{e}", err),
+                    det_in.w,
+                );
                 c.text(det_in.x, my, body(13.0), &err_fit, theme::bad());
             }
         } else {
@@ -3126,26 +3437,41 @@ impl MenuState {
                 det_in.x,
                 det_in.y + 8.0,
                 body(14.0),
-                "Select a mod on the left to inspect its blueprints and metadata.",
+                &crate::loc::tr(
+                    "ui.menu.select_mod",
+                    "Select a mod on the left to inspect its blueprints and metadata.",
+                ),
                 theme::DIM,
             );
         }
 
         // Right panel bottom: Conflicts list
         c.rect(Rect::new(det_in.x, conflict_top - 6.0, det_in.w, 1.0), theme::BORDER);
-        let c_hdr = format!("CONFLICTS ({})", self.mods_conflicts.len());
+        let c_hdr = crate::loc::tr("ui.menu.conflicts_hdr", "CONFLICTS ({n})")
+            .replace("{n}", &self.mods_conflicts.len().to_string());
         let c_col = if self.mods_conflicts.is_empty() { theme::good() } else { theme::bad() };
         c.text(det_in.x, conflict_top + 2.0, bold(13.5), &c_hdr, c_col);
         if self.mods_conflicts.is_empty() {
             // Phase 90: fitted to the panel (overflowed the window at 1280 logical px).
-            let l1 = c.fonts.fit(body(13.0), "No blueprint or load conflicts among enabled mods.", det_in.w);
-            c.text(det_in.x, conflict_top + 26.0, body(13.0), &l1, theme::good());
-            let l2 = c.fonts.fit(
-                body(12.5),
-                "Multiplayer peers missing enabled mods receive them automatically with hash verification.",
-                det_in.w,
+            // Phase 176: both lines wrap instead of being shortened.
+            let l1 = crate::loc::tr("ui.menu.no_conflicts", "No blueprint or load conflicts among enabled mods.");
+            let used = c.text_wrapped(
+                Rect::new(det_in.x, conflict_top + 26.0, det_in.w, 40.0),
+                body(13.0),
+                &l1,
+                theme::good(),
             );
-            c.text(det_in.x, conflict_top + 48.0, body(12.5), &l2, theme::DIM);
+            let l2 = crate::loc::tr(
+                "ui.menu.mp_sync_hint",
+                "Multiplayer peers missing enabled mods receive them automatically with hash verification.",
+            );
+            let y2 = conflict_top + 26.0 + used.max(18.0) + 4.0;
+            c.text_wrapped(
+                Rect::new(det_in.x, y2, det_in.w, (det_in.bottom() - y2).max(18.0)),
+                body(12.5),
+                &l2,
+                theme::DIM,
+            );
         } else {
             let mut cy = conflict_top + 24.0;
             for conflict in &self.mods_conflicts {
@@ -3174,20 +3500,27 @@ impl MenuState {
                     let tx = r.x + 66.0;
                     let tw = (r.right() - tx - 8.0).max(60.0);
                     let (top_l, top_r, mid, bot) = if let Some(ref m) = it.loaded {
+                        let n = m.files.len().to_string();
                         let badge = if it.error.is_some() {
-                            "ERROR".to_string()
+                            crate::loc::tr("ui.menu.badge_error", "ERROR")
                         } else if has_err {
-                            format!("{} bp · CONFLICT", m.files.len())
+                            crate::loc::tr("ui.menu.badge_conflict", "{n} bp · CONFLICT").replace("{n}", &n)
                         } else {
-                            format!("{} bp", m.files.len())
+                            crate::loc::tr("ui.menu.badge_bp", "{n} bp").replace("{n}", &n)
                         };
-                        let author = if m.author.is_empty() { "unknown" } else { &m.author };
+                        let author = if m.author.is_empty() {
+                            crate::loc::tr("ui.menu.unknown", "unknown")
+                        } else {
+                            m.author.clone()
+                        };
                         (
                             format!("{} v{}", m.name, m.version),
                             badge,
-                            format!("uid: {} · by {author}", m.uid),
+                            crate::loc::tr("ui.menu.uid_by", "uid: {u} · by {a}")
+                                .replace("{u}", &m.uid)
+                                .replace("{a}", &author),
                             if m.description.is_empty() {
-                                "(no description)".to_string()
+                                crate::loc::tr("ui.menu.no_desc", "(no description)")
                             } else {
                                 m.description.clone()
                             },
@@ -3195,8 +3528,8 @@ impl MenuState {
                     } else {
                         (
                             it.spec.clone(),
-                            "LOAD ERROR".to_string(),
-                            it.error.clone().unwrap_or_else(|| "failed to load".into()),
+                            crate::loc::tr("ui.menu.load_error_badge", "LOAD ERROR"),
+                            it.error.clone().unwrap_or_else(|| crate::loc::tr("ui.menu.failed_load", "failed to load")),
                             String::new(),
                         )
                     };
@@ -3286,10 +3619,19 @@ impl MenuState {
     /// logical px); the keyboard focus model activates the focused widget through the same
     /// path (`px` = its centre).
     fn activate(&mut self, h: f32, rect: Rect, act: Action, px: f32) -> MenuEvent {
+        // Phase 175b: the press animation starts with the activation.
+        self.motion.borrow_mut().note_press(rect, crate::menu_motion::now());
+        // Phase 169: the click / back sound of the activation.
+        self.cue = Some(if self.is_back_action(act) {
+            crate::ui_parity::menu_cues::BACK
+        } else {
+            crate::ui_parity::menu_cues::CLICK
+        });
         // Phase 170: dialog buttons, dropdown rows, dropdown fields and confirmations.
         match act {
             Action::DialogButton(i) => return self.dialog_choose(h, i),
             Action::DropItem(i) => return self.dropdown_pick(h, Some(i)),
+            Action::OskKey(i) => return self.osk_press(usize::from(i)),
             Action::ReplaySort(col) => {
                 self.replay_sort_click(col);
                 return MenuEvent::None;
@@ -3317,17 +3659,28 @@ impl MenuState {
         if !matches!(act, Action::Focus(_)) {
             self.focus = FocusField::None;
         }
+        // Phase 169: every screen's Back pops one level of the screen stack.
+        if self.is_back_action(act) {
+            self.back();
+            return MenuEvent::None;
+        }
         match act {
+            Action::Shell(a) => return self.shell_click(a),
             Action::Go(s) => self.navigate(s),
             Action::Friends(a) => self.friends_click(a),
             Action::Watch(a) => self.watch_click(a),
             // Handled by `activate` (widget kit).
-            Action::DropItem(_) | Action::DialogButton(_) | Action::ReplaySort(_) => {}
+            Action::DropItem(_)
+            | Action::DialogButton(_)
+            | Action::ReplaySort(_)
+            | Action::OskKey(_)
+            | Action::PadRow(_) => {}
             Action::ToggleMpBroadcast => self.mp_broadcast = !self.mp_broadcast,
             Action::CycleMpBroadcastMinDelay => {
                 self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
             }
             Action::Tournaments(a) => self.tournaments_click(a),
+            Action::Servers(a) => self.servers_click(a),
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
             }
@@ -3354,6 +3707,7 @@ impl MenuState {
             | Action::ModBrowserSelect(_)
             | Action::ModBrowserInstall => self.mod_browser_click(act),
             Action::PatchNotesScroll(_) | Action::OpenReleasePage => self.patch_notes_click(act),
+            Action::Nemesis(a) => self.nemesis_click(a, rect, px),
             Action::SteamTogglePublic
             | Action::SteamHost
             | Action::SteamRefresh
@@ -3433,6 +3787,17 @@ impl MenuState {
                 if let Some(ref mut lob) = self.lobby
                     && let Some(launch) = lob.apply(la)
                 {
+                    // Phase 171: remember the setup (Rematch / Continue / restore on open).
+                    self.settings.last_skirmish = lob.saved_setup().encode();
+                    self.settings.favourite_maps = lob.favourites.iter().cloned().collect::<Vec<_>>().join(",");
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    self.settings.recent_maps = format!("{}={}", launch.map_id, now);
+                    if let Some(ref path) = self.settings_file.clone() {
+                        let _ = self.settings.save_to(path);
+                    }
                     return MenuEvent::StartSkirmish(launch);
                 }
                 self.ensure_lobby_preview_image();
@@ -3450,6 +3815,17 @@ impl MenuState {
                 self.game_mode = self.modes[i % self.modes.len()].clone();
                 self.game_mode.apply_options(&mut self.game_options);
                 self.set_status(format!("{}: {}", self.game_mode.label(), self.game_mode.tooltip()), false);
+            }
+            Action::CycleEcoRanks => {
+                self.game_options.eco_ranks = !self.game_options.eco_ranks;
+                self.set_status(
+                    format!(
+                        "{}: {}",
+                        crate::loc::tr("ui.eco_ranks", "ECO RANKS"),
+                        eco_ranks_label(self.game_options.eco_ranks)
+                    ),
+                    false,
+                );
             }
             Action::CycleShare => {
                 let all = crate::skirmish::ShareCondition::ALL;
@@ -3522,6 +3898,32 @@ impl MenuState {
                     });
                 }
             }
+            Action::MpHostTeamPreset => {
+                let p = crate::lobby::TeamPreset::ALL[self.mp_preset_idx % crate::lobby::TeamPreset::ALL.len()];
+                self.mp_preset_idx += 1;
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.apply_team_preset(p);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleAi(i) => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.cycle_ai(i);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleColor(i) => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.cycle_color(i);
+                        Vec::new()
+                    });
+                }
+            }
             Action::MpHostCycleFaction(i) => {
                 if let MpSession::Host(ref mut host) = self.mp_session {
                     host.edit(|s| {
@@ -3558,6 +3960,14 @@ impl MenuState {
                         let all = crate::skirmish::ShareCondition::ALL;
                         let i = all.iter().position(|v| *v == s.options.share).unwrap_or(0);
                         s.options.share = all[(i + 1) % all.len()];
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleEcoRanks => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.options.eco_ranks = !s.options.eco_ranks;
                         Vec::new()
                     });
                 }
@@ -3765,26 +4175,16 @@ impl MenuState {
                 let en = self.mods_items.iter().filter(|m| m.enabled).count();
                 self.set_status(format!("Refreshed: {} mod(s) found ({en} enabled)", self.mods_items.len()), false);
             }
-            Action::KeyRow(i) => {
-                if let Some(info) = crate::keymap::actions().get(i) {
-                    self.keys_capture = Some((info.action, self.shift_held));
-                    let how = if self.shift_held { "add an alternative for" } else { "rebind" };
-                    self.set_status(
-                        format!(
-                            "Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)",
-                            crate::keymap::localized_label(info)
-                        ),
-                        false,
-                    );
+            a @ (Action::KeyRow(_)
+            | Action::KeysReset
+            | Action::KeysBack
+            | Action::KeysGroup(_)
+            | Action::KeysConflicts
+            | Action::KeysPreset) => {
+                if let Some(ev) = self.keys_activate(a, h) {
+                    return ev;
                 }
             }
-            Action::KeysReset => {
-                self.draft.keys = crate::keymap::KeyMap::default();
-                self.keys_capture = None;
-                self.set_status("Default key bindings restored (click SAVE & APPLY)", false);
-            }
-            Action::KeysBack => self.navigate(ScreenId::Options),
-            Action::KeysScroll(d) => self.scroll_keys(d, h),
             Action::ResetOptions => {
                 // Phase 93: the game folder, wizard state, enabled mods and kept unknown keys
                 // are not options; DEFAULTS leaves them alone.
@@ -3811,6 +4211,8 @@ impl MenuState {
                     );
                     // Phase 96: turning the update check on starts it now.
                     self.update.start(settings::with_env(self.settings.clone()).update_check);
+                    // Phase 117: flush locally queued telemetry if the player opted in.
+                    crate::telemetry::spawn_flush_if_enabled();
                     return MenuEvent::SettingsChanged;
                 }
             }
@@ -3822,187 +4224,19 @@ impl MenuState {
         self.screen == ScreenId::Options && self.options_drag(w, h, px, py)
     }
 
-    // ---- Phase 23 Keys screen --------------------------------------------------
-
-    /// Rows per column of the key list.
-    fn keys_rows_per_col(h: f32) -> usize {
-        let f = Frame::new(1280.0, h);
-        (((f.content.h - 58.0) / 28.0).floor().max(1.0)) as usize
-    }
-
-    fn scroll_keys(&mut self, d: i32, h: f32) {
-        let total = crate::keymap::actions().len();
-        let per_page = 2 * Self::keys_rows_per_col(h).max(1);
-        let max = total.saturating_sub(per_page.min(total));
-        self.keys_scroll = (self.keys_scroll as i64 + d as i64).clamp(0, max as i64) as usize;
-    }
-
-    fn keys_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
-        let f = Frame::new(w, h);
-        let c = f.content;
-        let col_w = ((c.w - 24.0) * 0.5).max(300.0);
-        let per_col = Self::keys_rows_per_col(h);
-        let total = crate::keymap::actions().len();
-        let max_scroll = total.saturating_sub((2 * per_col).min(total));
-        let start = self.keys_scroll.min(max_scroll);
-        let mut out = Vec::new();
-        for k in 0..2 * per_col {
-            let i = start + k;
-            if i >= total {
-                break;
-            }
-            let (col, row) = (k / per_col, k % per_col);
-            let x = c.x + col as f32 * (col_w + 24.0);
-            let y = c.y + 44.0 + row as f32 * 28.0;
-            let bw = (col_w * 0.42).max(150.0);
-            out.push((Rect::new(x + col_w - bw - 12.0, y, bw, 24.0), Action::KeyRow(i)));
-        }
-        out.extend([
-            (f.footer_button(0, false, 160.0), Action::KeysBack),
-            (f.footer_button(1, false, 160.0), Action::KeysReset),
-            (f.footer_button(0, true, 220.0), Action::SaveOptions),
-        ]);
-        if start > 0 {
-            out.push((Rect::new(c.right() - 120.0, c.y + 4.0, 52.0, 24.0), Action::KeysScroll(-(per_col as i32))));
-        }
-        if start < max_scroll {
-            out.push((Rect::new(c.right() - 62.0, c.y + 4.0, 52.0, 24.0), Action::KeysScroll(per_col as i32)));
-        }
-        out
-    }
-
-    fn draw_keys(&self, c: &mut Canvas) {
-        let lang = self.preview_lang();
-        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
-        let f = Frame::new(c.w, c.h);
-        c.chrome(
-            &f,
-            &tr("ui.keys_title", "KEY BINDINGS"),
-            &tr("ui.keys_hint", "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default"),
-        );
-        let cnt = f.content;
-        let col_w = ((cnt.w - 24.0) * 0.5).max(300.0);
-        let total = crate::keymap::actions().len();
-        let conflicts = self.draft.keys.conflicts();
-        let summary = tr("ui.keys_summary", "{n} ACTIONS - {c} CONFLICTS")
-            .replace("{n}", &total.to_string())
-            .replace("{c}", &conflicts.len().to_string());
-        c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &summary);
-        for (r, act) in self.keys_widgets(c.w, c.h) {
-            let st = WState { hover: c.is_hover(r), ..Default::default() };
-            match act {
-                Action::KeyRow(i) => {
-                    let info = &crate::keymap::actions()[i];
-                    let capturing = self.keys_capture.is_some_and(|(a, _)| a == info.action);
-                    let clash = self.draft.keys.conflicts_with(info.action);
-                    let row = Rect::new(r.x - (col_w - r.w - 12.0) + 2.0, r.y, col_w - 4.0, r.h);
-                    c.list_row(row, capturing, st.hover);
-                    let lab_col = if clash.is_empty() { theme::TEXT } else { theme::bad() };
-                    let lab_w = row.w - r.w - 20.0;
-                    let label = c.fonts.fit(body(14.0), &crate::keymap::localized_label_lang(info, &lang), lab_w);
-                    c.text_in(Rect::new(row.x + 10.0, row.y, lab_w, row.h), body(14.0), &label, lab_col, Align::Left);
-                    let chords = self.draft.keys.get(info.action);
-                    let txt = if capturing {
-                        tr("ui.press_key", "PRESS A KEY...")
-                    } else if chords.is_empty() {
-                        "-".to_string()
-                    } else {
-                        crate::keymap::chords_to_string(chords).replace(',', ", ")
-                    };
-                    c.button(r, &txt, WState { active: capturing, ..st });
-                    if !clash.is_empty() {
-                        c.outline(r, 2.0, theme::bad());
-                    }
-                }
-                Action::KeysBack => c.button(r, &tr("ui.back", "BACK"), st),
-                Action::KeysReset => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
-                Action::SaveOptions => {
-                    c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st })
-                }
-                Action::KeysScroll(d) => {
-                    c.button(r, &if d < 0 { tr("ui.up", "UP") } else { tr("ui.down", "DOWN") }, st)
-                }
-                _ => {}
-            }
-        }
-        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
-    }
-
-    /// Key press while capturing on the Keys screen; returns `true` if consumed.
-    fn capture_key(&mut self, code: KeyCode, mods: ModifiersState) -> bool {
-        let Some((action, add)) = self.keys_capture else {
-            return false;
-        };
-        let label = crate::keymap::info(action).map(crate::keymap::localized_label).unwrap_or_default();
-        match code {
-            KeyCode::ShiftLeft
-            | KeyCode::ShiftRight
-            | KeyCode::ControlLeft
-            | KeyCode::ControlRight
-            | KeyCode::AltLeft
-            | KeyCode::AltRight
-            | KeyCode::SuperLeft
-            | KeyCode::SuperRight => return true,
-            KeyCode::Escape => {
-                self.keys_capture = None;
-                self.set_status("Cancelled", false);
-                return true;
-            }
-            KeyCode::Delete => {
-                self.keys_capture = None;
-                self.draft.keys.set(action, Vec::new());
-                self.set_status(format!("'{label}' unbound"), false);
-                return true;
-            }
-            KeyCode::Backspace => {
-                self.keys_capture = None;
-                self.draft.keys.reset(action);
-                self.set_status(format!("'{label}' reset to default"), false);
-                return true;
-            }
-            _ => {}
-        }
-        if crate::keymap::key_name(code).is_none() {
-            self.set_status("That key cannot be bound", true);
-            return true;
-        }
-        let chord = crate::keymap::KeyChord {
-            key: code,
-            ctrl: mods.control_key(),
-            shift: mods.shift_key(),
-            alt: mods.alt_key(),
-        };
-        self.keys_capture = None;
-        let mut v = if add { self.draft.keys.get(action).to_vec() } else { Vec::new() };
-        if !v.contains(&chord) {
-            v.push(chord);
-        }
-        self.draft.keys.set(action, v);
-        let clash: Vec<String> = self
-            .draft
-            .keys
-            .conflicts_with(action)
-            .into_iter()
-            .filter_map(|a| crate::keymap::info(a).map(crate::keymap::localized_label))
-            .collect();
-        let ks = crate::keymap::chord_to_string(&chord);
-        if clash.is_empty() {
-            self.set_status(format!("'{label}' = {ks} (SAVE & APPLY to keep)"), false);
-        } else {
-            self.set_status(format!("CONFLICT: {ks} is also bound to {}", clash.join(", ")), true);
-        }
-        true
-    }
+    // ---- Phase 23 / 174 Keys screen: see `keys_screen.rs` ---------------------------
 
     fn save_options(&mut self) -> Result<(), String> {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
         let rendezvous = validate_host_addr(&self.draft.rendezvous_server)?;
+        let telemetry_url = crate::telemetry::validate_telemetry_url(&self.draft.telemetry_url)?;
         let maps_dir = settings::validate_game_dir(&self.draft.maps_dir)?;
         let mods_dir = settings::validate_game_dir(&self.draft.mods_dir)?;
         self.draft.player_name = name;
         self.draft.last_host = last_host;
         self.draft.rendezvous_server = rendezvous;
+        self.draft.telemetry_url = telemetry_url;
         let folders_changed = maps_dir != self.settings.maps_dir || mods_dir != self.settings.mods_dir;
         self.draft.maps_dir = maps_dir;
         self.draft.mods_dir = mods_dir;
@@ -4184,9 +4418,11 @@ impl MenuState {
             FocusField::OptPlayerName => Some(&mut self.draft.player_name),
             FocusField::OptLastHost => Some(&mut self.draft.last_host),
             FocusField::OptRendezvous => Some(&mut self.draft.rendezvous_server),
+            FocusField::OptTelemetryUrl => Some(&mut self.draft.telemetry_url),
             FocusField::OptMapsDir => Some(&mut self.draft.maps_dir),
             FocusField::OptModsDir => Some(&mut self.draft.mods_dir),
             FocusField::ReplaySearch => Some(&mut self.replay_search),
+            FocusField::LobbySearch => self.lobby.as_mut().map(|l| &mut l.search),
             FocusField::ReplayDownloadCode => Some(&mut self.replay_download_code),
             FocusField::ProfileName => Some(&mut self.profile.name),
             FocusField::MpPassword => Some(&mut self.mp_password),
@@ -4194,6 +4430,8 @@ impl MenuState {
             FocusField::ModSearch => Some(&mut self.mod_browser.query.text),
             FocusField::FriendName => Some(&mut self.friends.add_name),
             FocusField::WatchCode => Some(&mut self.watch.code),
+            FocusField::KeySearch => Some(&mut self.keys_search),
+            FocusField::ServerAddr => Some(&mut self.servers.addr),
             FocusField::None => None,
         }
     }
@@ -4255,6 +4493,8 @@ enum MenuEvent {
     GameDirChanged,
     /// Phase 128: preview a faction's original select music stinger on the Faction Select screen.
     PlayFactionStinger(String),
+    /// Phase 169: Continue loads the quicksave.
+    LoadSave(PathBuf),
 }
 
 // ---------------------------------------------------------------------------
@@ -4292,6 +4532,42 @@ struct ShellApp {
     last_typed: Option<(String, Instant)>,
     /// Phase 170: a tooltip was pending at the last idle tick (redraw once it shows).
     tip_wait: bool,
+    /// Phase 111: the gamepad in the menus.
+    pad: MenuPad,
+    /// Phase 120: exit immediately after the first presented menu frame and print timings.
+    startup_probe_window: bool,
+    ev_loop_create_ms: f64,
+}
+
+/// Phase 111: gamepad polling of the menu window.
+#[derive(Default)]
+struct MenuPad {
+    pads: crate::gamepad::Gamepads,
+    cfg: Option<(Instant, crate::gamepad::PadConfig)>,
+    mapper: crate::pad_input::MenuPadMapper,
+    last: Option<Instant>,
+}
+
+impl MenuPad {
+    /// Navigation steps since the last poll (empty while no pad is connected).
+    fn poll(&mut self) -> Vec<crate::pad_input::PadNav> {
+        let now = Instant::now();
+        if self.cfg.as_ref().is_none_or(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
+            self.cfg = Some((now, crate::gamepad::PadConfig::from_settings(&crate::settings::input_settings())));
+        }
+        let dt = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        self.last = Some(now);
+        let Some((_, cfg)) = self.cfg.as_ref() else { return Vec::new() };
+        let Some(f) = self.pads.poll(cfg) else { return Vec::new() };
+        if f.is_active() {
+            crate::pad_input::note_pad(crate::pad_input::GlyphStyle::for_pad_name(self.pads.name.as_deref()));
+        }
+        self.mapper.step(&f, dt)
+    }
+
+    fn connected(&self) -> bool {
+        self.pads.name.is_some()
+    }
 }
 
 /// Phase 100: lazily started menu audio.
@@ -4362,6 +4638,23 @@ impl ShellApp {
             let unlocked = s.toasts.iter().map(|t| t.name.clone()).collect();
             self.state.finish_challenge(s.challenge_result.clone(), unlocked);
         }
+        // Phase 137: a match against the Nemesis level is studied between matches.
+        let nemesis_handoff = match self.active {
+            ActiveMode::Match(ref play) if exit != PlayExit::Quit => play.nemesis_handoff(),
+            _ => None,
+        };
+        let studied = nemesis_handoff.is_some();
+        if let Some((rep, human, outcome)) = nemesis_handoff {
+            let name = self.state.settings.player_name.clone();
+            self.state.nemesis.refresh(&name);
+            self.state.nemesis.start_learn(
+                self.state.game_dir.clone(),
+                savegame::data_dir("replays"),
+                rep,
+                human,
+                outcome,
+            );
+        }
         let analysis_handoff = if exit == PlayExit::ToAnalysis
             && let ActiveMode::Match(ref mut play) = self.active
         {
@@ -4372,7 +4665,8 @@ impl ShellApp {
         match exit {
             PlayExit::ToMenu => {
                 self.state.close_mp_session();
-                self.state.navigate(self.state.screen);
+                // Phase 137: after a game against Nemesis the menu opens on its report.
+                self.state.navigate(if studied { ScreenId::Nemesis } else { self.state.screen });
                 if let Err(e) = self.open_menu_window(event_loop) {
                     self.init_err = Some(e);
                     event_loop.exit();
@@ -4400,8 +4694,12 @@ impl ShellApp {
     }
 
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let t_win = Instant::now();
         let gpu = WindowGpu::create(event_loop, crate::GAME_NAME, self.size, &self.state.fonts)?;
+        self.state.startup_timings.window_gpu_ms = self.ev_loop_create_ms + t_win.elapsed().as_secs_f64() * 1000.0;
         settings::set_ui_dpi(gpu.window.scale_factor());
+        // Phase 169: an interactive window animates screen changes.
+        self.state.nav.animate = true;
         gpu.window.request_redraw();
         self.active = ActiveMode::Menu(Some(gpu));
         Ok(())
@@ -4465,6 +4763,8 @@ impl ShellApp {
                 }
             }
             MenuEvent::StartSkirmish(launch) => {
+                // Phase 169: the setup Continue offers as a rematch.
+                self.state.remember_setup(&launch);
                 match build_skirmish_from_menu(
                     &self.state.game_dir,
                     &launch,
@@ -4517,6 +4817,13 @@ impl ShellApp {
                     self.enter_match(event_loop, sess, map, meshes);
                 }
                 Err(e) => self.state.set_status(format!("Tutorial failed: {e}"), true),
+            },
+            MenuEvent::LoadSave(path) => match build_save_from_menu(&self.state.game_dir, &path) {
+                Ok((mut sess, map, meshes)) => {
+                    sess.muted = self.state.settings.master_volume == 0;
+                    self.enter_match(event_loop, sess, map, meshes);
+                }
+                Err(e) => self.state.set_status(format!("Load failed: {e}"), true),
             },
             MenuEvent::StartReplay(rep, bookmarks, jump_bm) => {
                 match build_replay_from_menu(&self.state.game_dir, *rep, bookmarks, jump_bm) {
@@ -4583,7 +4890,8 @@ impl ShellApp {
                 ClientPoll::Launch(hs, transport) => {
                     // Phase 64: the match client reconnects by itself the way it joined.
                     let resilient = crate::net::RejoiningClient::new(*transport, client.reconnect.clone());
-                    client_launch = Some((hs, resilient));
+                    let levels = client.state.as_ref().map(|s| s.handshake_ai_levels()).unwrap_or_default();
+                    client_launch = Some((hs, resilient, levels));
                     dirty = true;
                 }
                 ClientPoll::Closed(e) => {
@@ -4638,10 +4946,10 @@ impl ShellApp {
             }
             return true;
         }
-        if let Some((hs, transport)) = client_launch {
+        if let Some((hs, transport, ai_levels)) = client_launch {
             self.state.mp_session = MpSession::None;
             let coop_op = crate::net::handshake_mission(&hs).ok().flatten().map(|m| m.map);
-            match start_net_client_match(&self.state.game_dir, hs, transport, &self.state.settings) {
+            match start_net_client_match(&self.state.game_dir, hs, transport, &self.state.settings, &ai_levels) {
                 Ok((sess, map, meshes)) => {
                     self.enter_match(event_loop, sess, map, meshes);
                     if let Some(op_id) = coop_op {
@@ -4695,6 +5003,7 @@ impl ApplicationHandler for ShellApp {
         let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
         let profile_dirty = self.state.poll_profile();
         let tournaments_dirty = self.state.poll_tournaments();
+        let servers_dirty = self.state.poll_servers();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
         // Phase 107: WATCH LIVE list / feed; a connected feed opens the match window.
         let watch_dirty = self.state.poll_watch();
@@ -4717,6 +5026,32 @@ impl ApplicationHandler for ShellApp {
         let update_dirty = self.state.poll_update();
         // Phase 105: post-game analysis worker.
         let analysis_dirty = self.state.poll_analysis();
+        // Phase 137: Nemesis between-match learning worker.
+        let nemesis_dirty = self.state.poll_nemesis();
+        // Phase 169: the engine-rendered battle backdrop, the screen fade-in.
+        let backdrop_dirty = self.state.poll_battle_backdrop();
+        // Phase 111: the gamepad drives the focus chain.
+        let navs = self.pad.poll();
+        let pad_dirty = !navs.is_empty();
+        if pad_dirty && let ActiveMode::Menu(Some(ref gpu)) = self.active {
+            let (pw, ph) = gpu.size();
+            let s = settings::ui_scale_for(pw as u32, ph as u32);
+            let (w, h) = (pw / s, ph / s);
+            for nav in navs {
+                let ev = self.state.pad_nav(w, h, nav);
+                self.handle_menu_event(event_loop, ev);
+                if let Some(cue) = self.state.cue.take()
+                    && let Some(a) = self.menu_audio()
+                {
+                    a.play_ui(cue);
+                }
+                if !matches!(self.active, ActiveMode::Menu(Some(_))) {
+                    return;
+                }
+            }
+        }
+        let fading = self.state.transition_now() > 0.0;
+        let drifting = self.state.screen == ScreenId::Main && self.state.nav.battle_ready;
         if !matches!(ev, MenuEvent::None) {
             self.handle_menu_event(event_loop, ev);
         }
@@ -4725,6 +5060,7 @@ impl ApplicationHandler for ShellApp {
                 || steam_dirty
                 || profile_dirty
                 || tournaments_dirty
+                || servers_dirty
                 || friends_dirty
                 || watch_dirty
                 || browser_dirty
@@ -4733,6 +5069,11 @@ impl ApplicationHandler for ShellApp {
                 || bench_dirty
                 || update_dirty
                 || analysis_dirty
+                || nemesis_dirty
+                || backdrop_dirty
+                || pad_dirty
+                || fading
+                || drifting
             {
                 gpu.window.request_redraw();
             }
@@ -4753,8 +5094,18 @@ impl ApplicationHandler for ShellApp {
                 && !self.state.browser.busy()
                 && !self.state.mod_browser.busy()
                 && !self.state.update.busy()
-                && !self.state.analysis.busy();
-            let wait_ms = if idle { 100 } else { 20 };
+                && !self.state.analysis.busy()
+                && !self.state.nemesis.busy();
+            let wait_ms = if fading {
+                8
+            } else if self.pad.connected() {
+                // Phase 111: poll a connected pad at ~60 Hz.
+                16
+            } else if idle {
+                100
+            } else {
+                20
+            };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
     }
@@ -4778,6 +5129,13 @@ impl ApplicationHandler for ShellApp {
             return;
         }
 
+        // Phase 111: keyboard / mouse input switches prompts back from pad glyphs.
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+        ) {
+            crate::pad_input::note_keyboard_mouse();
+        }
         // Phase 90: every menu layout works in logical pixels (physical / UI scale).
         let (pw, ph) = gpu.size();
         let ui_scale = settings::ui_scale_for(pw as u32, ph as u32);
@@ -4801,6 +5159,12 @@ impl ApplicationHandler for ShellApp {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 settings::set_ui_dpi(scale_factor);
+                if let Some(ref mut lob) = self.state.lobby {
+                    let us = settings::ui_scale_for(gpu.config.width, gpu.config.height);
+                    lob.visible_rows =
+                        lobby::visible_rows(lob, gpu.config.width as f32 / us, gpu.config.height as f32 / us);
+                    lob.ensure_visible();
+                }
                 redraw = true;
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -4856,6 +5220,10 @@ impl ApplicationHandler for ShellApp {
                             self.state.patch_notes_wheel(d);
                             redraw = true;
                         }
+                        ScreenId::Nemesis => {
+                            self.state.nemesis_wheel(d);
+                            redraw = true;
+                        }
                         ScreenId::Replays => {
                             let max = self.state.replays.len().saturating_sub(12);
                             self.state.replay_scroll =
@@ -4886,12 +5254,7 @@ impl ApplicationHandler for ShellApp {
                 }
                 self.state.shift_held = self.modifiers.shift_key();
                 if pressed && let Some((px, py)) = self.hover {
-                    // Phase 100: click sound on any widget.
-                    if self.state.widgets(w, h).iter().any(|(r, _)| r.contains(px, py))
-                        && let Some(a) = self.menu_audio()
-                    {
-                        a.play_ui(crate::ui_parity::menu_cues::CLICK);
-                    }
+                    // Phase 100 / 169: the activation queues its click / back sound.
                     let ev = self.state.click(w, h, px, py);
                     self.handle_menu_event(event_loop, ev);
                     redraw = true;
@@ -5024,31 +5387,9 @@ impl ApplicationHandler for ShellApp {
                             redraw = true;
                         }
                         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
-                            if self.state.focus == FocusField::MpChat {
-                                self.state.submit_mp_chat();
-                            } else if self.state.focus == FocusField::ReplayDownloadCode {
-                                let ev = self.state.download_replay_by_code();
-                                self.state.focus = FocusField::None;
-                                self.handle_menu_event(event_loop, ev);
-                            } else if self.state.focus == FocusField::ProfileName {
-                                self.state.focus = FocusField::None;
-                                self.state.profile_click(Action::ProfileRefresh);
-                            } else if self.state.focus == FocusField::FriendName {
-                                self.state.focus = FocusField::None;
-                                self.state.friends_click(friends_screen::FriendAct::Add);
-                            } else if self.state.focus == FocusField::WatchCode {
-                                self.state.focus = FocusField::None;
-                                self.state.watch_click(watch_live_screen::WatchAct::WatchCode);
-                            } else if self.state.focus == FocusField::BrowserMap {
-                                self.state.focus = FocusField::None;
-                                self.state.browser_click(Action::BrowserRefresh);
-                            } else if self.state.focus == FocusField::ModSearch {
-                                self.state.focus = FocusField::None;
-                                self.state.mod_browser.query.page = 0;
-                                self.state.mod_browser_click(Action::ModBrowserRefresh);
-                            } else {
-                                self.state.focus = FocusField::None;
-                            }
+                            // Phase 111: shared with the on-screen keyboard's DONE.
+                            let ev = self.state.field_enter();
+                            self.handle_menu_event(event_loop, ev);
                             redraw = true;
                         }
                         // Phase 170: caret, selection, word jumps, clipboard, undo.
@@ -5090,26 +5431,10 @@ impl ApplicationHandler for ShellApp {
                 } else {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {
+                            // Phase 169: Esc pops one level on every screen (see `shell.rs`).
                             self.state.kb_focus.clear();
-                            match self.state.screen {
-                                ScreenId::Main => {
-                                    event_loop.exit();
-                                    return;
-                                }
-                                ScreenId::MpLobby => {
-                                    self.state.close_mp_session();
-                                    self.state.navigate(ScreenId::Multiplayer);
-                                }
-                                ScreenId::Keys => self.state.navigate(ScreenId::Options),
-                                ScreenId::LobbyBrowser | ScreenId::Friends | ScreenId::WatchLive => {
-                                    self.state.navigate(ScreenId::Multiplayer)
-                                }
-                                ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
-                                ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
-                                ScreenId::Factions => self.state.navigate(self.state.factions.return_to),
-                                ScreenId::FirstRun(_) => self.state.first_run_back(),
-                                _ => self.state.navigate(ScreenId::Main),
-                            }
+                            let ev = self.state.escape(h);
+                            self.handle_menu_event(event_loop, ev);
                             redraw = true;
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) if self.state.screen == ScreenId::Factions => {
@@ -5178,10 +5503,45 @@ impl ApplicationHandler for ShellApp {
                 redraw = true;
             }
             WindowEvent::RedrawRequested => {
+                let t_frame = Instant::now();
                 let mut canvas =
                     Canvas::new_scaled(pw, ph, ui_scale, &self.state.fonts, &self.state.images, self.hover);
                 self.state.draw(&mut canvas);
                 gpu.render(&canvas);
+                if self.startup_probe_window {
+                    gpu.wait_idle();
+                    let first_frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+                    let t = &self.state.startup_timings;
+                    let sample = crate::perf_budget::ColdStartSample {
+                        mode: "window".into(),
+                        external_wall_ms: 0.0,
+                        process_total_ms: crate::process_start().elapsed().as_secs_f64() * 1000.0,
+                        settings_loc_ms: t.settings_loc_ms,
+                        fonts_ms: t.fonts_ms,
+                        images_ms: t.images_ms,
+                        scan_maps_ms: t.scan_maps_ms,
+                        state_other_ms: t.state_other_ms,
+                        replays_mods_ms: t.replays_mods_ms,
+                        window_gpu_ms: t.window_gpu_ms,
+                        first_frame_ms,
+                        peak_rss_kib: crate::perf_budget::peak_rss_kib(),
+                        screen: format!("{:?}", self.state.screen),
+                        adapter: gpu.adapter_name.clone(),
+                        maps_found: self.state.map_count,
+                    };
+                    println!("{}", sample.to_json());
+                    let display_probe = crate::display::DisplayProbeReport::capture(
+                        event_loop,
+                        &gpu.window,
+                        gpu.config.width,
+                        gpu.config.height,
+                        &gpu.adapter_name,
+                    );
+                    println!("{}", display_probe.to_json());
+                    self.startup_probe_window = false;
+                    event_loop.exit();
+                    return;
+                }
             }
             _ => {}
         }
@@ -5206,6 +5566,12 @@ impl ApplicationHandler for ShellApp {
                 g.window.request_redraw();
             }
         }
+        // Phase 169: the sound the last input queued (click / back / keyboard focus move).
+        if let Some(cue) = self.state.cue.take()
+            && let Some(a) = self.menu_audio()
+        {
+            a.play_ui(cue);
+        }
     }
 }
 
@@ -5220,6 +5586,20 @@ fn click_where(
     what: &str,
     pred: impl Fn(&Action) -> bool,
 ) -> Result<MenuEvent, String> {
+    // Phase 169: on the main menu, open the hub holding the entry first (as a player would).
+    if st.screen == ScreenId::Main
+        && !st.widgets(size.0, size.1).iter().any(|(_, a)| pred(a))
+        && let Some(hub) = shell::Hub::ALL.into_iter().find(|h| h.entries().iter().any(|e| pred(&e.4)))
+    {
+        let r = st
+            .widgets(size.0, size.1)
+            .into_iter()
+            .find(|(_, a)| *a == Action::Shell(shell::ShellAct::Hub(hub)))
+            .map(|(r, _)| r.center());
+        if let Some((x, y)) = r {
+            st.click(size.0, size.1, x, y);
+        }
+    }
     let (x, y) = st
         .widgets(size.0, size.1)
         .into_iter()
@@ -5499,18 +5879,53 @@ fn build_skirmish_from_menu(
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     // Phase 103: the mode may ally the players and add its wave army before the world exists.
     let (mut session, map, meshes) = lobby::build_match(game_dir, launch, game_options, Some(mode))?;
-    let ais = session
+    let levels: Vec<(crate::skirmish::ArmyId, Difficulty)> = session
         .world
         .armies()
         .iter()
         .filter(|a| session.spectate || a.id != session.human_army)
-        .map(|a| ScriptedAi::with_difficulty(a.id, ai_diff))
+        .map(|a| (a.id, launch.ai_for(a.id as usize, ai_diff)))
+        .collect();
+    // Phase 137: Nemesis armies get the local player model (opt-in) and the bandit's plan,
+    // or the base portfolio without one; the snapshot goes into the replay header.
+    let nem_armies: Vec<crate::skirmish::ArmyId> =
+        levels.iter().filter(|l| l.1 == Difficulty::Nemesis).map(|l| l.0).collect();
+    let (nem_setups, strength, micro) = if nem_armies.is_empty() {
+        (Vec::new(), 100, None)
+    } else {
+        let dir = crate::nemesis::nemesis_dir();
+        let prefs = crate::nemesis::session::Prefs::load(&dir);
+        let profile = prefs.profile_for(&crate::settings::input_settings().player_name);
+        let setups = crate::nemesis::session::menu_setups(&dir, &profile, &nem_armies, session.world.seed());
+        // Phase 136: the learned engagement policy rides along with a model setup.
+        let micro = if setups.is_empty() { None } else { crate::nemesis::micro::menu_policy(&dir, &profile) };
+        (setups, prefs.strength, micro)
+    };
+    if let Some(rec) = session.recorder.as_mut() {
+        rec.nemesis = crate::nemesis::session::entries(&nem_setups);
+        if let Some(row) = &micro {
+            crate::nemesis::micro::attach_to_entries(&mut rec.nemesis, row);
+        }
+    }
+    let ais = levels
+        .iter()
+        .map(|&(army, d)| match d {
+            Difficulty::Nemesis => {
+                let setup = nem_setups.iter().find(|s| s.army == army);
+                let ai = crate::nemesis::session::equip(army, setup, strength);
+                match (&micro, setup) {
+                    (Some(row), Some(_)) => ai.with_micro(row.params),
+                    _ => ai,
+                }
+            }
+            d => ScriptedAi::with_difficulty(army, d),
+        })
         .collect();
     session.set_ais(ais);
     Ok((session, map, meshes))
 }
 
-fn build_mission_from_source(
+pub(crate) fn build_mission_from_source(
     game_dir: &Path,
     source: &str,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
@@ -5546,6 +5961,32 @@ fn solution_replay(game_dir: &Path, id: &str) -> Result<Replay, String> {
 /// Phase 39: the built-in tutorial mission as a ready-to-play session.
 fn build_tutorial_from_menu(game_dir: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     build_mission_from_source(game_dir, crate::mission::TUTORIAL)
+}
+
+/// Phase 169: a saved game (the quicksave) as a ready-to-play session.
+fn build_save_from_menu(game_dir: &Path, path: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+    let save = savegame::SaveGame::read(path)?;
+    let rep = &save.replay;
+    let needs_content = !rep.header.mods.is_empty()
+        || rep
+            .header
+            .mission
+            .as_deref()
+            .and_then(|s| crate::mission::Mission::parse(s).ok())
+            .is_some_and(|m| m.needs_content_pack());
+    let mut catalog = if needs_content {
+        Catalog::load_with_mods(game_dir, &crate::faction::mods_with_content(None))?
+    } else {
+        Catalog::load(game_dir)?
+    };
+    if let Some(src) = &rep.header.mission {
+        crate::mission::ensure_mission_types_src(src, &mut catalog, game_dir)?;
+    }
+    let map = MapContext::load(game_dir, &rep.header.map_id)?;
+    let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
+    let origin = savegame::origin_world(catalog, &map, rep)?;
+    let session = save.into_session(origin)?;
+    Ok((session, map, meshes))
 }
 
 fn build_replay_from_menu(
@@ -5609,6 +6050,7 @@ fn start_net_host_match(
         None => Catalog::load(game_dir)?,
     };
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
+    let ai_levels = launch.state.handshake_ai_levels();
     let (hs, mut host) = match coop {
         // Phase 70: the operation's own armies and script; the seats are armies 0..players.
         Some(l) => {
@@ -5637,7 +6079,7 @@ fn start_net_host_match(
     } else {
         Box::new(host)
     };
-    NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
+    NetHandle::start_with_levels(&session.world, &hs, transport, &ai_levels)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -5646,6 +6088,7 @@ fn start_net_client_match(
     hs: crate::net::Handshake,
     client: crate::net::RejoiningClient,
     settings: &Settings,
+    ai_levels: &[(crate::skirmish::ArmyId, Difficulty)],
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = crate::net::load_handshake_catalog(game_dir, &hs)?;
     let map = MapContext::load_for_handshake(game_dir, &hs)?;
@@ -5660,8 +6103,37 @@ fn start_net_client_match(
         ..crate::net::MigrationConfig::default()
     };
     let client = crate::net::MigratingClient::new(client, &hs, cfg);
-    NetHandle::start(&session.world, &hs, Box::new(client))?.attach(&mut session);
+    NetHandle::start_with_levels(&session.world, &hs, Box::new(client), ai_levels)?.attach(&mut session);
     Ok((session, map, meshes))
+}
+
+/// Phase 114: verifies key menu screens (Main, Options) fit a synthetic HiDPI / multi-monitor
+/// physical canvas `(w, h)` at effective UI scale `sc` with no clipped or overlapping widgets.
+#[cfg(test)]
+pub(crate) fn check_hidpi_menu_screens(w: u32, h: u32, sc: f32) -> Vec<String> {
+    let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).expect("menu init");
+    let (lw, lh) = (w as f32 / sc, h as f32 / sc);
+    let mut errors = Vec::new();
+    for screen in [ScreenId::Main, ScreenId::Options] {
+        st.screen = screen;
+        let rects: Vec<(String, [f32; 4])> =
+            st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+        for p in crate::ui_kit::layout_check::problems(&rects, lw, lh, sc, true) {
+            errors.push(format!("{screen:?}: {p}"));
+        }
+        let mut c = Canvas::new_scaled(w as f32, h as f32, sc, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        let outside = c
+            .batches
+            .iter()
+            .flat_map(|b| b.verts.iter())
+            .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+            .count();
+        if outside > 0 {
+            errors.push(format!("{screen:?}: {outside} vertices outside window"));
+        }
+    }
+    errors
 }
 
 // ---------------------------------------------------------------------------
@@ -5748,7 +6220,13 @@ mod tests {
         });
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "SCMP_001",
             42,
             "Tester",
@@ -5792,6 +6270,7 @@ mod tests {
             ScreenId::Factions,
             ScreenId::Friends,
             ScreenId::WatchLive,
+            ScreenId::CommunityServers,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -5829,7 +6308,13 @@ mod tests {
         st.navigate(ScreenId::Skirmish);
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "A".into(),
+                name: "Alpha".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "A",
             1,
             "You",
@@ -5863,61 +6348,19 @@ mod tests {
     }
 
     #[test]
-    fn keys_screen_rebinds_detects_conflicts_and_keeps_draft() {
-        use crate::keymap::{Action as KA, KeyChord};
-        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
-        st.navigate(ScreenId::Options);
-        st.draft.card_hotkeys = true;
-        st.navigate(ScreenId::Keys);
-        assert!(st.draft.card_hotkeys, "Options -> Keys keeps the draft");
-        let ws = st.keys_widgets(1280.0, 800.0);
-        let idx = crate::keymap::actions().iter().position(|a| a.action == KA::BuildFactory).unwrap();
-        let (r, _) = ws.iter().find(|(_, a)| *a == Action::KeyRow(idx)).copied().expect("row visible");
-        st.click(1280.0, 800.0, r.center().0, r.center().1);
-        assert_eq!(st.keys_capture, Some((KA::BuildFactory, false)));
-        // Modifier presses alone keep waiting.
-        assert!(st.capture_key(KeyCode::ControlLeft, ModifiersState::CONTROL));
-        assert!(st.keys_capture.is_some());
-        assert!(st.capture_key(KeyCode::KeyK, ModifiersState::CONTROL | ModifiersState::SHIFT));
-        assert_eq!(st.draft.keys.get(KA::BuildFactory), &[crate::keymap::parse_chord("Ctrl+Shift+K").unwrap()]);
-        assert!(!st.status_err);
-        // Binding Stop to A conflicts with attack.
-        st.keys_capture = Some((KA::Stop, false));
-        assert!(st.capture_key(KeyCode::KeyA, ModifiersState::empty()));
-        assert!(st.status_err && st.status.contains("CONFLICT"), "{}", st.status);
-        assert_eq!(st.draft.keys.conflicts_with(KA::Stop), vec![KA::AttackMove]);
-        // Shift+click adds an alternative; Backspace resets; Delete unbinds.
-        st.keys_capture = Some((KA::Stop, true));
-        assert!(st.capture_key(KeyCode::KeyI, ModifiersState::empty()));
-        assert_eq!(st.draft.keys.get(KA::Stop), &[KeyChord::plain(KeyCode::KeyA), KeyChord::plain(KeyCode::KeyI)]);
-        st.keys_capture = Some((KA::Stop, false));
-        assert!(st.capture_key(KeyCode::Backspace, ModifiersState::empty()));
-        assert_eq!(st.draft.keys.get(KA::Stop), &[KeyChord::plain(KeyCode::KeyS)]);
-        st.keys_capture = Some((KA::ToggleFog, false));
-        assert!(st.capture_key(KeyCode::Delete, ModifiersState::empty()));
-        assert!(st.draft.keys.get(KA::ToggleFog).is_empty());
-        assert!(!st.capture_key(KeyCode::KeyQ, ModifiersState::empty()), "not capturing");
-        // Back to Options keeps the key edits; DEFAULTS restores them.
-        st.navigate(ScreenId::Options);
-        assert!(st.draft.keys.get(KA::ToggleFog).is_empty());
-        st.navigate(ScreenId::Keys);
-        let reset = st.keys_widgets(1280.0, 800.0).into_iter().find(|(_, a)| *a == Action::KeysReset).unwrap().0;
-        st.click(1280.0, 800.0, reset.center().0, reset.center().1);
-        assert!(st.draft.keys.is_default());
-        // Scrolling reveals the last rows.
-        st.scroll_keys(10_000, 800.0);
-        let last = crate::keymap::actions().len() - 1;
-        assert!(st.keys_widgets(1280.0, 800.0).iter().any(|(_, a)| *a == Action::KeyRow(last)));
-    }
-
-    #[test]
     fn classic_theme_draws_and_hit_tests_all_screens() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.settings.ui_theme = UiTheme::Classic;
         st.draft.ui_theme = UiTheme::Classic;
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "SCMP_001",
             42,
             "Tester",
@@ -5983,6 +6426,9 @@ mod tests {
     #[test]
     fn main_menu_campaign_and_tutorial_buttons_dispatch_events() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Phase 169: both live in the Play hub.
+        assert!(!st.widgets(1280.0, 800.0).iter().any(|(_, a)| *a == Action::StartTutorial));
+        st.nav.hub = Some(shell::Hub::Play);
         let ws = st.widgets(1280.0, 800.0);
         assert!(ws.iter().any(|(_, a)| *a == Action::Go(ScreenId::Campaign)), "CAMPAIGN button on main menu");
         let (tx, ty) = ws
@@ -6004,6 +6450,7 @@ mod tests {
         let progress = dir.join("progress.ini");
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.campaign.set_path(Some(progress.clone()));
+        st.nav.hub = Some(shell::Hub::Play);
         let click = |st: &mut MenuState, act: Action| {
             let (x, y) = st.widgets(size.0, size.1).into_iter().find(|(_, a)| *a == act).expect("widget").0.center();
             st.click(size.0, size.1, x, y)
@@ -6077,6 +6524,7 @@ mod tests {
         let progress = dir.join("progress.ini");
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.campaign.set_path(Some(progress.clone()));
+        st.nav.hub = Some(shell::Hub::Play);
         st.mp_host_addr = "127.0.0.1:0".into();
         st.mp_use_code = false;
         let click = |st: &mut MenuState, act: Action| {
@@ -6311,6 +6759,7 @@ mod tests {
             ScreenId::Factions,
             ScreenId::Friends,
             ScreenId::WatchLive,
+            ScreenId::CommunityServers,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),
@@ -6340,6 +6789,7 @@ mod tests {
                 name: format!("Map {i}"),
                 size: (512, 512),
                 armies: 8,
+                meta: Default::default(),
             })
             .collect();
         let mut lob = LobbyState::with_maps(Path::new("/nonexistent"), maps, "M0", 7, "Tester", 0);
@@ -6624,6 +7074,7 @@ mod tests {
                 map_id: "SCMP_001".into(),
                 seed: 1,
                 armies: vec![(0, "uef".into(), 1), (1, "cybran".into(), 2)],
+                ai_levels: vec![],
                 human: Some(0),
             };
             let mode = crate::game_mode::builtin_modes().remove(0);
@@ -6696,30 +7147,6 @@ mod tests {
         );
     }
 
-    /// Phase 90: the Keys screen reaches every bindable action by scrolling, at 720p and 4K.
-    #[test]
-    fn keys_screen_lists_every_action_by_scrolling() {
-        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
-        st.screen = ScreenId::Keys;
-        let total = crate::keymap::actions().len();
-        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
-            st.keys_scroll = 0;
-            let mut seen = std::collections::BTreeSet::new();
-            for _ in 0..200 {
-                let ws = st.widgets(w, h);
-                seen.extend(ws.iter().filter_map(|(_, a)| if let Action::KeyRow(i) = a { Some(*i) } else { None }));
-                let Some(down) = ws.iter().find_map(|(_, a)| match a {
-                    Action::KeysScroll(d) if *d > 0 => Some(*d),
-                    _ => None,
-                }) else {
-                    break;
-                };
-                st.scroll_keys(down, h);
-            }
-            assert_eq!(seen.len(), total, "{w}x{h}: rows reachable");
-        }
-    }
-
     /// Phase 104: a finished challenge with a new best and unlocked achievements, plus a
     /// ledger with games of every kind (dense result and achievement screens).
     fn challenge_screen_fixture(st: &mut MenuState) {
@@ -6763,11 +7190,12 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         assert_eq!(ScreenId::from_str("challenges").unwrap(), ScreenId::Challenges);
         assert_eq!(ScreenId::from_str("achievements").unwrap(), ScreenId::Achievements);
-        // Main menu: CHALLENGES between TUTORIAL and MULTIPLAYER, ten entries inside 1280x720.
+        // Main menu (Phase 169): CHALLENGES in the Play hub between SKIRMISH and TUTORIAL.
+        st.nav.hub = Some(shell::Hub::Play);
         let main = st.main_widgets(1280.0, 720.0);
         let k = main.iter().position(|(_, a)| *a == Action::Go(ScreenId::Challenges)).unwrap();
-        assert_eq!(main[k - 1].1, Action::StartTutorial);
-        assert_eq!(main[k + 1].1, Action::Go(ScreenId::Multiplayer));
+        assert_eq!(main[k - 1].1, Action::Go(ScreenId::Skirmish));
+        assert_eq!(main[k + 1].1, Action::StartTutorial);
         assert!(main.iter().all(|(r, _)| r.bottom() <= 720.0));
         st.navigate(ScreenId::Challenges);
         assert_eq!(st.challenges.list.len(), 18);
@@ -6890,13 +7318,20 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "SCMP_001",
             7,
             "Commander",
             0,
         ));
-        // Reachable from Main and from Skirmish.
+        // Reachable from Main (Commander hub) and from Skirmish.
+        st.nav.hub = Some(shell::Hub::Commander);
         let main_ws = st.main_widgets(1280.0, 720.0);
         let open_btn = main_ws.iter().find(|(_, a)| *a == Action::OpenFactions(ScreenId::Main)).unwrap().0;
         st.click(1280.0, 720.0, open_btn.center().0, open_btn.center().1);
@@ -6942,12 +7377,27 @@ mod tests {
             matches!(ev, MenuEvent::StartChallenge(ref src) if src.contains("challenge bloom_roots tutorial")),
             "PLAY TUTORIAL should launch bloom_roots challenge"
         );
+        // Phase 191: SELECT FOR SKIRMISH persists the content package (a temp settings file,
+        // never the real one), stored by uid.
+        let ini = std::env::temp_dir().join(format!("farust-191-faction-select-{}.ini", std::process::id()));
+        let _ = std::fs::remove_file(&ini);
+        st.settings_file = Some(ini.clone());
+        st.settings.mods.clear();
         let ws = st.faction_widgets(1280.0, 720.0);
         let choose = ws.iter().find(|(_, a)| *a == Action::FactionChooseForSkirmish).unwrap().0;
         st.click(1280.0, 720.0, choose.center().0, choose.center().1);
         assert_eq!(st.screen, ScreenId::Skirmish);
         let lob = st.lobby.as_ref().unwrap();
         assert_eq!(lob.factions[lob.slots[0].faction].0, "bloom");
+        assert_eq!(st.settings.mods, vec!["farust-content".to_string()]);
+        let saved = crate::settings::Settings::load_from(&ini).0;
+        assert_eq!(saved.mods, vec!["farust-content".to_string()], "persisted like the mod manager");
+        // Choosing again does not add it twice.
+        let def = st.factions.current().cloned().unwrap();
+        let again = st.enable_faction_mods(&def, &crate::faction::mods_with_content(None)).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        let _ = std::fs::remove_file(&ini);
+        st.settings_file = None;
 
         // Opening Factions from Skirmish returns to Skirmish on BACK.
         let sws = st.skirmish_widgets(1280.0, 720.0);

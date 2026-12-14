@@ -385,3 +385,312 @@ min_attack_power = 1100
 nuke_income = 150
 nukes = 1
 strat_eng = 14
+
+# Phase 138: the new factions. Same eight archetypes over tuned `hard`, with each faction's
+# traits as small per-faction tweaks (Bloom: weak static defence and regeneration on its
+# biomass - fewer point defences, hurt units pulled back earlier to heal; Rustborn: cheap T1
+# raiders, salvage engineers, limited air - earlier raids, more engineers, a milder air plan;
+# Lattice: energy-heavy fields and expensive nodes - more energy margin, armies that wait for
+# their node escort - higher attack thresholds). Content factions set no `Ai.Profile` knobs,
+# so nothing overrides these in game.
+
+[bloom:rush]
+attack_ratio = 85
+fac_per_income = 2
+fac_t2_income = 25
+fac_t3_income = 60
+guards = 1
+hurt_pct = 35
+max_land_fac = 10
+mex_upgrade_income = 22
+min_attack_power = 350
+pd_income = 14
+raid_start = 1200
+tech_push = 0
+
+[bloom:eco]
+attack_ratio = 115
+energy_margin = 115
+eng_max = 16
+eng_parallel = 3
+fac_per_income = 4
+guards = 6
+hurt_pct = 35
+max_land_fac = 7
+mex_t3_income = 32
+mex_upgrade_income = 13
+min_attack_power = 1000
+pd_income = 14
+
+[bloom:air-first]
+air_ctl = 2
+air_focus = 1
+air_income = 8
+attack_ratio = 110
+drops = 1
+fac_t2_income = 18
+guards = 5
+hurt_pct = 35
+min_attack_power = 900
+pd_income = 14
+
+[bloom:naval]
+air_ctl = 1
+attack_ratio = 115
+fleet_power = 450
+guards = 5
+hurt_pct = 35
+max_naval_fac = 5
+naval_fac_income = 10
+naval_income = 5
+navy = 1
+pd_income = 14
+
+[bloom:tech-rush]
+attack_ratio = 110
+exp_income = 80
+fac_t2_income = 14
+fac_t3_income = 34
+guards = 5
+hurt_pct = 35
+mex_t3_income = 34
+min_attack_power = 900
+pd_income = 14
+tech_push = 1
+
+[bloom:raid-heavy]
+attack_ratio = 100
+drop_size = 4
+drops = 1
+guards = 2
+hurt_pct = 35
+mex_danger = 220
+min_attack_power = 700
+pd_income = 14
+raid_start = 900
+raids = 5
+
+[bloom:turtle-breaker]
+arty = 1
+arty_income = 150
+attack_ratio = 120
+exp_income = 80
+guards = 5
+hurt_pct = 35
+min_attack_power = 1300
+pd_income = 16
+retreat_ratio = 200
+
+[bloom:exp-push]
+attack_ratio = 120
+exp_income = 60
+exp_max = 4
+exps = 1
+fac_t3_income = 26
+guards = 6
+hurt_pct = 35
+min_attack_power = 1100
+nuke_income = 150
+nukes = 1
+pd_income = 14
+strat_eng = 14
+
+[rustborn:rush]
+attack_ratio = 85
+fac_per_income = 2
+fac_t2_income = 25
+fac_t3_income = 60
+guards = 1
+max_land_fac = 10
+mex_upgrade_income = 22
+min_attack_power = 300
+pd_income = 8
+raid_start = 900
+raids = 2
+tech_push = 0
+
+[rustborn:eco]
+attack_ratio = 115
+energy_margin = 115
+eng_max = 18
+eng_parallel = 3
+fac_per_income = 4
+guards = 6
+max_land_fac = 7
+mex_t3_income = 32
+mex_upgrade_income = 13
+min_attack_power = 1000
+pd_income = 8
+raid_start = 1800
+
+[rustborn:air-first]
+air_ctl = 2
+air_focus = 1
+air_income = 10
+attack_ratio = 110
+fac_t2_income = 18
+guards = 5
+min_attack_power = 800
+pd_income = 8
+raid_start = 1800
+
+[rustborn:naval]
+air_ctl = 1
+attack_ratio = 115
+fleet_power = 450
+guards = 5
+max_naval_fac = 5
+naval_fac_income = 10
+naval_income = 5
+navy = 1
+pd_income = 8
+raid_start = 1800
+
+[rustborn:tech-rush]
+attack_ratio = 110
+eng_max = 16
+exp_income = 85
+fac_t2_income = 14
+fac_t3_income = 34
+guards = 4
+mex_t3_income = 34
+min_attack_power = 900
+pd_income = 8
+raid_start = 1800
+tech_push = 1
+
+[rustborn:raid-heavy]
+attack_ratio = 100
+drop_size = 4
+drops = 1
+guards = 2
+mex_danger = 220
+min_attack_power = 600
+pd_income = 8
+raid_start = 600
+raids = 6
+
+[rustborn:turtle-breaker]
+arty = 1
+arty_income = 150
+attack_ratio = 120
+exp_income = 80
+guards = 4
+min_attack_power = 1300
+pd_income = 12
+raid_start = 1800
+retreat_ratio = 200
+
+[rustborn:exp-push]
+attack_ratio = 120
+eng_max = 16
+exp_income = 65
+exp_max = 4
+exps = 1
+fac_t3_income = 26
+guards = 5
+min_attack_power = 1100
+nuke_income = 150
+nukes = 1
+pd_income = 8
+strat_eng = 14
+
+[lattice:rush]
+attack_ratio = 90
+energy_margin = 120
+fac_per_income = 2
+fac_t2_income = 25
+fac_t3_income = 60
+guards = 2
+max_land_fac = 10
+mex_upgrade_income = 22
+min_attack_power = 450
+pd_income = 8
+raid_start = 1500
+tech_push = 0
+
+[lattice:eco]
+attack_ratio = 120
+energy_margin = 125
+eng_max = 16
+eng_parallel = 3
+fac_per_income = 4
+guards = 6
+max_land_fac = 7
+mex_t3_income = 32
+mex_upgrade_income = 13
+min_attack_power = 1100
+pd_income = 8
+
+[lattice:air-first]
+air_ctl = 2
+air_focus = 1
+air_income = 8
+attack_ratio = 115
+drops = 1
+energy_margin = 120
+fac_t2_income = 18
+guards = 6
+min_attack_power = 1000
+pd_income = 8
+
+[lattice:naval]
+air_ctl = 1
+attack_ratio = 120
+energy_margin = 120
+fleet_power = 450
+guards = 6
+max_naval_fac = 5
+naval_fac_income = 10
+naval_income = 5
+navy = 1
+pd_income = 8
+
+[lattice:tech-rush]
+attack_ratio = 115
+energy_margin = 125
+exp_income = 80
+fac_t2_income = 13
+fac_t3_income = 32
+guards = 5
+mex_t3_income = 32
+min_attack_power = 1000
+pd_income = 8
+tech_push = 1
+
+[lattice:raid-heavy]
+attack_ratio = 105
+drop_size = 4
+drops = 1
+energy_margin = 120
+guards = 3
+mex_danger = 220
+min_attack_power = 800
+pd_income = 8
+raid_start = 1200
+raids = 4
+
+[lattice:turtle-breaker]
+arty = 1
+arty_income = 150
+attack_ratio = 125
+energy_margin = 120
+exp_income = 80
+guards = 5
+min_attack_power = 1400
+pd_income = 12
+retreat_ratio = 200
+
+[lattice:exp-push]
+attack_ratio = 125
+energy_margin = 120
+exp_income = 60
+exp_max = 4
+exps = 1
+fac_t3_income = 26
+guards = 6
+min_attack_power = 1200
+nuke_income = 150
+nukes = 1
+pd_income = 8
+strat_eng = 14

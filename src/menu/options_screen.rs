@@ -25,10 +25,12 @@ pub enum OptTab {
     Network,
     Accessibility,
     Interface,
+    /// Phase 169: build, install and setup facts (moved here from the main menu's side panel).
+    About,
 }
 
 impl OptTab {
-    pub const ALL: [OptTab; 7] = [
+    pub const ALL: [OptTab; 8] = [
         Self::Graphics,
         Self::Audio,
         Self::Camera,
@@ -36,6 +38,7 @@ impl OptTab {
         Self::Network,
         Self::Accessibility,
         Self::Interface,
+        Self::About,
     ];
 
     pub fn key(self) -> &'static str {
@@ -47,6 +50,7 @@ impl OptTab {
             Self::Network => "network",
             Self::Accessibility => "accessibility",
             Self::Interface => "interface",
+            Self::About => "about",
         }
     }
 
@@ -64,6 +68,7 @@ impl OptTab {
             Self::Network => ("ui.opt.tab_network", "NETWORK"),
             Self::Accessibility => ("ui.opt.tab_accessibility", "ACCESSIBILITY"),
             Self::Interface => ("ui.opt.tab_interface", "INTERFACE"),
+            Self::About => ("ui.opt.tab_about", "ABOUT"),
         }
     }
 
@@ -104,17 +109,33 @@ impl OptTab {
                 R::FafCopyPaste,
                 R::FafOrderFeedback,
             ],
-            Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId, R::ChatFilter],
-            Self::Accessibility => &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap],
+            Self::Network => &[
+                R::PlayerName,
+                R::LastHost,
+                R::Rendezvous,
+                R::ForceRelay,
+                R::SteamAppId,
+                R::ChatFilter,
+                R::Telemetry,
+                R::TelemetryUrl,
+                R::TelemetryShow,
+                R::TelemetryClear,
+            ],
+            Self::Accessibility => {
+                &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap, R::ReducedMotion]
+            }
             Self::Interface => &[
                 R::PanelSymbols,
                 R::BattlefieldSymbols,
                 R::UiTheme,
                 R::HudFinish,
+                R::MenuBackdrop,
                 R::Language,
                 R::DefaultFaction,
                 R::RecordReplays,
                 R::CrashReports,
+                R::Hints,
+                R::ResetHints,
                 R::UpdateCheck,
                 R::PatchNotes,
                 R::MapsDir,
@@ -122,12 +143,13 @@ impl OptTab {
                 R::ModManager,
                 R::SetupWizard,
             ],
+            Self::About => &[],
         }
     }
 }
 
 /// Most rows on one tab (the row pitch is the same on every tab).
-pub const MAX_ROWS: usize = 16;
+pub const MAX_ROWS: usize = 17;
 
 /// One Options row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +201,11 @@ pub enum OptRow {
     SteamAppId,
     /// Phase 110: opt-in chat word filter.
     ChatFilter,
+    /// Phase 117: opt-in anonymous perf/crash telemetry, configurable endpoint, inspect & clear.
+    Telemetry,
+    TelemetryUrl,
+    TelemetryShow,
+    TelemetryClear,
     Colorblind,
     /// Phase 149: symbols in the panels / on the battlefield.
     PanelSymbols,
@@ -188,8 +215,11 @@ pub enum OptRow {
     Subtitles,
     UiScale,
     MouseSwap,
+    /// Phase 169: no menu transitions / backdrop drift; the main-menu backdrop scene.
+    ReducedMotion,
+    MenuBackdrop,
     UiTheme,
-    /// Phase 179: Modern HUD surface finish.
+    /// Phase 250: Modern HUD surface finish.
     HudFinish,
     Language,
     DefaultFaction,
@@ -197,6 +227,9 @@ pub enum OptRow {
     CrashReports,
     /// Phase 96: opt-in update check and the patch-notes screen.
     UpdateCheck,
+    /// Phase 174: contextual first-time hints on / off and "show them again".
+    Hints,
+    ResetHints,
     PatchNotes,
     MapsDir,
     ModsDir,
@@ -231,7 +264,13 @@ impl OptRow {
     pub fn setting_key(self) -> Option<&'static str> {
         use OptRow as R;
         Some(match self {
-            R::Preset | R::Detect | R::KeyBindings | R::SetupWizard | R::PatchNotes => return None,
+            R::Preset
+            | R::Detect
+            | R::KeyBindings
+            | R::SetupWizard
+            | R::PatchNotes
+            | R::TelemetryShow
+            | R::TelemetryClear => return None,
             R::Resolution => "resolution",
             R::Fullscreen => "fullscreen",
             R::Vsync => "vsync",
@@ -272,6 +311,8 @@ impl OptRow {
             R::ForceRelay => "force_relay",
             R::SteamAppId => "steam_app_id",
             R::ChatFilter => "chat_filter",
+            R::Telemetry => "telemetry",
+            R::TelemetryUrl => "telemetry_url",
             R::Colorblind => "colorblind",
             R::UnitOutline => "unit_outline",
             R::PanelSymbols => "panel_symbols",
@@ -279,6 +320,8 @@ impl OptRow {
             R::Subtitles => "subtitles",
             R::UiScale => "ui_scale",
             R::MouseSwap => "mouse_swap",
+            R::ReducedMotion => "reduced_motion",
+            R::MenuBackdrop => "menu_backdrop",
             R::UiTheme => "ui_theme",
             R::HudFinish => "hud_finish",
             R::Language => "language",
@@ -286,6 +329,8 @@ impl OptRow {
             R::RecordReplays => "record_replays",
             R::CrashReports => "crash_reports",
             R::UpdateCheck => "update_check",
+            R::Hints => "hints",
+            R::ResetHints => "hints_seen",
             R::MapsDir => "maps_dir",
             R::ModsDir => "mods_dir",
             R::ModManager => "mods",
@@ -313,14 +358,17 @@ impl OptRow {
             | R::PadInvert
             | R::ForceRelay
             | R::ChatFilter
+            | R::Telemetry
             | R::Colorblind
             | R::UnitOutline
             | R::PanelSymbols
             | R::BattlefieldSymbols
             | R::Subtitles
             | R::MouseSwap
+            | R::ReducedMotion
             | R::RecordReplays
             | R::CrashReports
+            | R::Hints
             | R::UpdateCheck => RowKind::Toggle,
             R::Preset
             | R::Resolution
@@ -333,6 +381,7 @@ impl OptRow {
             | R::UiScale
             | R::UiTheme
             | R::HudFinish
+            | R::MenuBackdrop
             | R::Language
             | R::DefaultFaction => RowKind::Cycle,
             R::Gamma => RowKind::Slider(settings::GAMMA_MIN_X100, settings::GAMMA_MAX_X100, 1),
@@ -345,18 +394,32 @@ impl OptRow {
             R::PlayerName => RowKind::Text(FocusField::OptPlayerName),
             R::LastHost => RowKind::Text(FocusField::OptLastHost),
             R::Rendezvous => RowKind::Text(FocusField::OptRendezvous),
+            R::TelemetryUrl => RowKind::Text(FocusField::OptTelemetryUrl),
             R::MapsDir => RowKind::Text(FocusField::OptMapsDir),
             R::ModsDir => RowKind::Text(FocusField::OptModsDir),
-            R::Detect | R::KeyBindings | R::ModManager | R::SetupWizard | R::PatchNotes => RowKind::Button,
+            R::Detect
+            | R::KeyBindings
+            | R::ModManager
+            | R::SetupWizard
+            | R::PatchNotes
+            | R::ResetHints
+            | R::TelemetryShow
+            | R::TelemetryClear => RowKind::Button,
         }
     }
 
     pub fn apply(self) -> Apply {
         use OptRow as R;
         match self {
-            R::Resolution | R::Fullscreen | R::Vsync | R::MapsDir | R::ModsDir | R::UpdateCheck | R::SteamAppId => {
-                Apply::OnSave
-            }
+            R::Resolution
+            | R::Fullscreen
+            | R::Vsync
+            | R::MapsDir
+            | R::ModsDir
+            | R::UpdateCheck
+            | R::SteamAppId
+            | R::Telemetry
+            | R::TelemetryUrl => Apply::OnSave,
             R::Preset
             | R::Shadows
             | R::Water
@@ -420,6 +483,10 @@ impl OptRow {
             R::ForceRelay => ("ui.opt.force_relay", "Always Use Relay"),
             R::SteamAppId => ("ui.opt.steam_app_id", "Steam App ID"),
             R::ChatFilter => ("ui.opt.chat_filter", "Chat Word Filter"),
+            R::Telemetry => ("ui.opt.telemetry", "Anonymous Telemetry"),
+            R::TelemetryUrl => ("ui.opt.telemetry_url", "Telemetry Server"),
+            R::TelemetryShow => ("ui.opt.telemetry_payload", "Telemetry Payload"),
+            R::TelemetryClear => ("ui.opt.telemetry_queue", "Telemetry Queue"),
             R::Colorblind => ("ui.colorblind", "Colour-blind Mode"),
             R::UnitOutline => ("ui.opt.unit_outline", "Unit Outline"),
             R::PanelSymbols => ("ui.opt.panel_symbols", "Symbols instead of unit pictures"),
@@ -427,6 +494,8 @@ impl OptRow {
             R::Subtitles => ("ui.subtitles", "Subtitles"),
             R::UiScale => ("ui.ui_scale", "UI Scale"),
             R::MouseSwap => ("ui.mouse_swap", "Swap Mouse Buttons"),
+            R::ReducedMotion => ("ui.opt.reduced_motion", "Reduced Motion"),
+            R::MenuBackdrop => ("ui.opt.menu_backdrop", "Menu Backdrop"),
             R::UiTheme => ("ui.ui_theme", "UI Theme"),
             R::HudFinish => ("ui.hud_finish", "HUD Finish"),
             R::Language => ("ui.language", "Language"),
@@ -435,6 +504,8 @@ impl OptRow {
             R::CrashReports => ("ui.opt.crash_reports", "Crash Reports"),
             R::UpdateCheck => ("ui.opt.update_check", "Check for Updates"),
             R::PatchNotes => ("ui.patch_notes", "Patch Notes"),
+            R::Hints => ("ui.opt.hints", "First-Time Hints"),
+            R::ResetHints => ("ui.opt.reset_hints", "Hints Already Shown"),
             R::MapsDir => ("ui.opt.maps_dir", "Extra Maps Folder"),
             R::ModsDir => ("ui.opt.mods_dir", "Mods Folder"),
             R::ModManager => ("ui.opt.mod_manager", "Mods"),
@@ -710,15 +781,35 @@ impl MenuState {
             OptRow::ForceRelay => d.force_relay = !d.force_relay,
             OptRow::SteamAppId => d.steam_app_id = crate::steam_net::next_app_id_choice(d.steam_app_id),
             OptRow::ChatFilter => d.chat_filter = !d.chat_filter,
+            OptRow::Telemetry => d.telemetry = !d.telemetry,
+            OptRow::TelemetryShow => {
+                self.open_telemetry_payload_dialog();
+                return Some(MenuEvent::None);
+            }
+            OptRow::TelemetryClear => {
+                self.clear_telemetry_queue_action();
+                return Some(MenuEvent::None);
+            }
             OptRow::Colorblind => d.colorblind = !d.colorblind,
             OptRow::UnitOutline => d.unit_outline = !d.unit_outline,
             OptRow::PanelSymbols => d.panel_symbols = !d.panel_symbols,
             OptRow::BattlefieldSymbols => d.battlefield_symbols = !d.battlefield_symbols,
             OptRow::Subtitles => d.subtitles = !d.subtitles,
             OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
+            OptRow::ReducedMotion => d.reduced_motion = !d.reduced_motion,
+            OptRow::MenuBackdrop => {
+                let all = settings::MenuBackdrop::ALL;
+                let i = all.iter().position(|b| *b == d.menu_backdrop).unwrap_or(0);
+                d.menu_backdrop = all[(i + 1) % all.len()];
+            }
             OptRow::RecordReplays => d.record_replays = !d.record_replays,
             OptRow::CrashReports => d.crash_reports = !d.crash_reports,
             OptRow::UpdateCheck => d.update_check = !d.update_check,
+            OptRow::Hints => d.hints = !d.hints,
+            OptRow::ResetHints => {
+                d.hints = true;
+                d.hints_seen.clear();
+            }
             OptRow::Preset => {
                 let next = GraphicsPreset::matching(d).map_or(GraphicsPreset::Low, GraphicsPreset::next);
                 next.apply(d);
@@ -924,8 +1015,9 @@ impl MenuState {
             }
             let Some(row) = Self::row_of(act) else { continue };
             let (k, fb) = row.label_key();
-            let (ls, lbl) = c.fonts.fit_shrink(bold(14.0), &tr(k, fb), l.label_w - 8.0, 10.5);
-            c.text_in(Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h), ls, &lbl, theme::DIM, Align::Left);
+            // Phase 176: a long label wraps onto two lines instead of being shortened.
+            let lr = Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h);
+            c.text_in_2lines(lr, bold(14.0), &tr(k, fb), theme::DIM, Align::Left);
             self.draw_row(c, row, r, st, &lang);
             // An environment variable wins over the row (it is shown, not hidden); else when
             // the change takes effect (rows that are not live in the menu).
@@ -950,6 +1042,21 @@ impl MenuState {
         if tab == OptTab::Controls {
             self.draw_mouse_legend(c, &l);
         }
+        if tab == OptTab::Network {
+            self.draw_telemetry_note(c, &l, &lang);
+        }
+        if tab == OptTab::About {
+            self.draw_about(
+                c,
+                Rect::new(
+                    l.ctrl_x - l.label_w - 16.0,
+                    l.top,
+                    l.label_w + 16.0 + l.ctrl_w,
+                    l.panel.bottom() - l.top - 12.0,
+                ),
+                &lang,
+            );
+        }
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
@@ -968,15 +1075,18 @@ impl MenuState {
             OptRow::PadInvert => d.pad_invert_y,
             OptRow::ForceRelay => d.force_relay,
             OptRow::ChatFilter => d.chat_filter,
+            OptRow::Telemetry => d.telemetry,
             OptRow::Colorblind => d.colorblind,
             OptRow::UnitOutline => d.unit_outline,
             OptRow::PanelSymbols => d.panel_symbols,
             OptRow::BattlefieldSymbols => d.battlefield_symbols,
             OptRow::Subtitles => d.subtitles,
             OptRow::MouseSwap => d.mouse_swap,
+            OptRow::ReducedMotion => d.reduced_motion,
             OptRow::RecordReplays => d.record_replays,
             OptRow::CrashReports => d.crash_reports,
             OptRow::UpdateCheck => d.update_check,
+            OptRow::Hints => d.hints,
             _ => false,
         };
         match row.kind() {
@@ -1029,6 +1139,7 @@ impl MenuState {
                         settings::HudFinish::LiquidGlass => tr("ui.opt.finish_glass", "LIQUID GLASS"),
                         settings::HudFinish::FrostedIce => tr("ui.opt.finish_frost", "FROSTED ICE"),
                     },
+                    OptRow::MenuBackdrop => super::shell::backdrop_label(d.menu_backdrop, lang),
                     OptRow::Language => crate::loc::language_display_name(lang),
                     OptRow::DefaultFaction => faction_label(d.default_faction),
                     OptRow::UiScale => {
@@ -1040,7 +1151,11 @@ impl MenuState {
                             settings::ui_dpi(),
                         );
                         match d.ui_scale {
-                            settings::UiScale::Auto => format!("{} ({:.0}%)", tr("ui.auto", "AUTO"), eff * 100.0),
+                            settings::UiScale::Auto | settings::UiScale::Handheld => {
+                                tr("ui.opt.scale_effective", "{s} ({p}%)")
+                                    .replace("{s}", &d.ui_scale.label())
+                                    .replace("{p}", &format!("{:.0}", eff * 100.0))
+                            }
                             p => p.label(),
                         }
                     }
@@ -1062,6 +1177,7 @@ impl MenuState {
                     OptRow::PlayerName => (&d.player_name, "Commander".to_string()),
                     OptRow::LastHost => (&d.last_host, "127.0.0.1:15000".to_string()),
                     OptRow::Rendezvous => (&d.rendezvous_server, crate::rendezvous::DEFAULT_ADDR.to_string()),
+                    OptRow::TelemetryUrl => (&d.telemetry_url, tr("ui.opt.telemetry_url_hint", "(none - off)")),
                     OptRow::MapsDir => (&d.maps_dir, tr("ui.opt.default_folder", "(default)")),
                     _ => (&d.mods_dir, crate::mods::default_mods_dir().display().to_string()),
                 };
@@ -1088,6 +1204,11 @@ impl MenuState {
                     }
                     OptRow::SetupWizard => tr("ui.fr.run", "RUN SETUP"),
                     OptRow::PatchNotes => tr("ui.patch_notes_open", "VIEW PATCH NOTES"),
+                    OptRow::ResetHints => tr("ui.opt.reset_hints_btn", "SHOW AGAIN ({n} SHOWN)")
+                        .replace("{n}", &crate::hints::parse_seen(&d.hints_seen).len().to_string()),
+                    OptRow::TelemetryShow => tr("ui.opt.telemetry_show_btn", "SHOW PAYLOAD"),
+                    OptRow::TelemetryClear => tr("ui.opt.telemetry_clear_btn", "DELETE QUEUE ({n})")
+                        .replace("{n}", &self.telemetry_local_count().to_string()),
                     _ => String::new(),
                 };
                 let running = row == OptRow::Detect && self.options.bench_running();
@@ -1119,6 +1240,87 @@ impl MenuState {
         }
     }
 
+    /// Phase 117: local queued summaries + pending crash signatures (`0` in snapshot/audit mode
+    /// so rendered snapshots never depend on local disk contents).
+    pub(super) fn telemetry_local_count(&self) -> usize {
+        if self.snapshot_mode {
+            return 0;
+        }
+        let dir = crate::telemetry::default_dir();
+        crate::telemetry::queue_len(&dir) + crate::telemetry::peek_pending_crashes(&dir).len()
+    }
+
+    fn open_telemetry_payload_dialog(&mut self) {
+        let lang = self.preview_lang();
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
+        let dir = crate::telemetry::default_dir();
+        let queued = if self.snapshot_mode { Vec::new() } else { crate::telemetry::list_queue(&dir) };
+        let body = if let Some((_, raw)) = queued.first() {
+            let shown = crate::telemetry::validate_payload_json(raw)
+                .map(|p| p.to_dialog_text())
+                .unwrap_or_else(|_| raw.clone());
+            let head = tr("ui.opt.telemetry_dlg_queued", "Queued summary (1 of {n}) - exact JSON:")
+                .replace("{n}", &queued.len().to_string());
+            format!("{head}\n{shown}")
+        } else {
+            let hw = (!cfg!(test) && !self.snapshot_mode).then(crate::first_run::probe_hardware);
+            let payload = crate::telemetry::preview_payload(&self.draft, &dir, hw.as_ref());
+            let head = tr("ui.opt.telemetry_dlg_preview", "Preview (nothing queued, nothing sent) - exact JSON:");
+            format!("{head}\n{}", payload.to_dialog_text())
+        };
+        let title = tr("ui.opt.telemetry_dlg_title", "TELEMETRY PAYLOAD (SCHEMA V1)");
+        let close = tr("ui.close", "CLOSE");
+        self.kit.dialog =
+            Some((crate::ui_kit::Dialog::info(&title, &body, &close), Action::Opt(OptRow::TelemetryShow)));
+        self.kit.dialog_focus = 0;
+    }
+
+    fn clear_telemetry_queue_action(&mut self) {
+        let lang = self.preview_lang();
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
+        if self.snapshot_mode {
+            return;
+        }
+        let dir = crate::telemetry::default_dir();
+        match crate::telemetry::clear_queue(&dir) {
+            Ok(0) => {
+                let msg = tr("ui.opt.telemetry_empty", "Telemetry queue is already empty");
+                self.set_status(msg, false);
+            }
+            Ok(n) => {
+                let msg = tr("ui.opt.telemetry_cleared", "Deleted {n} queued telemetry item(s)")
+                    .replace("{n}", &n.to_string());
+                crate::ui_kit::toast(&msg, crate::ui_kit::ToastKind::Good);
+                self.set_status(msg, false);
+            }
+            Err(e) => {
+                self.set_status(e, true);
+            }
+        }
+    }
+
+    /// Plain-language disclosure under the Network tab rows explaining exactly what telemetry
+    /// sends (and never sends).
+    fn draw_telemetry_note(&self, c: &mut Canvas, l: &OptLayout, lang: &str) {
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(lang, k, fb);
+        let n = OptTab::Network.rows().len();
+        let x = l.ctrl_x - l.label_w - 16.0;
+        let w = (l.panel.right() - 16.0 - x).max(200.0);
+        let y0 = l.top + l.step * n as f32 + 12.0;
+        if y0 + 20.0 < l.panel.bottom() - 8.0 {
+            c.text(x, y0, bold(14.0), &tr("ui.opt.telemetry_note_title", "TELEMETRY & PRIVACY"), theme::GOLD);
+        }
+        let body_y = y0 + 22.0;
+        let avail_h = l.panel.bottom() - 8.0 - body_y;
+        if avail_h >= 20.0 {
+            let note = tr(
+                "ui.opt.telemetry_note_body",
+                "Off by default. Sends only frame-time percentiles, GPU model, preset, OS/arch, build version and anonymized crash signatures to your chosen server. Never sends names, IDs, IPs, paths, replays or chat.",
+            );
+            c.text_wrapped(Rect::new(x, body_y, w, avail_h), body(13.0), &note, theme::TEXT);
+        }
+    }
+
     /// Slider drag on the Options screen; true when a slider moved.
     pub(super) fn options_drag(&mut self, w: f32, h: f32, px: f32, py: f32) -> bool {
         for (r, act) in self.options_widgets(w, h) {
@@ -1145,7 +1347,8 @@ mod tests {
     fn every_row_is_on_exactly_one_tab_and_tabs_fit_the_row_budget() {
         let mut seen = Vec::new();
         for t in OptTab::ALL {
-            assert!(!t.rows().is_empty() && t.rows().len() <= MAX_ROWS, "{t:?}");
+            // Phase 169: About shows facts, not rows.
+            assert!((t == OptTab::About || !t.rows().is_empty()) && t.rows().len() <= MAX_ROWS, "{t:?}");
             for r in t.rows() {
                 assert!(!seen.contains(r), "{r:?} on two tabs");
                 seen.push(*r);
@@ -1157,7 +1360,17 @@ mod tests {
         // the folder of the game is picked by the setup wizard, `first_run_done` is internal).
         let rows = rows_by_setting_key();
         for k in crate::settings::KEYS {
-            if ["game_dir", "first_run_done", "table_sort"].contains(&k) {
+            if [
+                "game_dir",
+                "first_run_done",
+                "table_sort",
+                "last_skirmish",
+                "skirmish_presets",
+                "favourite_maps",
+                "recent_maps",
+            ]
+            .contains(&k)
+            {
                 continue;
             }
             assert!(rows.contains(&k), "settings key '{k}' has no Options row");
@@ -1183,5 +1396,35 @@ mod tests {
         assert_eq!(MenuState::slider_at(OptRow::ScrollSpeed, r, 250.0).map(|v| v % 5), Some(0));
         assert_eq!(MenuState::slider_at(OptRow::Master, r, 250.0), Some(50));
         assert_eq!(MenuState::slider_at(OptRow::Fullscreen, r, 250.0), None);
+    }
+
+    #[test]
+    fn network_telemetry_controls_toggle_preview_payload_and_validate_url() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.screen = ScreenId::Options;
+        st.options.tab = OptTab::Network;
+        // Off by default, no hard-coded production server.
+        assert!(!st.draft.telemetry);
+        assert!(st.draft.telemetry_url.is_empty());
+
+        // Toggle telemetry on.
+        st.options_click(Action::Opt(OptRow::Telemetry), Rect::default(), 0.0);
+        assert!(st.draft.telemetry);
+
+        // Invalid URL surfaces an inline validation error; valid URL clears it.
+        st.draft.telemetry_url = "ftp://bad".into();
+        assert!(st.field_error(FocusField::OptTelemetryUrl).is_some());
+        st.draft.telemetry_url = "http://127.0.0.1:15080".into();
+        assert!(st.field_error(FocusField::OptTelemetryUrl).is_none());
+
+        // Clicking SHOW PAYLOAD opens an info modal containing the exact schema JSON.
+        st.options_click(Action::Opt(OptRow::TelemetryShow), Rect::default(), 0.0);
+        let (dlg, _) = st.kit.dialog.as_ref().expect("payload modal opened");
+        assert!(dlg.body.contains("\"schema_version\": 1"), "{}", dlg.body);
+        assert!(dlg.body.contains("\"frame_time_ms\""), "{}", dlg.body);
+        assert!(dlg.body.contains("\"crash_signatures\""), "{}", dlg.body);
+        // Clicking CLOSE (button 0 == cancel) closes the dialog cleanly.
+        st.dialog_choose(720.0, 0);
+        assert!(st.kit.dialog.is_none());
     }
 }

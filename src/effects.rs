@@ -11,8 +11,16 @@ use crate::dds_decode::{RgbaImage, decode_dds_rgba8, resize_rgba_bilinear};
 use crate::jobs::{default_thread_count, par_map_ordered};
 use crate::scd;
 
-/// Maximum sprite layers packed into the GPU `texture_2d_array` (wgpu default limit = 256).
-pub const MAX_VFX_TEX_LAYERS: usize = 256;
+pub mod sprites;
+
+/// Layers of one GPU `texture_2d_array` page: wgpu's default `max_texture_array_layers`, which
+/// every adapter offers (the renderer requests no higher limits).
+pub const VFX_TEX_PAGE_LAYERS: usize = 256;
+/// Follow-up to Phase 217: sprite layers live in two array pages (layer `i` in page
+/// `i / VFX_TEX_PAGE_LAYERS`); the VFX shader binds both.
+pub const VFX_TEX_PAGES: usize = 2;
+/// Maximum sprite layers (layer 0 = the fallback sprite).
+pub const MAX_VFX_TEX_LAYERS: usize = VFX_TEX_PAGE_LAYERS * VFX_TEX_PAGES;
 /// Uniform tile edge size for each layer in the GPU VFX texture array.
 pub const VFX_TEX_SIZE: u32 = 128;
 /// Moho engine simulation rate used by emitter blueprint tick units (`Lifetime`, `LifetimeCurve`, etc.).
@@ -180,6 +188,49 @@ impl ColorRamp {
         Self { stops }
     }
 
+    /// Phase 181: builds a 4-stop ramp for a `TrailEmitterBlueprint` (`0` = hot head at the
+    /// projectile, `1` = tail behind it). Samples past the `u = 0` lead-in pixel so head glow
+    /// is never dark, and fades the tail cleanly to zero alpha (no hard square cutoff).
+    pub fn from_rgba_image_for_trail(img: &RgbaImage) -> Self {
+        if img.width == 0 || img.height == 0 || img.pixels.len() < 4 {
+            return Self::default();
+        }
+        let w = img.width as usize;
+        let sample_at = |u: f32| -> [f32; 4] {
+            let x = ((u.clamp(0.0, 1.0) * (w.saturating_sub(1)) as f32).round() as usize).min(w - 1);
+            let i = x * 4;
+            if i + 3 < img.pixels.len() {
+                [
+                    img.pixels[i] as f32 / 255.0,
+                    img.pixels[i + 1] as f32 / 255.0,
+                    img.pixels[i + 2] as f32 / 255.0,
+                    img.pixels[i + 3] as f32 / 255.0,
+                ]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            }
+        };
+        let mut stops = [sample_at(0.12), sample_at(0.34), sample_at(0.64), sample_at(0.96)];
+        let max_a = stops.iter().fold(0.0f32, |m, c| m.max(c[3]));
+        let max_rgb = stops.iter().fold(0.0f32, |m, c| m.max(c[0]).max(c[1]).max(c[2]));
+        if max_a < 0.05 && max_rgb > 0.05 {
+            for c in &mut stops {
+                c[3] = c[0].max(c[1]).max(c[2]);
+            }
+        }
+        // If pixel at 0.12 is still inside a dark lead-in, take the peak around 0.25 for the head.
+        let head_luma = stops[0][0].max(stops[0][1]).max(stops[0][2]) * stops[0][3].max(0.01);
+        let peak_luma = stops[1][0].max(stops[1][1]).max(stops[1][2]) * stops[1][3].max(0.01);
+        if head_luma < peak_luma * 0.35 {
+            stops[0] = sample_at(0.22);
+            if max_a < 0.05 && max_rgb > 0.05 {
+                stops[0][3] = stops[0][0].max(stops[0][1]).max(stops[0][2]);
+            }
+        }
+        stops[3][3] = 0.0;
+        Self { stops }
+    }
+
     /// Evaluates RGBA at normalized age `t ∈ [0.0, 1.0]`.
     #[inline]
     pub fn sample(&self, t: f32) -> [f32; 4] {
@@ -254,6 +305,9 @@ pub struct BeamBp {
     pub blend_mode: BlendMode,
     pub repeat_rate: f32,
     pub length: f32,
+    /// Phase 181: true when FA authored a negative `Length` (e.g. missile thruster exhaust beams
+    /// extending behind the projectile tail).
+    pub extends_backward: bool,
     pub u_shift: f32,
     pub v_shift: f32,
     pub lod_cutoff: f32,
@@ -382,25 +436,29 @@ pub fn parse_effect_blueprint(text: &str) -> Result<EffectBp, String> {
             tex_select: parse_curve(&root, "TextureSelectionCurve"),
             ramp_select: parse_curve(&root, "RampSelectionCurve"),
         }))),
-        "BeamBlueprint" => Ok(EffectBp::Beam(BeamBp {
-            id: root.get_str("BlueprintId").unwrap_or_default().to_string(),
-            lifetime: f("Lifetime", 1.0),
-            texture: s("TextureName"),
-            thickness: f("Thickness", 0.1).abs().clamp(0.01, 20.0),
-            start_color: parse_color4(&root, "StartColor", [1.0, 1.0, 1.0, 1.0]),
-            end_color: parse_color4(&root, "EndColor", [1.0, 1.0, 1.0, 1.0]),
-            blend_mode: BlendMode::from_code(
-                root.get_f64("Blendmode")
-                    .or_else(|| root.get_f64("BlendMode"))
-                    .map(|v| finite_or(v, 3.0))
-                    .unwrap_or(3.0),
-            ),
-            repeat_rate: f("RepeatRate", 1.0).abs().clamp(0.05, 64.0),
-            length: f("Length", 8.0).abs().clamp(0.1, 1000.0),
-            u_shift: f("UShift", 0.0),
-            v_shift: f("VShift", 0.0),
-            lod_cutoff: f("LODCutoff", 200.0),
-        })),
+        "BeamBlueprint" => {
+            let raw_len = f("Length", 8.0);
+            Ok(EffectBp::Beam(BeamBp {
+                id: root.get_str("BlueprintId").unwrap_or_default().to_string(),
+                lifetime: f("Lifetime", 1.0),
+                texture: s("TextureName"),
+                thickness: f("Thickness", 0.1).abs().clamp(0.01, 20.0),
+                start_color: parse_color4(&root, "StartColor", [1.0, 1.0, 1.0, 1.0]),
+                end_color: parse_color4(&root, "EndColor", [1.0, 1.0, 1.0, 1.0]),
+                blend_mode: BlendMode::from_code(
+                    root.get_f64("Blendmode")
+                        .or_else(|| root.get_f64("BlendMode"))
+                        .map(|v| finite_or(v, 3.0))
+                        .unwrap_or(3.0),
+                ),
+                repeat_rate: f("RepeatRate", 1.0).abs().clamp(0.05, 64.0),
+                length: raw_len.abs().clamp(0.1, 1000.0),
+                extends_backward: raw_len < 0.0,
+                u_shift: f("UShift", 0.0),
+                v_shift: f("VShift", 0.0),
+                lod_cutoff: f("LODCutoff", 200.0),
+            }))
+        }
         "TrailEmitterBlueprint" => Ok(EffectBp::Trail(TrailBp {
             id: root.get_str("BlueprintId").unwrap_or_default().to_string(),
             lifetime: f("Lifetime", -1.0),
@@ -429,7 +487,7 @@ pub fn parse_effect_blueprint(text: &str) -> Result<EffectBp, String> {
 // ---------------------------------------------------------------------------
 
 /// Strips `#` and `--` comments from Moho Lua source while preserving quoted strings.
-fn strip_lua_comments(src: &str) -> String {
+pub(crate) fn strip_lua_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0usize;
@@ -762,9 +820,44 @@ struct LuaClassFx {
     poly_trail: Vec<String>,
     beam_type: Option<String>,
     fx_beam: Vec<String>,
+    /// Phase 214: `FxBeam = EffectTemplate.X` (a template name, e.g. the UEF Battlecruiser's
+    /// `TDFHiroGeneratorBeam`), resolved for [`per_weapon_fx`] units only.
+    fx_beam_et: Vec<String>,
+    /// Phase 181: `BeamName = '/effects/emitters/...'` attached to a projectile (laser bolt or
+    /// missile thruster exhaust beam).
+    proj_beam: Vec<String>,
+    /// Phase 181: `FxTrailScale = <f32>` multiplier (`0.0` = unset / inherit).
+    trail_scale: f32,
     direct_bp_muzzle: Vec<String>,
     direct_bp_impact: Vec<String>,
     direct_bp_trails: Vec<String>,
+    direct_bp_poly_trails: Vec<String>,
+    /// Phase 215: `FxMuzzleFlash` alone (template names / quoted paths) and whether the class
+    /// assigns it (an empty `{}` still overrides the parent's, as in FA's class tables).
+    flash: Vec<String>,
+    direct_bp_flash: Vec<String>,
+    flash_set: bool,
+    /// Phase 215: `FxChargeMuzzleFlash` alone; FA plays it `MuzzleChargeDelay` before the shell
+    /// (`DefaultProjectileWeapon.PlayFxMuzzleChargeSequence`). `muzzle` above keeps both merged
+    /// (the Phase 181 / 208 / 214 look).
+    charge: Vec<String>,
+    direct_bp_charge: Vec<String>,
+    charge_set: bool,
+}
+
+/// Active multi-line Lua table field while scanning inside a class block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveFxField {
+    None,
+    Muzzle,
+    /// Phase 215: `FxChargeMuzzleFlash` (also merged into the muzzle list, as before).
+    Charge,
+    Impact,
+    FxTrails,
+    PolyTrails,
+    FxBeam,
+    FxBeamStart,
+    FxBeamEnd,
 }
 
 /// Parses `ClassName = Class(Parent) { ... }` blocks from FA weapon / projectile / beam Lua files.
@@ -774,6 +867,8 @@ fn parse_lua_class_fx(lua_text: &str, out: &mut HashMap<String, LuaClassFx>) {
     let mut cur_name: Option<String> = None;
     let mut cur_fx = LuaClassFx::default();
     let mut brace_depth: i32 = 0;
+    let mut field_ctx = ActiveFxField::None;
+    let mut field_depth: i32 = 0;
 
     let flush = |name: &mut Option<String>, fx: &mut LuaClassFx, out: &mut HashMap<String, LuaClassFx>| {
         if let Some(n) = name.take() {
@@ -798,16 +893,24 @@ fn parse_lua_class_fx(lua_text: &str, out: &mut HashMap<String, LuaClassFx>) {
                 cur_name = Some(lhs_t.to_string());
                 cur_fx = LuaClassFx { parent, ..LuaClassFx::default() };
                 brace_depth = count_braces(rhs_t);
-                extract_fx_fields_from_line(rhs_t, &mut cur_fx);
+                field_ctx = ActiveFxField::None;
+                field_depth = 0;
+                extract_fx_fields_from_line(rhs_t, &mut cur_fx, &mut field_ctx, &mut field_depth, brace_depth);
                 continue;
             }
         }
         if cur_name.is_some() {
-            extract_fx_fields_from_line(line, &mut cur_fx);
-            brace_depth += count_braces(line);
+            let next_depth = brace_depth + count_braces(line);
+            extract_fx_fields_from_line(line, &mut cur_fx, &mut field_ctx, &mut field_depth, next_depth);
+            brace_depth = next_depth;
+            if brace_depth <= field_depth {
+                field_ctx = ActiveFxField::None;
+            }
             if brace_depth <= 0 {
                 flush(&mut cur_name, &mut cur_fx, out);
                 brace_depth = 0;
+                field_ctx = ActiveFxField::None;
+                field_depth = 0;
             }
         }
     }
@@ -834,8 +937,24 @@ fn count_braces(s: &str) -> i32 {
 
 fn extract_class_parent(s: &str) -> Option<String> {
     let lp = s.find('(')?;
-    let rp = s[lp + 1..].find(')')?;
-    let inner = s[lp + 1..lp + 1 + rp].trim();
+    // Phase 181: match balanced parentheses so `Class(import('/lua/seraphimprojectiles.lua').SOhCannon)`
+    // extracts `SOhCannon` instead of stopping at `import(...)`'s closing `)`.
+    let mut depth = 0i32;
+    let mut rp = None;
+    for (idx, b) in s[lp..].bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    rp = Some(lp + idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let inner = s[lp + 1..rp?].trim();
     // Handle `import('/lua/aeonprojectiles.lua').AProjectile` or bare `Parent`.
     let tail = inner.rsplit('.').next()?.trim();
     is_ident(tail).then(|| tail.to_string())
@@ -874,51 +993,141 @@ fn extract_et_name(rhs: &str) -> Option<String> {
     (end > 0).then(|| rest[..end].to_string())
 }
 
-fn extract_fx_fields_from_line(line: &str, fx: &mut LuaClassFx) {
-    let Some((lhs, rhs)) = line.split_once('=') else {
-        // Multi-line table continuation for FxBeam / FxImpact / etc.
-        let bps = extract_quoted_bps(line);
-        for bp in bps {
-            if bp.contains("beam") {
-                fx.fx_beam.push(bp);
-            } else if bp.contains("trail") {
-                fx.direct_bp_trails.push(bp);
-            } else if bp.contains("muzzle") || bp.contains("flash") {
-                fx.direct_bp_muzzle.push(bp);
-            } else {
-                fx.direct_bp_impact.push(bp);
+fn extract_fx_fields_from_line(
+    line: &str,
+    fx: &mut LuaClassFx,
+    field_ctx: &mut ActiveFxField,
+    field_depth: &mut i32,
+    depth_after: i32,
+) {
+    let push_to = |ctx: ActiveFxField, fx: &mut LuaClassFx, bps: Vec<String>, et: Option<String>| match ctx {
+        ActiveFxField::Muzzle => {
+            if let Some(et) = et {
+                fx.flash.push(et.clone());
+                fx.muzzle.push(et);
             }
+            fx.direct_bp_flash.extend(bps.iter().cloned());
+            fx.direct_bp_muzzle.extend(bps);
+        }
+        ActiveFxField::Charge => {
+            if let Some(et) = et {
+                fx.charge.push(et.clone());
+                fx.muzzle.push(et);
+            }
+            fx.direct_bp_charge.extend(bps.iter().cloned());
+            fx.direct_bp_muzzle.extend(bps);
+        }
+        ActiveFxField::Impact => {
+            if let Some(et) = et
+                && !fx.impact.contains(&et)
+            {
+                fx.impact.push(et);
+            }
+            fx.direct_bp_impact.extend(bps);
+        }
+        ActiveFxField::FxTrails => {
+            if let Some(et) = et {
+                fx.trails.push(et);
+            }
+            fx.direct_bp_trails.extend(bps);
+        }
+        ActiveFxField::PolyTrails => {
+            if let Some(et) = et {
+                fx.poly_trail.push(et);
+            }
+            fx.direct_bp_poly_trails.extend(bps);
+        }
+        ActiveFxField::FxBeam => {
+            if let Some(et) = et
+                && !fx.fx_beam_et.contains(&et)
+            {
+                fx.fx_beam_et.push(et);
+            }
+            fx.fx_beam.extend(bps);
+        }
+        ActiveFxField::FxBeamStart => {
+            if let Some(et) = et {
+                fx.muzzle.push(et);
+            }
+            fx.direct_bp_muzzle.extend(bps);
+        }
+        ActiveFxField::FxBeamEnd => {
+            if let Some(et) = et
+                && !fx.impact.contains(&et)
+            {
+                fx.impact.push(et);
+            }
+            fx.direct_bp_impact.extend(bps);
+        }
+        ActiveFxField::None => {
+            for bp in bps {
+                if bp.contains("beam") {
+                    fx.fx_beam.push(bp);
+                } else if bp.contains("polytrail") {
+                    fx.direct_bp_poly_trails.push(bp);
+                } else if bp.contains("trail") {
+                    fx.direct_bp_trails.push(bp);
+                } else if bp.contains("muzzle") || bp.contains("flash") {
+                    fx.direct_bp_muzzle.push(bp);
+                } else {
+                    fx.direct_bp_impact.push(bp);
+                }
+            }
+        }
+    };
+
+    let Some((lhs, rhs)) = line.split_once('=') else {
+        // Multi-line table continuation for PolyTrails / FxTrails / FxBeam / FxImpact / etc.
+        let bps = extract_quoted_bps(line);
+        let et = extract_et_name(line);
+        if !bps.is_empty() || et.is_some() {
+            push_to(*field_ctx, fx, bps, et);
         }
         return;
     };
     let key = lhs.trim();
     let rhs = rhs.trim();
+    let open_delta = count_braces(rhs);
+    let set_ctx = |ctx: ActiveFxField, field_ctx: &mut ActiveFxField, field_depth: &mut i32| {
+        if open_delta > 0 {
+            *field_ctx = ctx;
+            *field_depth = depth_after - open_delta;
+        }
+    };
     match key {
-        "FxMuzzleFlash" | "FxChargeMuzzleFlash" => {
-            if let Some(et) = extract_et_name(rhs) {
-                fx.muzzle.push(et);
-            }
-            fx.direct_bp_muzzle.extend(extract_quoted_bps(rhs));
+        "FxMuzzleFlash" => {
+            fx.flash_set = true;
+            push_to(ActiveFxField::Muzzle, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::Muzzle, field_ctx, field_depth);
+        }
+        "FxChargeMuzzleFlash" => {
+            fx.charge_set = true;
+            push_to(ActiveFxField::Charge, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::Charge, field_ctx, field_depth);
         }
         "FxImpactUnit" | "FxImpactLand" | "FxImpactAirUnit" | "FxImpactWater" | "FxImpactProp" | "FxImpactNone" => {
-            if let Some(et) = extract_et_name(rhs)
-                && !fx.impact.contains(&et)
-            {
-                fx.impact.push(et);
-            }
-            fx.direct_bp_impact.extend(extract_quoted_bps(rhs));
+            push_to(ActiveFxField::Impact, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::Impact, field_ctx, field_depth);
         }
         "FxTrails" => {
-            if let Some(et) = extract_et_name(rhs) {
-                fx.trails.push(et);
-            }
-            fx.direct_bp_trails.extend(extract_quoted_bps(rhs));
+            push_to(ActiveFxField::FxTrails, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::FxTrails, field_ctx, field_depth);
         }
         "PolyTrail" | "PolyTrails" => {
-            if let Some(et) = extract_et_name(rhs) {
-                fx.poly_trail.push(et);
+            push_to(ActiveFxField::PolyTrails, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::PolyTrails, field_ctx, field_depth);
+        }
+        "BeamName" => {
+            fx.proj_beam.extend(extract_quoted_bps(rhs));
+        }
+        "FxTrailScale" => {
+            let num = rhs.trim_end_matches(',').trim();
+            if let Ok(v) = num.parse::<f32>()
+                && v.is_finite()
+                && v > 0.0
+            {
+                fx.trail_scale = v.clamp(0.2, 4.0);
             }
-            fx.direct_bp_trails.extend(extract_quoted_bps(rhs));
         }
         "BeamType" => {
             if let Some(tail) = rhs.split('.').next_back() {
@@ -929,15 +1138,17 @@ fn extract_fx_fields_from_line(line: &str, fx: &mut LuaClassFx) {
                 }
             }
         }
-        "FxBeam" | "FxBeamStartPoint" | "FxBeamEndPoint" => {
-            let bps = extract_quoted_bps(rhs);
-            if key == "FxBeam" {
-                fx.fx_beam.extend(bps);
-            } else if key == "FxBeamEndPoint" {
-                fx.direct_bp_impact.extend(bps);
-            } else {
-                fx.direct_bp_muzzle.extend(bps);
-            }
+        "FxBeam" => {
+            push_to(ActiveFxField::FxBeam, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::FxBeam, field_ctx, field_depth);
+        }
+        "FxBeamStartPoint" => {
+            push_to(ActiveFxField::FxBeamStart, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::FxBeamStart, field_ctx, field_depth);
+        }
+        "FxBeamEndPoint" => {
+            push_to(ActiveFxField::FxBeamEnd, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::FxBeamEnd, field_ctx, field_depth);
         }
         _ => {}
     }
@@ -947,12 +1158,19 @@ fn extract_fx_fields_from_line(line: &str, fx: &mut LuaClassFx) {
 fn parse_projectile_script(lua_text: &str) -> LuaClassFx {
     let clean = strip_lua_comments(lua_text);
     let mut fx = LuaClassFx::default();
+    let mut brace_depth = 0i32;
+    let mut field_ctx = ActiveFxField::None;
+    let mut field_depth = 0i32;
     for line in clean.lines() {
         let t = line.trim();
         if fx.parent.is_none() && t.contains("Class(") {
             fx.parent = extract_class_parent(t);
         }
-        extract_fx_fields_from_line(t, &mut fx);
+        brace_depth += count_braces(t);
+        extract_fx_fields_from_line(t, &mut fx, &mut field_ctx, &mut field_depth, brace_depth);
+        if brace_depth <= field_depth {
+            field_ctx = ActiveFxField::None;
+        }
     }
     fx
 }
@@ -1006,17 +1224,42 @@ fn resolve_class_fx(start: &str, classes: &HashMap<String, LuaClassFx>) -> LuaCl
         if acc.beam_type.is_none() {
             acc.beam_type = c.beam_type.clone();
         }
+        // Phase 214: a template-named `FxBeam` counts only when no closer class set quoted
+        // beam paths (the quoted inheritance below stays as it was for the per-unit look).
+        if acc.fx_beam.is_empty() && acc.fx_beam_et.is_empty() {
+            acc.fx_beam_et = c.fx_beam_et.clone();
+        }
         if acc.fx_beam.is_empty() {
             acc.fx_beam = c.fx_beam.clone();
         }
+        if acc.proj_beam.is_empty() {
+            acc.proj_beam = c.proj_beam.clone();
+        }
+        if acc.trail_scale <= 0.0 && c.trail_scale > 0.0 {
+            acc.trail_scale = c.trail_scale;
+        }
         if acc.direct_bp_muzzle.is_empty() {
             acc.direct_bp_muzzle = c.direct_bp_muzzle.clone();
+        }
+        // Phase 215: FA inheritance per field: the nearest class that assigns it wins.
+        if !acc.flash_set && c.flash_set {
+            acc.flash_set = true;
+            acc.flash = c.flash.clone();
+            acc.direct_bp_flash = c.direct_bp_flash.clone();
+        }
+        if !acc.charge_set && c.charge_set {
+            acc.charge_set = true;
+            acc.charge = c.charge.clone();
+            acc.direct_bp_charge = c.direct_bp_charge.clone();
         }
         if acc.direct_bp_impact.is_empty() {
             acc.direct_bp_impact = c.direct_bp_impact.clone();
         }
         if acc.direct_bp_trails.is_empty() {
             acc.direct_bp_trails = c.direct_bp_trails.clone();
+        }
+        if acc.direct_bp_poly_trails.is_empty() {
+            acc.direct_bp_poly_trails = c.direct_bp_poly_trails.clone();
         }
         cur = c.parent.as_deref();
     }
@@ -1038,15 +1281,18 @@ pub enum Faction {
 
 impl Faction {
     pub fn from_unit_id(unit_id: &str) -> Self {
-        let up = unit_id.to_ascii_uppercase();
-        if up.starts_with("UA") || up.starts_with("XA") || up.starts_with("DA") {
-            Faction::Aeon
-        } else if up.starts_with("UR") || up.starts_with("XR") || up.starts_with("DR") {
-            Faction::Cybran
-        } else if up.starts_with("XS") || up.starts_with("US") || up.starts_with("DS") {
-            Faction::Seraphim
-        } else {
-            Faction::Uef
+        // Follow-up to Phase 214: no upper-case copy (this runs per firing unit and per shell
+        // in every frame through [`per_weapon_fx`]); same answer as before.
+        let b = unit_id.as_bytes();
+        let (first, second) = match b {
+            [f, s, ..] => (f.to_ascii_uppercase(), s.to_ascii_uppercase()),
+            _ => return Faction::Uef,
+        };
+        match (first, second) {
+            (b'U' | b'X' | b'D', b'A') => Faction::Aeon,
+            (b'U' | b'X' | b'D', b'R') => Faction::Cybran,
+            (b'X' | b'U' | b'D', b'S') => Faction::Seraphim,
+            _ => Faction::Uef,
         }
     }
 
@@ -1080,13 +1326,37 @@ pub struct WeaponEffectPaths {
     pub muzzle: Vec<String>,
     pub impact: Vec<String>,
     pub trails: Vec<String>,
+    /// Phase 181: `PolyTrail` / `PolyTrails` blueprints kept separate so emitter trails never crowd them out.
+    pub poly_trails: Vec<String>,
     pub beams: Vec<String>,
+    /// Phase 181: projectile-attached `BeamName` blueprints (laser bolts / missile thruster flames).
+    pub proj_beams: Vec<String>,
+    /// Phase 181: `FxTrailScale` multiplier (`1.0` default).
+    pub trail_scale: f32,
     pub source: MappingSource,
+    /// Phase 215: what FA plays when the shell leaves: `FxMuzzleFlash` (plus a beam's
+    /// `FxBeamStartPoint`). Equal to `muzzle` for a weapon without a charge flash.
+    pub flash: Vec<String>,
+    /// Phase 215: `FxChargeMuzzleFlash`, which FA plays `MuzzleChargeDelay` before the shell
+    /// (and never when that delay is 0). `muzzle` holds `flash` and `charge` merged.
+    pub charge: Vec<String>,
+    /// Phase 215: `MuzzleChargeDelay` (s; `0` when absent).
+    pub charge_delay: f32,
+    /// Follow-up to Phase 214: the FA weapon class the unit script's label was mapped to (the
+    /// base class of a script body, see [`SCRIPT_BODY_FACTIONS`]); `None` = no script entry.
+    pub script_class: Option<String>,
+    /// The unit script's own weapon body set effect fields over `script_class`.
+    pub script_body: bool,
 }
 
 impl WeaponEffectPaths {
     pub fn has_any_fa_effect(&self) -> bool {
-        !self.muzzle.is_empty() || !self.impact.is_empty() || !self.trails.is_empty() || !self.beams.is_empty()
+        !self.muzzle.is_empty()
+            || !self.impact.is_empty()
+            || !self.trails.is_empty()
+            || !self.poly_trails.is_empty()
+            || !self.beams.is_empty()
+            || !self.proj_beams.is_empty()
     }
 }
 
@@ -1115,6 +1385,114 @@ impl CoverageReport {
     }
 }
 
+/// Phase 214: the FA factions whose units draw per-weapon fire ([`per_weapon_fx`]) by default.
+/// Phase 208 checked Cybran, Phase 214 UEF, Phase 215 Aeon and Phase 216 Seraphim against FA
+/// (`farust weapon-fire parity`): every FA faction. The per-unit (Phase 181) look is left only
+/// for `FARUST_PER_WEAPON_FX=0` / a faction list. The draw path is the same for every faction.
+pub const PER_WEAPON_FX_FACTIONS: &[Faction] = &[Faction::Cybran, Faction::Uef, Faction::Aeon, Faction::Seraphim];
+
+/// Phase 214: bit of `f` in the [`PER_WEAPON_FX`] faction mask.
+const fn faction_bit(f: Faction) -> u8 {
+    1 << (f as u8)
+}
+
+/// Phase 214: the default faction mask ([`PER_WEAPON_FX_FACTIONS`]).
+fn default_per_weapon_mask() -> u8 {
+    PER_WEAPON_FX_FACTIONS.iter().fold(0, |m, &f| m | faction_bit(f))
+}
+
+/// Phase 214: reads `FARUST_PER_WEAPON_FX`: unset, empty or `1` = [`PER_WEAPON_FX_FACTIONS`];
+/// `0` = no faction (the Phase 181 look for all); otherwise a comma list of FA faction names
+/// (`cybran` = the look before Phase 214; `cybran,uef,aeon` = a preview of Phase 215), or `all`.
+pub fn parse_per_weapon_fx(v: Option<&str>) -> u8 {
+    let Some(v) = v.map(str::trim) else {
+        return default_per_weapon_mask();
+    };
+    match v {
+        "" | "1" => default_per_weapon_mask(),
+        "0" => 0,
+        _ => v.split(',').fold(0, |m, t| {
+            m | match t.trim().to_ascii_lowercase().as_str() {
+                "uef" => faction_bit(Faction::Uef),
+                "aeon" => faction_bit(Faction::Aeon),
+                "cybran" => faction_bit(Faction::Cybran),
+                "seraphim" => faction_bit(Faction::Seraphim),
+                "all" => 0x0f,
+                _ => 0,
+            }
+        }),
+    }
+}
+
+/// Phase 208 / 214: units whose shots draw the FA effects of the weapon that fired (instead of
+/// one "primary" weapon's for every shot): FA unit ids of a faction in the per-weapon mask
+/// ([`PER_WEAPON_FX_FACTIONS`] unless `FARUST_PER_WEAPON_FX` or [`set_per_weapon_fx_factions`]
+/// says otherwise).
+pub fn per_weapon_fx(unit_id: &str) -> bool {
+    let mask = per_weapon_fx_mask();
+    if mask == 0 {
+        return false;
+    }
+    // FA unit ids only (`URL0402`, `XRB2308`, `DRA0202`): content units keep their own looks.
+    let b = unit_id.as_bytes();
+    b.len() == 7
+        && matches!(b[0].to_ascii_uppercase(), b'U' | b'X' | b'D')
+        && b[2].is_ascii_alphabetic()
+        && b[3..].iter().all(u8::is_ascii_digit)
+        && mask & faction_bit(Faction::from_unit_id(unit_id)) != 0
+}
+
+/// Phase 215: FA factions whose per-weapon units draw FA's charge flash
+/// (`FxChargeMuzzleFlash`) on its own, `MuzzleChargeDelay` before the shot, instead of merged
+/// into the shot's muzzle flash, and whose unit scripts' class aliases are resolved
+/// (`unit_script_weapons_fa`). Follow-up to Phase 214 (2026-12-14): Cybran and UEF too.
+pub const CHARGE_TIMED_FACTIONS: &[Faction] = &[Faction::Uef, Faction::Aeon, Faction::Cybran, Faction::Seraphim];
+
+/// Follow-up to Phase 214 (2026-12-14): factions whose unit-script weapon bodies are read. A
+/// unit script that writes `MainGun = Class(Base) { FxMuzzleFlash = ... }` overrides the base
+/// class's effects for that weapon only; the loader used to read `Base` alone. Aeon and
+/// Seraphim scripts do this too (UAB2301, UAS0103, UAL0304, UAL0103, UAA0102, XSA0202), but
+/// their pixels must not change in this follow-up: the parity table names those rows
+/// ([`crate::weapon_fire::script_waiver`]).
+pub const SCRIPT_BODY_FACTIONS: &[Faction] = &[Faction::Uef, Faction::Cybran];
+
+/// Phase 215: [`per_weapon_fx`] units of a [`CHARGE_TIMED_FACTIONS`] faction.
+pub fn charge_timed_fx(unit_id: &str) -> bool {
+    per_weapon_fx(unit_id) && CHARGE_TIMED_FACTIONS.contains(&Faction::from_unit_id(unit_id))
+}
+
+/// Phase 208 / 214: per-weapon effects switch: bit 7 = read, bits 0..3 = factions (by
+/// [`Faction`] index).
+static PER_WEAPON_FX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Phase 214: the factions [`per_weapon_fx`] is on for, as a mask of `1 << Faction`.
+pub fn per_weapon_fx_mask() -> u8 {
+    use std::sync::atomic::Ordering;
+    let v = PER_WEAPON_FX.load(Ordering::Relaxed);
+    if v & 0x80 != 0 {
+        return v & 0x0f;
+    }
+    let m = parse_per_weapon_fx(std::env::var("FARUST_PER_WEAPON_FX").ok().as_deref());
+    PER_WEAPON_FX.store(0x80 | m, Ordering::Relaxed);
+    m
+}
+
+/// Phase 208: [`per_weapon_fx`] is on for at least one faction (`FARUST_PER_WEAPON_FX=0` turns
+/// it off for all, the before look for evidence frames, like `FARUST_AEON_POOL=0`).
+pub fn per_weapon_fx_enabled() -> bool {
+    per_weapon_fx_mask() != 0
+}
+
+/// Phase 214: sets the per-weapon faction mask (`1 << Faction` bits) for this process.
+pub fn set_per_weapon_fx_factions(mask: u8) {
+    PER_WEAPON_FX.store(0x80 | (mask & 0x0f), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Phase 214: the mask bit of `f` (for [`set_per_weapon_fx_factions`]).
+pub fn per_weapon_fx_bit(f: Faction) -> u8 {
+    faction_bit(f)
+}
+
 /// Metadata extracted from a unit blueprint's `Weapon = { ... }` for effect mapping.
 #[derive(Debug, Clone)]
 pub struct WeaponSpec {
@@ -1125,6 +1503,10 @@ pub struct WeaponSpec {
     pub projectile_id: Option<String>,
     pub dummy: bool,
     pub damage: f32,
+    /// Phase 208: `BeamLifetime` in seconds (`0` when absent).
+    pub beam_lifetime: f32,
+    /// Phase 215: `MuzzleChargeDelay` in seconds (`0` when absent).
+    pub charge_delay: f32,
 }
 
 pub fn extract_weapon_specs(unit_id: &str, bp: &Value) -> Vec<WeaponSpec> {
@@ -1141,7 +1523,19 @@ pub fn extract_weapon_specs(unit_id: &str, bp: &Value) -> Vec<WeaponSpec> {
             let projectile_id = w.get_str("ProjectileId").map(norm_asset_path).filter(|s| !s.is_empty());
             let dummy = w.get_bool("DummyWeapon").unwrap_or(false);
             let damage = w.get_f64("Damage").map(|v| finite_or(v, 0.0)).unwrap_or(0.0);
-            WeaponSpec { unit_id: unit_id.to_string(), faction, label, category, projectile_id, dummy, damage }
+            let beam_lifetime = w.get_f64("BeamLifetime").map(|v| finite_or(v, 0.0).max(0.0)).unwrap_or(0.0);
+            let charge_delay = w.get_f64("MuzzleChargeDelay").map(|v| finite_or(v, 0.0).max(0.0)).unwrap_or(0.0);
+            WeaponSpec {
+                unit_id: unit_id.to_string(),
+                faction,
+                label,
+                category,
+                projectile_id,
+                dummy,
+                damage,
+                beam_lifetime,
+                charge_delay,
+            }
         })
         .collect()
 }
@@ -1350,6 +1744,7 @@ fn map_weapon(
     proj_classes: &HashMap<String, LuaClassFx>,
     templates: &BTreeMap<String, Vec<String>>,
     valid_bps: &BTreeSet<String>,
+    template_beams: bool,
 ) -> WeaponEffectPaths {
     let uid_l = spec.unit_id.to_ascii_lowercase();
     let lbl_l = spec.label.to_ascii_lowercase();
@@ -1358,36 +1753,61 @@ fn map_weapon(
     let mut muzzle = Vec::new();
     let mut impact = Vec::new();
     let mut trails = Vec::new();
+    let mut poly_trails = Vec::new();
     let mut beams = Vec::new();
+    let mut proj_beams = Vec::new();
+    let mut trail_scale = 1.0f32;
     let mut exact_hit = false;
+    let mut flash = Vec::new();
+    let mut charge = Vec::new();
 
+    let mut script_class = None;
+    let mut script_body = false;
     // 1a. Unit script -> WeaponClass -> FxMuzzleFlash / BeamType
     if let Some(wclass) = unit_script_weapons.get(&(uid_l, lbl_l)) {
         let wfx = resolve_class_fx(wclass, weapon_classes);
+        // A script body is the synthetic class `<uid>.<label>` (see `load_lua_effect_index`).
+        script_body = wclass.contains('.');
+        script_class =
+            if script_body { weapon_classes.get(wclass).and_then(|c| c.parent.clone()) } else { Some(wclass.clone()) };
         muzzle.extend(resolve_bp_list(&wfx.muzzle, &wfx.direct_bp_muzzle, templates, valid_bps));
+        flash = resolve_bp_list(&wfx.flash, &wfx.direct_bp_flash, templates, valid_bps);
+        charge = resolve_bp_list(&wfx.charge, &wfx.direct_bp_charge, templates, valid_bps);
         if let Some(ref bt) = wfx.beam_type {
             let bfx = resolve_class_fx(bt, beam_classes);
-            for bp in &bfx.fx_beam {
+            // Phase 214: per-weapon units also read `FxBeam = EffectTemplate.X` (the UEF
+            // Battlecruiser's Hiro cannon); other units keep the Phase 181 mapping, which
+            // reads only quoted paths.
+            let from_template =
+                if template_beams { resolve_bp_list(&bfx.fx_beam_et, &[], templates, valid_bps) } else { Vec::new() };
+            let quoted: &[String] = if from_template.is_empty() { &bfx.fx_beam } else { &from_template };
+            for bp in quoted {
                 let n = norm_asset_path(bp);
                 if valid_bps.contains(&n) && !beams.contains(&n) {
                     beams.push(n);
                 }
             }
             impact.extend(resolve_bp_list(&bfx.impact, &bfx.direct_bp_impact, templates, valid_bps));
-            muzzle.extend(resolve_bp_list(&bfx.muzzle, &bfx.direct_bp_muzzle, templates, valid_bps));
+            let start = resolve_bp_list(&bfx.muzzle, &bfx.direct_bp_muzzle, templates, valid_bps);
+            flash.extend(start.iter().filter(|p| !flash.contains(p)).cloned().collect::<Vec<_>>());
+            muzzle.extend(start);
         }
         if !muzzle.is_empty() || !beams.is_empty() || !impact.is_empty() {
             exact_hit = true;
         }
     }
 
-    // 1b. ProjectileId -> projectiles/*_script.lua -> ProjectileClass -> FxImpact* / FxTrails / PolyTrail
+    // 1b. ProjectileId -> projectiles/*_script.lua -> ProjectileClass -> FxImpact* / FxTrails / PolyTrail / BeamName
     if let Some(ref pid) = spec.projectile_id
         && let Some(pscript) = proj_scripts.get(pid)
     {
         impact.extend(resolve_bp_list(&pscript.impact, &pscript.direct_bp_impact, templates, valid_bps));
         trails.extend(resolve_bp_list(&pscript.trails, &pscript.direct_bp_trails, templates, valid_bps));
-        trails.extend(resolve_bp_list(&pscript.poly_trail, &[], templates, valid_bps));
+        poly_trails.extend(resolve_bp_list(&pscript.poly_trail, &pscript.direct_bp_poly_trails, templates, valid_bps));
+        proj_beams.extend(resolve_bp_list(&[], &pscript.proj_beam, templates, valid_bps));
+        if pscript.trail_scale > 0.0 {
+            trail_scale = pscript.trail_scale;
+        }
         if let Some(ref parent) = pscript.parent {
             let pfx = resolve_class_fx(parent, proj_classes);
             if impact.is_empty() {
@@ -1395,10 +1815,18 @@ fn map_weapon(
             }
             if trails.is_empty() {
                 trails.extend(resolve_bp_list(&pfx.trails, &pfx.direct_bp_trails, templates, valid_bps));
-                trails.extend(resolve_bp_list(&pfx.poly_trail, &[], templates, valid_bps));
+            }
+            if poly_trails.is_empty() {
+                poly_trails.extend(resolve_bp_list(&pfx.poly_trail, &pfx.direct_bp_poly_trails, templates, valid_bps));
+            }
+            if proj_beams.is_empty() {
+                proj_beams.extend(resolve_bp_list(&[], &pfx.proj_beam, templates, valid_bps));
+            }
+            if pscript.trail_scale <= 0.0 && pfx.trail_scale > 0.0 {
+                trail_scale = pfx.trail_scale;
             }
         }
-        if !impact.is_empty() || !trails.is_empty() {
+        if !impact.is_empty() || !trails.is_empty() || !poly_trails.is_empty() || !proj_beams.is_empty() {
             exact_hit = true;
         }
     }
@@ -1450,7 +1878,27 @@ fn map_weapon(
         }
     }
 
-    WeaponEffectPaths { is_death, muzzle, impact, trails, beams, source }
+    // Phase 215: no class flash / charge lists (name match or faction fallback): the shot
+    // plays the muzzle list.
+    if flash.is_empty() && charge.is_empty() {
+        flash = muzzle.clone();
+    }
+    WeaponEffectPaths {
+        is_death,
+        muzzle,
+        impact,
+        trails,
+        poly_trails,
+        beams,
+        proj_beams,
+        trail_scale,
+        source,
+        flash,
+        charge,
+        charge_delay: spec.charge_delay,
+        script_class,
+        script_body,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1486,13 +1934,99 @@ pub struct CompiledTrail {
 }
 
 /// All compiled weapon effects for a unit type (primary combat weapon).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct UnitWeaponFx {
     pub muzzle: Vec<CompiledEmitter>,
     pub impact: Vec<CompiledEmitter>,
     pub trail_emitters: Vec<CompiledEmitter>,
-    pub poly_trail: Option<std::sync::Arc<CompiledTrail>>,
+    /// Phase 181: all layered FA `PolyTrail` / `PolyTrails` ribbons (up to 3 — e.g. bright core + outer glow).
+    pub poly_trails: Vec<std::sync::Arc<CompiledTrail>>,
+    /// Phase 181: projectile-attached finite-length `BeamName` (laser bolt or missile thruster flame).
+    pub proj_beam: Option<std::sync::Arc<CompiledBeam>>,
+    /// Primary continuous weapon beam (`BeamBlueprint`).
     pub beam: Option<CompiledBeam>,
+    /// Phase 181: secondary weapon beam layers (e.g. outer plasma sheath).
+    pub extra_beams: Vec<CompiledBeam>,
+    /// Phase 181: `FxTrailScale` multiplier (`1.0` default).
+    pub trail_scale: f32,
+    /// Phase 208: the weapon blueprint's `BeamLifetime` in seconds (`0` = the beam stays on
+    /// while the weapon keeps firing, FA `DefaultBeamWeapon` without a lifetime thread).
+    pub beam_lifetime: f32,
+    /// Phase 215: a [`charge_timed_fx`] weapon with a charge flash: FA's `FxMuzzleFlash` (plus
+    /// beam start), drawn at a shot that a timed charge came before. `muzzle` is then what a
+    /// shot without one draws (an engagement's first shot: the sim fires at the start of FA's
+    /// charge): flash and charge together, at most 3. Empty for every other weapon.
+    pub flash: Vec<CompiledEmitter>,
+    /// Phase 215: FA's `FxChargeMuzzleFlash` (at most 3), drawn [`Self::charge_lead`] ticks
+    /// before the weapon's next shot.
+    pub charge: Vec<CompiledEmitter>,
+    /// Phase 215: `MuzzleChargeDelay` in whole ticks (`0` = no timed charge).
+    pub charge_lead: u32,
+}
+
+impl UnitWeaponFx {
+    /// Phase 208: sim ticks a beam of this weapon shows after a shot: FA `BeamLifetime`
+    /// (rounded up to whole ticks, at least one), or the whole fire cycle `reset_ticks` for a
+    /// beam with no lifetime (it stays on between shots while the weapon keeps firing).
+    pub fn beam_window_ticks(&self, reset_ticks: u32) -> u32 {
+        if self.beam_lifetime > 0.0 {
+            ((self.beam_lifetime * MOHO_TICK_HZ - 1e-3).ceil() as u32).max(1)
+        } else {
+            reset_ticks.max(1)
+        }
+    }
+}
+
+impl Default for UnitWeaponFx {
+    fn default() -> Self {
+        Self {
+            muzzle: Vec::new(),
+            impact: Vec::new(),
+            trail_emitters: Vec::new(),
+            poly_trails: Vec::new(),
+            proj_beam: None,
+            beam: None,
+            extra_beams: Vec::new(),
+            trail_scale: 1.0,
+            beam_lifetime: 0.0,
+            flash: Vec::new(),
+            charge: Vec::new(),
+            charge_lead: 0,
+        }
+    }
+}
+
+/// Phase 208: one weapon's compiled effects of a [`per_weapon_fx`] unit.
+#[derive(Debug, Clone)]
+pub struct SlotFx {
+    /// Index in the blueprint's `Weapon` list (`WeaponType::bp_slot` in the sim).
+    pub slot: u8,
+    pub label: String,
+    pub fx: UnitWeaponFx,
+    /// Phase 214: FA's own emitter counts for this weapon before the Phase 181 budget caps
+    /// (`[muzzle, impact, beam layers]`; the compiled `fx` keeps at most 3 / 4 / 2).
+    pub fa_counts: [usize; 3],
+    /// Phase 215: FA's shot (`FxMuzzleFlash` + beam start) and charge (`FxChargeMuzzleFlash`)
+    /// emitter ids, each as the library keeps them (at most 3), for every per-weapon unit
+    /// (also where the render still draws them merged, [`charge_timed_fx`] false).
+    pub fa_flash: Vec<String>,
+    pub fa_charge: Vec<String>,
+    /// Phase 215: FA's uncapped `[flash, charge]` counts.
+    pub fa_flash_charge_counts: [usize; 2],
+    /// Phase 215: `MuzzleChargeDelay` in whole ticks (`0` = FA plays no charge flash).
+    pub fa_charge_lead: u32,
+    /// Follow-up to Phase 214: the FA weapon class the loader read for this weapon (the unit
+    /// script's, aliases resolved; `None` = no script entry) and whether the script's own weapon
+    /// body overrides effect fields of it. The parity harness checks both against its own
+    /// reading of the raw script ([`crate::weapon_fire::script_weapons`]).
+    pub fa_class: Option<String>,
+    pub fa_script_body: bool,
+}
+
+/// Phase 215: `MuzzleChargeDelay` (s) in whole sim ticks, at least one for a delay above 0
+/// (`0` = none: FA then never plays `FxChargeMuzzleFlash`).
+pub fn charge_lead_ticks(delay_s: f32) -> u32 {
+    if delay_s > 0.0 { ((delay_s * MOHO_TICK_HZ).round() as u32).max(1) } else { 0 }
 }
 
 /// Packed uniform-size RGBA8 layers for the GPU `texture_2d_array`.
@@ -1507,6 +2041,9 @@ pub struct VfxTextureArray {
 #[derive(Debug, Clone, Default)]
 pub struct EffectLibrary {
     pub by_unit: HashMap<String, UnitWeaponFx>,
+    /// Phase 208: every weapon's effects of a [`per_weapon_fx`] unit, by blueprint `Weapon`
+    /// slot (death and dummy weapons left out).
+    pub by_slot: HashMap<String, Vec<SlotFx>>,
     pub shield_hit: [Vec<CompiledEmitter>; 4],
     /// Build beams of mobile builders (all of a faction's FA template, e.g. Aeon's glow beam
     /// plus its two material strands from `AeonBuildBeams01`).
@@ -1518,7 +2055,71 @@ pub struct EffectLibrary {
     pub explosion_med: Vec<CompiledEmitter>,
     pub explosion_large: Vec<CompiledEmitter>,
     pub nuke: Vec<CompiledEmitter>,
+    /// Phase 179: structure idle / ambient emitters by normalized path (`effects/emitters/…`).
+    pub idle: HashMap<String, CompiledEmitter>,
+    /// Phase 207: the FA emitters of the staged strategic-nuke sequences
+    /// ([`crate::nuke_fx::FA_EMITTERS`]), by bare emitter name (`nuke_concussion_ring_01`).
+    pub nuke_fa: HashMap<String, CompiledEmitter>,
+    /// Phase 207: FA ramps of the nuke controllers' `CreateLightParticle` calls, by bare name.
+    pub nuke_ramps: HashMap<String, ColorRamp>,
+    /// Phase 207: per texture layer, how its edge looks ([`sprite_edge`]): the nuke emitters
+    /// pick a draw mode that keeps the quad's outline invisible, as FA's blend does.
+    pub sprite_edges: Vec<SpriteEdge>,
     pub texture_array: Option<VfxTextureArray>,
+    /// Follow-up to Phase 217: which sprite textures the effects draw and which found a layer.
+    pub sprite_budget: sprites::SpriteBudget,
+}
+
+/// Phase 207: what a sprite's border holds (see [`sprite_edge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpriteEdge {
+    /// Clear alpha at the border and the shape in alpha (`ring_white_04`: white RGB, the ring
+    /// in alpha; `cloud_smoke_alpha_12`: white RGB, alpha ≤ 18 / 255). FA's additive blend
+    /// (`SrcAlpha, One`) masks by alpha.
+    AlphaShape,
+    /// Opaque black border (`bubble_02`, `ring_03`): the shape is in RGB.
+    BlackOpaque,
+    #[default]
+    Other,
+}
+
+/// Phase 207: classifies `img`'s border (mean over the outermost texels).
+pub fn sprite_edge(img: &RgbaImage) -> SpriteEdge {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w < 2 || h < 2 || img.pixels.len() < w * h * 4 {
+        return SpriteEdge::Other;
+    }
+    let px = |x: usize, y: usize| &img.pixels[(y * w + x) * 4..(y * w + x) * 4 + 4];
+    let (mut a, mut rgb, mut n) = (0u64, 0u64, 0u64);
+    let mut add = |p: &[u8]| {
+        a += u64::from(p[3]);
+        rgb += u64::from(p[0].max(p[1]).max(p[2]));
+        n += 1;
+    };
+    for x in 0..w {
+        add(px(x, 0));
+        add(px(x, h - 1));
+    }
+    for y in 0..h {
+        add(px(0, y));
+        add(px(w - 1, y));
+    }
+    let (a, rgb) = (a / n.max(1), rgb / n.max(1));
+    let max_a = img.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0);
+    if a < 12 && (max_a >= 32 || (rgb > 32 && max_a > 0)) {
+        SpriteEdge::AlphaShape
+    } else if a > 200 && rgb < 12 {
+        SpriteEdge::BlackOpaque
+    } else {
+        SpriteEdge::Other
+    }
+}
+
+impl EffectLibrary {
+    /// Phase 207: see [`Self::sprite_edges`].
+    pub fn sprite_edge(&self, layer: u32) -> SpriteEdge {
+        self.sprite_edges.get(layer as usize).copied().unwrap_or_default()
+    }
 }
 
 impl EffectLibrary {
@@ -1528,6 +2129,38 @@ impl EffectLibrary {
 
     pub fn unit_weapon_fx(&self, unit_id: &str) -> Option<&UnitWeaponFx> {
         self.by_unit.get(unit_id)
+    }
+
+    /// Phase 208: the effects of the weapon in blueprint slot `slot` of a [`per_weapon_fx`]
+    /// unit (`None` for other units, unknown slots and death / dummy weapons).
+    pub fn weapon_slot_fx(&self, unit_id: &str, slot: u8) -> Option<&UnitWeaponFx> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot).map(|s| &s.fx)
+    }
+
+    /// Phase 214: FA's uncapped `[muzzle, impact, beam layer]` counts of weapon `slot`
+    /// ([`SlotFx::fa_counts`]).
+    pub fn weapon_slot_fa_counts(&self, unit_id: &str, slot: u8) -> Option<[usize; 3]> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot).map(|s| s.fa_counts)
+    }
+
+    /// Phase 215: weapon `slot`'s record ([`SlotFx`]: FA's flash / charge lists and counts).
+    pub fn weapon_slot(&self, unit_id: &str, slot: u8) -> Option<&SlotFx> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot)
+    }
+
+    /// Phase 208: the effects of the weapon labelled `label` of a [`per_weapon_fx`] unit.
+    pub fn weapon_label_fx(&self, unit_id: &str, label: &str) -> Option<&UnitWeaponFx> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.label.eq_ignore_ascii_case(label)).map(|s| &s.fx)
+    }
+
+    /// Phase 179: a compiled structure idle emitter (`path` as a unit script names it).
+    /// Phase 207: a compiled nuke-sequence emitter by bare name.
+    pub fn nuke_emitter(&self, name: &str) -> Option<&CompiledEmitter> {
+        self.nuke_fa.get(name)
+    }
+
+    pub fn idle_emitter(&self, path: &str) -> Option<&CompiledEmitter> {
+        self.idle.get(&norm_asset_path(path))
     }
 
     pub fn shield_hit_fx(&self, faction: Faction) -> &[CompiledEmitter] {
@@ -1600,6 +2233,135 @@ struct LuaEffectIndex {
     proj_classes: HashMap<String, LuaClassFx>,
     proj_scripts: HashMap<String, LuaClassFx>,
     unit_script_weapons: HashMap<(String, String), String>,
+    /// Phase 215: the same with the script's `local Alias = module.Class` lines resolved (the
+    /// Tempest's `ADFCannonOblivionWeapon` is `ADFCannonOblivionWeapon02`), for
+    /// [`charge_timed_fx`] units; the other units keep the unresolved map and their look.
+    unit_script_weapons_fa: HashMap<(String, String), String>,
+}
+
+/// Phase 215: a unit script's `local Alias = <module>.Class` lines (`Alias != Class`), e.g.
+/// `local CDFLaserDisintegratorWeapon = cWeapons.CDFLaserDisintegratorWeapon01`.
+fn parse_unit_script_aliases(lua_text: &str) -> HashMap<String, String> {
+    let clean = strip_lua_comments(lua_text);
+    let mut out = HashMap::new();
+    for line in clean.lines() {
+        let Some(rest) = line.trim().strip_prefix("local ") else {
+            continue;
+        };
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        let (alias, rhs) = (lhs.trim(), rhs.trim().trim_end_matches(';').trim());
+        if !is_ident(alias) || rhs.starts_with("Class") || !rhs.contains('.') {
+            continue;
+        }
+        let class = rhs.rsplit('.').next().unwrap_or("").trim();
+        if is_ident(class) && class != alias {
+            out.insert(alias.to_string(), class.to_string());
+        }
+    }
+    out
+}
+
+impl LuaClassFx {
+    /// Follow-up to Phase 214: the class body assigns at least one effect field.
+    fn sets_any(&self) -> bool {
+        self.flash_set
+            || self.charge_set
+            || self.beam_type.is_some()
+            || !self.muzzle.is_empty()
+            || !self.impact.is_empty()
+            || !self.trails.is_empty()
+            || !self.poly_trail.is_empty()
+            || !self.fx_beam.is_empty()
+            || !self.fx_beam_et.is_empty()
+            || !self.direct_bp_muzzle.is_empty()
+            || !self.direct_bp_impact.is_empty()
+            || !self.direct_bp_trails.is_empty()
+            || !self.direct_bp_poly_trails.is_empty()
+    }
+}
+
+/// Follow-up to Phase 214: the effect fields a unit script's weapon bodies assign, by label
+/// (lower case): `RightRiotgun = Class(TDFRiotWeapon) { FxMuzzleFlash = EffectTemplate.X },`
+/// overrides `TDFRiotWeapon`'s flash for that weapon (FA builds a subclass). Only fields at the
+/// body's top level count (not those of a nested `IdleState = State(..) { .. }`); the header may
+/// put its `{` on the next line. `parent` is the class named in `Class(..)`, before aliases.
+/// Labels whose body sets no effect field are left out.
+fn parse_unit_script_weapon_bodies(lua_text: &str) -> HashMap<String, LuaClassFx> {
+    struct Frame {
+        label: String,
+        fx: LuaClassFx,
+        /// Brace depth before the body's `{`.
+        base: i32,
+        open: bool,
+        ctx: ActiveFxField,
+        ctx_depth: i32,
+    }
+    let clean = strip_lua_comments(lua_text);
+    let mut out = HashMap::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut depth = 0i32;
+    let close = |f: Frame, out: &mut HashMap<String, LuaClassFx>| {
+        if f.fx.sets_any() {
+            out.insert(f.label, f.fx);
+        }
+    };
+    for line in clean.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        // A header whose `{` did not follow on the next line was no class body.
+        if stack.last().is_some_and(|f| !f.open) && !t.starts_with('{') {
+            stack.pop();
+        }
+        let before = depth;
+        depth += count_braces(t);
+        let header = t.split_once('=').and_then(|(lhs, rhs)| {
+            let (label, rhs) = (lhs.trim(), rhs.trim());
+            (is_ident(label) && rhs.starts_with("Class") && rhs.contains('('))
+                .then(|| extract_class_parent(rhs).map(|p| (label.to_ascii_lowercase(), p)))
+                .flatten()
+        });
+        if let Some((label, parent)) = header {
+            let open = t.contains('{');
+            let f = Frame {
+                label,
+                fx: LuaClassFx { parent: Some(parent), ..LuaClassFx::default() },
+                base: before,
+                open,
+                ctx: ActiveFxField::None,
+                ctx_depth: 0,
+            };
+            if open && depth <= before {
+                close(f, &mut out); // `Class(Base) {}`
+            } else {
+                stack.push(f);
+            }
+            continue;
+        }
+        let Some(f) = stack.last_mut() else {
+            continue;
+        };
+        if !f.open {
+            f.open = true; // the `{` line of a header
+        } else {
+            let (rel_before, rel_after) = (before - f.base, depth - f.base);
+            if rel_before == 1 || f.ctx != ActiveFxField::None {
+                extract_fx_fields_from_line(t, &mut f.fx, &mut f.ctx, &mut f.ctx_depth, rel_after);
+                if rel_after <= f.ctx_depth {
+                    f.ctx = ActiveFxField::None;
+                }
+            }
+        }
+        while stack.last().is_some_and(|f| f.open && depth <= f.base) {
+            if let Some(f) = stack.pop() {
+                close(f, &mut out);
+            }
+        }
+    }
+    out
 }
 
 fn load_lua_effect_index(game_dir: &Path) -> LuaEffectIndex {
@@ -1669,23 +2431,60 @@ fn load_lua_effect_index(game_dir: &Path) -> LuaEffectIndex {
     }
 
     let mut unit_script_weapons = HashMap::new();
+    let mut unit_script_weapons_fa = HashMap::new();
+    let mut body_classes: Vec<(String, LuaClassFx)> = Vec::new();
     for (name, bytes) in unit_scripts {
         let file = norm_asset_path(&name);
         let fname = file.rsplit('/').next().unwrap_or(&file);
         if let Some(uid) = fname.strip_suffix("_script.lua") {
             let text = String::from_utf8_lossy(&bytes);
+            let aliases = parse_unit_script_aliases(&text);
+            // Follow-up to Phase 214: a Cybran / UEF weapon body with its own effect fields is
+            // the synthetic class `<uid>.<label>` (a name no Lua class can have) over the
+            // alias-resolved base class.
+            let mut bodies = if SCRIPT_BODY_FACTIONS.contains(&Faction::from_unit_id(uid)) {
+                parse_unit_script_weapon_bodies(&text)
+            } else {
+                HashMap::new()
+            };
             for (lbl, cls) in parse_unit_script_weapons(&text) {
+                let real = aliases.get(&cls).filter(|c| weapon_classes.contains_key(*c)).unwrap_or(&cls).clone();
+                let fa = match bodies.remove(&lbl) {
+                    Some(mut body) => {
+                        let name = format!("{uid}.{lbl}");
+                        body.parent = Some(real);
+                        body_classes.push((name.clone(), body));
+                        name
+                    }
+                    None => real,
+                };
+                unit_script_weapons_fa.insert((uid.to_string(), lbl.clone()), fa);
                 unit_script_weapons.insert((uid.to_string(), lbl), cls);
             }
         }
     }
+    weapon_classes.extend(body_classes);
 
-    LuaEffectIndex { templates, weapon_classes, beam_classes, proj_classes, proj_scripts, unit_script_weapons }
+    LuaEffectIndex {
+        templates,
+        weapon_classes,
+        beam_classes,
+        proj_classes,
+        proj_scripts,
+        unit_script_weapons,
+        unit_script_weapons_fa,
+    }
 }
 
 /// Loads and compiles the FA `EffectLibrary` for every unit in `unit_ids` (plus global
 /// shield/build/explosion/nuke effects) in parallel.
 pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrary {
+    load_effect_library_with(game_dir, unit_ids, &[])
+}
+
+/// [`load_effect_library`] plus (Phase 179) the structure idle emitters `idle_paths` (compiled
+/// into [`EffectLibrary::idle`]). Sprite layers: see [`sprites::place`].
+pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths: &[String]) -> EffectLibrary {
     let gamedata = scd::gamedata_dir(game_dir);
     let effects_scd = gamedata.join("effects.scd");
     let units_scd = gamedata.join("units.scd");
@@ -1719,6 +2518,7 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
                 proj_classes: HashMap::new(),
                 proj_scripts: HashMap::new(),
                 unit_script_weapons: HashMap::new(),
+                unit_script_weapons_fa: HashMap::new(),
             }),
             j_units.join().unwrap_or_default(),
             j_eff.join().unwrap_or_default(),
@@ -1729,38 +2529,90 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         effect_bps_raw.into_iter().map(|(k, v)| (norm_asset_path(&k), v)).collect();
     let valid_bps: BTreeSet<String> = effect_raw_map.keys().cloned().collect();
 
-    // Map primary combat weapon for each catalog unit.
+    // Map primary combat weapon for each catalog unit (Phase 208: plus every weapon of a
+    // [`per_weapon_fx`] unit, by blueprint slot).
     let threads = default_thread_count();
-    let unit_mappings: Vec<(String, WeaponEffectPaths)> =
+    struct SlotPaths {
+        slot: u8,
+        label: String,
+        life: f32,
+        m: WeaponEffectPaths,
+    }
+    let all_mappings: Vec<(String, WeaponEffectPaths, Vec<SlotPaths>)> =
         par_map_ordered(&unit_bps_raw, threads, |_, (path, bytes)| {
             let uid = blueprint::unit_id_from_path(path);
             let bp = blueprint::parse_blueprint(&String::from_utf8_lossy(bytes)).ok()?;
             let specs = extract_weapon_specs(&uid, &bp);
-            // Pick primary non-death, non-dummy combat weapon with highest damage (or first weapon).
+            // Pick primary non-death, non-dummy combat weapon with highest damage (preferring
+            // standard primary weapons over ACU Overcharge / Tactical Missile upgrades so regular
+            // shots use the unit's real main gun effects).
+            let regular = |w: &&WeaponSpec| {
+                let l = w.label.to_ascii_lowercase();
+                !w.dummy
+                    && !w.category.eq_ignore_ascii_case("Death")
+                    && !l.contains("death")
+                    && !l.contains("overcharge")
+                    && !l.contains("billy")
+            };
             let primary = specs
                 .iter()
-                .filter(|w| {
-                    !w.dummy
-                        && !w.category.eq_ignore_ascii_case("Death")
-                        && !w.label.to_ascii_lowercase().contains("death")
-                })
+                .filter(regular)
                 .max_by(|a, b| a.damage.total_cmp(&b.damage))
+                .or_else(|| {
+                    specs
+                        .iter()
+                        .filter(|w| {
+                            !w.dummy
+                                && !w.category.eq_ignore_ascii_case("Death")
+                                && !w.label.to_ascii_lowercase().contains("death")
+                        })
+                        .max_by(|a, b| a.damage.total_cmp(&b.damage))
+                })
                 .or_else(|| specs.first())?;
-            let mapped = map_weapon(
-                primary,
-                &lua_idx.unit_script_weapons,
-                &lua_idx.weapon_classes,
-                &lua_idx.beam_classes,
-                &lua_idx.proj_scripts,
-                &lua_idx.proj_classes,
-                &lua_idx.templates,
-                &valid_bps,
-            );
-            Some((uid, mapped))
+            let map = |w: &WeaponSpec| {
+                map_weapon(
+                    w,
+                    if charge_timed_fx(&uid) { &lua_idx.unit_script_weapons_fa } else { &lua_idx.unit_script_weapons },
+                    &lua_idx.weapon_classes,
+                    &lua_idx.beam_classes,
+                    &lua_idx.proj_scripts,
+                    &lua_idx.proj_classes,
+                    &lua_idx.templates,
+                    &valid_bps,
+                    per_weapon_fx(&uid),
+                )
+            };
+            let mapped = map(primary);
+            let slots: Vec<SlotPaths> = if per_weapon_fx(&uid) {
+                specs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| !w.dummy && !w.category.eq_ignore_ascii_case("Death"))
+                    .filter_map(|(i, w)| {
+                        Some(SlotPaths {
+                            slot: u8::try_from(i).ok()?,
+                            label: w.label.clone(),
+                            life: w.beam_lifetime,
+                            m: map(w),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some((uid, mapped, slots))
         })
         .into_iter()
         .flatten()
         .collect();
+    let mut unit_mappings: Vec<(String, WeaponEffectPaths)> = Vec::with_capacity(all_mappings.len());
+    let mut slot_mappings: Vec<(String, Vec<SlotPaths>)> = Vec::new();
+    for (uid, m, slots) in all_mappings {
+        if !slots.is_empty() {
+            slot_mappings.push((uid.clone(), slots));
+        }
+        unit_mappings.push((uid, m));
+    }
 
     // Global template paths (shields, build beams/sparks, explosions, nukes).
     let tpl_paths = |names: &[&str]| -> Vec<String> {
@@ -1818,7 +2670,13 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         for p in m.trails.iter().take(2) {
             used_bps.insert(p.clone());
         }
+        for p in m.poly_trails.iter().take(3) {
+            used_bps.insert(p.clone());
+        }
         for p in m.beams.iter().take(2) {
+            used_bps.insert(p.clone());
+        }
+        for p in m.proj_beams.iter().take(1) {
             used_bps.insert(p.clone());
         }
     }
@@ -1835,6 +2693,24 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
     for p in build_beam_paths.iter().chain(&factory_beam_paths).flatten() {
         used_bps.insert(p.clone());
     }
+    let idle_list: BTreeSet<String> =
+        idle_paths.iter().map(|p| norm_asset_path(p)).filter(|p| valid_bps.contains(p)).collect();
+    used_bps.extend(idle_list.iter().cloned());
+    // Phase 208: the other weapons of per-weapon units.
+    for (uid, slots) in &slot_mappings {
+        // Phase 215: a timed charge draws its flash and charge lists on their own.
+        let timed = charge_timed_fx(uid);
+        for SlotPaths { m, .. } in slots {
+            let paths = m.muzzle.iter().take(3).chain(m.impact.iter().take(4)).chain(m.trails.iter().take(2));
+            let paths = paths.chain(m.poly_trails.iter().take(3)).chain(m.beams.iter().take(2));
+            let split = m.flash.iter().take(3).chain(m.charge.iter().take(3)).filter(|_| timed);
+            used_bps.extend(paths.chain(m.proj_beams.iter().take(1)).chain(split).cloned());
+        }
+    }
+    // Phase 207: the staged nuke sequences' emitters; Phase 217: the death emitters ride along.
+    let nuke_path = |n: &str| format!("effects/emitters/{n}_emit.bp");
+    let fa_seq = crate::nuke_fx::FA_EMITTERS.iter().chain(crate::death_fx::FA_EMITTERS);
+    used_bps.extend(fa_seq.map(|n| nuke_path(n)).filter(|p| valid_bps.contains(p)));
 
     // Parse all used effect blueprints in parallel.
     let used_list: Vec<String> = used_bps.into_iter().collect();
@@ -1847,42 +2723,28 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
     .flatten()
     .collect();
 
-    // Tally sprite textures by frequency + collect ramp textures.
-    let mut sprite_freq: HashMap<String, usize> = HashMap::new();
+    // Every sprite texture a parsed blueprint names (the candidates; the compiled effects pick
+    // what is drawn) and every ramp texture, read in one archive sweep.
+    let mut candidates: BTreeSet<String> = BTreeSet::new();
     let mut ramp_paths: BTreeSet<String> = BTreeSet::new();
     for bp in parsed_bps.values() {
-        match bp {
-            EffectBp::Emitter(e) => {
-                if !e.texture.is_empty() {
-                    *sprite_freq.entry(e.texture.clone()).or_insert(0) += 1;
-                }
-                if !e.ramp_texture.is_empty() {
-                    ramp_paths.insert(e.ramp_texture.clone());
-                }
-            }
-            EffectBp::Beam(b) => {
-                if !b.texture.is_empty() {
-                    *sprite_freq.entry(b.texture.clone()).or_insert(0) += 10; // prioritize beams
-                }
-            }
-            EffectBp::Trail(t) => {
-                if !t.repeat_texture.is_empty() {
-                    *sprite_freq.entry(t.repeat_texture.clone()).or_insert(0) += 2;
-                }
-                if !t.ramp_texture.is_empty() {
-                    ramp_paths.insert(t.ramp_texture.clone());
-                }
-            }
-            EffectBp::Other { .. } => {}
+        let (sprite, ramp) = match bp {
+            EffectBp::Emitter(e) => (e.texture.as_str(), e.ramp_texture.as_str()),
+            EffectBp::Trail(t) => (t.repeat_texture.as_str(), t.ramp_texture.as_str()),
+            EffectBp::Beam(b) => (b.texture.as_str(), ""),
+            EffectBp::Other { .. } => ("", ""),
+        };
+        if !sprite.is_empty() {
+            candidates.insert(sprite.to_string());
+        }
+        if !ramp.is_empty() {
+            ramp_paths.insert(ramp.to_string());
         }
     }
-
-    // Select up to MAX_VFX_TEX_LAYERS - 1 most-used sprite textures (layer 0 = fallback).
-    let mut sprite_ranked: Vec<(String, usize)> = sprite_freq.into_iter().collect();
-    sprite_ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    sprite_ranked.truncate(MAX_VFX_TEX_LAYERS.saturating_sub(1));
-    let wanted_tex: BTreeSet<String> =
-        sprite_ranked.iter().map(|(p, _)| p.clone()).chain(ramp_paths.iter().cloned()).collect();
+    for r in crate::nuke_fx::FA_LIGHT_RAMPS {
+        ramp_paths.insert(format!("textures/particles/{r}.dds"));
+    }
+    let wanted_tex: BTreeSet<String> = candidates.iter().chain(ramp_paths.iter()).cloned().collect();
 
     // Load DDS bytes from textures.scd (and effects.scd fallback).
     let mut raw_dds: HashMap<String, Vec<u8>> = HashMap::new();
@@ -1902,26 +2764,6 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         }
     }
 
-    // Decode sprite layers in parallel and resize to uniform VFX_TEX_SIZE x VFX_TEX_SIZE.
-    let sprite_names: Vec<String> = sprite_ranked.into_iter().map(|(p, _)| p).collect();
-    let decoded_sprites: Vec<Option<(String, RgbaImage)>> = par_map_ordered(&sprite_names, threads, |_, path| {
-        let bytes = raw_dds.get(path)?;
-        let img = decode_dds_rgba8(bytes).ok()?;
-        let resized = resize_rgba_bilinear(&img, VFX_TEX_SIZE, VFX_TEX_SIZE);
-        Some((path.clone(), resized))
-    });
-    let mut layers: Vec<RgbaImage> = Vec::with_capacity(decoded_sprites.len() + 1);
-    layers.push(make_fallback_sprite(VFX_TEX_SIZE));
-    let mut tex_layer_map: HashMap<String, u32> = HashMap::new();
-    for item in decoded_sprites.into_iter().flatten() {
-        if layers.len() >= MAX_VFX_TEX_LAYERS {
-            break;
-        }
-        let idx = layers.len() as u32;
-        tex_layer_map.insert(item.0, idx);
-        layers.push(item.1);
-    }
-
     // Decode ramp DDS images in parallel.
     let ramp_list: Vec<String> = ramp_paths.into_iter().collect();
     let ramp_images: HashMap<String, RgbaImage> = par_map_ordered(&ramp_list, threads, |_, path| {
@@ -1933,14 +2775,13 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
     .flatten()
     .collect();
 
+    // Sprite layers are placed after compiling ([`sprites::place`]): only what the compiled
+    // effects draw takes a layer.
     let compile_emitter = |path: &str| -> Option<CompiledEmitter> {
         let EffectBp::Emitter(bp) = parsed_bps.get(path)? else {
             return None;
         };
-        let (tex_layer, has_texture) = match tex_layer_map.get(&bp.texture) {
-            Some(&l) => (l, true),
-            None => (0, false),
-        };
+        let (tex_layer, has_texture) = (0, false);
         let ramp = if let Some(img) = ramp_images.get(&bp.ramp_texture) {
             let row = if img.height > 1 { (bp.ramp_select.mid_y().abs() / img.height as f32).fract() } else { 0.0 };
             ColorRamp::from_rgba_image(img, row)
@@ -1957,33 +2798,92 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         let EffectBp::Beam(bp) = parsed_bps.get(path)? else {
             return None;
         };
-        let (tex_layer, has_texture) = match tex_layer_map.get(&bp.texture) {
-            Some(&l) => (l, true),
-            None => (0, false),
-        };
+        let (tex_layer, has_texture) = (0, false);
         Some(CompiledBeam { bp: bp.clone(), tex_layer, has_texture })
     };
     let compile_trail = |path: &str| -> Option<CompiledTrail> {
         let EffectBp::Trail(bp) = parsed_bps.get(path)? else {
             return None;
         };
-        let (tex_layer, has_texture) = match tex_layer_map.get(&bp.repeat_texture) {
-            Some(&l) => (l, true),
-            None => (0, false),
-        };
-        let ramp =
-            ramp_images.get(&bp.ramp_texture).map(|img| ColorRamp::from_rgba_image(img, 0.0)).unwrap_or_default();
+        let (tex_layer, has_texture) = (0, false);
+        let ramp = ramp_images.get(&bp.ramp_texture).map(ColorRamp::from_rgba_image_for_trail).unwrap_or_default();
         Some(CompiledTrail { bp: bp.clone(), tex_layer, has_texture, ramp })
     };
 
-    let mut by_unit = HashMap::with_capacity(unit_mappings.len());
-    for (uid, m) in unit_mappings {
+    let compile_fx = |m: &WeaponEffectPaths| -> UnitWeaponFx {
         let muzzle = compile_emitters(&m.muzzle, 3);
         let impact = compile_emitters(&m.impact, 4);
         let trail_emitters = compile_emitters(&m.trails, 2);
-        let poly_trail = m.trails.iter().find_map(|p| compile_trail(p)).map(std::sync::Arc::new);
-        let beam = m.beams.iter().find_map(|p| compile_beam(p));
-        by_unit.insert(uid, UnitWeaponFx { muzzle, impact, trail_emitters, poly_trail, beam });
+        let mut poly_trails: Vec<std::sync::Arc<CompiledTrail>> =
+            m.poly_trails.iter().filter_map(|p| compile_trail(p)).take(3).map(std::sync::Arc::new).collect();
+        if poly_trails.is_empty() {
+            poly_trails = m.trails.iter().filter_map(|p| compile_trail(p)).take(3).map(std::sync::Arc::new).collect();
+        }
+        let proj_beam = m.proj_beams.iter().find_map(|p| compile_beam(p)).map(std::sync::Arc::new);
+        let mut compiled_beams: Vec<CompiledBeam> = m.beams.iter().filter_map(|p| compile_beam(p)).take(2).collect();
+        let beam = if compiled_beams.is_empty() { None } else { Some(compiled_beams.remove(0)) };
+        let extra_beams = compiled_beams;
+        UnitWeaponFx {
+            muzzle,
+            impact,
+            trail_emitters,
+            poly_trails,
+            proj_beam,
+            beam,
+            extra_beams,
+            trail_scale: m.trail_scale,
+            beam_lifetime: 0.0,
+            flash: Vec::new(),
+            charge: Vec::new(),
+            charge_lead: 0,
+        }
+    };
+    let mut by_unit = HashMap::with_capacity(unit_mappings.len());
+    for (uid, m) in &unit_mappings {
+        by_unit.insert(uid.clone(), compile_fx(m));
+    }
+
+    let mut by_slot: HashMap<String, Vec<SlotFx>> = HashMap::with_capacity(slot_mappings.len());
+    for (uid, slots) in &slot_mappings {
+        let timed = charge_timed_fx(uid);
+        let fx = slots
+            .iter()
+            .map(|sp| {
+                let flash = compile_emitters(&sp.m.flash, 3);
+                let lead = charge_lead_ticks(sp.m.charge_delay);
+                // FA plays `FxChargeMuzzleFlash` only when `MuzzleChargeDelay` > 0.
+                let charge = if lead > 0 { compile_emitters(&sp.m.charge, 3) } else { Vec::new() };
+                let ids = |v: &[CompiledEmitter]| v.iter().map(|e| e.bp.id.clone()).collect::<Vec<_>>();
+                let (fa_flash, fa_charge) = (ids(&flash), ids(&charge));
+                let mut fx = UnitWeaponFx { beam_lifetime: sp.life, ..compile_fx(&sp.m) };
+                if timed {
+                    // Phase 215: a shot without a timed charge before it plays FA's flash and
+                    // charge together (at most 3, the Phase 181 muzzle budget per spawn).
+                    fx.muzzle = flash.iter().chain(&charge).take(3).cloned().collect();
+                    fx.charge_lead = if charge.is_empty() { 0 } else { lead };
+                    fx.flash = flash;
+                    fx.charge = charge;
+                }
+                let n_charge = if lead > 0 { sp.m.charge.len() } else { 0 };
+                SlotFx {
+                    slot: sp.slot,
+                    label: sp.label.clone(),
+                    fa_counts: [
+                        if timed { sp.m.flash.len() } else { sp.m.muzzle.len() },
+                        sp.m.impact.len(),
+                        sp.m.beams.len(),
+                    ],
+                    fx,
+                    fa_flash,
+                    fa_charge,
+                    fa_flash_charge_counts: [sp.m.flash.len(), n_charge],
+                    fa_charge_lead: lead,
+                    fa_class: sp.m.script_class.clone(),
+                    fa_script_body: sp.m.script_body,
+                }
+            })
+            .collect();
+        by_slot.insert(uid.clone(), fx);
     }
 
     let shield_hit = std::array::from_fn(|i| compile_emitters(&shield_paths[i], 3));
@@ -1992,8 +2892,9 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         std::array::from_fn(|i| factory_beam_paths[i].iter().filter_map(|p| compile_beam(p)).collect());
     let build_sparks = std::array::from_fn(|i| compile_emitters(&build_spark_paths[i], 2));
 
-    EffectLibrary {
+    let mut lib = EffectLibrary {
         by_unit,
+        by_slot,
         shield_hit,
         build_beams,
         factory_build_beams,
@@ -2002,8 +2903,32 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         explosion_med: compile_emitters(&exp_med_paths, 4),
         explosion_large: compile_emitters(&exp_large_paths, 5),
         nuke: compile_emitters(&nuke_paths, 5),
-        texture_array: Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers }),
-    }
+        idle: idle_list.iter().filter_map(|p| Some((p.clone(), compile_emitter(p)?))).collect(),
+        nuke_fa: crate::nuke_fx::FA_EMITTERS
+            .iter()
+            .chain(crate::death_fx::FA_EMITTERS)
+            .filter_map(|n| Some((n.to_string(), compile_emitter(&nuke_path(n))?)))
+            .collect(),
+        nuke_ramps: crate::nuke_fx::FA_LIGHT_RAMPS
+            .iter()
+            .filter_map(|r| {
+                let img = ramp_images.get(&format!("textures/particles/{r}.dds"))?;
+                Some((r.to_string(), ColorRamp::from_rgba_image(img, 0.0)))
+            })
+            .collect(),
+        sprite_edges: Vec::new(),
+        texture_array: None,
+        sprite_budget: sprites::SpriteBudget::default(),
+    };
+    let load = |path: &str| {
+        let img = decode_dds_rgba8(raw_dds.get(path)?).ok()?;
+        Some(resize_rgba_bilinear(&img, VFX_TEX_SIZE, VFX_TEX_SIZE))
+    };
+    let layers = sprites::place(&mut lib, &candidates, MAX_VFX_TEX_LAYERS, threads, &load);
+    lib.sprite_edges = layers.iter().map(sprite_edge).collect();
+    lib.texture_array = Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers });
+    lib.sprite_budget.warn();
+    lib
 }
 
 // ---------------------------------------------------------------------------
@@ -2102,6 +3027,7 @@ pub fn compute_weapon_coverage(game_dir: &Path) -> Result<(CoverageReport, Vec<W
             &lua_idx.proj_classes,
             &lua_idx.templates,
             &valid_bps,
+            per_weapon_fx(&spec.unit_id),
         );
         report.total_weapons += 1;
         if !m.is_death {
@@ -2131,23 +3057,128 @@ pub const STRIP_FRAME_W: u32 = 256;
 pub const STRIP_FRAME_H: u32 = 192;
 
 /// Phase 144: evenly spaced capture times (seconds) over an effect's lifetime.
+/// Phase 207: the owner's frame times for nuke strips (s after impact; `0` = the first tick).
+pub const NUKE_STRIP_TIMES: [f32; 5] = [0.1, 1.0, 3.0, 6.0, 12.0];
+
 pub fn strip_frame_times(duration: f32, frames: usize) -> Vec<f32> {
     let n = frames.max(2);
     let d = if duration.is_finite() && duration > 0.0 { duration } else { 1.0 };
     (0..n).map(|i| d * i as f32 / (n - 1) as f32).collect()
 }
 
+/// Phase 181: flight profile for `farust effects strip projectile:<UNIT_ID>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjStripClass {
+    DirectFire,
+    Artillery,
+    Missile,
+    AntiAir,
+    Beam,
+}
+
+impl ProjStripClass {
+    /// Infers the projectile class from a catalog unit (or unit-id heuristic when no catalog is loaded).
+    pub fn classify(unit_id: &str, lib: &EffectLibrary, cat: Option<&crate::skirmish::Catalog>) -> Self {
+        let lower = unit_id.to_ascii_lowercase();
+        if let Some(u) = cat.and_then(|c| c.get(unit_id).or_else(|| c.get(&unit_id.to_ascii_uppercase()))) {
+            if u.weapons.iter().any(|w| w.beam) || lib.unit_weapon_fx(&u.id).is_some_and(|w| w.beam.is_some()) {
+                return Self::Beam;
+            }
+            if u.weapons.iter().any(|w| w.anti_air && !w.anti_surface) {
+                return Self::AntiAir;
+            }
+            // Phase 193: any FA ballistic artillery weapon (the T3 mobile artillery fell
+            // through to DirectFire).
+            if u.weapons.iter().any(|w| w.fire.arty.is_some()) {
+                return Self::Artillery;
+            }
+            if u.weapons.iter().any(|w| w.splash_radius > 0 && w.muzzle_velocity > 0)
+                && (lower.contains("0103")
+                    || lower.contains("2303")
+                    || lower.contains("mortar")
+                    || lower.contains("focus_drone")
+                    || lower.contains("overwatch")
+                    || lower.contains("wreck_cannon"))
+            {
+                return Self::Artillery;
+            }
+            if lower.contains("0111")
+                || lower.contains("2108")
+                || lower.contains("missile")
+                || lower.contains("silo")
+                || lower.contains("injector")
+                || lower.contains("boomer_pod")
+                || lower.contains("launch_rack")
+            {
+                return Self::Missile;
+            }
+        }
+        if lib.unit_weapon_fx(unit_id).is_some_and(|w| w.beam.is_some())
+            || matches!(
+                lower.as_str(),
+                "url0202"
+                    | "url0402"
+                    | "urb2301"
+                    | "ual0401"
+                    | "xsb2301"
+                    | "xes0307"
+                    | "lattice_conduit"
+                    | "lattice_arc_drone"
+                    | "lattice_prism_drone"
+                    | "bloom_strangler_vine"
+                    | "bloom_lancer_beetle"
+                    | "rustborn_rail_tripod"
+            )
+        {
+            return Self::Beam;
+        }
+        if lower.contains("0104")
+            || lower.contains("2204")
+            || lower.contains("2304")
+            || lower.contains("puffball")
+            || lower.contains("flak")
+            || lower.contains("tide_node")
+        {
+            return Self::AntiAir;
+        }
+        if lower.contains("0111")
+            || lower.contains("2108")
+            || lower.contains("missile")
+            || lower.contains("silo")
+            || lower.contains("injector")
+            || lower.contains("boomer_pod")
+            || lower.contains("launch_rack")
+        {
+            return Self::Missile;
+        }
+        if lower.contains("0103")
+            || lower.contains("l0304")
+            || lower.contains("2303")
+            || lower.contains("mortar")
+            || lower.contains("arty")
+            || lower.contains("focus_drone")
+        {
+            return Self::Artillery;
+        }
+        Self::DirectFire
+    }
+}
+
 /// What an `effects strip` snapshot shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StripKind {
-    /// A commander's death (the nuke sequence).
-    AcuDeath,
+    /// A commander's death (the nuke sequence; Phase 207: its faction's nuke look).
+    AcuDeath(crate::nuke_fx::NukeLook),
     /// Any other unit's death, scaled by its world radius in metres.
     Death,
-    /// A strategic-nuke impact.
-    NukeImpact,
+    /// A strategic-nuke impact (Phase 207: per faction look).
+    NukeImpact(crate::nuke_fx::NukeLook),
+    /// Phase 207: a nuke shot down by the given faction's anti-nuke.
+    NukeIntercept(crate::nuke_fx::NukeLook),
     /// The named unit type's primary-weapon impact.
     Impact(String),
+    /// Phase 181: full shot lifecycle (muzzle flash -> flight/beam -> impact & clean end).
+    Projectile(String, ProjStripClass),
 }
 
 /// Phase 144: peak live particles and the finished strip image of one render.
@@ -2161,7 +3192,7 @@ fn strip_spawn(vfx: &mut crate::vfx::VfxSystem, lib: &EffectLibrary, kind: &Stri
     let pos = [0.0, 0.6, 0.0];
     let up = [0.0, 1.0, 0.0];
     match kind {
-        StripKind::AcuDeath | StripKind::NukeImpact => {
+        StripKind::AcuDeath(_) | StripKind::NukeImpact(_) | StripKind::NukeIntercept(_) => {
             if !lib.nuke.is_empty() {
                 vfx.spawn_emitters(&lib.nuke, pos, up, 2.5, None, crate::vfx::FxClass::Burst);
             }
@@ -2186,19 +3217,121 @@ fn strip_spawn(vfx: &mut crate::vfx::VfxSystem, lib: &EffectLibrary, kind: &Stri
                 vfx.spawn_explosion(pos, 2.6);
             }
         }
+        StripKind::Projectile(_, _) => {}
     }
 }
 
-/// Phase 144: software-renders one effect into an 8-frame strip (side view, CPU particles;
-/// no GPU, no sim). Mirrors the death / impact spawns of `render_prep` so the strip shows
-/// what the game draws.
-pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> StripRender {
-    let (duration, extent) = match kind {
-        StripKind::AcuDeath | StripKind::NukeImpact => (12.0, 110.0),
-        StripKind::Death if radius_m >= 6.0 => (7.0, 52.0),
-        StripKind::Death => (4.0, 24.0),
-        StripKind::Impact(_) => (3.0, 24.0),
+/// Phase 181: software-rasterizes a soft glowing ribbon segment into the strip float RGB buffer.
+#[allow(clippy::too_many_arguments)]
+fn strip_draw_ribbon_seg(
+    buf: &mut [f32],
+    fw: usize,
+    fh: usize,
+    p0: [f32; 2],
+    p1: [f32; 2],
+    w0: f32,
+    w1: f32,
+    c0: [f32; 4],
+    c1: [f32; 4],
+    additive: bool,
+) {
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let len2 = dx * dx + dy * dy;
+    if len2 < 1e-4 {
+        return;
+    }
+    let max_w = w0.max(w1).max(1.2);
+    let x0 = (p0[0].min(p1[0]) - max_w - 1.0).floor().max(0.0) as usize;
+    let x1 = (p0[0].max(p1[0]) + max_w + 1.0).ceil().min((fw - 1) as f32) as usize;
+    let y0 = (p0[1].min(p1[1]) - max_w - 1.0).floor().max(0.0) as usize;
+    let y1 = (p0[1].max(p1[1]) + max_w + 1.0).ceil().min((fh - 1) as f32) as usize;
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let rx = px as f32 - p0[0];
+            let ry = py as f32 - p0[1];
+            let t = ((rx * dx + ry * dy) / len2).clamp(0.0, 1.0);
+            let cx = p0[0] + dx * t;
+            let cy = p0[1] + dy * t;
+            let dist = (px as f32 - cx).hypot(py as f32 - cy);
+            let hw = (w0 + (w1 - w0) * t) * 0.5;
+            if dist > hw {
+                continue;
+            }
+            let u = (dist / hw.max(0.5)).clamp(0.0, 1.0);
+            let c = [
+                c0[0] + (c1[0] - c0[0]) * t,
+                c0[1] + (c1[1] - c0[1]) * t,
+                c0[2] + (c1[2] - c0[2]) * t,
+                c0[3] + (c1[3] - c0[3]) * t,
+            ];
+            let idx = py * fw + px;
+            if additive {
+                let core = (-u * u * 5.0).exp();
+                let halo = (-u * u * 1.8).exp() * 0.45;
+                let a = (core + halo) * (1.0 - u * u) * c[3] * 1.35;
+                let hot = core * 0.45;
+                buf[idx * 3] += (c[0] + (1.0 - c[0]) * hot) * a;
+                buf[idx * 3 + 1] += (c[1] + (1.0 - c[1]) * hot) * a;
+                buf[idx * 3 + 2] += (c[2] + (1.0 - c[2]) * hot) * a;
+            } else {
+                let a = ((-u * u * 2.5).exp() * c[3]).clamp(0.0, 0.85);
+                buf[idx * 3] = buf[idx * 3] * (1.0 - a) + c[0] * a;
+                buf[idx * 3 + 1] = buf[idx * 3 + 1] * (1.0 - a) + c[1] * a;
+                buf[idx * 3 + 2] = buf[idx * 3 + 2] * (1.0 - a) + c[2] * a;
+            }
+        }
+    }
+}
+
+fn strip_draw_glow_disc(buf: &mut [f32], fw: usize, fh: usize, cx: f32, cy: f32, r: f32, col: [f32; 4]) {
+    let r = r.max(1.5);
+    let x0 = ((cx - r) as i32).max(0) as usize;
+    let x1 = ((cx + r) as i32).min(fw as i32 - 1).max(0) as usize;
+    let y0 = ((cy - r) as i32).max(0) as usize;
+    let y1 = ((cy + r) as i32).min(fh as i32 - 1).max(0) as usize;
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let d2 = ((px as f32 - cx) / r).powi(2) + ((py as f32 - cy) / r).powi(2);
+            if d2 > 1.0 {
+                continue;
+            }
+            let fall = (1.0 - d2).powf(1.6) * col[3] * 1.2;
+            let idx = py * fw + px;
+            buf[idx * 3] += col[0] * fall;
+            buf[idx * 3 + 1] += col[1] * fall;
+            buf[idx * 3 + 2] += col[2] * fall;
+        }
+    }
+}
+
+fn proj_strip_pos(cls: ProjStripClass, u: f32) -> [f32; 2] {
+    let u = u.clamp(0.0, 1.0);
+    let x = -11.0 + 22.0 * u;
+    let y = match cls {
+        ProjStripClass::DirectFire => 1.5,
+        ProjStripClass::Artillery => 1.3 + 9.2 * 4.0 * u * (1.0 - u),
+        ProjStripClass::Missile => {
+            let climb = (u * 5.0).min(1.0);
+            let dive = ((1.0 - u) * 3.5).min(1.0);
+            let arc = (climb * dive).powf(0.65);
+            1.4 + 7.5 * arc + 0.5 * (u * 12.0).sin() * arc
+        }
+        ProjStripClass::AntiAir => 1.2 + 11.5 * u,
+        ProjStripClass::Beam => 2.2,
     };
+    [x, y]
+}
+
+fn render_projectile_strip(lib: &EffectLibrary, unit_id: &str, cls: ProjStripClass) -> StripRender {
+    let duration = match cls {
+        ProjStripClass::DirectFire => 0.85,
+        ProjStripClass::Artillery => 2.1,
+        ProjStripClass::Missile => 2.0,
+        ProjStripClass::AntiAir => 0.75,
+        ProjStripClass::Beam => 1.2,
+    };
+    let extent = 28.0f32;
     let times = strip_frame_times(duration, STRIP_FRAMES);
     let (fw, fh) = (STRIP_FRAME_W as usize, STRIP_FRAME_H as usize);
     let mut img = RgbaImage {
@@ -2206,12 +3339,356 @@ pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> Str
         height: STRIP_FRAME_H,
         pixels: vec![0u8; (STRIP_FRAME_W * STRIP_FRAMES as u32 * STRIP_FRAME_H * 4) as usize],
     };
-    // Dark sky / ground background per frame.
+    let ground = (fh as f32 * 0.80) as usize;
     for f in 0..STRIP_FRAMES {
-        let ground = (fh as f32 * 0.78) as usize;
         for y in 0..fh {
             for x in 0..fw {
                 let i = (y * STRIP_FRAMES * fw + f * fw + x) * 4;
+                let (r, g, b) = if y >= ground { (24u8, 20, 15) } else { (10, 14, 22) };
+                img.pixels[i] = r;
+                img.pixels[i + 1] = g;
+                img.pixels[i + 2] = b;
+                img.pixels[i + 3] = 255;
+            }
+        }
+    }
+    let wfx = lib.unit_weapon_fx(unit_id).or_else(|| lib.unit_weapon_fx(&unit_id.to_ascii_uppercase()));
+    let style = crate::render_prep::projectile_style(unit_id, [0.45, 0.75, 1.0]);
+    let mut vfx = crate::vfx::VfxSystem::new();
+    let muzzle = proj_strip_pos(cls, 0.0);
+    let target = proj_strip_pos(cls, 1.0);
+    let fire_dir = [target[0] - muzzle[0], target[1] - muzzle[1], 0.0];
+    // Frame 0: muzzle flash at the muzzle.
+    if let Some(w) = wfx
+        && !w.muzzle.is_empty()
+    {
+        vfx.spawn_emitters(&w.muzzle, [muzzle[0], muzzle[1], 0.0], fire_dir, 0.85, None, crate::vfx::FxClass::Weapon);
+    } else {
+        vfx.spawn_muzzle_flash([muzzle[0], muzzle[1], 0.0], fire_dir, 0.85);
+    }
+
+    let ground_py = fh as f32 * 0.80;
+    let scale = fw as f32 / extent;
+    let to_px = |p: [f32; 2]| [fw as f32 * 0.5 + p[0] * scale, ground_py - p[1] * scale];
+    let mut peak = 0usize;
+    let mut t_prev = 0.0f32;
+    let mut impacted = false;
+
+    for (f, &t) in times.iter().enumerate() {
+        let dt = (t - t_prev).max(0.0);
+        if dt > 0.0 {
+            // Sub-step smoke/emitter trails during flight frames (frames 0..5).
+            let sub_steps = 4usize;
+            for s in 0..sub_steps {
+                let ts = t_prev + dt * ((s + 1) as f32 / sub_steps as f32);
+                vfx.step(dt / sub_steps as f32);
+                let frac = (ts / (duration * 0.76)).clamp(0.0, 1.0);
+                if cls != ProjStripClass::Beam && frac < 1.0 {
+                    let p = proj_strip_pos(cls, frac);
+                    if cls == ProjStripClass::Missile || cls == ProjStripClass::Artillery {
+                        if let Some(w) = wfx
+                            && !w.trail_emitters.is_empty()
+                        {
+                            vfx.spawn_emitter(
+                                &w.trail_emitters[0],
+                                [p[0], p[1], 0.0],
+                                [-1.0, 0.0, 0.0],
+                                0.65 * w.trail_scale,
+                                None,
+                                crate::vfx::FxClass::Trail,
+                            );
+                        } else {
+                            vfx.spawn_missile_trail([p[0], p[1], 0.0]);
+                        }
+                    } else if let Some(w) = wfx
+                        && !w.trail_emitters.is_empty()
+                        && s % 2 == 0
+                    {
+                        vfx.spawn_emitter(
+                            &w.trail_emitters[0],
+                            [p[0], p[1], 0.0],
+                            [-1.0, 0.0, 0.0],
+                            0.55 * w.trail_scale,
+                            None,
+                            crate::vfx::FxClass::Trail,
+                        );
+                    }
+                }
+            }
+            t_prev = t;
+        }
+        // Trigger impact on frame 6 (and for beams, active during frames 1..5, off on 6..7).
+        let flight_u = f as f32 / 5.5;
+        if cls == ProjStripClass::Beam && f == 1 && !impacted {
+            impacted = true;
+            if let Some(w) = wfx
+                && !w.impact.is_empty()
+            {
+                vfx.spawn_emitters(
+                    &w.impact,
+                    [target[0], target[1], 0.0],
+                    [-1.0, 0.0, 0.0],
+                    0.9,
+                    None,
+                    crate::vfx::FxClass::Burst,
+                );
+            } else {
+                vfx.spawn_explosion([target[0], target[1], 0.0], 1.2);
+            }
+        } else if cls != ProjStripClass::Beam && f == 6 && !impacted {
+            impacted = true;
+            if let Some(w) = wfx
+                && !w.impact.is_empty()
+            {
+                vfx.spawn_emitters(
+                    &w.impact,
+                    [target[0], target[1], 0.0],
+                    [0.0, 1.0, 0.0],
+                    1.15,
+                    None,
+                    crate::vfx::FxClass::Burst,
+                );
+            } else {
+                vfx.spawn_explosion([target[0], target[1], 0.0], 1.8);
+            }
+        }
+        peak = peak.max(vfx.active_count());
+
+        let mut buf = vec![0.0f32; fw * fh * 3];
+        // Draw particles first (smoke, muzzle flash, impact).
+        for slot in 0..vfx.slot_count() {
+            let Some(p) = vfx.particle(slot) else { continue };
+            let frac = if p.lifetime > 0.0 { (p.age / p.lifetime).clamp(0.0, 1.0) } else { 1.0 };
+            let size = p.size_start + (p.size_end - p.size_start) * frac;
+            let col = p.ramp.sample(frac);
+            if col[3] <= 0.01 || size <= 0.0 {
+                continue;
+            }
+            let cx = fw as f32 * 0.5 + p.pos[0] * scale;
+            let cy = ground_py - p.pos[1] * scale;
+            let rx = (size * 0.5 * scale).max(1.2);
+            let ry = if p.flat { (rx * 0.25).max(1.0) } else { rx };
+            let additive = p.mode == 0.0 || p.mode == 5.0 || p.mode == 2.0;
+            let x0 = ((cx - rx) as i32).max(0) as usize;
+            let x1 = ((cx + rx) as i32).min(fw as i32 - 1).max(0) as usize;
+            let y0 = ((cy - ry) as i32).max(0) as usize;
+            let y1 = ((cy + ry) as i32).min(fh as i32 - 1).max(0) as usize;
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let dx = (px as f32 - cx) / rx;
+                    let dy = (py as f32 - cy) / ry;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 > 1.0 {
+                        continue;
+                    }
+                    let fall = (1.0 - d2).powf(1.5) * col[3];
+                    let idx = py * fw + px;
+                    if additive {
+                        buf[idx * 3] += col[0] * fall;
+                        buf[idx * 3 + 1] += col[1] * fall;
+                        buf[idx * 3 + 2] += col[2] * fall;
+                    } else {
+                        let a = fall.clamp(0.0, 0.85);
+                        buf[idx * 3] = buf[idx * 3] * (1.0 - a) + col[0] * a;
+                        buf[idx * 3 + 1] = buf[idx * 3 + 1] * (1.0 - a) + col[1] * a;
+                        buf[idx * 3 + 2] = buf[idx * 3 + 2] * (1.0 - a) + col[2] * a;
+                    }
+                }
+            }
+        }
+
+        // Draw active beam (frames 1..=5) OR in-flight projectile + trails (frames 0..=5).
+        if cls == ProjStripClass::Beam {
+            if (1..=5).contains(&f) {
+                let a = to_px(muzzle);
+                let b = to_px(target);
+                if let Some(bm) = wfx.and_then(|w| w.beam.as_ref()) {
+                    let w_px = (bm.bp.thickness * 4.8 * scale).clamp(3.0, 18.0);
+                    let c0 = [
+                        bm.bp.start_color[0],
+                        bm.bp.start_color[1],
+                        bm.bp.start_color[2],
+                        bm.bp.start_color[3].max(0.75),
+                    ];
+                    let c1 = [bm.bp.end_color[0], bm.bp.end_color[1], bm.bp.end_color[2], bm.bp.end_color[3].max(0.75)];
+                    strip_draw_ribbon_seg(&mut buf, fw, fh, a, b, w_px, w_px, c0, c1, bm.bp.blend_mode.is_additive());
+                    strip_draw_glow_disc(&mut buf, fw, fh, a[0], a[1], 7.0, c0);
+                    strip_draw_glow_disc(&mut buf, fw, fh, b[0], b[1], 9.0, c1);
+                } else {
+                    strip_draw_ribbon_seg(&mut buf, fw, fh, a, b, 5.5, 5.5, style.beam, style.beam, true);
+                    strip_draw_glow_disc(&mut buf, fw, fh, a[0], a[1], 7.0, style.muzzle);
+                    strip_draw_glow_disc(&mut buf, fw, fh, b[0], b[1], 9.0, style.beam);
+                }
+            } else if f == 0 {
+                let a = to_px(muzzle);
+                strip_draw_glow_disc(&mut buf, fw, fh, a[0], a[1], 9.0, style.muzzle);
+            }
+        } else if f <= 5 {
+            let u_cur = (flight_u).clamp(0.02, 0.96);
+            let head_w = proj_strip_pos(cls, u_cur);
+            let head_px = to_px(head_w);
+            let dist_tr = (head_w[0] - muzzle[0]).hypot(head_w[1] - muzzle[1]);
+            if f == 0 {
+                let mpx = to_px(muzzle);
+                strip_draw_glow_disc(&mut buf, fw, fh, mpx[0], mpx[1], 8.5, style.muzzle);
+            }
+            let mut drew_fa = false;
+            if let Some(w) = wfx {
+                for poly in &w.poly_trails {
+                    let tlen = poly.bp.trail_length.min(dist_tr);
+                    if tlen < 0.08 {
+                        continue;
+                    }
+                    let du = (tlen / 23.0).min(u_cur);
+                    let w_px = (poly.bp.size * 3.2 * scale).clamp(2.4, 14.0);
+                    let add = poly.bp.blend_mode.is_additive();
+                    for k in 0..4usize {
+                        let t0 = k as f32 / 4.0;
+                        let t1 = (k + 1) as f32 / 4.0;
+                        let p0 = to_px(proj_strip_pos(cls, (u_cur - du * t0).max(0.0)));
+                        let p1 = to_px(proj_strip_pos(cls, (u_cur - du * t1).max(0.0)));
+                        let mut c0 = poly.ramp.sample(t0);
+                        let mut c1 = poly.ramp.sample(t1);
+                        c0[3] *= 1.0 - t0;
+                        c1[3] *= 1.0 - t1;
+                        strip_draw_ribbon_seg(
+                            &mut buf,
+                            fw,
+                            fh,
+                            p0,
+                            p1,
+                            w_px * (1.0 - 0.6 * t0),
+                            w_px * (1.0 - 0.6 * t1),
+                            c0,
+                            c1,
+                            add,
+                        );
+                    }
+                    drew_fa = true;
+                }
+                if let Some(pb) = w.proj_beam.as_ref().filter(|b| b.bp.length <= 30.0) {
+                    let blen = pb.bp.length.min(dist_tr + 0.3);
+                    let du = (blen / 23.0).min(u_cur);
+                    let tail_px = to_px(proj_strip_pos(cls, (u_cur - du).max(0.0)));
+                    let w_px = (pb.bp.thickness * 5.0 * scale).clamp(2.8, 12.0);
+                    let c0 = [
+                        pb.bp.start_color[0],
+                        pb.bp.start_color[1],
+                        pb.bp.start_color[2],
+                        pb.bp.start_color[3].max(0.8),
+                    ];
+                    let c1 = [pb.bp.end_color[0], pb.bp.end_color[1], pb.bp.end_color[2], 0.0];
+                    strip_draw_ribbon_seg(&mut buf, fw, fh, head_px, tail_px, w_px, w_px * 0.3, c0, c1, true);
+                    drew_fa = true;
+                }
+            }
+            if !drew_fa {
+                let (max_l, w_px, hc, tc) = match cls {
+                    ProjStripClass::Artillery => (3.0f32, 4.2, style.arty_head, style.arty_tail),
+                    ProjStripClass::Missile => (2.0f32, 4.0, [1.0, 0.95, 0.75, 0.98], style.exhaust),
+                    ProjStripClass::AntiAir => (3.4f32, 3.2, style.aa_head, style.aa_tail),
+                    _ => (3.8f32, 3.8, style.head, style.tail),
+                };
+                let tlen = max_l.min(dist_tr + 0.25);
+                let du = (tlen / 23.0).min(u_cur);
+                for k in 0..4usize {
+                    let t0 = k as f32 / 4.0;
+                    let t1 = (k + 1) as f32 / 4.0;
+                    let p0 = to_px(proj_strip_pos(cls, (u_cur - du * t0).max(0.0)));
+                    let p1 = to_px(proj_strip_pos(cls, (u_cur - du * t1).max(0.0)));
+                    let mix = |a: [f32; 4], b: [f32; 4], t: f32| {
+                        [
+                            a[0] + (b[0] - a[0]) * t,
+                            a[1] + (b[1] - a[1]) * t,
+                            a[2] + (b[2] - a[2]) * t,
+                            (a[3] + (b[3] - a[3]) * t) * (1.0 - t),
+                        ]
+                    };
+                    strip_draw_ribbon_seg(
+                        &mut buf,
+                        fw,
+                        fh,
+                        p0,
+                        p1,
+                        w_px * (1.0 - 0.65 * t0),
+                        w_px * (1.0 - 0.65 * t1),
+                        mix(hc, tc, t0),
+                        mix(hc, tc, t1),
+                        true,
+                    );
+                }
+            }
+            let core_col = match cls {
+                ProjStripClass::Artillery => style.arty_head,
+                ProjStripClass::Missile => style.exhaust,
+                ProjStripClass::AntiAir => style.aa_head,
+                _ => style.glow,
+            };
+            strip_draw_glow_disc(
+                &mut buf,
+                fw,
+                fh,
+                head_px[0],
+                head_px[1],
+                if cls == ProjStripClass::Artillery { 6.0 } else { 4.8 },
+                core_col,
+            );
+        }
+
+        for y in 0..fh {
+            for x in 0..fw {
+                let idx = y * fw + x;
+                let i = (y * STRIP_FRAMES * fw + f * fw + x) * 4;
+                for c in 0..3 {
+                    let v = (buf[idx * 3 + c] * 255.0).clamp(0.0, 255.0) as u8;
+                    img.pixels[i + c] = img.pixels[i + c].saturating_add(v);
+                }
+            }
+        }
+    }
+    StripRender { image: img, peak_particles: peak, duration }
+}
+
+/// Phase 144: software-renders one effect into an 8-frame strip (side view, CPU particles;
+/// no GPU, no sim). Mirrors the death / impact spawns of `render_prep` so the strip shows
+/// what the game draws.
+pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> StripRender {
+    if let StripKind::Projectile(unit_id, cls) = kind {
+        return render_projectile_strip(lib, unit_id, *cls);
+    }
+    // Phase 207: nukes play FA's staged sequence, framed at the owner's 0 / 1 / 3 / 6 / 12 s.
+    let spot = [0.0, 0.6, 0.0];
+    let mut seq = match kind {
+        StripKind::AcuDeath(l) | StripKind::NukeImpact(l) if crate::nuke_fx::enabled() => {
+            Some(crate::nuke_fx::NukeSequence::impact(spot, *l))
+        }
+        StripKind::NukeIntercept(l) => Some(crate::nuke_fx::NukeSequence::intercept([0.0, 14.0, 0.0], *l)),
+        _ => None,
+    };
+    let (duration, extent) = match kind {
+        // The interceptor burst is a few metres wide: framed closer than the nuke.
+        StripKind::NukeIntercept(_) => (12.0, 60.0),
+        _ if seq.is_some() => (12.0, 240.0),
+        StripKind::AcuDeath(_) | StripKind::NukeImpact(_) => (12.0, 110.0),
+        StripKind::Death if radius_m >= 6.0 => (7.0, 52.0),
+        StripKind::Death => (4.0, 24.0),
+        StripKind::Impact(_) => (3.0, 24.0),
+        StripKind::Projectile(_, _) => unreachable!(),
+    };
+    let times = if seq.is_some() { NUKE_STRIP_TIMES.to_vec() } else { strip_frame_times(duration, STRIP_FRAMES) };
+    let frames = times.len();
+    let (fw, fh) = (STRIP_FRAME_W as usize, STRIP_FRAME_H as usize);
+    let mut img = RgbaImage {
+        width: STRIP_FRAME_W * frames as u32,
+        height: STRIP_FRAME_H,
+        pixels: vec![0u8; (STRIP_FRAME_W * frames as u32 * STRIP_FRAME_H * 4) as usize],
+    };
+    // Dark sky / ground background per frame.
+    for f in 0..frames {
+        let ground = (fh as f32 * 0.78) as usize;
+        for y in 0..fh {
+            for x in 0..fw {
+                let i = (y * frames * fw + f * fw + x) * 4;
                 let (r, g, b) = if y >= ground { (26u8, 20, 13) } else { (10, 13, 20) };
                 img.pixels[i] = r;
                 img.pixels[i + 1] = g;
@@ -2221,11 +3698,22 @@ pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> Str
         }
     }
     let mut vfx = crate::vfx::VfxSystem::new();
-    strip_spawn(&mut vfx, lib, kind, radius_m);
+    if seq.is_none() {
+        strip_spawn(&mut vfx, lib, kind, radius_m);
+    }
     let mut peak = 0usize;
     let mut t_prev = 0.0f32;
     for (f, &t) in times.iter().enumerate() {
-        if t > t_prev {
+        if let Some(sq) = seq.as_mut() {
+            // 10 Hz, like the sim-paced live view.
+            while t_prev < t - 1e-4 {
+                let dt = (t - t_prev).min(0.1);
+                sq.advance(dt, &mut vfx, lib);
+                vfx.step(dt);
+                t_prev += dt;
+                peak = peak.max(vfx.active_count());
+            }
+        } else if t > t_prev {
             vfx.step(t - t_prev);
             t_prev = t;
         }
@@ -2277,7 +3765,7 @@ pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> Str
         for y in 0..fh {
             for x in 0..fw {
                 let idx = y * fw + x;
-                let i = (y * STRIP_FRAMES * fw + f * fw + x) * 4;
+                let i = (y * frames * fw + f * fw + x) * 4;
                 for c in 0..3 {
                     let v = (buf[idx * 3 + c] * 255.0).clamp(0.0, 255.0) as u8;
                     img.pixels[i + c] = img.pixels[i + c].saturating_add(v);
@@ -2316,40 +3804,109 @@ pub fn write_indexed_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
 fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
     let pos = args.iter().position(|a| a == "strip").expect("strip present");
     let target = args.get(pos + 1).filter(|a| !a.starts_with("--")).ok_or_else(|| {
-        "usage: farust effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png] [GAME_DIR]".to_string()
+        "usage: farust effects strip <UNIT_ID|impact:UNIT_ID|projectile:UNIT_ID|NUKE [--faction F] [--intercept]> [--mod DIR] [--out FILE.png] [GAME_DIR]".to_string()
     })?;
-    let out = args
+    let flag_val = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let out = flag_val("--out").map_or_else(|| std::path::PathBuf::from("effects-strip.png"), std::path::PathBuf::from);
+    let mod_dirs: Vec<std::path::PathBuf> = args
         .iter()
-        .position(|a| a == "--out")
-        .and_then(|i| args.get(i + 1))
-        .map_or_else(|| std::path::PathBuf::from("effects-strip.png"), std::path::PathBuf::from);
-    let game_dir = args
-        .iter()
-        .skip(pos + 2)
-        .find(|a| !a.starts_with("--") && args.iter().position(|x| x == "--out").is_none_or(|o| args[o + 1] != **a))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(scd::default_game_dir);
+        .enumerate()
+        .filter_map(|(i, a)| (a == "--mod").then(|| args.get(i + 1).map(std::path::PathBuf::from)).flatten())
+        .collect();
+    let mut skip_next = false;
+    let mut game_dir_opt = None;
+    for a in args.iter().skip(pos + 2) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--out" || a == "--mod" || a == "--faction" {
+            skip_next = true;
+            continue;
+        }
+        if !a.starts_with("--") {
+            game_dir_opt = Some(std::path::PathBuf::from(a));
+            break;
+        }
+    }
+    let game_dir = game_dir_opt.unwrap_or_else(scd::default_game_dir);
     let has_fa = scd::gamedata_dir(&game_dir).join("units.scd").is_file();
-    let (kind, unit_id, radius_m) = if let Some(id) = target.strip_prefix("impact:") {
+    let catalog = if has_fa || !mod_dirs.is_empty() {
+        let mut loaded_mods = Vec::with_capacity(mod_dirs.len());
+        for d in &mod_dirs {
+            loaded_mods.push(crate::mods::Mod::load_dir(d).map_err(|e| format!("{}: {e}", d.display()))?);
+        }
+        if has_fa {
+            crate::skirmish::Catalog::load_with_mods(&game_dir, &loaded_mods).ok()
+        } else {
+            crate::skirmish::Catalog::from_roots_with_mods(&game_dir, std::collections::BTreeMap::new(), &loaded_mods)
+                .ok()
+        }
+    } else {
+        None
+    };
+
+    let (kind, unit_id, radius_m) = if let Some(id) = target.strip_prefix("projectile:") {
+        let lookup_id = if catalog.as_ref().is_some_and(|c| c.get(id).is_some()) {
+            id.to_string()
+        } else {
+            id.to_ascii_uppercase()
+        };
+        let lib_tmp = if has_fa {
+            load_effect_library(&game_dir, std::slice::from_ref(&lookup_id))
+        } else {
+            EffectLibrary::default()
+        };
+        let cls = ProjStripClass::classify(&lookup_id, &lib_tmp, catalog.as_ref());
+        let r = render_strip(&lib_tmp, &StripKind::Projectile(lookup_id.clone(), cls), 2.0);
+        if let Some(parent) = out.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        write_indexed_png(&r.image, &out)?;
+        println!(
+            "effects strip {target}: kind=Projectile({lookup_id}, {cls:?}) frames={STRIP_FRAMES} over {:.2}s peak_particles={} -> {}",
+            r.duration,
+            r.peak_particles,
+            out.display()
+        );
+        return Ok(());
+    } else if let Some(id) = target.strip_prefix("impact:") {
         let id = id.to_ascii_uppercase();
         (StripKind::Impact(id.clone()), id, 2.0)
     } else if target.eq_ignore_ascii_case("NUKE") {
-        (StripKind::NukeImpact, "NUKE".to_string(), 30.0)
+        // Phase 207: `--faction F` picks the nuke look (default UEF), `--intercept` the
+        // defender's interceptor burst instead.
+        let look = flag_val("--faction")
+            .map(|f| crate::nuke_fx::NukeLook::from_key(&f).ok_or_else(|| format!("unknown nuke look {f}")))
+            .transpose()?
+            .unwrap_or(crate::nuke_fx::NukeLook::Uef);
+        if args.iter().any(|a| a == "--intercept") {
+            (StripKind::NukeIntercept(look), "NUKE".to_string(), 30.0)
+        } else {
+            (StripKind::NukeImpact(look), "NUKE".to_string(), 30.0)
+        }
     } else {
         let id = target.to_ascii_uppercase();
-        let (is_acu, radius) = if has_fa {
-            crate::skirmish::Catalog::load(&game_dir)
-                .ok()
-                .and_then(|c| {
-                    c.get(&id).map(|t| {
-                        (t.role == crate::skirmish::Role::Commander, t.radius as f32 / crate::sim::SCALE as f32)
-                    })
-                })
-                .unwrap_or((id.ends_with("0001") && id.len() == 7, 2.0))
+        let (is_acu, radius) = catalog
+            .as_ref()
+            .and_then(|c| {
+                c.get(&id)
+                    .map(|t| (t.role == crate::skirmish::Role::Commander, t.radius as f32 / crate::sim::SCALE as f32))
+            })
+            .unwrap_or((id.ends_with("0001") && id.len() == 7, 2.0));
+        if is_acu {
+            let look = match id.get(..2) {
+                Some("UA") => crate::nuke_fx::NukeLook::Aeon,
+                Some("UR") => crate::nuke_fx::NukeLook::Cybran,
+                Some("XS") => crate::nuke_fx::NukeLook::Seraphim,
+                _ => crate::nuke_fx::NukeLook::Uef,
+            };
+            (StripKind::AcuDeath(look), id, radius)
         } else {
-            (id.ends_with("0001") && id.len() == 7, 2.0)
-        };
-        if is_acu { (StripKind::AcuDeath, id, radius) } else { (StripKind::Death, id, radius) }
+            (StripKind::Death, id, radius)
+        }
     };
     let lib =
         if has_fa { load_effect_library(&game_dir, std::slice::from_ref(&unit_id)) } else { EffectLibrary::default() };
@@ -2361,7 +3918,8 @@ fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
     }
     write_indexed_png(&r.image, &out)?;
     println!(
-        "effects strip {target}: kind={kind:?} frames={STRIP_FRAMES} over {:.1}s peak_particles={} -> {}",
+        "effects strip {target}: kind={kind:?} frames={} over {:.1}s peak_particles={} -> {}",
+        r.image.width / STRIP_FRAME_W,
         r.duration,
         r.peak_particles,
         out.display()
@@ -2373,6 +3931,9 @@ fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
 pub fn cmd_effects(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "strip") {
         return cmd_effects_strip(args);
+    }
+    if args.get(2).is_some_and(|a| a == "sprites") {
+        return sprites::cmd(args);
     }
     let do_check = args.iter().any(|a| a == "--check");
     let do_coverage = args.iter().any(|a| a == "--coverage");
@@ -2435,6 +3996,220 @@ pub fn cmd_effects(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 215: a unit script's local class aliases resolve to the real weapon class, and
+    /// FA's charge flash is read apart from the muzzle flash (per-field inheritance).
+    #[test]
+    fn unit_script_aliases_and_charge_flash_parse_apart() {
+        let a = parse_unit_script_aliases(
+            "local AWeapons = import('/lua/aeonweapons.lua')\n\
+             local ADFCannonOblivionWeapon = AWeapons.ADFCannonOblivionWeapon02\n\
+             local CDFLaserDisintegratorWeapon = import('/lua/cybranweapons.lua').CDFLaserDisintegratorWeapon01\n\
+             local Same = x.Same\n\
+             local U = Class(Base) {}\n",
+        );
+        assert_eq!(a.get("ADFCannonOblivionWeapon").map(String::as_str), Some("ADFCannonOblivionWeapon02"));
+        assert_eq!(a.get("CDFLaserDisintegratorWeapon").map(String::as_str), Some("CDFLaserDisintegratorWeapon01"));
+        assert!(!a.contains_key("AWeapons") && !a.contains_key("Same") && !a.contains_key("U"));
+        let mut classes = HashMap::new();
+        parse_lua_class_fx(
+            "Base = Class(W) {\n    FxMuzzleFlash = {'/e/base_flash_emit.bp'},\n    FxChargeMuzzleFlash = EffectTemplate.BaseCharge,\n}\n\
+             Kid = Class(Base) {\n    FxChargeMuzzleFlash = {},\n}\n\
+             Gun = Class(Base) {\n    FxChargeMuzzleFlash = {\n        '/e/c1_emit.bp',\n        '/e/c2_emit.bp',\n    },\n}\n",
+            &mut classes,
+        );
+        let gun = resolve_class_fx("Gun", &classes);
+        assert_eq!(gun.direct_bp_charge.len(), 2);
+        assert_eq!(gun.direct_bp_flash.len(), 1, "the flash is inherited from Base");
+        // `{}` overrides the parent's charge flash (FA class tables), the flash stays inherited.
+        let kid = resolve_class_fx("Kid", &classes);
+        assert!(kid.charge_set && kid.charge.is_empty() && kid.direct_bp_charge.is_empty());
+        assert_eq!(kid.direct_bp_flash.len(), 1);
+        let base = resolve_class_fx("Base", &classes);
+        assert_eq!(base.charge, vec!["BaseCharge".to_string()]);
+    }
+
+    /// Follow-up to Phase 214: a unit script's weapon body overrides effect fields of its base
+    /// class (top-level fields only; the header's `{` may sit on the next line; `{}` sets none).
+    #[test]
+    fn unit_script_weapon_bodies_read_top_level_fields() {
+        let b = parse_unit_script_weapon_bodies(
+            "UEL0401 = Class(TMobileFactoryUnit) {\n\
+             \x20   Weapons = {\n\
+             \x20       RightTurret01 = Class(TDFGaussCannonWeapon) {},\n\
+             \x20       RightRiotgun = Class(TDFRiotWeapon) {\n\
+             \x20           FxMuzzleFlash = EffectTemplate.TRiotGunMuzzleFxTank\n\
+             \x20       },\n\
+             \x20       MissileWeapon = Class(TIFCruiseMissileUnpackingLauncher)\n\
+             \x20       {\n\
+             \x20           FxMuzzleFlash = {'/effects/emitters/terran_mobile_missile_launch_01_emit.bp'},\n\
+             \x20           IdleState = State(X.IdleState) {\n\
+             \x20               FxChargeMuzzleFlash = {'/effects/emitters/nested_emit.bp'},\n\
+             \x20           },\n\
+             \x20       },\n\
+             \x20       MainGun = Class(CIFArtilleryWeapon) {\n\
+             \x20           FxMuzzleFlash = {\n\
+             \x20               '/effects/emitters/a_emit.bp',\n\
+             \x20               '/effects/emitters/b_emit.bp',\n\
+             \x20           },\n\
+             \x20           FxMuzzleFlashScale = 0.5,\n\
+             \x20       },\n\
+             \x20   },\n\
+             \x20   FxDamageScale = 2.5,\n\
+             }\n",
+        );
+        let mut keys: Vec<&String> = b.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["maingun", "missileweapon", "rightriotgun"]);
+        let riot = &b["rightriotgun"];
+        assert!(riot.flash_set && riot.flash == ["TRiotGunMuzzleFxTank"]);
+        assert_eq!(riot.parent.as_deref(), Some("TDFRiotWeapon"));
+        let ml = &b["missileweapon"];
+        assert_eq!(ml.direct_bp_flash, ["effects/emitters/terran_mobile_missile_launch_01_emit.bp"]);
+        assert!(!ml.charge_set && ml.direct_bp_charge.is_empty(), "a nested state's field is not the weapon's");
+        assert_eq!(b["maingun"].direct_bp_flash.len(), 2);
+        // A body over a base class: the body's flash, the base's other fields.
+        let mut classes = HashMap::new();
+        parse_lua_class_fx(
+            "TDFRiotWeapon = Class(W) {\n    FxMuzzleFlash = EffectTemplate.TRiotGunMuzzleFx,\n    BeamType = X.Beam,\n}\n",
+            &mut classes,
+        );
+        let mut body = riot.clone();
+        body.parent = Some("TDFRiotWeapon".into());
+        classes.insert("uel0401.rightriotgun".into(), body);
+        let r = resolve_class_fx("uel0401.rightriotgun", &classes);
+        assert_eq!(r.flash, ["TRiotGunMuzzleFxTank"]);
+        assert_eq!(r.beam_type.as_deref(), Some("Beam"));
+    }
+
+    /// Follow-up to Phase 214, measured on FA data: the effect loader's weapon class for every
+    /// entry of every FA unit script against the parity harness's own reading of the raw Lua
+    /// ([`crate::weapon_fire::script_weapons`]). The map the render uses now agrees for all four
+    /// factions (Cybran / UEF with the script's own weapon body read); the trunk's unresolved map
+    /// misread exactly the Cybran / UEF entries pinned below.
+    #[test]
+    fn followup_214_unit_script_classes_match_the_raw_lua_on_fa_data() {
+        let g = crate::scd::default_game_dir();
+        let units_scd = crate::scd::gamedata_dir(&g).join("units.scd");
+        if !units_scd.is_file() {
+            eprintln!("skipping: no FA install (set FA_PATH)");
+            return;
+        }
+        let idx = load_lua_effect_index(&g);
+        let scripts = crate::scd::read_scd_matching(&units_scd, |n| n.to_ascii_lowercase().ends_with("_script.lua"))
+            .expect("units.scd");
+        let (mut bad, mut old_wrong, mut bodies) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+        let mut checked = 0;
+        for (name, bytes) in scripts {
+            let file = norm_asset_path(&name);
+            let Some(uid) = file.rsplit('/').next().and_then(|f| f.strip_suffix("_script.lua")) else {
+                continue;
+            };
+            let read_body = SCRIPT_BODY_FACTIONS.contains(&Faction::from_unit_id(uid));
+            for (label, sw) in crate::weapon_fire::script_weapons(&String::from_utf8_lossy(&bytes)) {
+                if sw.local_class {
+                    continue; // URL0303's EMP death weapon: a class of the script itself.
+                }
+                checked += 1;
+                let key = (uid.to_string(), label.clone());
+                let tag = format!("{} {label}", uid.to_ascii_uppercase());
+                let Some(now) = idx.unit_script_weapons_fa.get(&key) else {
+                    bad.push(format!("{tag}: no loader entry"));
+                    continue;
+                };
+                let body = now.contains('.');
+                let class = if body {
+                    idx.weapon_classes.get(now).and_then(|c| c.parent.clone()).unwrap_or_default()
+                } else {
+                    now.clone()
+                };
+                if class != sw.class {
+                    bad.push(format!("{tag}: loader {class} / script {}", sw.class));
+                }
+                if body != (read_body && !sw.fields.is_empty()) {
+                    bad.push(format!("{tag}: loader body {body} / script fields {:?}", sw.fields));
+                }
+                if read_body {
+                    if idx.unit_script_weapons.get(&key) != Some(&sw.class) {
+                        old_wrong.insert(tag.clone());
+                    }
+                    if body {
+                        bodies.insert(tag);
+                    }
+                }
+            }
+        }
+        assert!(checked > 400, "{checked} script entries");
+        assert!(bad.is_empty(), "loader against the raw script:\n{}", bad.join("\n"));
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        assert_eq!(
+            old_wrong,
+            set(&[
+                "DEL0204 grenade",
+                "UEL0401 leftturret01",
+                "UEL0401 leftturret02",
+                "UEL0401 rightturret01",
+                "UEL0401 rightturret02",
+                "UES0302 backturret",
+                "UES0302 frontturret01",
+                "UES0302 frontturret02",
+                "URL0301 rightdisintegrator",
+                "URL0303 disintigrator",
+                "XEB2306 maingun",
+                "XRA0105 maingun",
+                "XRA0305 disintegrator01",
+                "XRA0305 disintegrator02",
+            ]),
+            "the trunk's class misreads (aliases)"
+        );
+        assert_eq!(
+            bodies,
+            set(&[
+                "UEB2108 cruisemissile",
+                "UEL0111 missileweapon",
+                "UEL0203 riotgun01",
+                "UEL0401 leftriotgun",
+                "UEL0401 rightriotgun",
+                "UES0202 backturret02",
+                "URB2301 maingun",
+                "URB2303 maingun",
+                "URB4302 missilerack",
+                "URL0103 maingun",
+                "URL0304 maingun",
+                "XEL0209 riotgun01",
+                "XEL0306 missileweapon",
+            ]),
+            "Cybran / UEF weapon bodies with their own effect fields"
+        );
+    }
+
+    #[test]
+    fn phase207_sprite_edge_classes() {
+        let img = |f: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let mut pixels = Vec::new();
+            for y in 0..16 {
+                for x in 0..16 {
+                    pixels.extend_from_slice(&f(x, y));
+                }
+            }
+            RgbaImage { width: 16, height: 16, pixels }
+        };
+        let ring = img(&|x, y| {
+            let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+            [255, 255, 255, if (4.0..6.0).contains(&d) { 240 } else { 0 }]
+        });
+        assert_eq!(sprite_edge(&ring), SpriteEdge::AlphaShape, "white RGB, ring in alpha");
+        let faint = img(&|x, y| [230, 230, 230, if (5..11).contains(&x) && (5..11).contains(&y) { 18 } else { 0 }]);
+        assert_eq!(sprite_edge(&faint), SpriteEdge::AlphaShape, "white RGB, faint alpha smoke");
+        let opaque = img(&|x, _| [x as u8 * 16, 0, 0, 255]);
+        assert_eq!(sprite_edge(&opaque), SpriteEdge::Other, "alpha-less art, bright edge");
+        let black = img(&|x, y| {
+            if (5..11).contains(&x) && (5..11).contains(&y) { [200, 200, 255, 255] } else { [0, 0, 0, 255] }
+        });
+        assert_eq!(sprite_edge(&black), SpriteEdge::BlackOpaque, "shape in RGB on opaque black");
+        let clear = img(&|x, _| [x as u8 * 16, 0, 0, 0]);
+        assert_eq!(sprite_edge(&clear), SpriteEdge::Other, "shape only in RGB, no alpha");
+    }
 
     const SAMPLE_EMITTER: &str = r#"
 EmitterBlueprint {
@@ -2554,12 +4329,68 @@ TrailEmitterBlueprint {
         assert!(t.windows(2).all(|w| w[1] > w[0]));
         // No FA data needed: the procedural fallbacks must still draw a visible effect.
         let lib = EffectLibrary::default();
-        let acu = render_strip(&lib, &StripKind::AcuDeath, 2.0);
+        let acu = render_strip(&lib, &StripKind::AcuDeath(crate::nuke_fx::NukeLook::Uef), 2.0);
         assert!(acu.peak_particles >= 20, "ACU nuke spawns layered particles ({})", acu.peak_particles);
         let lit = acu.image.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 40 || p[1] > 40).count();
         assert!(lit > 300, "strip has lit pixels ({lit})");
         let death = render_strip(&lib, &StripKind::Death, 2.0);
         assert!(death.peak_particles >= 8, "unit death spawns particles ({})", death.peak_particles);
+    }
+
+    #[test]
+    fn phase181_parses_import_class_parent_multiline_polytrails_and_beam_name() {
+        let parent_lua = r#"
+SOhCannon = Class(MultiPolyTrailProjectile) {
+    PolyTrails = {
+        EffectTemplate.SOhCannonPolyTrail01,
+        EffectTemplate.SOhCannonPolyTrail02,
+    },
+    BeamName = '/effects/emitters/seraphim_ohcannon_beam_01_emit.bp',
+    FxTrailScale = 1.25,
+    FxTrails = {
+        '/effects/emitters/seraphim_ohcannon_trail_01_emit.bp',
+    },
+}
+"#;
+        let child_lua = r#"
+SDFAireauBolter01 = Class(import('/lua/seraphimprojectiles.lua').SOhCannon) {
+    FxImpactUnit = EffectTemplate.SOhCannonHitUnit01,
+}
+"#;
+        let mut classes = HashMap::new();
+        parse_lua_class_fx(parent_lua, &mut classes);
+        let child = parse_projectile_script(child_lua);
+        assert_eq!(child.parent.as_deref(), Some("SOhCannon"));
+        assert_eq!(child.impact, vec!["SOhCannonHitUnit01".to_string()]);
+
+        let inherited = resolve_class_fx(child.parent.as_deref().unwrap(), &classes);
+        assert_eq!(inherited.poly_trail.len(), 2, "must parse both multi-line PolyTrails");
+        assert_eq!(inherited.proj_beam.len(), 1, "must parse BeamName");
+        assert_eq!(inherited.direct_bp_trails.len(), 1, "must parse multi-line FxTrails");
+        assert!((inherited.trail_scale - 1.25).abs() < 1e-4, "must parse FxTrailScale");
+    }
+
+    #[test]
+    fn phase181_projectile_strips_render_for_all_classes_without_fa_data() {
+        let lib = EffectLibrary::default();
+        for (uid, cls) in [
+            ("UEL0201", ProjStripClass::DirectFire),
+            ("URL0103", ProjStripClass::Artillery),
+            ("XSL0304", ProjStripClass::Artillery),
+            ("UAL0111", ProjStripClass::Missile),
+            ("XSL0104", ProjStripClass::AntiAir),
+            ("XES0307", ProjStripClass::Beam),
+            ("bloom_bulwark", ProjStripClass::DirectFire),
+            ("lattice_conduit", ProjStripClass::Beam),
+            ("rustborn_slag_mortar", ProjStripClass::Artillery),
+        ] {
+            assert_eq!(ProjStripClass::classify(uid, &lib, None), cls, "{uid}");
+            let r = render_strip(&lib, &StripKind::Projectile(uid.into(), cls), 2.0);
+            assert_eq!(r.image.width, STRIP_FRAME_W * STRIP_FRAMES as u32);
+            assert_eq!(r.image.height, STRIP_FRAME_H);
+            let lit = r.image.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 48 || p[1] > 48 || p[2] > 48).count();
+            assert!(lit > 120, "{uid} ({cls:?}) projectile strip should draw visible pixels ({lit})");
+        }
     }
 
     #[test]
@@ -2673,6 +4504,8 @@ TDFGaussProj = Class(EmitterProjectile) {
             category: "Direct Fire".into(),
             projectile_id: Some("projectiles/tdfgauss01/tdfgauss01_proj.bp".into()),
             dummy: false,
+            beam_lifetime: 0.0,
+            charge_delay: 0.0,
             damage: 24.0,
         };
         let mapped = map_weapon(
@@ -2684,6 +4517,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             &proj_classes,
             &templates,
             &valid_bps,
+            false,
         );
         assert_eq!(mapped.source, MappingSource::ExactLua);
         assert_eq!(mapped.muzzle, vec!["effects/emitters/t_muzzle_emit.bp"]);
@@ -2697,6 +4531,8 @@ TDFGaussProj = Class(EmitterProjectile) {
             category: "Direct Fire".into(),
             projectile_id: None,
             dummy: false,
+            beam_lifetime: 0.0,
+            charge_delay: 0.0,
             damage: 12.0,
         };
         let mapped_fb = map_weapon(
@@ -2708,6 +4544,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             &proj_classes,
             &templates,
             &valid_bps,
+            false,
         );
         assert_eq!(mapped_fb.source, MappingSource::FactionCategoryFallback);
         assert_eq!(mapped_fb.muzzle, vec!["effects/emitters/c_muzzle_emit.bp"]);

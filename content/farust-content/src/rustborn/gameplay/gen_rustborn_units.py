@@ -30,6 +30,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", ".."))
+import idle_life  # noqa: E402  (Phase 179: Display.IdleLife table shared by the factions)
+import rig_bones  # noqa: E402  (Phase 212: the art rig's aim bones)
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Faction-wide balance multipliers (percent). Values are the Phase 125 tuned result
@@ -242,9 +245,11 @@ unit("rustborn_radar_mast", "Radar Mast", "Deployable radar truck: radar only wh
      cats=["RADAR", "INTELLIGENCE"], fp=1, radar=115, vision=20, deploy={"Mode": "Radar", "Seconds": 3})
 for t, (hp, eprod, m, e, bt) in {2: (2000, 500, 1200, 12000, 2190), 3: (9000, 2500, 3240, 57600, 6370)}.items():
     unit("rustborn_reactor_truck_t%d" % t, "Reactor Truck T%d" % t, "Mobile tier %d power: generates only while "
-         "anchored (3 s)." % t, "rustborn_generator", tier=t, kind="deployable", hp=hp, mass=m, energy=e, bt=bt,
+         "anchored (3 s)." % t, "rustborn_reactor_truck", tier=t, kind="deployable", hp=hp, mass=m, energy=e, bt=bt,
          speed=1.4, cats=["ENERGYPRODUCTION"], fp=[3, 4][t - 2], energy_prod=eprod, art_scale=[1.5, 2.0][t - 2],
-         deploy={"Mode": "Power", "Seconds": 3})
+         deploy={"Mode": "Power", "Seconds": 3},
+         # Phase 186: own art; its rig keeps the generator's fan, stack and exhaust bones, so it keeps that idle life.
+         life_art="rustborn_generator")
 
 # --- Land, tier 2 -----------------------------------------------------------------------------
 unit("rustborn_brawler", "Brawler", "T2 tank. Hardpoint: autocannon, flak or rocket pod.", "rustborn_brawler",
@@ -472,8 +477,11 @@ def build(u):
             footprint = {"SizeX": fp, "SizeZ": fp}
         if u.get("weapons") and "INDIRECTFIRE" not in u["cats"] and "ANTIAIR" not in u["cats"]:
             cats += ["DIRECTFIRE"]
-        phys.update(MotionType=u.get("motion", "RULEUMT_Land"), MaxSpeed=u["speed"], MaxAcceleration=u["speed"],
-                    TurnRate=90)
+        # Land hovers ride FA's land-hover height (Phase 152 item 5: the Hopper 0.25); the
+        # renderer reads it (Phase 190), the sim does not.
+        hover = {"Elevation": 0.25} if u.get("motion") == "RULEUMT_Hover" else {}
+        phys.update(MotionType=u.get("motion", "RULEUMT_Land"), **hover, MaxSpeed=u["speed"],
+                    MaxAcceleration=u["speed"], TurnRate=90)
         bp["SizeX"], bp["SizeY"], bp["SizeZ"] = [(0.7, 0.6, 1.0), (1.1, 0.9, 1.5), (1.8, 1.6, 2.4)][tier - 1]
         bp["Transport"] = {"TransportClass": tier}
     elif kind == "air":
@@ -584,7 +592,7 @@ def build(u):
         "Description": u["name"],
         "Categories": cats,
         "Defense": defense,
-        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0))},
+        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0)), **idle_life.display(u.get("life_art", u["art"]), u["art"])},
         "Economy": econ,
         "General": general,
         "Intel": intel,
@@ -598,11 +606,15 @@ def build(u):
     for k in ("SizeX", "SizeY", "SizeZ", "Air", "Transport"):
         if k in bp:
             out[k] = bp[k]
+    # Phase 212: aim with the rig's own turret bones, not `body` (one plan over every loadout).
+    every = list(u.get("weapons") or []) + [w for o in (u.get("hardpoints") or {}).get("Options", []) for w in o["Weapon"]]
+    plan = rig_bones.aim_plan(u["art"], every)
     if u.get("weapons"):
-        out["Weapon"] = [scale_weapon(w, u, combat, ti) for w in u["weapons"]]
+        out["Weapon"] = [rig_bones.aimed(scale_weapon(w, u, combat, ti), plan) for w in u["weapons"]]
     if u.get("hardpoints"):
         h = dict(u["hardpoints"])
-        h["Options"] = [{"Name": o["Name"], "Weapon": [scale_weapon(w, u, combat, ti) for w in o["Weapon"]]}
+        h["Options"] = [{"Name": o["Name"],
+                         "Weapon": [rig_bones.aimed(scale_weapon(w, u, combat, ti), plan) for w in o["Weapon"]]}
                         for o in h["Options"]]
         out["Hardpoints"] = h
     if u.get("enhancements"):

@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/lattice/anims/lattice_spike_tower_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_spike_tower_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_spike_tower_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_spike_tower_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/lattice/icons/lattice_spike_tower_rest.png', Selected = 'factions/lattice/icons/lattice_spike_tower_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_spike_tower_select.wav',
     },
-    SizeX = 0.68, SizeY = 0.787, SizeZ = 0.766,
+    SizeX = 0.639, SizeY = 0.83, SizeZ = 0.786,
     Import = {
         Source = 'lattice_spike_tower.glb',
-        SourceSha256 = '41e7a425a775824f55d4218236bebbba8d05c5aacdc3972c127539f75c9c580c',
+        SourceSha256 = '4fcfb64698f1d4ea4d17319b98a079953716064d5d4e9e82d35a7ac1e00713d4',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

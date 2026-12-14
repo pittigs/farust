@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/lattice/anims/lattice_eclipse_bomber_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_eclipse_bomber_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_eclipse_bomber_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_eclipse_bomber_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_eclipse_bomber_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_eclipse_bomber_select.wav',
     },
-    SizeX = 1.95, SizeY = 0.429, SizeZ = 1.804,
+    SizeX = 1.92, SizeY = 0.426, SizeZ = 1.63,
     Import = {
         Source = 'lattice_eclipse_bomber.glb',
-        SourceSha256 = '84382f073976b2bbbcf1192168fe2d5f0a3926b8048bbb7a1c51bce908635394',
+        SourceSha256 = '22f04f3260b4ea1fadcaceb4f48a430daa0542901cf735cc5f4474e9d2b3c8c7',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

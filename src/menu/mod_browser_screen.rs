@@ -451,12 +451,12 @@ impl MenuState {
                 c.text(det.x, y + 19.0, body(13.0), &fit, theme::TEXT);
             }
         } else {
-            c.text(
-                det.x,
-                det.y + 8.0,
+            c.text_in_2lines(
+                Rect::new(det.x, det.y + 4.0, det.w, 36.0),
                 body(13.5),
                 &crate::loc::tr("ui.mod.select_hint", "Select a mod to see its versions and dependencies."),
                 theme::DIM,
+                Align::Left,
             );
         }
         for (r, act) in self.mod_browser_widgets(c.w, c.h) {

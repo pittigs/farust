@@ -916,7 +916,7 @@ pub fn cmd_plans(args: &[String], options: GameOptions) -> Result<(), String> {
     if list {
         let hard = crate::skirmish_ai::Profile::of(crate::skirmish_ai::Difficulty::Hard);
         println!("ai-plans: {} strategy templates (Phase 131 portfolio, knobs over tuned hard)", templates.len());
-        for f in crate::skirmish_ai::FA_FACTIONS {
+        for f in crate::skirmish_ai::PORTFOLIO_FACTIONS {
             println!("  {f}: {} templates", templates.iter().filter(|t| t.faction == f).count());
         }
         for t in &templates {
@@ -1170,7 +1170,7 @@ mod tests {
     /// Debug trace (not a test of record): hard AI on one FA map, printing mex geometry
     /// and engineer orders. `TRACE_MAP=SCMP_023 cargo test ai_trace -- --ignored --nocapture`.
     #[test]
-    #[ignore]
+    #[ignore = "probe: hard-AI debug trace on one FA map"]
     fn ai_trace() {
         use crate::skirmish::{Catalog, MapContext};
         use crate::skirmish_ai::ScriptedAi;

@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | glTF skin + meshes `<id>_LOD0..3` | `meshes/<id>_lod{N}.scm` (MODL v5, rigid skin) | [`crate::scm::ScmMesh`] |
 //! | glTF animations `idle`, `move`, … | `anims/<id>_<clip>.sca` (ANIM v5, 30 fps) | [`crate::sca::ScaAnimation`] / [`crate::sca::UnitRig`] |
-//! | `<id>_albedo_team` + `<id>_rme` (+ `_normal`) | `textures/<id>_Albedo.dds`, `_SpecTeam.dds`, `_normalsTS.dds` (BGRA8 + mips) | [`crate::scene::pack_albedo_team_mask`] |
+//! | `<id>_albedo_team` + `<id>_rme` (+ `_normal`) | `textures/<id>_Albedo.dds` (DXT1), `_SpecTeam.dds` (DXT5), `_normalsTS.dds` (DXT5nm), full mips | [`crate::scene::pack_albedo_team_mask`] |
 //! | `<id>_icon_rest.png` (or generated) | `icons/<id>_rest.png`, `_sel.png` (32×32) | strategic icon atlas |
 //! | `<id>_<event>.wav` / `.ogg` | `audio/<folder>/<id>_<event>.wav` (48 kHz 16-bit) | [`crate::xact::PcmClip`] |
 //! | — | `units/<id>.bp` (FA blueprint syntax: LOD chain, clips, icon, audio, provenance) | [`load_content_unit`] |
@@ -1026,7 +1026,7 @@ fn compute_tangents(verts: &mut [ScmVertex], idx: &[u16]) {
 }
 
 // ---------------------------------------------------------------------------
-// Engine-native writers (SCM v5, SCA v5, DDS BGRA8)
+// Engine-native writers (SCM v5, SCA v5, DDS BGRA8 / DXT1 / DXT5)
 // ---------------------------------------------------------------------------
 
 fn pad16(out: &mut Vec<u8>) {
@@ -1162,7 +1162,8 @@ fn downsample(img: &RgbaImage) -> RgbaImage {
     RgbaImage { width: w, height: h, pixels: px }
 }
 
-/// Writes an uncompressed BGRA8 `.dds` with a full mip chain.
+/// Writes an uncompressed BGRA8 `.dds` with a full mip chain: every map before Phase 189, now
+/// only the albedos listed in `src/uncompressed_albedo.txt` ([`albedo_ships_uncompressed`]).
 pub fn write_dds_bgra(img: &RgbaImage) -> Vec<u8> {
     let mut mips = vec![img.clone()];
     while mips.last().is_some_and(|m| m.width > 1 || m.height > 1) {
@@ -1196,6 +1197,224 @@ pub fn write_dds_bgra(img: &RgbaImage) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Phase 189: writes a block-compressed `.dds` (`DXT1` / `DXT5` FourCC) with a full mip chain
+/// (the same box filter as [`write_dds_bgra`], each level encoded by [`crate::bc_encode`]).
+/// Deterministic: the same image gives the same bytes on every platform.
+pub fn write_dds_block(img: &RgbaImage, fmt: crate::bc_encode::BlockFormat) -> Vec<u8> {
+    let mut mips = vec![img.clone()];
+    while mips.last().is_some_and(|m| m.width > 1 || m.height > 1) {
+        let next = downsample(mips.last().unwrap_or(img));
+        mips.push(next);
+    }
+    let top = img.width.div_ceil(4) as usize * img.height.div_ceil(4) as usize * fmt.block_bytes();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"DDS ");
+    let mut hdr = [0u32; 31];
+    hdr[0] = 124;
+    // CAPS | HEIGHT | WIDTH | PIXELFORMAT | MIPMAPCOUNT | LINEARSIZE.
+    hdr[1] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x2_0000 | 0x8_0000;
+    hdr[2] = img.height;
+    hdr[3] = img.width;
+    hdr[4] = top as u32;
+    hdr[6] = mips.len() as u32;
+    hdr[18] = 32;
+    hdr[19] = 0x4; // DDPF_FOURCC
+    hdr[20] = u32::from_le_bytes(*fmt.fourcc());
+    hdr[26] = 0x1000 | 0x8 | 0x40_0000;
+    for d in hdr {
+        out.extend_from_slice(&d.to_le_bytes());
+    }
+    for m in &mips {
+        out.extend_from_slice(&crate::bc_encode::encode_image(m, fmt));
+    }
+    out
+}
+
+/// Phase 189: a tangent-space normal map (`R` = X, `G` = Y) in FA's DXT5nm layout before
+/// compression: X moves to alpha (the 8-bit interpolated block), Y stays in green, R and B are
+/// zero so the colour block spends all its precision on Y. Readers that know the layout
+/// (`art_audit::normal_detail`, `scene`'s FA normal path: mean blue < 80) take X from alpha.
+pub fn normal_to_dxt5nm(n: &RgbaImage) -> RgbaImage {
+    let mut out = n.clone();
+    for (o, p) in out.pixels.as_chunks_mut::<4>().0.iter_mut().zip(n.pixels.as_chunks::<4>().0) {
+        *o = [0, p[1], 0, p[0]];
+    }
+    out
+}
+
+/// Name of the Phase 189 exception list, in the package's `src/` folder (never shipped).
+pub const UNCOMPRESSED_ALBEDO_LIST: &str = "uncompressed_albedo.txt";
+
+/// Phase 189: unit ids listed in `<pkg>/src/uncompressed_albedo.txt` (`id  # reason` lines;
+/// `#` starts a comment). Their albedo ships as BGRA8 because block compression moves one of
+/// their art-standard or readability measurements across its bar (DXT1's 5:6:5 endpoints on
+/// dark paint; see `docs/art/PIPELINE.md` §3.1). `unit_src` is `<pkg>/src/<faction>/<id>`; a
+/// unit folder outside a package (no list) is always compressed.
+pub fn albedo_ships_uncompressed(unit_src: &Path, id: &str) -> Result<bool, String> {
+    let Some(list) = unit_src.parent().and_then(Path::parent).map(|p| p.join(UNCOMPRESSED_ALBEDO_LIST)) else {
+        return Ok(false);
+    };
+    if !list.is_file() {
+        return Ok(false);
+    }
+    Ok(uncompressed_albedo_ids(&list)?.iter().any(|x| x == id))
+}
+
+/// The ids in an `uncompressed_albedo.txt` list.
+pub fn uncompressed_albedo_ids(list: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(list).map_err(|e| format!("cannot read {}: {e}", list.display()))?;
+    Ok(text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Phase 189: shipping encodings of the three unit maps. Albedo alpha is always 255 (the team
+/// mask lives in SpecTeam A), so the albedo is DXT1; SpecTeam keeps four live channels
+/// (metal, specular, emissive, team mask) and is DXT5 like FA's own; the normal map is DXT5nm.
+pub const ALBEDO_FORMAT: crate::bc_encode::BlockFormat = crate::bc_encode::BlockFormat::Bc1;
+pub const SPEC_TEAM_FORMAT: crate::bc_encode::BlockFormat = crate::bc_encode::BlockFormat::Bc3;
+pub const NORMAL_FORMAT: crate::bc_encode::BlockFormat = crate::bc_encode::BlockFormat::Bc3;
+
+/// Phase 189 quality gate: PSNR floors (dB) per shipped channel, checked on every mip level of
+/// at least [`QUALITY_MIN_MIP`] px against the same level of the uncompressed chain. See
+/// `docs/art/PIPELINE.md` §3.1 for why these values.
+pub const PSNR_FLOOR_COLOR: f64 = 31.0;
+pub const PSNR_FLOOR_TEAM: f64 = 40.0;
+pub const PSNR_FLOOR_NORMAL: f64 = 30.0;
+pub const QUALITY_MIN_MIP: u32 = 16;
+
+/// One shipped channel's error against its uncompressed source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelQuality {
+    /// `albedo`, `spec_team` or `normal`.
+    pub map: &'static str,
+    /// `R` / `G` / `B` for albedo; `metal` / `spec` / `glow` / `team`; `X` / `Y`.
+    pub channel: &'static str,
+    /// Top-level PSNR (dB; infinite when exact).
+    pub psnr: f64,
+    /// Lowest PSNR over the mip levels of at least [`QUALITY_MIN_MIP`] px.
+    pub worst_mip: f64,
+    /// Mean absolute error of the top level (8-bit steps).
+    pub mean_abs: f64,
+    pub floor: f64,
+}
+
+impl ChannelQuality {
+    pub fn pass(&self) -> bool {
+        self.worst_mip.min(self.psnr) >= self.floor
+    }
+}
+
+/// Every shipped channel of one unit's three maps.
+#[derive(Debug, Clone, Default)]
+pub struct TextureQuality {
+    pub channels: Vec<ChannelQuality>,
+}
+
+impl TextureQuality {
+    pub fn warnings(&self) -> Vec<String> {
+        self.channels
+            .iter()
+            .filter(|c| !c.pass())
+            .map(|c| {
+                format!(
+                    "{} {} block compression: PSNR {:.1} dB (worst mip {:.1}) below the {:.0} dB floor; avoid single-texel noise and hard 1-px colour checkers in this channel",
+                    c.map, c.channel, c.psnr, c.worst_mip, c.floor
+                )
+            })
+            .collect()
+    }
+
+    pub fn summary(&self) -> String {
+        let worst = |map: &str| {
+            self.channels.iter().filter(|c| c.map == map).map(|c| c.psnr.min(c.worst_mip)).fold(f64::INFINITY, f64::min)
+        };
+        let fmt = |v: f64| if v.is_finite() { format!("{v:.1}") } else { "exact".into() };
+        format!(
+            "compression (worst channel PSNR over mips): albedo DXT1 {} dB, spec/team DXT5 {} dB{}",
+            fmt(worst("albedo")),
+            fmt(worst("spec_team")),
+            if self.channels.iter().any(|c| c.map == "normal") {
+                format!(", normal DXT5nm {} dB", fmt(worst("normal")))
+            } else {
+                String::new()
+            }
+        )
+    }
+}
+
+/// Phase 189: compares the encoded `.dds` files with the uncompressed engine maps they were
+/// made from (`albedo` RGB, `spec_team` RGBA, the normal's X / Y), level by level.
+pub fn texture_quality(
+    albedo: &RgbaImage,
+    spec_team: &RgbaImage,
+    normal: Option<&RgbaImage>,
+    albedo_dds: &[u8],
+    spec_dds: &[u8],
+    normal_dds: Option<&[u8]>,
+) -> Result<TextureQuality, String> {
+    let mut q = TextureQuality::default();
+    let mut add = |map: &'static str,
+                   reference: &RgbaImage,
+                   dds: &[u8],
+                   chans: &[(usize, &'static str, f64)]|
+     -> Result<(), String> {
+        let mut level = reference.clone();
+        let mut first = true;
+        let mut stats: Vec<(f64, f64, f64)> = vec![(f64::INFINITY, f64::INFINITY, 0.0); chans.len()];
+        loop {
+            let side = level.width.max(level.height);
+            let dec = crate::dds_decode::decode_dds_rgba8_max(dds, Some(side)).map_err(|e| format!("{map}: {e}"))?;
+            if (dec.width, dec.height) != (level.width, level.height) {
+                return Err(format!("{map}: mip {}x{} missing", level.width, level.height));
+            }
+            let psnr = crate::bc_encode::channel_psnr(&level, &dec);
+            for (k, (c, _, _)) in chans.iter().enumerate() {
+                if first {
+                    stats[k].0 = psnr[*c];
+                    let n = (level.pixels.len() / 4).max(1) as f64;
+                    let sum: u64 = level
+                        .pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dec.pixels.as_chunks::<4>().0)
+                        .map(|(a, b)| u64::from(a[*c].abs_diff(b[*c])))
+                        .sum();
+                    stats[k].2 = sum as f64 / n;
+                }
+                stats[k].1 = stats[k].1.min(psnr[*c]);
+            }
+            first = false;
+            if side / 2 < QUALITY_MIN_MIP {
+                break;
+            }
+            level = downsample(&level);
+        }
+        for ((_, name, floor), (psnr, worst, mae)) in chans.iter().zip(stats) {
+            q.channels.push(ChannelQuality {
+                map,
+                channel: name,
+                psnr,
+                worst_mip: worst,
+                mean_abs: mae,
+                floor: *floor,
+            });
+        }
+        Ok(())
+    };
+    let (fc, ft, fnrm) = (PSNR_FLOOR_COLOR, PSNR_FLOOR_TEAM, PSNR_FLOOR_NORMAL);
+    add("albedo", albedo, albedo_dds, &[(0, "R", fc), (1, "G", fc), (2, "B", fc)])?;
+    add("spec_team", spec_team, spec_dds, &[(0, "metal", fc), (1, "spec", fc), (2, "glow", fc), (3, "team", ft)])?;
+    if let (Some(n), Some(dds)) = (normal, normal_dds) {
+        add("normal", &normal_to_dxt5nm(n), dds, &[(3, "X", fnrm), (1, "Y", fnrm)])?;
+    }
+    Ok(q)
 }
 
 /// Encodes an RGBA8 PNG in memory.
@@ -1371,6 +1590,62 @@ pub fn rasterize_top(lod: &ImportedLod, res: u32) -> Vec<Option<[f32; 2]>> {
 
 /// Builds the engine textures from `<id>_albedo_team` (+ `_rme`, `_normal`), validating sizes and
 /// the team-mask rules of ART_STYLE §1.3 / §1.5.
+/// One `SpecTeam` texel from the team mask and an `_rme` texel (defaults without one):
+/// `[metal, legacy specular, emissive, team mask]` (ART_STYLE §1.5).
+fn spec_team_texel(mask: u8, rme: Option<&[u8]>) -> [u8; 4] {
+    let (r, m, e) = match rme {
+        Some(t) => (t[0], t[1], t[2]),
+        None => (178, 0, 0),
+    };
+    let rough = f32::from(r) / 255.0;
+    let metal = f32::from(m) / 255.0;
+    let s = ((1.0 - rough) * (0.35 + 0.65 * metal) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [m, s, e, mask]
+}
+
+/// Phase 189: the uncompressed engine maps of a unit's sources (`albedo` with A = 255,
+/// `spec_team`), exactly what [`import_textures`] hands the encoder.
+pub fn engine_maps(albedo_team: &RgbaImage, rme: Option<&RgbaImage>) -> (RgbaImage, RgbaImage) {
+    let mut albedo = albedo_team.clone();
+    let mut spec = Vec::with_capacity(albedo_team.pixels.len());
+    for (i, p) in albedo.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        spec.extend_from_slice(&spec_team_texel(p[3], rme.map(|t| &t.pixels[i * 4..i * 4 + 4])));
+        p[3] = 255;
+    }
+    let spec_team = RgbaImage { width: albedo_team.width, height: albedo_team.height, pixels: spec };
+    (albedo, spec_team)
+}
+
+/// Phase 189: [`texture_quality`] of a committed unit: its `src/<faction>/<id>/` sources against
+/// the `.dds` files its blueprint names.
+pub fn committed_texture_quality(pkg: &Path, id: &str) -> Result<TextureQuality, String> {
+    let bp_path = find_unit_blueprint(pkg, id)?;
+    let text = std::fs::read_to_string(&bp_path).map_err(|e| format!("cannot read {}: {e}", bp_path.display()))?;
+    let bp = crate::blueprint::parse_blueprint(&text).map_err(|e| format!("{}: {e}", bp_path.display()))?;
+    let faction = bp.get_str("Faction").ok_or_else(|| format!("{id}: blueprint has no Faction"))?;
+    let lod0 = bp
+        .get("Display")
+        .and_then(|d| d.get("Mesh"))
+        .and_then(|m| m.get("LODs"))
+        .and_then(|l| l.table_list().first().copied().cloned())
+        .ok_or_else(|| format!("{id}: no Display.Mesh.LODs"))?;
+    let read = |key: &str| -> Result<Option<Vec<u8>>, String> {
+        let Some(rel) = lod0.get_str(key) else { return Ok(None) };
+        crate::mods::validate_bundle_rel_path(rel)?;
+        std::fs::read(pkg.join(rel)).map(Some).map_err(|e| format!("{rel}: {e}"))
+    };
+    let src = pkg.join("src").join(faction).join(id);
+    let load = |stem: &str| find_texture(&src, &format!("{id}_{stem}")).map(|p| load_texture(&p)).transpose();
+    let albedo_team =
+        load("albedo_team")?.ok_or_else(|| format!("{id}: no {id}_albedo_team source in {}", src.display()))?;
+    let (albedo, spec_team) = engine_maps(&albedo_team, load("rme")?.as_ref());
+    let normal = load("normal")?;
+    let albedo_dds = read("AlbedoName")?.ok_or_else(|| format!("{id}: no AlbedoName"))?;
+    let spec_dds = read("SpecularName")?.ok_or_else(|| format!("{id}: no SpecularName"))?;
+    let normal_dds = read("NormalsName")?;
+    texture_quality(&albedo, &spec_team, normal.as_ref(), &albedo_dds, &spec_dds, normal_dds.as_deref())
+}
+
 pub fn import_textures(
     albedo_team: &RgbaImage,
     rme: Option<&RgbaImage>,
@@ -1418,19 +1693,16 @@ pub fn import_textures(
     for i in 0..n {
         let p = &albedo_team.pixels[i * 4..i * 4 + 4];
         let mask = p[3];
-        let (r, m, e, _ao) = match rme {
-            Some(t) => (t.pixels[i * 4], t.pixels[i * 4 + 1], t.pixels[i * 4 + 2], t.pixels[i * 4 + 3]),
-            None => (178, 0, 0, 255),
-        };
-        // Legacy spec/glow derivation (ART_STYLE §1.5).
-        let rough = f32::from(r) / 255.0;
-        let metal = f32::from(m) / 255.0;
-        let s = ((1.0 - rough) * (0.35 + 0.65 * metal) * 255.0).round().clamp(0.0, 255.0) as u8;
-        spec.extend_from_slice(&[m, s, e, mask]);
+        let texel = spec_team_texel(mask, rme.map(|t| &t.pixels[i * 4..i * 4 + 4]));
+        let e = texel[2];
+        spec.extend_from_slice(&texel);
         albedo.pixels[i * 4 + 3] = 255;
         if mask > 0 {
             masked += 1;
-            if (118..=216).contains(&mask) {
+            // Phase 184: a mid mask over dark paint (max channel <= #50) is FA's shaded army
+            // colour (the shader lerps to the army colour by the mask, so a dark base keeps the
+            // colour saturated under strong sun); only mid masks over light paint are vague.
+            if (118..=216).contains(&mask) && p[0].max(p[1]).max(p[2]) > 0x50 {
                 mid += 1;
             }
         }
@@ -1454,7 +1726,7 @@ pub fn import_textures(
     let panels = (masked - mid).max(1);
     if mid * 10 > masked.max(1) && masked > 0 {
         warnings.push(format!(
-            "{:.0} % of the masked texels sit at mid values (0.46–0.84); use 0.85–1.0 panels and 0.25–0.45 overspray",
+            "{:.0} % of the masked texels sit at mid values (0.46–0.84) over light paint; use 0.85–1.0 panels, 0.25–0.45 overspray, or a mid mask over dark paint (max channel <= #50)",
             100.0 * mid as f32 / masked as f32
         ));
     }
@@ -1965,11 +2237,29 @@ pub fn import_unit(
     out.warnings.extend(tex.warnings.iter().cloned());
     let albedo_out = format!("{fdir}/textures/{id}_Albedo.dds");
     let spec_out = format!("{fdir}/textures/{id}_SpecTeam.dds");
-    out.files.push((albedo_out.clone(), write_dds_bgra(&tex.albedo)));
-    out.files.push((spec_out.clone(), write_dds_bgra(&tex.spec_team)));
-    let normal_out = tex.normal.as_ref().map(|n| {
+    let albedo_dds = if albedo_ships_uncompressed(src, id)? {
+        out.report.push("albedo ships uncompressed (BGRA8): listed in src/uncompressed_albedo.txt".into());
+        write_dds_bgra(&tex.albedo)
+    } else {
+        write_dds_block(&tex.albedo, ALBEDO_FORMAT)
+    };
+    let spec_dds = write_dds_block(&tex.spec_team, SPEC_TEAM_FORMAT);
+    let normal_dds = tex.normal.as_ref().map(|n| write_dds_block(&normal_to_dxt5nm(n), NORMAL_FORMAT));
+    let quality = texture_quality(
+        &tex.albedo,
+        &tex.spec_team,
+        tex.normal.as_ref(),
+        &albedo_dds,
+        &spec_dds,
+        normal_dds.as_deref(),
+    )?;
+    out.warnings.extend(quality.warnings());
+    out.report.push(quality.summary());
+    out.files.push((albedo_out.clone(), albedo_dds));
+    out.files.push((spec_out.clone(), spec_dds));
+    let normal_out = normal_dds.map(|bytes| {
         let p = format!("{fdir}/textures/{id}_normalsTS.dds");
-        out.files.push((p.clone(), write_dds_bgra(n)));
+        out.files.push((p.clone(), bytes));
         p
     });
     out.report.push(format!(
@@ -2193,8 +2483,191 @@ pub struct ContentUnit {
     pub audio: Vec<(String, String)>,
 }
 
+/// Phase 184: content barrels (`barrel*` bones) kick back this fraction of the mesh's largest
+/// ground extent when a shot leaves (the engine clamps recoil at 15 %).
+pub const CONTENT_RECOIL_FRAC: f32 = 0.06;
+/// Phase 184: seconds a content barrel takes to return from the kick.
+pub const CONTENT_RECOIL_SECS: f32 = 0.32;
+
+/// Phase 184: reserved bone names of content rigs (docs/art/PIPELINE.md §2.3), as indices into
+/// `names`: `[yaw, pitch, recoil, muzzle, build]` for `turret[_NN]`, `turret_pitch[_NN]`,
+/// `barrel[_NN]`, `muzzle[_NN]`, `build[_NN]`. The engine aims, kicks and emits from them the
+/// way it does from an FA blueprint's `TurretBoneYaw` / `TurretBonePitch` / `RackBone` /
+/// `MuzzleBones` / `BuildEffectBones` (presentation only: no gameplay field reads them).
+pub fn reserved_bones(names: &[&str]) -> [Vec<usize>; 5] {
+    let mut out: [Vec<usize>; 5] = Default::default();
+    for (i, n) in names.iter().enumerate() {
+        let l = n.to_ascii_lowercase();
+        // `p`, `p_01`, and (Phase 212) `p_02_01`: the barrels of a second turret.
+        let numbered = |p: &str| {
+            l == p
+                || l.strip_prefix(p).and_then(|r| r.strip_prefix('_')).is_some_and(|r| {
+                    r.starts_with(|c: char| c.is_ascii_digit()) && r.chars().all(|c| c.is_ascii_digit() || c == '_')
+                })
+        };
+        let slot = if numbered("turret") {
+            0
+        } else if numbered("turret_pitch") {
+            1
+        } else if numbered("barrel") {
+            2
+        } else if numbered("muzzle") {
+            3
+        } else if numbered("build") {
+            4
+        } else {
+            continue;
+        };
+        out[slot].push(i);
+    }
+    out
+}
+
 impl ContentUnit {
-    /// The engine rig: `idle` / `move` (walk) / `fire` / `death` / `build` clips wired as for FA units.
+    /// Largest ground extent (X/Z) of LOD0 in raw mesh units.
+    pub fn span_raw(&self) -> f32 {
+        self.lods
+            .first()
+            .and_then(|l| l.0.bounds)
+            .map_or(1.0, |b| (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs()).max(1e-3))
+    }
+
+    /// Phase 184: the weapon display entries the reserved bones describe (empty: no weapon
+    /// bones). Phase 212: one entry per turret group (`turret[_NN]` with the `turret_pitch*`,
+    /// `barrel*` and `muzzle*` bones below it), so every turret of a multi-turret rig slews;
+    /// the renderer pairs each with the sim weapon whose `TurretBoneYaw` / `TurretBonePitch`
+    /// names it. Barrels and muzzles under no turret (fixed guns) form one more entry.
+    pub fn weapon_display(&self) -> Vec<crate::scene::WeaponDisplayInfo> {
+        let names: Vec<&str> = self.bones.iter().map(|b| b.name.as_str()).collect();
+        let [yaw, pitch, recoil, muzzle, _] = reserved_bones(&names);
+        if yaw.is_empty() && pitch.is_empty() && recoil.is_empty() && muzzle.is_empty() {
+            return Vec::new();
+        }
+        let name = |i: &usize| self.bones[*i].name.clone();
+        let under = |mut b: usize, anc: usize| {
+            for _ in 0..64 {
+                if b == anc {
+                    return true;
+                }
+                match usize::try_from(self.bones[b].parent_index) {
+                    Ok(p) if p < self.bones.len() && p != b => b = p,
+                    _ => return false,
+                }
+            }
+            false
+        };
+        // Unnumbered `turret` first, then by number (bone order breaks ties).
+        let mut groups = yaw.clone();
+        groups.sort_by_key(|&i| {
+            let n = self.bones[i].name.to_ascii_lowercase();
+            let num: u32 = n.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
+            (n != "turret", num, i)
+        });
+        let dist = -CONTENT_RECOIL_FRAC * self.span_raw();
+        let entry = |label: &str, y: Option<usize>, p: Option<usize>, r: Vec<usize>, m: Vec<usize>| {
+            crate::scene::WeaponDisplayInfo {
+                label: label.into(),
+                yaw_bone: y.as_ref().map(name),
+                pitch_bone: p.as_ref().map(name),
+                rack_bones: r.iter().map(name).collect(),
+                muzzle_bones: m.iter().map(name).collect(),
+                recoil_distance: dist,
+                recoil_return_speed: dist.abs() / CONTENT_RECOIL_SECS,
+                pitch_range_deg: 60.0,
+                yaw_speed_deg: 120.0,
+                pitch_speed_deg: 90.0,
+                ..Default::default()
+            }
+        };
+        let mut out = Vec::new();
+        for &g in &groups {
+            let below = |set: &[usize]| set.iter().copied().filter(|&b| under(b, g)).collect::<Vec<_>>();
+            out.push(entry("content", Some(g), below(&pitch).first().copied(), below(&recoil), below(&muzzle)));
+        }
+        let loose = |set: &[usize]| set.iter().copied().filter(|&b| !groups.iter().any(|&g| under(b, g))).collect();
+        let (lp, lr, lm): (Vec<usize>, Vec<usize>, Vec<usize>) = (loose(&pitch), loose(&recoil), loose(&muzzle));
+        if !lp.is_empty() || !lr.is_empty() || !lm.is_empty() {
+            out.push(entry("content", None, lp.first().copied(), lr, lm));
+        }
+        out
+    }
+
+    /// Phase 184: `build[_NN]` bone names (build-beam emitters).
+    pub fn build_bone_names(&self) -> Vec<String> {
+        let names: Vec<&str> = self.bones.iter().map(|b| b.name.as_str()).collect();
+        reserved_bones(&names)[4].iter().map(|&i| self.bones[i].name.clone()).collect()
+    }
+
+    /// Phase 184: the display info the FA rig builder reads (`render_prep`), with the unit's
+    /// clips named `content/<clip>` and its weapon / build bones from the reserved names.
+    /// `walk_rate` is the ground distance (world units) the move clip covers per clip second.
+    pub fn display_info(&self, max_speed: f32, walk_rate: f32, motion_type: &str) -> crate::scene::UnitDisplayInfo {
+        let has = |n: &str| self.clips.iter().any(|(c, _, _)| c == n);
+        let path = |n: &str| has(n).then(|| format!("content/{n}"));
+        crate::scene::UnitDisplayInfo {
+            walk_anim: path("move"),
+            idle_anim: path("idle"),
+            walk_rate: walk_rate.max(1e-3),
+            max_speed,
+            lod0_cutoff: 150.0,
+            lods: Vec::new(),
+            icon_fade_in_zoom: 0.0,
+            death_anims: self
+                .clips
+                .iter()
+                .filter(|(c, _, _)| c == "death" || c.starts_with("death."))
+                .map(|(c, _, _)| crate::scene::DeathAnimInfo {
+                    path: format!("content/{c}"),
+                    rate: 1.0,
+                    weight: 1.0,
+                    rate_min: 1.0,
+                    rate_max: 1.0,
+                })
+                .collect(),
+            // Phase 217: content units take their death class from the sim type (renderer).
+            death: crate::death_fx::DeathBp::default(),
+            build_anim: path("build"),
+            build_rate: 1.0,
+            open_anim: None,
+            perm_open_anim: None,
+            upgrade_anim: None,
+            activate_anim: None,
+            finish_build_anim: None,
+            land_anim: None,
+            takeoff_anim: None,
+            fire_anim: path("fire"),
+            reload_anim: None,
+            water_anim: None,
+            surface_anim: None,
+            looping_anim: None,
+            build_effect_bones: self.build_bone_names(),
+            build_attach_bone: None,
+            motion_type: motion_type.to_string(),
+            has_treads: false,
+            has_hover_fx: motion_type == "RULEUMT_Hover",
+            seabed_bubbles: false,
+            elevation: 0.0,
+            uniform_scale: 1.0,
+            has_uniform_scale: false,
+            mesh_extents: [None; 3],
+            tarmacs: Vec::new(),
+            weapons: self.weapon_display(),
+            personal_shield: false,
+            shield_visuals: Vec::new(),
+            bank_factor: 0.0,
+            winged: motion_type == "RULEUMT_Air",
+            max_airspeed: max_speed,
+        }
+    }
+
+    /// The unit's clips keyed as [`ContentUnit::display_info`] names them.
+    pub fn clip_library(&self) -> BTreeMap<String, ScaAnimation> {
+        self.clips.iter().map(|(n, a, _)| (format!("content/{n}"), a.clone())).collect()
+    }
+
+    /// The engine rig: `idle` / `move` (walk) / `fire` / `death` / `build` clips wired as for FA
+    /// units, plus (Phase 184) turret aim, barrel recoil, muzzle and build bones from the
+    /// reserved bone names.
     pub fn rig(&self) -> crate::sca::UnitRig {
         use crate::sca::{AnimClip, OneShotClip, UnitRig};
         let mut rig = UnitRig::new(self.bones.clone(), [0.0; 3], 1.0);
@@ -2209,6 +2682,13 @@ impl ContentUnit {
                 n if n == "death" || n.starts_with("death.") => rig.death.push(OneShotClip { clip: c, rate: 1.0 }),
                 _ => {}
             }
+        }
+        crate::scene::apply_weapon_bones(&mut rig, &self.weapon_display(), self.span_raw());
+        let build = self.build_bone_names();
+        let refs: Vec<&str> = build.iter().map(String::as_str).collect();
+        rig.set_build_bones(&refs, None);
+        if let Some((lod0, _)) = self.lods.first() {
+            rig.controls.tread_bones = crate::content_look::tread_controls(lod0);
         }
         rig
     }
@@ -2232,6 +2712,17 @@ pub fn find_unit_blueprint(pkg: &Path, id: &str) -> Result<PathBuf, String> {
 
 /// Loads an imported unit (meshes, clips, textures, icons) from a content package folder.
 pub fn load_content_unit(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
+    load_content_unit_parts(pkg, id, true)
+}
+
+/// Phase 184: the rig-only part of [`load_content_unit`] (blueprint, LOD0 mesh, clips). The
+/// in-game rig path runs for every content unit, so it must not decode (and hold) textures,
+/// icons or the coarser LODs it never reads: `lods` has only LOD0 and the images are empty.
+pub fn load_content_unit_rig(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
+    load_content_unit_parts(pkg, id, false)
+}
+
+fn load_content_unit_parts(pkg: &Path, id: &str, full: bool) -> Result<ContentUnit, String> {
     let bp_path = find_unit_blueprint(pkg, id)?;
     let text = std::fs::read_to_string(&bp_path).map_err(|e| format!("cannot read {}: {e}", bp_path.display()))?;
     let bp = crate::blueprint::parse_blueprint(&text).map_err(|e| format!("{}: {e}", bp_path.display()))?;
@@ -2249,17 +2740,22 @@ pub fn load_content_unit(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
         return Err(format!("{}: no Display.Mesh.LODs", bp_path.display()));
     }
     let mut lods = Vec::new();
-    for l in &lod_tables {
+    for l in lod_tables.iter().take(if full { usize::MAX } else { 1 }) {
         let mesh = l.get_str("MeshName").ok_or("LOD without MeshName")?;
         let m = ScmMesh::parse(&read(mesh)?).map_err(|e| format!("{mesh}: {e}"))?;
         lods.push((m, l.get_f64("LODCutoff").unwrap_or(0.0) as f32));
     }
-    let albedo_p = lod_tables[0].get_str("AlbedoName").ok_or("LOD0 without AlbedoName")?;
-    let spec_p = lod_tables[0].get_str("SpecularName").ok_or("LOD0 without SpecularName")?;
-    let albedo = crate::dds_decode::decode_dds_rgba8(&read(albedo_p)?).map_err(|e| format!("{albedo_p}: {e}"))?;
-    let spec = crate::dds_decode::decode_dds_rgba8(&read(spec_p)?).map_err(|e| format!("{spec_p}: {e}"))?;
-    let spec_glow = crate::dds_decode::SpecGlowMap::from_spec_team(&spec);
-    let albedo_team = crate::scene::pack_albedo_team_mask(albedo, Some(&spec));
+    let empty = || RgbaImage { width: 0, height: 0, pixels: Vec::new() };
+    let (albedo_team, spec_glow) = if full {
+        let albedo_p = lod_tables[0].get_str("AlbedoName").ok_or("LOD0 without AlbedoName")?;
+        let spec_p = lod_tables[0].get_str("SpecularName").ok_or("LOD0 without SpecularName")?;
+        let albedo = crate::dds_decode::decode_dds_rgba8(&read(albedo_p)?).map_err(|e| format!("{albedo_p}: {e}"))?;
+        let spec = crate::dds_decode::decode_dds_rgba8(&read(spec_p)?).map_err(|e| format!("{spec_p}: {e}"))?;
+        let spec_glow = crate::dds_decode::SpecGlowMap::from_spec_team(&spec);
+        (crate::scene::pack_albedo_team_mask(albedo, Some(&spec)), spec_glow)
+    } else {
+        (empty(), crate::dds_decode::SpecGlowMap { width: 0, height: 0, pixels: Vec::new() })
+    };
     let mut clips = Vec::new();
     if let Some(list) = display.get("Clips") {
         for c in list.table_list() {
@@ -2271,6 +2767,9 @@ pub fn load_content_unit(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
     }
     let icons = display.get("StrategicIcon").ok_or("blueprint has no Display.StrategicIcon")?;
     let icon = |k: &str| -> Result<RgbaImage, String> {
+        if !full {
+            return Ok(empty());
+        }
         let p = icons.get_str(k).ok_or_else(|| format!("StrategicIcon.{k} missing"))?;
         decode_png(&read(p)?).map_err(|e| format!("{p}: {e}"))
     };
@@ -2357,6 +2856,84 @@ pub fn cmd_import(args: &[String]) -> Result<(), String> {
         println!("  wrote {rel} ({} bytes)", bytes.len());
     }
     println!("run `farust asset pack {}` to refresh the package hashes", pkg.display());
+    Ok(())
+}
+
+/// Phase 189: `farust asset reimport DIR [--faction F] [--units ID,..] [--check]` — re-runs the
+/// normal import for every committed content unit (or the chosen ones) from its
+/// `src/<faction>/<id>/` sources, with the class (`Import.Class`) and name (`Description`) its
+/// committed blueprint records, `--strict` semantics (any warning is an error), and writes the
+/// engine files. `--check` writes nothing and fails if any file would change. Run
+/// `farust asset pack DIR` afterwards.
+pub fn cmd_reimport(args: &[String]) -> Result<(), String> {
+    let usage = "usage: farust asset reimport DIR [--faction F] [--units ID,..] [--check]";
+    let pkg = PathBuf::from(args.get(3).filter(|a| !a.starts_with("--")).ok_or(usage)?);
+    let faction = crate::flag_str(args, "--faction");
+    let only: Option<Vec<String>> =
+        crate::flag_str(args, "--units").map(|u| u.split(',').map(|s| s.trim().to_string()).collect());
+    let check = crate::has_flag(args, "--check");
+    let ids: Vec<String> = crate::art_audit::content_art_ids(&pkg)?
+        .into_iter()
+        .filter(|id| only.as_ref().is_none_or(|u| u.contains(id)))
+        .filter(|id| faction.is_none_or(|f| id.starts_with(&format!("{f}_"))))
+        .collect();
+    if ids.is_empty() {
+        return Err(format!("asset reimport: no matching units in {}", pkg.display()));
+    }
+    // Units run one after another; each texture encode already uses up to 8 threads.
+    let (mut changed, mut warnings) = (Vec::new(), 0usize);
+    for id in &ids {
+        let bp_path = find_unit_blueprint(&pkg, id)?;
+        let text = std::fs::read_to_string(&bp_path).map_err(|e| format!("cannot read {}: {e}", bp_path.display()))?;
+        let bp = crate::blueprint::parse_blueprint(&text).map_err(|e| format!("{}: {e}", bp_path.display()))?;
+        let fac = bp.get_str("Faction").ok_or_else(|| format!("{id}: no Faction"))?.to_string();
+        let name = bp.get_str("Description").ok_or_else(|| format!("{id}: no Description"))?.to_string();
+        let class = UnitClass::parse(
+            bp.get("Import").and_then(|i| i.get_str("Class")).ok_or_else(|| format!("{id}: no Import.Class"))?,
+        )?;
+        let files = import_unit_dir(&pkg.join("src").join(&fac).join(id), id, &fac, class, &name)
+            .map_err(|e| format!("{id}: {e}"))?;
+        for w in &files.warnings {
+            println!("  {id}: warning: {w}");
+        }
+        warnings += files.warnings.len();
+        let mut n = 0;
+        for (rel, bytes) in &files.files {
+            let p = pkg.join(rel);
+            if std::fs::read(&p).ok().as_deref() == Some(bytes.as_slice()) {
+                continue;
+            }
+            n += 1;
+            changed.push(rel.clone());
+            if !check {
+                if let Some(parent) = p.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+                std::fs::write(&p, bytes).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            }
+        }
+        println!("{id} ({} class, {fac}): {} file(s), {n} changed", class.label(), files.files.len());
+    }
+    println!(
+        "reimport: {} unit(s), {} file(s) {}",
+        ids.len(),
+        changed.len(),
+        if check { "would change" } else { "written" }
+    );
+    if warnings > 0 {
+        return Err(format!(
+            "asset reimport: {warnings} import warning(s) (the committed roster imports with --strict)"
+        ));
+    }
+    if check && !changed.is_empty() {
+        for c in changed.iter().take(20) {
+            println!("  differs: {c}");
+        }
+        return Err(format!("asset reimport --check: {} file(s) differ from a fresh import", changed.len()));
+    }
+    if !check && !changed.is_empty() {
+        println!("run `farust asset pack {}` to refresh the package hashes", pkg.display());
+    }
     Ok(())
 }
 
@@ -2529,6 +3106,32 @@ mod tests {
         // DDS round trip keeps every texel (mip 0).
         let img = RgbaImage { width: 4, height: 2, pixels: (0..32).map(|i| (i * 7) as u8).collect() };
         assert_eq!(crate::dds_decode::decode_dds_rgba8(&write_dds_bgra(&img)).unwrap(), img);
+        // Phase 189: the shipping writer is block-compressed with a full mip chain.
+        let grad = RgbaImage {
+            width: 64,
+            height: 32,
+            pixels: (0..64 * 32).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 8) as u8, 90, 255]).collect(),
+        };
+        for fmt in [crate::bc_encode::BlockFormat::Bc1, crate::bc_encode::BlockFormat::Bc3] {
+            let dds = write_dds_block(&grad, fmt);
+            let h = crate::dds::parse_dds(&dds).unwrap();
+            assert_eq!((h.width, h.height, h.mip_count), (64, 32, 7));
+            assert_eq!(
+                h.format,
+                if fmt == crate::bc_encode::BlockFormat::Bc1 {
+                    crate::dds::DdsFormat::Dxt1
+                } else {
+                    crate::dds::DdsFormat::Dxt5
+                }
+            );
+            // 128 + 32 + 8 + 2 + 1 + 1 + 1 blocks (partial and 1-px levels take one block each).
+            assert_eq!(dds.len() - 128, (128 + 32 + 8 + 2 + 1 + 1 + 1) * fmt.block_bytes());
+            let back = crate::dds_decode::decode_dds_rgba8(&dds).unwrap();
+            let psnr = crate::bc_encode::channel_psnr(&grad, &back);
+            // A 2-D ramp per block (R along x, G along y) cannot sit on one BC1 line: ~34 dB.
+            assert!(psnr[..3].iter().all(|&p| p > 33.0), "{fmt:?} {psnr:?}");
+            assert_eq!(write_dds_block(&grad, fmt), dds, "deterministic");
+        }
     }
 
     #[test]
@@ -2570,6 +3173,9 @@ mod tests {
         assert_eq!(t.spec_team.pixels[3], 242, "team mask goes to SpecTeam alpha");
         let mid = RgbaImage { width: 16, height: 16, pixels: px([0xC4, 0xC4, 0xC4], 128) };
         assert!(import_textures(&mid, None, None, &u).unwrap().warnings.iter().any(|w| w.contains("mid values")));
+        // Phase 184: a mid mask over dark paint is FA's shaded army colour, not a vague mask.
+        let shaded = RgbaImage { width: 16, height: 16, pixels: px([0x30, 0x30, 0x32], 178) };
+        assert!(!import_textures(&shaded, None, None, &u).unwrap().warnings.iter().any(|w| w.contains("mid values")));
         let npot = RgbaImage { width: 12, height: 16, pixels: vec![0; 12 * 16 * 4] };
         assert!(import_textures(&npot, None, None, &u).unwrap_err().contains("powers of two"));
         // KTX2 (uncompressed RGBA8) decodes to the same pixels.
@@ -2613,5 +3219,45 @@ mod tests {
         assert!(o.duration_secs() > 0.25 && o.duration_secs() < 0.4, "{}", o.duration_secs());
         assert!(o.samples.iter().fold(0.0f32, |m, s| m.max(s.abs())) > 0.2);
         assert!(decode_ogg(b"OggS not really").is_err());
+    }
+
+    /// Phase 189 quality gate: every shipped content texture (all 151 art units, every mip of
+    /// at least 16 px) stays above the PSNR floors against its uncompressed source, and the
+    /// normal maps use the DXT5nm layout (X in alpha, blue empty).
+    #[test]
+    fn phase189_committed_textures_meet_the_compression_floors() {
+        let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let ids = crate::art_audit::content_art_ids(&pkg).unwrap();
+        assert!(ids.len() >= 151, "{}", ids.len());
+        let threads = crate::jobs::default_thread_count().min(8);
+        let rows = crate::jobs::par_map_ordered(&ids, threads, |_, id| committed_texture_quality(&pkg, id));
+        let mut low = Vec::new();
+        for (id, q) in ids.iter().zip(rows) {
+            let q = q.unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(q.channels.len() >= 7, "{id}: {:?}", q.channels);
+            low.extend(q.warnings().into_iter().map(|w| format!("{id}: {w}")));
+        }
+        assert!(low.is_empty(), "{low:#?}");
+        // The BGRA8 exception list stays short and names committed units only.
+        let exceptions = uncompressed_albedo_ids(&pkg.join("src").join(UNCOMPRESSED_ALBEDO_LIST)).unwrap();
+        assert!(exceptions.len() <= 3, "{exceptions:?}");
+        for id in &exceptions {
+            assert!(ids.contains(id), "{id} is not a content unit");
+            let fac = id.split('_').next().unwrap();
+            let p = pkg.join(format!("factions/{fac}/textures/{id}_Albedo.dds"));
+            assert_eq!(crate::dds::parse_dds(&std::fs::read(p).unwrap()).unwrap().format, crate::dds::DdsFormat::Bgra8);
+        }
+        for id in ["bloom_gnat", "lattice_kernel", "rustborn_clanker"] {
+            let fac = id.split('_').next().unwrap();
+            let dir = pkg.join(format!("factions/{fac}/textures"));
+            let fmt =
+                |k: &str| crate::dds::parse_dds(&std::fs::read(dir.join(format!("{id}_{k}.dds"))).unwrap()).unwrap();
+            assert_eq!(fmt("Albedo").format, crate::dds::DdsFormat::Dxt1);
+            assert_eq!(fmt("SpecTeam").format, crate::dds::DdsFormat::Dxt5);
+            let n =
+                crate::dds_decode::decode_dds_rgba8(&std::fs::read(dir.join(format!("{id}_normalsTS.dds"))).unwrap())
+                    .unwrap();
+            assert!(n.pixels.as_chunks::<4>().0.iter().all(|p| p[0] == 0 && p[2] == 0), "{id}: DXT5nm R / B");
+        }
     }
 }

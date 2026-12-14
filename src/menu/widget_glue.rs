@@ -30,6 +30,8 @@ pub(super) fn ai_level_label(d: Difficulty) -> String {
         Difficulty::Hard => crate::loc::tr("ui.ai_level.hard", "Hard"),
         Difficulty::Adaptive => crate::loc::tr("ui.ai_level.adaptive", "Adaptive"),
         Difficulty::Legacy => crate::loc::tr("ui.ai_level.legacy", "Legacy"),
+        Difficulty::Nemesis => crate::loc::tr("ui.ai_level.nemesis", "Nemesis"),
+        Difficulty::Fortress => crate::loc::tr("ui.ai_level.fortress", "Fortress"),
         other => other.name().to_string(),
     }
 }
@@ -55,6 +57,8 @@ pub(super) struct KitState {
     pub confirmed: bool,
     /// A list scrollbar being dragged (list state and its area).
     pub list_drag: Option<(ScrollList, Rect)>,
+    /// Phase 111: the on-screen keyboard and the text field it types into.
+    pub osk: Option<(crate::ui_kit::osk::Osk, FocusField)>,
 }
 
 impl Default for KitState {
@@ -76,6 +80,7 @@ impl Default for KitState {
             clipboard,
             confirmed: false,
             list_drag: None,
+            osk: None,
         }
     }
 }
@@ -132,6 +137,7 @@ impl MenuState {
                     .collect(),
                 self.mp_broadcast_min,
             ),
+            Action::Nemesis(nemesis_screen::NemAct::Profile) => self.nemesis_profiles(),
             Action::Skirmish(a) => return crate::lobby::dropdown_items(self.lobby.as_ref()?, a),
             Action::MpHostNextMap => {
                 let maps = self.available_maps();
@@ -207,6 +213,8 @@ impl MenuState {
                 self.browser.rating_idx,
             ),
             Action::Opt(row) => return self.option_values(row),
+            Action::KeysPreset => self.keys_preset_items(),
+            Action::PadRow(i) => return self.pad_row_source(i),
             _ => return None,
         })
     }
@@ -225,6 +233,10 @@ impl MenuState {
         if let Action::Opt(row) = act {
             self.option_set(row, i);
             self.option_changed(row);
+            return MenuEvent::None;
+        }
+        if let Action::PadRow(row) = act {
+            self.pad_row_set(row, i);
             return MenuEvent::None;
         }
         let Some((items, cur)) = self.dropdown_source(act) else {
@@ -314,13 +326,7 @@ impl MenuState {
                 settings::BATTERY_CAPS.iter().position(|c| *c == d.battery_fps_cap).unwrap_or(0),
             ),
             R::UiScale => (
-                settings::UI_SCALE_PRESETS
-                    .iter()
-                    .map(|p| match p {
-                        settings::UiScale::Auto => tr("ui.auto", "AUTO"),
-                        p => p.label(),
-                    })
-                    .collect(),
+                settings::UI_SCALE_PRESETS.iter().map(|p| p.label()).collect(),
                 settings::UI_SCALE_PRESETS.iter().position(|p| *p == d.ui_scale).unwrap_or(0),
             ),
             R::Language => {
@@ -394,6 +400,7 @@ impl MenuState {
                 self.kb_focus.current = Some(Action::SelectMod(l.selected));
                 true
             }
+            ScreenId::Keys => self.keys_list_key(w, h, k),
             ScreenId::Playtest if !self.playtest_reports.is_empty() => {
                 let vis = shown(|a| matches!(a, Action::PlaytestSelect(_)));
                 let mut l = ScrollList::new(self.playtest_reports.len(), vis);
@@ -409,11 +416,14 @@ impl MenuState {
 
     /// Whether `act` is a row of a keyboard-scrollable list.
     pub(super) fn is_list_row(act: Action) -> bool {
-        matches!(act, Action::SelectReplay(_) | Action::SelectMod(_) | Action::PlaytestSelect(_))
+        matches!(act, Action::SelectReplay(_) | Action::SelectMod(_) | Action::PlaytestSelect(_) | Action::KeyRow(_))
     }
 
     /// The scroll list and area of the current screen's list (for the scrollbar).
     pub(super) fn screen_list(&self, w: f32, h: f32) -> Option<(ScrollList, Rect)> {
+        if self.screen == ScreenId::Keys {
+            return Some(self.keys_list(w, h));
+        }
         let ws = self.widgets(w, h);
         let rows: Vec<Rect> = ws
             .iter()
@@ -438,6 +448,7 @@ impl MenuState {
         match self.screen {
             ScreenId::Replays => self.replay_scroll = offset,
             ScreenId::Mods => self.mods_scroll = offset,
+            ScreenId::Keys => self.keys_scroll = offset,
             _ => {}
         }
     }
@@ -449,6 +460,7 @@ impl MenuState {
             FocusField::OptMapsDir | FocusField::OptModsDir | FocusField::ReplayDownloadCode => {
                 (CharFilter::Path, 1024)
             }
+            FocusField::OptTelemetryUrl => (CharFilter::Path, 256),
             FocusField::MpChat => (CharFilter::Text, 200),
             _ => (CharFilter::Text, 48),
         }
@@ -480,15 +492,24 @@ impl MenuState {
             // The search field filters the list as you type.
             self.apply_replay_filter();
         }
+        if changed && self.focus == FocusField::KeySearch {
+            self.keys_scroll = 0;
+        }
         changed
     }
 
     /// Validation message of a field's current text (`None`: valid or empty).
     pub(super) fn field_error(&self, f: FocusField) -> Option<String> {
+        if f == FocusField::OptTelemetryUrl {
+            return crate::telemetry::validate_telemetry_url(&self.draft.telemetry_url)
+                .err()
+                .map(|_| crate::loc::tr("ui.field.telemetry_url", "Use http:// or https://, or leave empty"));
+        }
         let text = match f {
             FocusField::MpHostAddr => &self.mp_host_addr,
             FocusField::OptLastHost => &self.draft.last_host,
             FocusField::OptRendezvous => &self.draft.rendezvous_server,
+            FocusField::ServerAddr => &self.servers.addr,
             _ => return None,
         };
         let t = text.trim();
@@ -612,7 +633,23 @@ impl MenuState {
                     &tr("ui.cancel", "CANCEL"),
                 ))
             }
-            _ => None,
+            Action::Nemesis(nemesis_screen::NemAct::Delete) => Some(self.nemesis_confirmation()),
+            Action::Opt(options_screen::OptRow::TelemetryClear) => {
+                let n = self.telemetry_local_count();
+                (n > 0).then(|| {
+                    Dialog::confirm(
+                        &tr("ui.dlg.telemetry_clear_title", "DELETE TELEMETRY QUEUE?"),
+                        &tr(
+                            "ui.dlg.telemetry_clear_body",
+                            "Remove {n} locally queued telemetry item(s) and pending crash signatures from disk.",
+                        )
+                        .replace("{n}", &n.to_string()),
+                        &tr("ui.dlg.delete", "DELETE"),
+                        &tr("ui.cancel", "CANCEL"),
+                    )
+                })
+            }
+            _ => self.shell_confirmation(act),
         }
     }
 
@@ -680,40 +717,7 @@ impl MenuState {
 
     // ---- tooltips ----------------------------------------------------------------------
 
-    /// Tooltip text and hotkey of a widget.
-    pub(super) fn tooltip_for(&self, act: Action) -> Option<(String, Option<String>)> {
-        let tr = crate::loc::tr;
-        let esc = Some("Esc".to_string());
-        match act {
-            Action::BackToMain | Action::KeysBack | Action::FactionBack | Action::ChallengeBack => {
-                Some((tr("tt.back", "Back to the previous screen"), esc))
-            }
-            Action::Skirmish(LobbyAction::Back) => Some((tr("tt.back", "Back to the previous screen"), esc)),
-            Action::Skirmish(LobbyAction::Start) => {
-                Some((tr("tt.start", "Start the match with this setup"), Some("Enter".to_string())))
-            }
-            Action::SaveOptions => Some((tr("tt.save_options", "Save the options and apply them"), None)),
-            Action::ResetOptions => Some((tr("tt.defaults", "Every option back to its default (asks first)"), None)),
-            Action::CycleAiDiff => Some((
-                format!("{}: {}", ai_level_label(self.ai_difficulty), self.ai_difficulty.describe()),
-                Some("← →".to_string()),
-            )),
-            a @ (Action::CycleMode | Action::CycleUnitCap | Action::CycleShare) => {
-                self.skirmish_tooltip(&a).map(|t| (t, Some("← →".to_string())))
-            }
-            Action::Focus(FocusField::ReplaySearch) => Some((
-                tr("tt.replay_search", "Filters as you type: map:SCMP_009 faction:uef winner:cybran from:2026-01-01"),
-                None,
-            )),
-            Action::ReplaySort(_) => Some((tr("tt.sort", "Sort by this column (click again to reverse)"), None)),
-            Action::ToggleMod(i) => {
-                let on = self.mods_items.get(i).is_some_and(|m| m.enabled);
-                let state = if on { tr("ui.on", "ON") } else { tr("ui.off", "OFF") };
-                Some((format!("{} ({state})", tr("tt.mod_toggle", "Turn this mod on or off")), Some("Space".into())))
-            }
-            _ => None,
-        }
-    }
+    // (tooltip text: `menu/tooltips.rs`)
 
     // ---- overlays ----------------------------------------------------------------------
 
@@ -728,7 +732,12 @@ impl MenuState {
             && let Some((_, act)) = self.screen_widgets(w, h).into_iter().find(|(wr, _)| *wr == r)
             && let Some((text, key)) = self.tooltip_for(act)
         {
-            c.tooltip(r, &text, key.as_deref());
+            // Phase 111: a pad glyph in place of the key while the pad is in use.
+            if crate::pad_input::pad_active() {
+                self.draw_pad_tooltip(c, r, &text, key.as_deref());
+            } else {
+                c.tooltip(r, &text, key.as_deref());
+            }
         }
         if let Some((d, _)) = &self.kit.dialog {
             c.dialog(d, Some(self.kit.dialog_focus));
@@ -759,6 +768,7 @@ mod tests {
                     name: format!("Map {i}"),
                     size: (512, 512),
                     armies: 8,
+                    meta: Default::default(),
                 })
                 .collect(),
             "M0",

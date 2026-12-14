@@ -312,6 +312,12 @@ impl Smart {
         // 3. Lattice Wells: mass from energy once the economy is energy-rich (T3 well with a
         //    T3 builder); the wells' drain lowers the energy income again.
         let ratio = E_PER_M;
+        // Phase 196 (`power_tech`): Wells ordered or under construction already count as
+        // drain. Without this, T3 engineers kept ordering Wells against the income before the
+        // first ones finished. Once online, the Wells drew all stored energy every tick, so no
+        // generator could be built again.
+        // (`issue_builds` adds a Well ordered in this think to `planned_well_e`.)
+        let pending = if v.p.power_tech { v.planned_well_e } else { 0 };
         let wells: [(SlotPick, u8); 2] = [(|r| &r.t3_lattice_well, 3), (|r| &r.lattice_well, 2)];
         for (pick, tier) in wells {
             let Some(ty) = slot(w, f, pick) else { continue };
@@ -320,12 +326,14 @@ impl Smart {
             if b.tier < tier || !builder_may_build(w, f, b, &ty) {
                 continue;
             }
-            if v.inc_e - e_need < ratio * v.inc_m.max(100) * 8 / 10 {
+            if v.inc_e - pending - e_need < ratio * v.inc_m.max(100) * 8 / 10 {
                 continue;
             }
             let a = self.pgen_anchor(v);
             if let Some(s) = self.find_site(v, &ty, a, 10) {
-                v.inc_e -= e_need;
+                if !v.p.power_tech {
+                    v.inc_e -= e_need;
+                }
                 return Some(Work::Build(vec![(ty, s)]));
             }
         }

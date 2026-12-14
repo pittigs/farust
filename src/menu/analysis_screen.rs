@@ -513,7 +513,8 @@ impl MenuState {
 
         let subtitle = match &page.view {
             AnalysisView::Ready(r) => {
-                format!("{} ({}) · {} · {}", r.map_id, r.map_name, fmt_ticks(r.final_tick), r.reference.description())
+                // Phase 176: the reference is named in the chart legend (it clipped here).
+                format!("{} ({}) · {}", r.map_id, r.map_name, fmt_ticks(r.final_tick))
             }
             AnalysisView::Loading(lbl) => format!("{} {lbl}...", tr("coach.analyzing", "Analyzing")),
             AnalysisView::Error(_) => tr("coach.failed", "Analysis unavailable"),
@@ -587,7 +588,7 @@ impl MenuState {
                 ("r", &s.eco_vs_ref_pct.to_string()),
             ],
         );
-        let (ks, kpi) = c.fonts.fit_shrink(body(12.0), &kpi, inner.w, 10.0);
+        let (ks, kpi) = c.fonts.fit_shrink(body(12.0), &kpi, inner.w, 9.0);
         c.text(inner.x, inner.y + 2.0, ks, &kpi, theme::DIM);
 
         if player.findings.is_empty() {
@@ -714,9 +715,10 @@ fn draw_eco_chart(
     if rx + 60.0 < panel.right() - 12.0 {
         c.rect(Rect::new(rx, ly + 3.0, 5.0, 4.0), ref_col);
         c.rect(Rect::new(rx + 7.0, ly + 3.0, 5.0, 4.0), ref_col);
-        let ref_txt = fmt_loc(&tr("coach.ref_legend", "Ref: {r}"), &[("r", &report.reference.description())]);
-        let ref_txt = c.fonts.fit(body(12.0), &ref_txt, (panel.right() - 14.0 - (rx + 16.0)).max(20.0));
-        c.text(rx + 16.0, ly - 1.0, body(12.0), &ref_txt, theme::GOLD);
+        let ref_txt = fmt_loc(&tr("coach.ref_legend", "Ref: {r}"), &[("r", &report.reference.legend_description())]);
+        let (rs, ref_txt) =
+            c.fonts.fit_shrink(body(12.0), &ref_txt, (panel.right() - 14.0 - (rx + 16.0)).max(20.0), 9.0);
+        c.text(rx + 16.0, ly - 1.0 + (12.0 - rs.px) * 0.5, rs, &ref_txt, theme::GOLD);
     }
 }
 
@@ -795,7 +797,7 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
         AnalysisTab::Summary => {
             let s = &player.summary;
             let f1 = |v: i64| format!("{:.1}", v as f64 / SCALE as f64);
-            let lines = [
+            let mut lines = vec![
                 fmt_loc(
                     &tr("coach.sum.mass", "Mass: +{c} collected · {s} spent · {w} wasted"),
                     &[
@@ -850,6 +852,21 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
                     ],
                 ),
             ];
+            // Phase 195: team sharing, only when this army gave or received anything.
+            if s.mass_given + s.mass_received + s.energy_given + s.energy_received > 0 {
+                lines.push(fmt_loc(
+                    &tr(
+                        "coach.sum.sharing",
+                        "Team sharing: gave mass {gm}, energy {ge} · received mass {rm}, energy {re}",
+                    ),
+                    &[
+                        ("gm", &s.mass_given.to_string()),
+                        ("ge", &s.energy_given.to_string()),
+                        ("rm", &s.mass_received.to_string()),
+                        ("re", &s.energy_received.to_string()),
+                    ],
+                ));
+            }
             // Phase 170 (U-12): wrapped, not shortened.
             let mut y = panel.y + 68.0;
             for line in &lines {
@@ -868,7 +885,8 @@ fn draw_finding_row(c: &mut Canvas, r: Rect, f: &Finding, is_top: bool) {
         if hover {
             theme::ROW_HOVER
         } else if is_top {
-            theme::PANEL_HI
+            // Phase 176: darker than PANEL_HI so the severity colour keeps 4.5 : 1.
+            [0.05, 0.07, 0.09, 0.92]
         } else {
             theme::PANEL
         },

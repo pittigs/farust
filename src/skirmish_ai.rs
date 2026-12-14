@@ -24,10 +24,15 @@ use std::str::FromStr;
 
 pub mod adaptive;
 mod air;
+pub mod air_probe;
+pub mod engage;
 mod fields;
+pub mod fortress;
 mod navy;
+pub mod power_probe;
 mod salvage;
 mod strategic;
+mod team_share;
 pub use navy::sea_report;
 
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
@@ -61,6 +66,42 @@ const RAID_START: u64 = 2_400;
 const AIR_STRIKE_SPEED: i64 = 150;
 /// Pending (not yet applied) build orders are trusted for this many ticks.
 const JOB_GRACE: u64 = 30;
+/// Phase 196 (`power_tech`): a generator tier is built once this many seconds of mass
+/// income pay for one generator of it (FA: T2 1 200 mass from 10 mass/s, T3 3 240 mass
+/// from 27 mass/s).
+const POWER_AFFORD_S: i64 = 120;
+/// Phase 196: lower-tier engineers assisting one T2 / T3 generator at most.
+const POWER_ASSISTS: usize = 6;
+/// Phase 196: engineers of the top land-factory tier a `power_tech` army keeps (plus
+/// one per `POWER_ENG_INCOME` mass/s, at most `POWER_ENGINEERS_MAX`).
+const POWER_ENGINEERS: usize = 2;
+const POWER_ENG_INCOME: i64 = 50;
+const POWER_ENGINEERS_MAX: usize = 6;
+/// Phase 196: T1 generators standing at which a `power_tech` army with only T1 land
+/// factories reserves its frontier factory for T2 (the next tier is then the answer to
+/// its energy demand; a pending generator no longer blocks that upgrade).
+const POWER_T1_TECH: u32 = 10;
+/// Phase 196: land factories that must stand before that reservation (three, the
+/// Phase 155 `tech_afford` guard, scored worse on the five small pool maps: 45.0 % vs 48.5 %).
+const POWER_TECH_FACTORIES: usize = 2;
+/// Phase 196: a generator order not started this many ticks after it was issued no
+/// longer counts as planned energy, and its T2+ engineer is re-tasked (a Bloom T3 spire
+/// order that never started blocked every energy want for the rest of a game).
+const POWER_STALE: u64 = 600;
+/// Phase 204 (`power_site`): depth of the roll-off lane kept free in front of a factory.
+const EXIT_LANE: i64 = 16 * U;
+/// Phase 204: the lane's extra width on each side of the factory.
+const EXIT_MARGIN: i64 = 2 * U;
+/// Phase 204: own generators / energy storages (nearest the anchor) a compact row may
+/// extend from.
+const POWER_ROW_ANCHORS: usize = 24;
+/// Phase 204 (`t1_mass_paced`): the opening's end (4 min) and the count of standing
+/// extractors below which an army counts as stuck on a poor start.
+const PACE_AFTER: u64 = 2_400;
+const PACE_MEX: u32 = 4;
+/// Phase 203: engineers of a needed tier queued at once when a wanted structure has no
+/// builder that may start it.
+const JOB_ENGINEERS: usize = 1;
 
 // ---------------------------------------------------------------------------
 // Difficulty & profiles
@@ -86,11 +127,47 @@ pub enum Difficulty {
     /// good player, as profile data ([`STANDIN_WEAK`], [`STANDIN_STRONG`]).
     StandinWeak,
     StandinStrong,
+    /// Phase 137: the learning AI as a menu level. Without a player model it plays the
+    /// base strategy portfolio on the `hard` profile; the menu attaches the local, opt-in
+    /// model (prediction, bandit plan, counters) through [`crate::nemesis::session`].
+    Nemesis,
+    /// Phase 199: the fortress builder — layered, planned defence rings over the tuned
+    /// `hard` economy, a siege line that creeps forward, and pushes on a stricter attack
+    /// check plus counter-attack / tech / bank triggers ([`fortress`]; profile
+    /// `data/ai/fortress.profile`).
+    Fortress,
 }
 
 impl Difficulty {
-    pub const ALL: [Difficulty; 5] =
-        [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Adaptive, Difficulty::Legacy];
+    /// The levels the menus offer. New levels are appended so stored `ALL` indices stay
+    /// valid (`Nemesis` 5, Phase 199 `Fortress` 6).
+    pub const ALL: [Difficulty; 7] = [
+        Difficulty::Easy,
+        Difficulty::Normal,
+        Difficulty::Hard,
+        Difficulty::Adaptive,
+        Difficulty::Legacy,
+        Difficulty::Nemesis,
+        Difficulty::Fortress,
+    ];
+    /// Phase 137: the levels a shared (multiplayer / co-op) lobby offers: `ALL` without
+    /// `Nemesis`, whose player model is local and never leaves this machine. Phase 199:
+    /// a list of `ALL` indices (no longer a prefix length) since `Fortress` comes after
+    /// `Nemesis`.
+    pub const SHARED_LEVELS: [u8; 6] = [0, 1, 2, 3, 4, 6];
+
+    /// Phase 199: the shared-lobby level stored as `ALL` index `ai`. An index outside
+    /// [`Self::SHARED_LEVELS`] keeps its Phase 137 meaning (`ALL[ai % 5]`), so `Nemesis`
+    /// never reaches a shared lobby.
+    pub fn shared_level(ai: u8) -> Difficulty {
+        if Self::SHARED_LEVELS.contains(&ai) { Self::ALL[ai as usize] } else { Self::ALL[ai as usize % 5] }
+    }
+
+    /// Phase 199: the next shared-lobby level after `ALL` index `ai` (cycling).
+    pub fn next_shared(ai: u8) -> u8 {
+        let i = Self::SHARED_LEVELS.iter().position(|x| *x == ai).map_or(0, |i| i + 1);
+        Self::SHARED_LEVELS[i % Self::SHARED_LEVELS.len()]
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -103,6 +180,8 @@ impl Difficulty {
             Difficulty::Hard52 => "hard52",
             Difficulty::StandinWeak => "standin-weak",
             Difficulty::StandinStrong => "standin-strong",
+            Difficulty::Nemesis => "nemesis",
+            Difficulty::Fortress => "fortress",
         }
     }
 
@@ -120,6 +199,10 @@ impl Difficulty {
             Difficulty::Hard52 => "the hand-written Phase 52 hard AI, kept as a benchmark",
             Difficulty::StandinWeak => "human stand-in: a beginner (slow, idle factories, small waves)",
             Difficulty::StandinStrong => "human stand-in: a good player (hard macro at human APM)",
+            Difficulty::Nemesis => "learns how you play from your replays (opt-in, local) and counters it",
+            Difficulty::Fortress => {
+                "fortress builder: layered defence rings, a creeping artillery line and big timed pushes"
+            }
         }
     }
 }
@@ -143,7 +226,11 @@ impl FromStr for Difficulty {
             "normal" | "medium" => Ok(Difficulty::Normal),
             "hard" => Ok(Difficulty::Hard),
             "adaptive" | "auto" => Ok(Difficulty::Adaptive),
-            other => Err(format!("unknown AI difficulty '{other}' (easy, normal, hard, adaptive, legacy)")),
+            "nemesis" => Ok(Difficulty::Nemesis),
+            "fortress" | "turtle-ai" => Ok(Difficulty::Fortress),
+            other => Err(format!(
+                "unknown AI difficulty '{other}' (easy, normal, hard, adaptive, nemesis, fortress, legacy)"
+            )),
         }
     }
 }
@@ -409,6 +496,87 @@ pub struct Profile {
     /// and a busy factory can be reserved for its upgrade (as `tech_push`) from
     /// `fac_t3_income` mass/s. Off in the frozen benchmarks and in `easy`.
     pub tech_afford: bool,
+    /// Phase 183: keep expanding while mass-stalled. Under `react`, extractor expansion
+    /// pauses from six extractors until the land factories catch up with `want.land`
+    /// (the Phase 155 mass-float fix), but a factory is never started during a mass
+    /// stall — so a stalled AI waited for a factory it could not start and stopped
+    /// expanding for the rest of the game (Phase 118: the tuned hard sat at six
+    /// extractors on the Phase 124 maps). With this on, the factory catch-up only holds
+    /// expansion while mass is not stalled. Off in every built-in profile except the
+    /// tuned `hard` (`data/ai/hard.profile`), so `normal` and the benchmarks are unchanged.
+    pub stall_expand: bool,
+    /// Phase 195: share a sustained surplus with a stalling teammate
+    /// ([`team_share`](self::team_share): start at 90 % storage, stop below 50 % or on an own
+    /// stall, hysteresis and cooldown) — `team_share_pct` percent of gross income of that
+    /// resource while it helps. On in `normal` and the tuned `hard` (so `adaptive` and
+    /// Nemesis); off in `easy` and the frozen benchmarks. No effect without teammates.
+    pub team_share: bool,
+    pub team_share_pct: i64,
+    /// Phase 196: power follows tech. Before, the generator tier was the tier of whichever
+    /// builder went idle first; the T1 engineers that fill the engineer cap early answered
+    /// every later shortfall with T1 generators (80+ per army by 40 minutes), and a
+    /// pending generator blocked the factory upgrade that would have brought T2 builders.
+    /// With this on (rules in `power_job` and around it):
+    /// - the army's generator tier is the highest one a living builder can build and
+    ///   `POWER_AFFORD_S` seconds of mass and energy income pay for;
+    /// - a builder of that tier builds it (a T2 builder in a T3 army builds T2); lower-tier
+    ///   engineers assist it instead (`POWER_ASSISTS`), and build a T1 generator only in an
+    ///   energy emergency with no generator under way, one at a time;
+    /// - at `POWER_T1_TECH` T1 generators the frontier land factory techs to T2 even while
+    ///   generators are wanted, and a factory of a new top tier first produces
+    ///   `POWER_ENGINEERS` (+ income) engineers of its tier;
+    /// - unfinished generators count with their real output; a generator order that never
+    ///   starts (`POWER_STALE`) stops counting, and T2+ engineers on wandering reclaim or
+    ///   stale orders are re-tasked while T2+ power is wanted;
+    /// - an emergency in a T2+ army always wants power (another T2, or assisting);
+    /// - at 95 % of the unit cap, idle T1 engineers reclaim surplus T1 generators;
+    /// - Lattice Wells ordered or under construction count against the energy income in the
+    ///   Well check (`fields.rs`), so Wells never outgrow the generators.
+    ///
+    /// Off in every built-in profile except the tuned `hard` (`data/ai/hard.profile`) and,
+    /// Phase 204 measured it on `normal` too and kept it off there (normal lost to its
+    /// pre-change self, 42.7 % over 240 games); normal caps its T1 generators instead
+    /// (`power_t1_cap`).
+    pub power_tech: bool,
+    /// Phase 204: where generators stand (`power_site`; rules in `power_site`):
+    /// - every generator tier goes flush against a land / air factory side while one is
+    ///   free (FA adjacency: cheaper production), then flush against the army's other
+    ///   generators and energy storages (compact rows), only then on the old ring search;
+    /// - never into a factory's roll-off lane (`exit_lanes`);
+    /// - an idle T1 engineer reclaims a T1 generator that touches no adjacency partner once
+    ///   T2 / T3 power carries the drain and the income covers the army's target without it
+    ///   (`lone_pgens`);
+    /// - in a mass stall, no more T1 generators under way at once than the mass income
+    ///   feeds (`t1_mass_paced`).
+    ///
+    /// On for the menu levels (easy, normal, the tuned hard and what builds on it); off for
+    /// the benchmarks and stand-ins (`hard52`, `hard19`, stand-ins, adaptive floor, the coach
+    /// suite), which keep the old siting.
+    pub power_site: bool,
+    /// Phase 204: without `power_tech`, the most T1 generators the army keeps building once
+    /// it has a T2 / T3 generator standing or under way (0: no cap). Further shortfalls go to
+    /// its T2 / T3 builders (an energy emergency still gets a T1 generator). The menu's
+    /// normal: 20 (it used to reach 30-45 T1 generators by 30 minutes).
+    pub power_t1_cap: i64,
+    /// Phase 205 air war ([`air`]): the share (percent) of the army's mobile mass the AI
+    /// keeps in combat aircraft, on every map (0: off, the Phase 19 / Phase 80 air). With it:
+    /// - no air factory before the land army first reaches attack strength (or the enemy
+    ///   flies, or 12 minutes pass): the land opening stays as it was;
+    /// - then air factories by income (`air_war` percent of the mass income, about 8 mass/s
+    ///   per factory, at most 4), T2 / T3 air factory upgrades from the land factory tiers;
+    /// - an air scout as soon as an air factory stands and again 3 minutes after one is lost;
+    /// - interceptors only while the enemy flies (until their anti-air outweighs the enemy
+    ///   air seen), bombers and gunships within the share, never more than 16;
+    /// - bombers pick engineers, extractors and isolated structures whose anti-air (at the
+    ///   target and on the way) their wing outweighs, else remembered eco without flak, and
+    ///   fly home when nothing qualifies.
+    ///
+    /// A light air war (below [`air::AIR_WAR_FULL`], the menu's normal 10) waits for full
+    /// attack strength and keeps the air factory in its place in the build order; from it
+    /// (the tuned hard 20 and what builds on it) the war opens at two thirds of attack
+    /// strength and the first air factory goes before further expansion. Off for the
+    /// benchmarks, stand-ins, adaptive floor and easy (which builds no air at all).
+    pub air_war: i64,
 }
 
 impl Profile {
@@ -485,6 +653,13 @@ impl Profile {
             wave_grow: 4,
             react: true,
             tech_afford: true,
+            stall_expand: false,
+            team_share: true,
+            team_share_pct: 25,
+            power_tech: false,
+            power_site: false,
+            power_t1_cap: 0,
+            air_war: 0,
         };
         match d {
             Difficulty::Easy => Self {
@@ -518,11 +693,15 @@ impl Profile {
                 naval: false,
                 react: false,
                 tech_afford: false,
+                team_share: false,
+                power_site: true,
                 ..normal
             },
             // Phase 79: hard is data — the self-play tuned profile checked in as
             // `data/ai/hard.profile` (over hard52).
-            Difficulty::Hard => *tuned_hard(),
+            Difficulty::Hard | Difficulty::Nemesis => *tuned_hard(),
+            // Phase 199: the fortress profile over the tuned hard (`data/ai/fortress.profile`).
+            Difficulty::Fortress => fortress::profile(),
             Difficulty::StandinWeak => *embedded(0),
             Difficulty::StandinStrong => *embedded(1),
             // Phase 52: hard keeps hard19's economy / APM but fights like a committed
@@ -567,9 +746,16 @@ impl Profile {
                 // Phase 155: frozen benchmark — none of the reactive opponent play.
                 react: false,
                 tech_afford: false,
+                // Phase 195: nor team sharing.
+                team_share: false,
                 ..normal
             },
-            Difficulty::Normal | Difficulty::Adaptive | Difficulty::Legacy => normal,
+            // Phase 204: the menu's normal sites its generators at the factories.
+            // Phase 204: the menu's normal sites its generators at the factories and builds
+            // power at its tier (Phase 196's rules), the tier from a bigger economy than hard.
+            // Phase 205: and fights in the air with a smaller share than hard.
+            Difficulty::Normal => Self { power_site: true, power_t1_cap: 20, air_war: 10, ..normal },
+            Difficulty::Adaptive | Difficulty::Legacy => normal,
         }
     }
 }
@@ -740,6 +926,13 @@ profile_knobs!(
     wave_grow,
     react,
     tech_afford,
+    stall_expand,
+    team_share,
+    team_share_pct,
+    power_tech,
+    power_site,
+    power_t1_cap,
+    air_war,
 );
 
 impl Profile {
@@ -777,6 +970,17 @@ impl Profile {
             p.set_knob(&k, v)?;
         }
         Ok(p)
+    }
+
+    /// Phase 204: this profile without Phase 204's power changes (`power_site` off, no T1
+    /// generator cap).
+    pub fn before_phase204(self) -> Self {
+        Self { power_site: false, power_t1_cap: 0, ..self }
+    }
+
+    /// Phase 205: this profile without Phase 205's air war (`air_war` off).
+    pub fn before_phase205(self) -> Self {
+        Self { air_war: 0, ..self }
     }
 
     /// Profile file listing every key over `base`; keys that differ from it are marked.
@@ -844,6 +1048,8 @@ pub fn profiles_digest() -> u64 {
     .fold(0x5157_1a1e_u64, |h, d| splitmix(h ^ Profile::of(*d).digest()));
     // Phase 82: the adaptive floor anchor (the rest of its range is normal / hard).
     let h = splitmix(h ^ adaptive::floor().digest());
+    // Phase 199: the fortress profile and its fortress knobs.
+    let h = splitmix(h ^ fortress::profile().digest() ^ fortress::cfg().digest());
     // Phase 131: the strategy portfolio is AI behaviour too, so it joins the handshake.
     strategy_portfolio()
         .iter()
@@ -861,8 +1067,9 @@ fn fnv_str(s: &str) -> u64 {
 /// The portfolio data (`[<faction>:<plan>]` sections of profile knobs over tuned `hard`).
 pub const STRATEGIES: &str = include_str!("../data/ai/strategies.txt");
 
-/// The FA factions the portfolio covers (new factions follow in Phase 138).
-pub const FA_FACTIONS: [&str; 4] = ["uef", "cybran", "aeon", "seraphim"];
+/// Every faction the portfolio covers: the FA four (Phase 131) and, from Phase 138, the
+/// content factions.
+pub const PORTFOLIO_FACTIONS: [&str; 7] = ["uef", "cybran", "aeon", "seraphim", "bloom", "rustborn", "lattice"];
 
 /// One data-defined strategy template: a full [`Profile`] (tuned `hard` plus the
 /// template's knobs) for one faction, so the Phase 79 tuner can optimise it directly.
@@ -930,7 +1137,7 @@ pub fn strategy_names() -> Vec<&'static str> {
 }
 
 /// The template for `faction` playing `name` (`None` for an unknown faction or plan;
-/// factions outside the portfolio keep their difficulty profile until Phase 138).
+/// a faction outside the portfolio, e.g. a modded one, keeps its difficulty profile).
 pub fn strategy_template(faction: &str, name: &str) -> Option<&'static StrategyTemplate> {
     let (faction, name) = (faction.to_ascii_lowercase(), name.trim().to_ascii_lowercase());
     strategy_portfolio().iter().find(|t| t.faction == faction && t.name == name)
@@ -1074,6 +1281,86 @@ impl ScriptedAi {
         Ok(self)
     }
 
+    /// Phase 137: the Nemesis strength slider, `permille` 0..=1000. At 1000 nothing
+    /// changes; below it the plan template (or, without a plan, the difficulty profile)
+    /// is interpolated toward `normal` knob by knob, like the adaptive AI's levels.
+    /// Ignored by the legacy AI.
+    /// Phase 195: forces the profile's `team_share` knob on or off (benchmarks); the rest
+    /// of the difficulty stays as it is. Ignored by the legacy AI.
+    pub fn with_team_share(mut self, on: bool) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.team_share = Some(on);
+        }
+        self
+    }
+
+    /// Phase 204: plays this AI's profile as it was before Phase 204 (no generator siting,
+    /// and `normal` without power tiers): the level's pre-change self for `ai-tune eval`.
+    /// Ignored by the legacy AI.
+    pub fn before_phase204(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre204 = true;
+        }
+        self
+    }
+
+    /// Phase 205: plays this AI's profile without the air war (`air_war` off): the level's
+    /// pre-change self (rules 41) for `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase205(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre205 = true;
+        }
+        self
+    }
+
+    /// Phase 195: team shares this AI started and stopped.
+    pub fn share_counts(&self) -> (u32, u32) {
+        match &self.brain {
+            Brain::Smart(s) => (s.share.started, s.share.stopped),
+            Brain::Legacy(_) => (0, 0),
+        }
+    }
+
+    pub fn with_strength(mut self, permille: i64) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            let permille = permille.clamp(0, 1_000);
+            s.strength = (permille < 1_000).then_some(permille);
+            if s.strength.is_some() {
+                let base = s.custom.unwrap_or_else(|| Profile::of(s.eff));
+                s.custom = Some(s.at_strength(base));
+            }
+        }
+        self
+    }
+
+    /// Phase 136 (Nemesis): play engagements with a learned micro policy (retreat timing,
+    /// group retreat ratio, chase leash, target priority, commander respect, giving
+    /// ground). Only AIs built this way change; ignored by the legacy AI.
+    pub fn with_micro(mut self, params: engage::EngageParams) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.micro = Some(params);
+        }
+        self
+    }
+
+    /// Phase 136: the learned engagement policy, if one is attached.
+    #[allow(dead_code)]
+    pub fn micro(&self) -> Option<engage::EngageParams> {
+        match &self.brain {
+            Brain::Smart(s) => s.micro,
+            Brain::Legacy(_) => None,
+        }
+    }
+
+    /// Phase 136: what the engagement layer did so far (all zero without a policy).
+    #[allow(dead_code)]
+    pub fn micro_stats(&self) -> engage::LayerStats {
+        match &self.brain {
+            Brain::Smart(s) => s.micro_layer.stats,
+            Brain::Legacy(_) => engage::LayerStats::default(),
+        }
+    }
+
     /// Phase 134: how often scouting contradicted the prior enough to re-plan.
     #[allow(dead_code)]
     pub fn nemesis_replans(&self) -> u32 {
@@ -1187,11 +1474,28 @@ impl ScriptedAi {
         }
     }
 
+    /// Phase 199: the fortress layer's state (`None` unless [`Difficulty::Fortress`]); for
+    /// reports only, never read by an AI decision.
+    pub fn fortress(&self) -> Option<&fortress::Fortress> {
+        match &self.brain {
+            Brain::Smart(s) => s.fort.as_deref(),
+            Brain::Legacy(_) => None,
+        }
+    }
+
     /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed]`.
     pub fn ops(&self) -> [u32; 4] {
         match &self.brain {
             Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown],
             Brain::Legacy(_) => [0; 4],
+        }
+    }
+
+    /// Phase 205: the tick the air war opened (`None`: closed, or no air war).
+    pub fn air_war_open(&self) -> Option<u64> {
+        match &self.brain {
+            Brain::Smart(s) => s.air.open,
+            Brain::Legacy(_) => None,
         }
     }
 
@@ -1277,12 +1581,11 @@ fn staging_type(w: &Skirmish, f: &Faction) -> Option<String> {
         .min()
 }
 
-/// Whether builder `b` may place `ty` (fixed faction structures, or a roster option of its
-/// own blueprint — the same test `Command::Build` applies).
+/// Whether builder `b` may place `ty` — the same test `Command::Build` applies
+/// ([`Skirmish::may_build`], Phase 203: the builder's own blueprint decides).
 fn builder_may_build(w: &Skirmish, f: &Faction, b: &Unit, ty: &str) -> bool {
     let cat = w.catalog();
-    cat.factions.iter().position(|x| x.key == f.key).is_some_and(|fi| cat.faction_can_build(fi, ty))
-        || cat.builder_can_build(&b.type_id, ty)
+    cat.factions.iter().position(|x| x.key == f.key).is_some_and(|fi| w.may_build(b, fi, ty))
 }
 
 fn role_of(w: &Skirmish, id: &str) -> Option<Role> {
@@ -1392,6 +1695,34 @@ fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
         Role::MassStorage | Role::EnergyStorage | Role::Radar => 30,
         _ => 0,
     }
+}
+
+/// Phase 138 (Nemesis only): extra target value of an enemy unit that carries a new-faction
+/// mechanic Nemesis counters (`mech`: `faction::AiReact` bits in play). Node hunting: a
+/// field node (its drones stop outside the field); hauler sniping: a hauler, or any
+/// unit carrying salvage, more with more cargo; root / biomass denial: a root seed, then
+/// a structure spreading biomass. The commander is valued elsewhere.
+fn mech_value(w: &Skirmish, u: &Unit, mech: u8) -> i32 {
+    use crate::faction::AiReact;
+    if mech == 0 || u.role == Role::Commander {
+        return 0;
+    }
+    let Some(t) = w.catalog().get(&u.type_id) else { return 0 };
+    let mut v = 0;
+    if mech & AiReact::FIELD != 0 && t.ext.layer.field.field_radius > 0 {
+        v = v.max(if u.role.is_structure() { 120 } else { 200 });
+    }
+    if mech & AiReact::SALVAGE != 0 && !u.role.is_structure() && (t.ext.salv.is_hauler || u.salv.hold > 0) {
+        v = v.max(120 + (u.salv.hold / SCALE / 10).clamp(0, 300) as i32);
+    }
+    if mech & AiReact::BIOMASS != 0 {
+        if t.ext.layer.root_seed {
+            v = v.max(110);
+        } else if u.role.is_structure() && t.ext.layer.biomass_radius > 0 {
+            v = v.max(60);
+        }
+    }
+    v
 }
 
 /// Deterministic focus enemy shared by a whole team: the alive enemy army whose start is
@@ -1543,6 +1874,12 @@ enum Phase {
 struct Job {
     tick: u64,
     items: Vec<(Role, (i64, i64))>,
+    /// Phase 196: energy output (milli per tick) of the generators / hydros in `items`,
+    /// and how many of them are generators per tier (index 1..=3).
+    energy: i64,
+    gen_tiers: [u32; 4],
+    /// Phase 196: energy drain (milli per tick) of the Lattice Wells in `items`.
+    well_e: i64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1561,6 +1898,9 @@ struct Contact {
     sub: bool,
     /// Phase 133: blueprint tier of the seen unit (fog-honest: it was seen).
     tier: u8,
+    /// Phase 138 (Nemesis only): target value of a new-faction mechanic unit (a field
+    /// node, a loaded hauler, a root seed); 0 for every other unit and every other AI.
+    mech: i32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1594,11 +1934,15 @@ struct Wants {
     /// Phase 30: air staging platforms.
     staging: u32,
     eng: usize,
+    /// Phase 196: the generator tier this army builds now (`power_tech`; 1 otherwise).
+    power_tier: u8,
 }
 
 enum Work {
     Build(Vec<(String, (i64, i64))>),
     Reclaim((i64, i64)),
+    /// Phase 196: help a builder (a lower-tier engineer on a higher-tier generator).
+    Assist(UnitId),
 }
 
 struct View<'a> {
@@ -1634,6 +1978,15 @@ struct View<'a> {
     eng_queued: usize,
     want: Wants,
     site_budget: usize,
+    /// Phase 196: energy output (milli per tick) of planned / unfinished generators and
+    /// hydros, and planned generators per tier (index 1..=3).
+    planned_e: i64,
+    planned_gen: [u32; 4],
+    /// Phase 196: energy drain (milli per tick) of Lattice Wells ordered or under construction.
+    planned_well_e: i64,
+    /// Phase 204: the energy income (milli per tick) the army aims for (`compute_wants`:
+    /// the drain with its margin, or the mass-proportional target).
+    e_target: i64,
 }
 
 impl View<'_> {
@@ -1649,6 +2002,55 @@ impl View<'_> {
     }
     fn mass_stall(&self) -> bool {
         self.mass < 30 * U && self.dem_m > self.inc_m
+    }
+    /// Phase 196: counts a planned / unfinished structure's energy output.
+    fn add_planned_power(&mut self, ty: &str) {
+        self.planned_well_e += well_drain(self.w, ty);
+        if let Some((e, t)) = power_of(self.w, ty) {
+            self.planned_e += e;
+            if let Some(t) = t {
+                self.planned_gen[t] += 1;
+            }
+        }
+    }
+    /// Phase 196: an energy emergency — storage nearly empty and income below the drain.
+    fn energy_emergency(&self) -> bool {
+        self.energy * 10 < self.energy_cap && self.inc_e < self.dem_e
+    }
+}
+
+/// Phase 196: energy drain (milli per tick) of a Lattice Well type; 0 for anything else.
+fn well_drain(w: &Skirmish, ty: &str) -> i64 {
+    w.catalog().get(ty).and_then(|t| t.ext.layer.field.lattice_well).map_or(0, |(e, _)| e)
+}
+
+/// Phase 204: the point of `pts` nearest `from` (ties: the first).
+fn nearest_of(pts: &[(i64, i64)], from: (i64, i64)) -> Option<(i64, i64)> {
+    pts.iter().copied().min_by_key(|&p| d2(p, from))
+}
+
+/// Phase 204: the roll-off lane in front of each own factory (land, air, naval): the
+/// factory's width plus `EXIT_MARGIN` on each side, from its south edge (the sim rolls
+/// units off 2 m past it and rallies them 8 m further) `EXIT_LANE` deep. Generators never
+/// stand in one, so a row growing along a factory cannot close its lane in.
+fn exit_lanes(v: &View) -> Vec<crate::skirmish::RectBox> {
+    v.factories
+        .iter()
+        .map(|f| {
+            let b = f.footprint_box();
+            crate::skirmish::RectBox { x0: b.x0 - EXIT_MARGIN, z0: b.z1, x1: b.x1 + EXIT_MARGIN, z1: b.z1 + EXIT_LANE }
+        })
+        .collect()
+}
+
+/// Phase 196: `(energy output in milli per tick, generator tier 1..=3)` of a generator or
+/// hydrocarbon plant type (tier `None` for a hydro); `None` for anything else.
+fn power_of(w: &Skirmish, ty: &str) -> Option<(i64, Option<usize>)> {
+    let t = w.catalog().get(ty)?;
+    match t.role {
+        Role::Generator => Some((t.energy_per_tick, Some(t.tier.clamp(1, 3) as usize))),
+        Role::Hydro => Some((t.energy_per_tick, None)),
+        _ => None,
     }
 }
 
@@ -1729,6 +2131,13 @@ struct Smart {
     lent: BTreeMap<UnitId, u64>,
     /// Phase 79: explicit profile overriding the difficulty's (tuner candidates).
     custom: Option<Profile>,
+    /// Phase 195: forces the `team_share` knob (`team-share-bench`); `None` = the profile's.
+    team_share: Option<bool>,
+    /// Phase 204: plays the profile without that phase's power knobs (`pre204:LEVEL`
+    /// contestants: a level against its pre-change self).
+    pre204: bool,
+    /// Phase 205: plays the profile without the air war (`pre205:LEVEL`).
+    pre205: bool,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
@@ -1744,8 +2153,16 @@ struct Smart {
     /// started from (for contradiction re-planning) and the re-plan count.
     nemesis_seed: u64,
     plan_archetype: bool,
+    /// Phase 137: the Nemesis strength slider in permille (`None` / 1000 = full). Below
+    /// full, every profile this AI plays is pulled toward `normal` by that share.
+    strength: Option<i64>,
     pred_initial_weights: Vec<i64>,
     replans: u32,
+    /// Phase 136 (Nemesis): the learned engagement policy (from the shipped micro table,
+    /// chosen for this human's micro habits) and its per-unit layer. `None` unless
+    /// attached with `ScriptedAi::with_micro`; every other AI is untouched.
+    micro: Option<engage::EngageParams>,
+    micro_layer: engage::MicroLayer,
     /// Phase 133: enemy unit ids already folded into the scouted opening, and
     /// the opening tokens in first-seen order (from `VIS_SIGHT` contacts only).
     pred_seen: std::collections::BTreeSet<UnitId>,
@@ -1761,6 +2178,10 @@ struct Smart {
     fields: fields::FieldAi,
     /// Phase 155: decision counters for `farust ai-report` (write-only).
     behaviour: Behaviour,
+    /// Phase 195: team resource sharing decisions.
+    share: team_share::ShareBrain,
+    /// Phase 199: the fortress layer (`Some` only for [`Difficulty::Fortress`]).
+    fort: Option<Box<fortress::Fortress>>,
 }
 
 impl Smart {
@@ -1807,14 +2228,20 @@ impl Smart {
             ping_seen: (0, 0),
             lent: BTreeMap::new(),
             custom: None,
+            pre204: false,
+            pre205: false,
+            team_share: None,
             plan: None,
             plan_resolved: None,
             predictor: None,
             prediction: None,
             nemesis_seed: 0,
             plan_archetype: false,
+            strength: None,
             pred_initial_weights: Vec::new(),
             replans: 0,
+            micro: None,
+            micro_layer: engage::MicroLayer::default(),
             pred_seen: std::collections::BTreeSet::new(),
             pred_opening: Vec::new(),
             sea: None,
@@ -1823,17 +2250,29 @@ impl Smart {
             strat: strategic::Strategic::default(),
             fields: fields::FieldAi::default(),
             behaviour: Behaviour::default(),
+            share: team_share::ShareBrain::default(),
+            fort: (level == Difficulty::Fortress).then(Box::default),
+        }
+    }
+
+    /// Phase 137: `p` at this AI's Nemesis strength (`normal` at 0, `p` itself at full).
+    fn at_strength(&self, p: Profile) -> Profile {
+        match self.strength {
+            Some(s) if s < 1_000 => adaptive::lerp(&Profile::of(Difficulty::Normal), &p, s),
+            _ => p,
         }
     }
 
     fn profile(&self) -> Profile {
-        if let Some(a) = &self.adapt {
-            return a.profile;
-        }
-        if let Some((_, p)) = &self.plan_resolved {
-            return *p;
-        }
-        self.custom.unwrap_or_else(|| Profile::of(self.eff))
+        let p = if let Some(a) = &self.adapt {
+            a.profile
+        } else if let Some((_, p)) = &self.plan_resolved {
+            *p
+        } else {
+            self.custom.unwrap_or_else(|| Profile::of(self.eff))
+        };
+        let p = if self.pre204 { p.before_phase204() } else { p };
+        if self.pre205 { p.before_phase205() } else { p }
     }
 
     fn rand(&mut self) -> u64 {
@@ -1965,7 +2404,7 @@ impl Smart {
             };
             self.plan_resolved = Some(t.map_or_else(
                 || (String::new(), self.custom.unwrap_or_else(|| Profile::of(self.eff))),
-                |t| (t.name.clone(), t.profile),
+                |t| (t.name.clone(), self.at_strength(t.profile)),
             ));
         }
         if !self.init {
@@ -1985,6 +2424,11 @@ impl Smart {
                 }
             }
         }
+        // Phase 136 (Nemesis): the learned retreat timing replaces the profile's.
+        if let Some(m) = self.micro {
+            p.hurt_pct = m.retreat_hp / 10;
+            p.retreat_ratio = m.retreat_ratio;
+        }
         if (p.navy || p.air_ctl == 1) && self.sea.is_none() {
             self.sea = Some(navy::Sea::chart(w, self.army, self.tm()));
         }
@@ -1995,8 +2439,11 @@ impl Smart {
             0 => false,
             1 => self.wet(&v),
             _ => true,
-        };
+        } || p.air_war > 0;
         self.update_intel(&mut v);
+        if p.air_war > 0 {
+            self.air_war_gate(&v);
+        }
         self.update_predictor(&v);
         if Self::strat_on(&p) {
             self.strat_intel(&v);
@@ -2008,17 +2455,32 @@ impl Smart {
         if Self::strat_on(&p) {
             self.strat_plan(&mut v, &bt);
         }
+        // Phase 199: the fortress plan (rings, budget, crew, rally point behind the walls).
+        if self.fort.is_some() {
+            self.fort_update(&mut v, &bt);
+        }
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
+        // Phase 195: team shares first (rare, one command per change).
+        if let Some(on) = self.team_share {
+            p.team_share = on;
+        }
+        self.share.plan(w, self.army, &p, &mut out);
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
         self.plan_salvage(&v, &mut out);
         self.answer_pings(&v, &mut out);
+        if self.fort.is_some() {
+            self.fort_push(&v, &bt, &mut out);
+        }
         self.plan_army(&v, &bt, &mut out);
         if p.exps {
             self.plan_experimentals(&v, &bt, &mut out);
         }
         self.plan_factories(&mut v, &mut out);
+        if self.fort.is_some() {
+            self.fort_crew(&mut v, &bt, &mut out);
+        }
         self.plan_engineers(&mut v, &mut out);
         self.plan_mex_upgrades(&v, &mut out);
         self.plan_air_naval(&v, &bt, &mut out);
@@ -2046,7 +2508,12 @@ impl Smart {
         }
         self.tasks.retain(|id, _| alive(id));
         self.last_cmd.retain(|id, _| alive(id));
-        self.jobs.retain(|id, j| alive(id) && tick < j.tick + 600);
+        // Phase 196: a generator job stays on record while its first order has not started
+        // (`power_order_stale` needs its issue tick).
+        let unstarted = |id: &UnitId| {
+            w.unit(*id).is_some_and(|u| u.build.is_none() && matches!(u.orders.front(), Some(UnitOrder::Build { .. })))
+        };
+        self.jobs.retain(|id, j| alive(id) && (tick < j.tick + 600 || (j.energy > 0 && unstarted(id))));
         self.unreachable.retain(|(_, until)| tick < *until);
     }
 
@@ -2116,6 +2583,10 @@ impl Smart {
             eng_queued: 0,
             want: Wants::default(),
             site_budget: 900,
+            planned_e: 0,
+            planned_gen: [0; 4],
+            planned_well_e: 0,
+            e_target: 0,
         };
         let cat = w.catalog();
         for u in w.units() {
@@ -2139,6 +2610,7 @@ impl Smart {
                         && let Some(r) = role_of(w, &j.unit_type)
                     {
                         v.planned[r.code() as usize] += 1;
+                        v.add_planned_power(&j.unit_type);
                     }
                     if u.role.is_factory() && is_engineer_type(f, &j.unit_type) {
                         v.eng_queued += 1;
@@ -2174,6 +2646,9 @@ impl Smart {
                             && let Some(r) = role
                         {
                             v.planned[r.code() as usize] += 1;
+                            if !(k == 0 && self.power_order_stale(u, v.tick)) {
+                                v.add_planned_power(unit_type);
+                            }
                         }
                     }
                 }
@@ -2187,6 +2662,11 @@ impl Smart {
             let Some(u) = w.unit(*id) else { continue };
             if !is_idle(u) {
                 continue;
+            }
+            v.planned_e += job.energy;
+            v.planned_well_e += job.well_e;
+            for t in 1..4 {
+                v.planned_gen[t] += job.gen_tiers[t];
             }
             for &(role, site) in &job.items {
                 v.planned[role.code() as usize] += 1;
@@ -2210,6 +2690,8 @@ impl Smart {
         let w = v.w;
         let me = self.army;
         let tick = v.tick;
+        // Phase 138 (Nemesis only): new-faction mechanics to counter (0 otherwise).
+        let mech = self.nemesis_mechanics();
         let Some(tm) = self.threat.as_mut() else { return };
         let dt = tick.saturating_sub(tm.last_update);
         tm.begin(tick);
@@ -2242,9 +2724,11 @@ impl Smart {
                         naval: u.domain == NavDomain::Naval,
                         sub: u.domain == NavDomain::Naval && w.catalog().get(&u.type_id).is_some_and(navy::is_sub),
                         tier: u.tier,
+                        mech: mech_value(w, u, mech),
                     };
-                    tm.add_enemy(p, c.power, c.air, c.structure, c.eco);
-                    if c.air {
+                    tm.add_enemy(p, c.power, c.air, c.structure, c.eco + c.mech);
+                    // Phase 205: under the air war an unarmed scout is no air force to answer.
+                    if c.air && !(v.p.air_war > 0 && c.power.total() <= 0) {
                         air_now = air_now.saturating_add(c.power.total().max(20));
                     }
                     if c.structure {
@@ -2317,7 +2801,25 @@ impl Smart {
                 let m = pr.model();
                 m.undefended_extractor_lost > 0 || m.extractor_lost_count >= 4
             });
-        if weak { p.raid_start / 2 } else { p.raid_start }
+        // Phase 138: haulers ferrying salvage and root networks growing out to the
+        // expansions are raid targets from the start; a player known to use them
+        // (learned, not only seen) is raided early too.
+        let learned_mech = self.counter_model_ready()
+            && self.prediction.as_ref().is_some_and(|pr| {
+                pr.mechanics & (crate::faction::AiReact::SALVAGE | crate::faction::AiReact::BIOMASS) != 0
+            });
+        if weak || learned_mech { p.raid_start / 2 } else { p.raid_start }
+    }
+
+    /// Phase 138 (Nemesis only): the new-faction mechanics to counter this match. Like
+    /// every Phase 134 hard counter it waits for a model of >= 3 games; then it is what
+    /// the model learned the player uses plus what this match has shown (fog-honest
+    /// contacts). 0 for every AI without a predictor.
+    fn nemesis_mechanics(&self) -> u8 {
+        if !self.counter_model_ready() {
+            return 0;
+        }
+        self.enemy_mechanics | self.prediction.as_ref().map_or(0, |p| p.mechanics)
     }
 
     /// Phase 133: map a predicted attack-target class back to this map.
@@ -2403,7 +2905,7 @@ impl Smart {
                 let t = strategy_template(&v.f.key, name)
                     .or_else(|| self.plan_archetype.then(|| strategy_template("uef", name)).flatten());
                 if let Some(t) = t {
-                    self.plan_resolved = Some((name.to_string(), t.profile));
+                    self.plan_resolved = Some((name.to_string(), self.at_strength(t.profile)));
                     self.plan = Some(name.to_string());
                     self.replans += 1;
                     self.pred_initial_weights = pred.cluster_weights.clone();
@@ -2562,14 +3064,22 @@ impl Smart {
         // Energy: cover the live drain (with margin) and a mass-proportional target.
         let pgen_out = cat.get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(2_000).max(1);
         let hydro_out = cat.get(&f.hydro).map(|t| t.energy_per_tick).unwrap_or(0);
-        let planned_out = v.planned[Role::Generator.code() as usize] as i64 * pgen_out
-            + v.planned[Role::Hydro.code() as usize] as i64 * hydro_out;
+        // Phase 196: with `power_tech`, unfinished generators count with their real
+        // output (a T2 under construction was counted as one T1, so every think during
+        // its build asked for more generators).
+        let planned_out = if p.power_tech {
+            v.planned_e
+        } else {
+            v.planned[Role::Generator.code() as usize] as i64 * pgen_out
+                + v.planned[Role::Hydro.code() as usize] as i64 * hydro_out
+        };
         let dem_e = if p.energy_by_mass && v.mass_stall() && v.dem_m > 0 {
             v.dem_e * v.inc_m.clamp(0, v.dem_m) / v.dem_m
         } else {
             v.dem_e
         } + self.strat_energy(v);
         let target = (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
+        v.e_target = target;
         let deficit = target - v.inc_e - planned_out;
         let full = v.energy_cap > 0 && v.energy * 10 >= v.energy_cap * 9;
         let mut pg = if deficit > 0 { (deficit + pgen_out - 1) / pgen_out } else { 0 };
@@ -2580,6 +3090,15 @@ impl Smart {
             pg = 1;
         }
         want.pgens = pg.min(p.max_pgen_batch);
+        want.power_tier = if p.power_tech { self.power_tier(v) } else { 1 };
+        // Phase 196: an energy emergency always wants power, even with a big generator
+        // under construction (it crawls while the army stalls; `power_job` decides
+        // between another T2 generator and assisting it).
+        // T1-only armies keep the old opening rule above.
+        if p.power_tech && v.energy_emergency() && (want.power_tier >= 2 || v.planned_gen[2..].iter().sum::<u32>() > 0)
+        {
+            want.pgens = want.pgens.max(1);
+        }
 
         let lands = v.count(Role::Factory);
         want.land = ((1 + inc / p.fac_per_income.max(1)) as u32).clamp(1, p.max_land_fac as u32);
@@ -2589,7 +3108,13 @@ impl Smart {
             let cap = (p.max_land_fac as u32) + if p.react { 2 } else { 0 };
             want.land = (lands + 1).min(cap);
         }
-        if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
+        if p.air_war > 0 {
+            // Phase 205: air factories by the share of income, once the land army can hold
+            // its first wave (an enemy air force opens it at once).
+            if p.air && has(w, &f.air_factory) && lands >= 1 {
+                want.air = self.air_war_factories(inc, &p);
+            }
+        } else if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
             want.air = 1 + u32::from(p.micro && inc >= 45);
         }
         if p.naval && self.naval_home.is_some() && has(w, &f.naval_factory) && inc >= 10 && lands >= 2 {
@@ -2977,6 +3502,118 @@ impl Smart {
         }
     }
 
+    /// Phase 204: where a generator of `type_id` goes (the builder's site for a power job).
+    /// With `power_site` off: the old order (`find_adj_site`: T2 / T3 givers flush against
+    /// factories and upkeep structures, then the ring search around `anchor`). With it on:
+    /// 1. flush against a land / air factory side, the factory with the least generator
+    ///    discount first (every tier: FA players ring their factories with T1 power too);
+    /// 2. T2 / T3: flush against shields, radar and silos (`find_adj_site`'s second step);
+    /// 3. a compact row: flush against the army's generators and energy storages nearest
+    ///    `anchor`;
+    /// 4. the old ring search.
+    ///
+    /// No step uses a slot inside a factory's roll-off lane (`exit_lanes`).
+    fn power_site(&self, v: &mut View, type_id: &str, anchor: (i64, i64)) -> Option<(i64, i64)> {
+        if !v.p.power_site {
+            return self.find_adj_site(v, type_id).or_else(|| self.find_site(v, type_id, anchor, 10));
+        }
+        let w = v.w;
+        let lanes = exit_lanes(v);
+        let mut facs: Vec<(i64, UnitId)> = v
+            .factories
+            .iter()
+            .filter(|f| matches!(f.role, Role::Factory | Role::AirFactory))
+            .map(|f| (f.adj.energy_build_ppm, f.id))
+            .collect();
+        facs.sort_unstable_by_key(|&(ppm, id)| (std::cmp::Reverse(ppm), id));
+        let fac_ids: Vec<UnitId> = facs.into_iter().map(|(_, id)| id).collect();
+        if let Some(s) = self.find_flush_slot(v, type_id, &fac_ids, &lanes) {
+            return Some(s);
+        }
+        if w.catalog().get(type_id).is_some_and(|t| t.tier >= 2)
+            && let Some(s) = self.find_adj_site(v, type_id)
+            && !lanes.iter().any(|l| l.overlaps(&self.box_at(w, type_id, s)))
+        {
+            return Some(s);
+        }
+        let mut rows: Vec<(i128, UnitId)> = w
+            .units()
+            .filter(|u| {
+                u.army == self.army
+                    && u.alive
+                    && (u.role == Role::EnergyStorage
+                        || (u.role == Role::Generator
+                            && w.catalog().get(&u.type_id).is_some_and(|t| !t.is_fabricator())))
+            })
+            .map(|u| (d2(pos(u), anchor), u.id))
+            .collect();
+        rows.sort_unstable();
+        let row_ids: Vec<UnitId> = rows.into_iter().take(POWER_ROW_ANCHORS).map(|(_, id)| id).collect();
+        if let Some(s) = self.find_flush_slot(v, type_id, &row_ids, &lanes) {
+            return Some(s);
+        }
+        // The ring search treats the lanes as reserved ground.
+        let n = v.reserved.len();
+        v.reserved.extend(lanes);
+        let site = self.find_site(v, type_id, anchor, 10);
+        v.reserved.truncate(n);
+        site
+    }
+
+    /// Phase 204: the box `type_id` would occupy at `at`.
+    fn box_at(&self, w: &Skirmish, type_id: &str, at: (i64, i64)) -> crate::skirmish::RectBox {
+        let half = w.catalog().get(type_id).map(|t| t.box_half()).unwrap_or((U / 2, U / 2));
+        crate::skirmish::RectBox::from_center(at.0, at.1, half)
+    }
+
+    /// Phase 204: the first free slot flush against one of `anchors` (in order) that stays
+    /// out of every roll-off lane in `lanes` and of every reserved site; the same root /
+    /// field / amphibious checks as `find_adj_slot`. Slots are tested for `site_is_free`
+    /// last, each test counting against the think's site budget.
+    fn find_flush_slot(
+        &self,
+        v: &mut View,
+        type_id: &str,
+        anchors: &[UnitId],
+        lanes: &[crate::skirmish::RectBox],
+    ) -> Option<(i64, i64)> {
+        let w = v.w;
+        let t = w.catalog().get(type_id)?;
+        let half = t.box_half();
+        let rooted = w.root_rule(self.army).is_some() || self.field_gated(w, type_id);
+        for &aid in anchors {
+            let Some(a) = w.unit(aid) else { continue };
+            let ab = a.footprint_box();
+            // A factory's own south side is its exit.
+            let factory = a.role.is_factory();
+            for slot in crate::skirmish::ring_slots_around_box(ab, half) {
+                let cand = crate::skirmish::RectBox::from_center(slot.0, slot.1, half);
+                if (factory && slot.1 >= ab.z1)
+                    || !cand.touches_edge(&ab)
+                    || lanes.iter().any(|l| l.overlaps(&cand))
+                    || v.reserved.iter().any(|rb| rb.overlaps(&cand))
+                    || self.amph.as_ref().is_some_and(|am| !am.near(slot, 1))
+                {
+                    continue;
+                }
+                if rooted
+                    && (!w.root_site_ok(self.army, None, type_id, slot.0, slot.1, true)
+                        || !w.field_site_ok(self.army, None, type_id, slot.0, slot.1, true))
+                {
+                    continue;
+                }
+                if v.site_budget == 0 {
+                    return None;
+                }
+                v.site_budget -= 1;
+                if w.site_is_free(type_id, slot.0, slot.1) {
+                    return Some(slot);
+                }
+            }
+        }
+        None
+    }
+
     /// Phase 127: the faction's `Ai.AdjacencyFill` rules: a giver flush against the best own
     /// receiver (highest tier, then nearest the builder) that has fewer than the rule's givers
     /// touching it (built, under construction or planned). FA factions have no rules.
@@ -3022,6 +3659,358 @@ impl Smart {
             }
         }
         None
+    }
+
+    /// Phase 196: the generator tier the army should build now — the highest tier whose
+    /// generator exists in the roster, that a living builder of at least that tech tier
+    /// can build, and that `POWER_AFFORD_S` seconds of mass and energy income pay for.
+    fn power_tier(&self, v: &View) -> u8 {
+        let (w, f) = (v.w, v.f);
+        let inc = v.inc_m_s();
+        for (tier, ty) in [(3u8, &f.t3_pgen), (2, &f.t2_pgen)] {
+            let Some(t) = w.catalog().get(ty) else { continue };
+            // Mass and energy: a T3 generator's 57 600 energy started on a small energy
+            // income stalls everything for minutes.
+            if t.role != Role::Generator
+                || inc * POWER_AFFORD_S * 1000 < t.cost_mass
+                || v.inc_e * TICK_HZ as i64 * POWER_AFFORD_S < t.cost_energy
+            {
+                continue;
+            }
+            if v.engineers.iter().chain(v.acu.iter()).any(|b| b.tier >= tier && builder_may_build(w, f, b, ty)) {
+                return tier;
+            }
+        }
+        1
+    }
+
+    /// Phase 196: the energy job for builder `b` under `power_tech` (`None`: no energy
+    /// work for this builder; it goes on to its other jobs). Rules:
+    /// 1. a builder of the army's power tier builds that tier's generator; a T2 builder in
+    ///    a T3 army builds a T2 generator;
+    /// 2. a lower-tier engineer assists the nearest higher-tier generator under
+    ///    construction (at most `POWER_ASSISTS` helpers each, twice that in an energy
+    ///    emergency, when T2+ builders also assist once two such generators are under way);
+    /// 3. otherwise it builds a T1 generator only in an energy emergency (storage under
+    ///    10 %, income below the drain) while no higher-tier generator and no other T1
+    ///    generator is under way — one at a time, never a batch;
+    /// 4. otherwise no energy work: the higher-tier builder takes the shortfall at its
+    ///    next idle think (energy is its first job).
+    fn power_job(&self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+        let (w, f) = (v.w, v.f);
+        let types = [&f.generator, &f.t2_pgen, &f.t3_pgen];
+        let mut top = v.want.power_tier.max(1);
+        // In an energy emergency a T2 generator (a fifth of a T3's energy cost, a third of
+        // its build work) comes on line first.
+        if top == 3 && v.energy_emergency() && has(w, types[1]) {
+            top = 2;
+        }
+        let can = |t: u8| {
+            let ty = types[(t - 1) as usize];
+            has(w, ty) && (t == 1 || (b.tier >= t && builder_may_build(w, f, b, ty)))
+        };
+        let one = w.catalog().get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(1).max(1);
+        let build = |s: &Self, v: &mut View, t: u8| -> Option<Work> {
+            if t == 1 && s.t1_mass_paced(v) {
+                return None;
+            }
+            let ty = types[(t - 1) as usize].clone();
+            let a = s.pgen_anchor(v);
+            let site = s.power_site(v, &ty, a)?;
+            let out = v.w.catalog().get(&ty).map(|t| t.energy_per_tick).unwrap_or(0);
+            v.want.pgens -= (out / one).max(1);
+            Some(Work::Build(vec![(ty, site)]))
+        };
+        let emergency = v.energy_emergency();
+        let hi_planned: u32 = v.planned_gen[2..].iter().sum();
+        // The best generator this builder can build: the army's tier, or a T2 one by a
+        // T2 builder while the T3 builders are busy. In an emergency with two higher-tier
+        // generators already under way it helps them instead.
+        if let Some(t) = (1..=top).rev().find(|&t| can(t)).filter(|&t| t == top || t >= 2)
+            && !(emergency && t >= 2 && hi_planned >= 2)
+            && let Some(job) = build(self, v, t)
+        {
+            return Some(job);
+        }
+        if !is_acu
+            && hi_planned > 0
+            && let Some(id) = self.power_assist_target(v, pos(b), emergency)
+        {
+            return Some(Work::Assist(id));
+        }
+        if emergency && hi_planned == 0 && v.planned_gen[1] == 0 {
+            return build(self, v, 1);
+        }
+        None
+    }
+
+    /// Phase 196: `u`'s first order is a generator / hydro build that has not started
+    /// `POWER_STALE` ticks after this AI issued it.
+    fn power_order_stale(&self, u: &Unit, tick: u64) -> bool {
+        u.build.is_none()
+            && matches!(u.orders.front(), Some(UnitOrder::Build { .. }))
+            && self.jobs.get(&u.id).is_some_and(|j| tick > j.tick + POWER_STALE && j.energy > 0)
+    }
+
+    /// Phase 196: the nearest own builder working on a T2 / T3 generator that has fewer
+    /// than `POWER_ASSISTS` engineers (twice that in an emergency) assisting it.
+    fn power_assist_target(&self, v: &View, from: (i64, i64), emergency: bool) -> Option<UnitId> {
+        let cap = if emergency { 2 * POWER_ASSISTS } else { POWER_ASSISTS };
+        let w = v.w;
+        let mut best: Option<(i128, UnitId)> = None;
+        for b in v.engineers.iter().chain(v.acu.iter()) {
+            let Some(j) = &b.build else { continue };
+            if !matches!(power_of(w, &j.unit_type), Some((_, Some(t))) if t >= 2) {
+                continue;
+            }
+            let helpers = v
+                .engineers
+                .iter()
+                .filter(|e| matches!(e.orders.front(), Some(UnitOrder::Assist(t)) if *t == b.id))
+                .count();
+            if helpers >= cap {
+                continue;
+            }
+            let d = d2(from, pos(b));
+            if best.is_none_or(|(bd, bid)| (d, b.id) < (bd, bid)) {
+                best = Some((d, b.id));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Phase 196: engineers of the top land-factory tier (T2 / T3) still to produce so
+    /// the army keeps `POWER_ENGINEERS` builders for that tier's generators.
+    fn power_engineers_short(&self, v: &View) -> usize {
+        if !v.p.power_tech {
+            return 0;
+        }
+        let top = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.tier).max().unwrap_or(1);
+        if top < 2 {
+            return 0;
+        }
+        let Some(ty) = Self::engineer_for(v, top) else { return 0 };
+        let tier = v.w.catalog().get(&ty).map(|t| t.tier).unwrap_or(1);
+        if tier < 2 {
+            return 0;
+        }
+        let have = v.engineers.iter().filter(|e| e.tier >= tier).count();
+        let queued: usize = v
+            .factories
+            .iter()
+            .map(|f| {
+                f.production.iter().filter(|t| **t == ty).count()
+                    + usize::from(f.build.as_ref().is_some_and(|j| j.unit_type == ty))
+            })
+            .sum();
+        let want = (POWER_ENGINEERS + (v.inc_m_s() / POWER_ENG_INCOME).max(0) as usize).min(POWER_ENGINEERS_MAX);
+        want.saturating_sub(have + queued)
+    }
+
+    /// Phase 203: the lowest engineer tier whose blueprint may start `ty` for this army
+    /// (`None`: no engineer of the faction places it; T1 counts the plain engineer).
+    fn engineer_tier_for(v: &View, ty: &str) -> Option<u8> {
+        let (w, f) = (v.w, v.f);
+        let cat = w.catalog();
+        let fi = cat.factions.iter().position(|x| x.key == f.key)?;
+        [(1u8, &f.engineer), (2, &f.t2_engineer), (3, &f.t3_engineer)].into_iter().find_map(|(t, e)| {
+            let tier = cat.get(e).map(|u| u.tier.clamp(1, 3))?;
+            cat.may_build_type(fi, e, tier, ty).then_some(t)
+        })
+    }
+
+    /// Phase 203: the engineer tier the army's structure wants need and no living builder
+    /// has — the highest such tier over the wants (shields, launchers, staging,
+    /// experimentals, ...) whose count is not met and that no own engineer or commander
+    /// may start (FA: a T1 engineer does not place a T2 shield). 0 when nothing waits.
+    fn job_tier_needed(&self, v: &View) -> u8 {
+        let (w, f) = (v.w, v.f);
+        if v.want.shield + v.want.tml + v.want.exp + v.want.staging + v.want.radar == 0 {
+            return 0;
+        }
+        let staging = if v.want.staging > 0 { staging_type(w, f).unwrap_or_default() } else { String::new() };
+        let rows: [(Role, &String, u32); 5] = [
+            (Role::Shield, &f.shield, v.want.shield),
+            (Role::MissileSilo, &f.tac_missile, v.want.tml),
+            (Role::Experimental, &f.experimental, v.want.exp),
+            (Role::AirStaging, &staging, v.want.staging),
+            (Role::Radar, &f.radar, v.want.radar),
+        ];
+        let mut need = 0u8;
+        for (role, ty, want) in rows {
+            if want == 0 || v.count(role) >= want || !has(w, ty) {
+                continue;
+            }
+            if v.engineers.iter().chain(v.acu.iter()).any(|b| builder_may_build(w, f, b, ty)) {
+                continue;
+            }
+            if let Some(t) = Self::engineer_tier_for(v, ty) {
+                need = need.max(t);
+            }
+        }
+        need
+    }
+
+    /// Phase 203: engineers of the needed tier ([`Self::job_tier_needed`]) still to
+    /// produce — one, built on top of `want.eng` like the Phase 196 power engineers (an
+    /// engineer cap full of T1 engineers otherwise never makes room), from a land factory
+    /// of that tier. 0 while no land factory has the tier yet (the factory upgrade comes
+    /// first, by the profile's own tech pacing).
+    fn job_engineers_short(&self, v: &View) -> (usize, u8) {
+        let need = self.job_tier_needed(v);
+        if need < 2 {
+            return (0, 0);
+        }
+        let top = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.tier).max().unwrap_or(1);
+        if top < need {
+            return (0, need);
+        }
+        let Some(ty) = Self::engineer_for(v, need) else { return (0, need) };
+        let queued: usize = v
+            .factories
+            .iter()
+            .map(|f| {
+                f.production.iter().filter(|t| **t == ty).count()
+                    + usize::from(f.build.as_ref().is_some_and(|j| j.unit_type == ty))
+            })
+            .sum();
+        (JOB_ENGINEERS.saturating_sub(queued), need)
+    }
+
+    /// Phase 196: a T1 generator for an idle T1 engineer to reclaim — only while the army
+    /// is at 95 % of its unit cap, has T2 / T3 generators, no energy want, storage at
+    /// least half full and an energy surplus over the drain of more than twice the
+    /// generator's output (so the reclaim never causes a shortfall).
+    fn obsolete_pgen(&self, v: &View, from: (i64, i64)) -> Option<(i64, i64)> {
+        let w = v.w;
+        let cap = w.options().unit_cap as i64;
+        if cap == 0
+            || (w.army_unit_count(self.army) as i64) * 100 < cap * 95
+            || v.want.pgens > 0
+            || v.energy * 2 < v.energy_cap
+        {
+            return None;
+        }
+        let mut hi = false;
+        let mut best: Option<(i128, UnitId, (i64, i64))> = None;
+        let mut out = 0;
+        for u in w.units().filter(|u| u.alive && u.army == self.army && u.role == Role::Generator) {
+            if u.tier >= 2 {
+                hi = true;
+            } else {
+                out = w.catalog().get(&u.type_id).map(|t| t.energy_per_tick).unwrap_or(0);
+                let d = d2(from, pos(u));
+                if best.is_none_or(|(bd, bid, _)| (d, u.id) < (bd, bid)) {
+                    best = Some((d, u.id, pos(u)));
+                }
+            }
+        }
+        if !hi || v.inc_e - v.dem_e <= 2 * out {
+            return None;
+        }
+        best.map(|b| b.2)
+    }
+
+    /// Phase 204 (`power_site`): T1 generators that touch no adjacency
+    /// partner (the sim's contact rule; a partner is a structure FA's adjacency table pairs
+    /// with the generator either way), worth reclaiming now. Empty unless:
+    /// - no generator is wanted, no energy emergency, storage at least half full;
+    /// - the army's T2 / T3 generators alone produce at least its energy drain;
+    /// - the income stays above the army's energy target (`e_target`) with the two
+    ///   generators' output to spare (so a reclaim never starts a new generator want or a
+    ///   stall);
+    /// - no own engineer is already reclaiming at a generator (one at a time).
+    fn lone_pgens(&self, v: &View) -> Vec<(i64, i64)> {
+        let w = v.w;
+        if v.want.pgens > 0 || v.energy_emergency() || v.energy * 2 < v.energy_cap || v.planned_gen[1] > 0 {
+            return Vec::new();
+        }
+        let cat = w.catalog();
+        let one = cat.get(&v.f.generator).map(|t| t.energy_per_tick).unwrap_or(0).max(1);
+        if v.inc_e - 2 * one < v.e_target {
+            return Vec::new();
+        }
+        let gens: Vec<&Unit> = w
+            .units()
+            .filter(|u| {
+                u.army == self.army
+                    && u.alive
+                    && u.role == Role::Generator
+                    && cat.get(&u.type_id).is_some_and(|t| !t.is_fabricator())
+            })
+            .collect();
+        let hi_out: i64 = gens
+            .iter()
+            .filter(|u| u.tier >= 2)
+            .map(|u| cat.get(&u.type_id).map(|t| t.energy_per_tick).unwrap_or(0))
+            .sum();
+        if hi_out < v.dem_e.max(1) {
+            return Vec::new();
+        }
+        let reclaiming: Vec<(i64, i64)> = v
+            .engineers
+            .iter()
+            .filter_map(|e| match e.orders.front() {
+                Some(UnitOrder::Reclaim { x, y }) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        if gens.iter().any(|g| reclaiming.iter().any(|r| g.footprint_box().contains_point(r.0, r.1))) {
+            return Vec::new();
+        }
+        let structs: Vec<&Unit> = w
+            .units()
+            .filter(|u| u.army == self.army && u.alive && u.role.is_structure() && u.carried_by.is_none())
+            .collect();
+        let table = &cat.adjacency;
+        gens.iter()
+            .filter(|g| g.tier <= 1)
+            .filter(|g| {
+                let (gb, Some(gt)) = (g.footprint_box(), cat.get(&g.type_id)) else { return false };
+                !structs.iter().any(|o| {
+                    o.id != g.id
+                        && o.footprint_box().touches_edge(&gb)
+                        && cat.get(&o.type_id).is_some_and(|ot| {
+                            !table.pair_effects(gt, ot).is_empty() || !table.pair_effects(ot, gt).is_empty()
+                        })
+                })
+            })
+            .map(|g| pos(g))
+            .collect()
+    }
+
+    /// Phase 204 (`power_site`): the Varga Pass trap. Past the opening (`PACE_AFTER`) an
+    /// army still on fewer than `PACE_MEX` extractors, in a mass stall, with an extractor
+    /// site free for the taking, keeps no more T1 generators under way at once than its
+    /// mass income feeds (a T1 generator takes about 3 mass/s from one T1 builder; at least
+    /// two); the other engineers go for the extractors. Without it, flush siting gave every
+    /// engineer a generator site at once, and on SCMP_023 (Cybran: 3 extractors from minute
+    /// 4 to 10) nine generators crawled for minutes while no engineer left for the next
+    /// extractor. Root / field factions keep their own economy order (as Phase 155's stall
+    /// discipline).
+    fn t1_mass_paced(&self, v: &View) -> bool {
+        v.p.power_site
+            && v.tick >= PACE_AFTER
+            && v.mass_stall()
+            && v.have[Role::Extractor.code() as usize] < PACE_MEX
+            && v.planned_gen[1] as i64 >= (v.inc_m_s() / 3).max(2)
+            && v.w.root_rule(self.army).is_none()
+            && !self.field_faction(v.w)
+            && self.best_mex(v, v.start, false, None).is_some()
+    }
+
+    /// Phase 204: the army has a T2 / T3 generator standing or under way and at least
+    /// `power_t1_cap` T1 generators (standing or under way).
+    fn t1_capped(&self, v: &View) -> bool {
+        let (mut t1, mut hi) = (v.planned_gen[1] as i64, v.planned_gen[2] + v.planned_gen[3] > 0);
+        for u in v.w.units().filter(|u| u.army == self.army && u.alive && u.role == Role::Generator) {
+            if u.tier >= 2 {
+                hi = true;
+            } else if v.w.catalog().get(&u.type_id).is_some_and(|t| !t.is_fabricator()) {
+                t1 += 1;
+            }
+        }
+        hi && t1 >= v.p.power_t1_cap
     }
 
     fn pgen_anchor(&self, v: &View) -> (i64, i64) {
@@ -3166,7 +4155,11 @@ impl Smart {
                 v.tgt_hydro.insert(i);
                 h
             }
-            Step::Pgen | Step::EnergyStorage => {
+            Step::Pgen => {
+                let a = self.pgen_anchor(v);
+                self.power_site(v, &ty, a)?
+            }
+            Step::EnergyStorage => {
                 let a = self.pgen_anchor(v);
                 self.find_adj_site(v, &ty).or_else(|| self.find_site(v, &ty, a, 10))?
             }
@@ -3206,8 +4199,21 @@ impl Smart {
         Some(Work::Build(items))
     }
 
-    /// Dynamic (post-opening) builder job.
+    /// Dynamic (post-opening) builder job. Phase 203: a build job keeps only the leading
+    /// items `b`'s blueprint may start (a foreign engineer, a commander without the
+    /// engineering suite); none left means no build job for this builder.
     fn pick_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+        match self.pick_job_any(v, b, is_acu) {
+            Some(Work::Build(items)) => {
+                let items: Vec<_> =
+                    items.into_iter().take_while(|(ty, _)| builder_may_build(v.w, v.f, b, ty)).collect();
+                (!items.is_empty()).then_some(Work::Build(items))
+            }
+            other => other,
+        }
+    }
+
+    fn pick_job_any(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
         let w = v.w;
         let f = v.f;
         let bp = pos(b);
@@ -3251,32 +4257,47 @@ impl Smart {
                 v.want.pgens -= 5;
                 return Some(Work::Build(vec![(f.hydro.clone(), h)]));
             }
+            if v.p.power_tech {
+                // Phase 196: power follows tech (`power_job`); `None` falls through to
+                // the builder's other work.
+                if let Some(job) = self.power_job(v, b, is_acu) {
+                    return Some(job);
+                }
+            } else
             // Phase 81: strategic profiles build T3 power once a T3 builder and the income exist.
-            let t3 = Self::strat_on(&v.p)
-                && b.tier >= 3
-                && has(w, &f.t3_pgen)
-                && v.inc_m >= 6_000
-                && builder_may_build(w, f, b, &f.t3_pgen);
-            let t2 = b.tier >= 2 && has(w, &f.t2_pgen) && v.inc_m >= 1_500;
-            let ty = if t3 {
-                f.t3_pgen.clone()
-            } else if t2 {
-                f.t2_pgen.clone()
-            } else {
-                f.generator.clone()
-            };
-            if has(w, &ty) {
-                let a = self.pgen_anchor(v);
-                if let Some(s) = self.find_adj_site(v, &ty).or_else(|| self.find_site(v, &ty, a, 10)) {
-                    v.want.pgens -= if t3 {
-                        let one = w.catalog().get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(1).max(1);
-                        (w.catalog().get(&ty).map(|t| t.energy_per_tick).unwrap_or(0) / one).max(20)
-                    } else if t2 {
-                        20
-                    } else {
-                        1
-                    };
-                    return Some(Work::Build(vec![(ty, s)]));
+            {
+                let t3 = Self::strat_on(&v.p)
+                    && b.tier >= 3
+                    && has(w, &f.t3_pgen)
+                    && v.inc_m >= 6_000
+                    && builder_may_build(w, f, b, &f.t3_pgen);
+                let t2 =
+                    b.tier >= 2 && has(w, &f.t2_pgen) && v.inc_m >= 1_500 && builder_may_build(w, f, b, &f.t2_pgen);
+                let ty = if t3 {
+                    f.t3_pgen.clone()
+                } else if t2 {
+                    f.t2_pgen.clone()
+                } else {
+                    f.generator.clone()
+                };
+                // Phase 204 (`power_t1_cap`): enough T1 generators once T2 / T3 power stands or
+                // is under way; the shortfall waits for a T2 / T3 builder (not in an emergency).
+                let capped = !t2
+                    && !t3
+                    && (self.t1_mass_paced(v) || v.p.power_t1_cap > 0 && !v.energy_emergency() && self.t1_capped(v));
+                if has(w, &ty) && !capped {
+                    let a = self.pgen_anchor(v);
+                    if let Some(s) = self.power_site(v, &ty, a) {
+                        v.want.pgens -= if t3 {
+                            let one = w.catalog().get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(1).max(1);
+                            (w.catalog().get(&ty).map(|t| t.energy_per_tick).unwrap_or(0) / one).max(20)
+                        } else if t2 {
+                            20
+                        } else {
+                            1
+                        };
+                        return Some(Work::Build(vec![(ty, s)]));
+                    }
                 }
             }
         }
@@ -3311,16 +4332,31 @@ impl Smart {
         {
             return Some(Work::Build(vec![(f.naval_factory.clone(), s)]));
         }
+        // Phase 205: once the air war opens, the first air factory goes before further
+        // expansion, also in a mass stall (it waited behind every free extractor and every
+        // stall until 11-13 minutes; the hard AIs stall most of the opening). Not for a
+        // light air war (normal): its air factory keeps its place in the build order.
+        if v.p.air_war >= air::AIR_WAR_FULL
+            && v.want.air > 0
+            && v.count(Role::AirFactory) == 0
+            && builder_may_build(w, f, b, &f.air_factory)
+            && let Some(s) = self.find_site(v, &f.air_factory, v.start, 14)
+        {
+            return Some(Work::Build(vec![(f.air_factory.clone(), s)]));
+        }
         // 2. Mass. Phase 155: once the home ring stands, factories catch up with the
         // income before expansion continues — on mex-rich maps (SCMP_007) the Mass
         // section otherwise always finds another extractor, the army sits on one
         // factory at 100+ mass/s and overflows at cap for minutes. Root / field
         // factions keep their own economy order (their engineers owe nodes first).
+        // Phase 183 (`stall_expand`): factories are not started during a mass stall,
+        // so holding expansion for them then would never end.
         let fac_short = v.p.react
             && w.root_rule(self.army).is_none()
             && !self.field_faction(w)
             && v.count(Role::Factory) < v.want.land
-            && v.count(Role::Extractor) >= 6;
+            && v.count(Role::Extractor) >= 6
+            && !(v.p.stall_expand && v.mass_stall());
         if !fac_short && let Some(job) = self.mex_job(v, bp, is_acu) {
             return Some(job);
         }
@@ -3414,16 +4450,32 @@ impl Smart {
         let items = self.with_root_nodes(v, builder, items);
         let items = self.with_field_nodes(v, builder, items);
         let w = v.w;
-        let mut job = Job { tick: v.tick, items: Vec::new() };
+        // Phase 203: never an order the sim refuses for the builder's blueprint (the
+        // root / field nodes prepended above included).
+        let Some(b) = w.unit(builder) else { return };
+        let items: Vec<_> = items.into_iter().take_while(|(ty, _)| builder_may_build(w, v.f, b, ty)).collect();
+        let mut job = Job { tick: v.tick, items: Vec::new(), energy: 0, gen_tiers: [0; 4], well_e: 0 };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
             let Some(role) = role_of(w, &ty) else { break };
             let half = box_half_of(w, &ty);
+            let ty_power = ty.clone();
             if !out.push(Command::Build { builder, unit_type: ty, x, y, queue: k > 0 }) {
                 break;
             }
             v.planned[role.code() as usize] += 1;
             v.reserved.push(crate::skirmish::RectBox::from_center(x, y, half));
             job.items.push((role, (x, y)));
+            let well_e = well_drain(w, &ty_power);
+            job.well_e += well_e;
+            v.planned_well_e += well_e;
+            if let Some((e, t)) = power_of(w, &ty_power) {
+                job.energy += e;
+                v.planned_e += e;
+                if let Some(t) = t {
+                    job.gen_tiers[t] += 1;
+                    v.planned_gen[t] += 1;
+                }
+            }
         }
         if !job.items.is_empty() {
             self.jobs.insert(builder, job);
@@ -3814,6 +4866,12 @@ impl Smart {
     }
 
     fn land_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
+        // Phase 199: the fortress mixes mobile shields / anti-air / artillery into its army.
+        if self.fort.is_some()
+            && let Some(id) = self.fort_support_pick(v, fac)
+        {
+            return Some(id);
+        }
         let f = v.f;
         let cat = v.w.catalog();
         let mut cands: Vec<(&String, &UnitType)> = Vec::new();
@@ -3828,6 +4886,31 @@ impl Smart {
                     && t.domain != NavDomain::Naval
                 {
                     cands.push((id, t));
+                }
+            }
+        }
+        // Phase 205: under the air war the factory's own mobile anti-air joins the mix while
+        // the enemy flies and the army's anti-air does not yet outweigh what was seen (the
+        // faction tables list line units only, so no level ever built mobile anti-air).
+        if v.p.air_war > 0 && self.enemy_air_seen > 0 {
+            let army_aa: i64 = v
+                .combat
+                .iter()
+                .filter(|u| {
+                    u.domain != NavDomain::Air && matches!(self.tasks.get(&u.id), Some(Task::Army | Task::Guard))
+                })
+                .map(|u| ai_threat::unit_power(u).aa as i64)
+                .sum();
+            if army_aa < self.enemy_air_seen as i64 {
+                for t in producible(v.w, f, fac, &[]) {
+                    if t.role == Role::Mobile
+                        && matches!(t.domain, NavDomain::Land | NavDomain::Amphibious)
+                        && t.tier <= fac.tier
+                        && kind_of(t) == Kind::AntiAir
+                        && !cands.iter().any(|(id, _)| **id == t.id)
+                    {
+                        cands.push((&t.id, t));
+                    }
                 }
             }
         }
@@ -3920,18 +5003,27 @@ impl Smart {
                 // Phase 134 (Nemesis only): a predicted land-heavy composition
                 // is answered with artillery (outranges the predicted tanks)
                 // before anything has been scouted.
-                if k == Kind::Artillery
+                let nemesis_arty = k == Kind::Artillery
                     && self.counter_model_ready()
-                    && self.prediction.as_ref().is_some_and(|pr| pr.next_comp[0] >= 600)
-                {
+                    && self.prediction.as_ref().is_some_and(|pr| pr.next_comp[0] >= 600);
+                if nemesis_arty {
                     wgt += 35;
                 }
                 // Phase 124: counter-battery units only against an artillery-heavy enemy.
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
                     wgt = c.weight_for(self.enemy_arty_dps);
+                    // Phase 138 (Nemesis only): a content faction's artillery lives in its
+                    // counter-battery table, whose weight replaced the Phase 134 answer
+                    // above; keep that answer on top (FA factions have no such table).
+                    if nemesis_arty {
+                        wgt += 35;
+                    }
                 }
                 if let Some((_, rw)) = react_build.iter().rev().find(|(x, _)| x == *id) {
                     wgt = *rw;
+                    if nemesis_arty {
+                        wgt += 35;
+                    }
                 }
                 // Phase 155: a faction without an `Ai.CounterBattery` table answers
                 // observed enemy artillery with its regular artillery on the
@@ -4022,7 +5114,19 @@ impl Smart {
     /// no factory ever idle at a think) kept the tuned hard at T1 for whole 15-minute
     /// games even at 50+ mass/s (measured by `ai-report`).
     fn tech_reserve(&self, v: &View) -> bool {
-        v.p.tech_push || self.tech_afford_now(v)
+        v.p.tech_push || self.tech_afford_now(v) || self.power_tech_up(v)
+    }
+
+    /// Phase 196 (`power_tech`): an army still on T1 power with `POWER_T1_TECH` T1
+    /// generators, `POWER_TECH_FACTORIES` land factories and `fac_t2_income` techs its frontier factory
+    /// to T2 — for T2 engineers and so T2 power — even while generators are wanted.
+    fn power_tech_up(&self, v: &View) -> bool {
+        v.p.power_tech
+            && v.want.power_tier <= 1
+            && v.have[Role::Generator.code() as usize] >= POWER_T1_TECH
+            && v.inc_m_s() >= v.p.fac_t2_income
+            && v.factories.iter().filter(|f| f.role == Role::Factory).count() >= POWER_TECH_FACTORIES
+            && v.factories.iter().filter(|f| f.role == Role::Factory).all(|f| f.tier < 2)
     }
 
     /// The Phase 155 half of [`Self::tech_reserve`] alone (the maxed-factories gate
@@ -4056,7 +5160,7 @@ impl Smart {
             return None;
         }
         let maxed = v.count(Role::Factory) >= v.want.land;
-        if !(maxed || v.mass_float() || wl || self.tech_afford_now(v)) {
+        if !(maxed || v.mass_float() || wl || self.tech_afford_now(v) || self.power_tech_up(v)) {
             return None;
         }
         // Phase 155: on the afford path alone (factories not maxed, no float), only
@@ -4072,7 +5176,15 @@ impl Smart {
             .filter(|f| match (f.role, f.tier) {
                 (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
                 (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
-                (Role::AirFactory, 1) => p.micro && inc >= 30,
+                (Role::AirFactory, 1) => {
+                    (p.micro && inc >= 30)
+                        || (p.air_war > 0 && inc >= p.fac_t2_income + 10 && lands.iter().any(|l| l.tier >= 2))
+                }
+                // Phase 205: T3 air (air superiority fighters, strategic bombers) once a T3
+                // land factory stands.
+                (Role::AirFactory, 2) => {
+                    p.air_war > 0 && inc >= p.fac_t3_income + 15 && lands.iter().any(|l| l.tier >= 3)
+                }
                 // Phase 80: destroyers / battleships need upgraded naval factories.
                 (Role::NavalFactory, 1) => p.navy && inc >= p.fac_t2_income + 5,
                 (Role::NavalFactory, 2) => p.navy && inc >= p.fac_t3_income + 10,
@@ -4082,6 +5194,13 @@ impl Smart {
         if frontier_only {
             let top = lands.iter().map(|f| f.tier).max().unwrap_or(1);
             cands.retain(|f| f.role == Role::Factory && f.tier == top);
+        }
+        // Phase 196: a land factory of the new top tier first produces that tier's
+        // engineers (`power_engineers_short`; Phase 203: `job_engineers_short`) — a T2 factory that went straight on to T3
+        // left the army without T2 builders (and on T1 power) for another six minutes.
+        if self.power_engineers_short(v) > 0 || self.job_engineers_short(v).0 > 0 {
+            let top = lands.iter().map(|f| f.tier).max().unwrap_or(1);
+            cands.retain(|f| !(f.role == Role::Factory && f.tier == top));
         }
         if self.tech_afford_now(v) && !lands.iter().any(|f| f.tier >= 3) {
             // Frontier first until a T3 factory stands: the highest-tier factory
@@ -4122,6 +5241,9 @@ impl Smart {
         let mut eng_total = v.have[Role::Engineer.code() as usize] as usize + v.eng_queued;
         let mut eng_now = v.eng_queued;
         let mut t3_short = self.t3_engineers_short(v);
+        let mut power_short = self.power_engineers_short(v);
+        let (mut job_short, job_tier) = self.job_engineers_short(v);
+        let top_land = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.tier).max().unwrap_or(1);
         let mut facs = v.factories.clone();
         if p.busy_fac > 0 {
             // Phase 82: only the oldest `busy_fac` factories take new orders.
@@ -4187,6 +5309,16 @@ impl Smart {
                     } else if t3_short > 0 && fac.tier >= 3 && eng_now < p.eng_parallel {
                         // Phase 81: T3 engineers for strategic builds.
                         t3_short -= 1;
+                        is_eng = true;
+                        Self::engineer_for(v, fac.tier)
+                    } else if power_short > 0 && fac.tier >= top_land && eng_now < p.eng_parallel {
+                        // Phase 196: builders for the top tier's generators.
+                        power_short -= 1;
+                        is_eng = true;
+                        Self::engineer_for(v, fac.tier)
+                    } else if job_short > 0 && fac.tier >= job_tier && eng_now < p.eng_parallel {
+                        // Phase 203: a builder that may start the wanted structure.
+                        job_short -= 1;
                         is_eng = true;
                         Self::engineer_for(v, fac.tier)
                     } else if eng_total < v.want.eng && eng_now < p.eng_parallel {
@@ -4289,8 +5421,15 @@ impl Smart {
             }
         }
         let mut assist: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+        let mut reclaimed = false;
+        // Phase 204: lone T1 generators to reclaim once T2 / T3 power carries the drain.
+        let lone = if p.power_site { self.lone_pgens(v) } else { Vec::new() };
         for e in engs {
             if self.lent.contains_key(&e.id) {
+                continue;
+            }
+            // Phase 199: the fortress crew takes its orders from the fortress layer.
+            if self.fort.as_ref().is_some_and(|f| f.crew.contains(&e.id)) {
                 continue;
             }
             if !out.room() {
@@ -4299,12 +5438,36 @@ impl Smart {
             let idle = is_idle(e);
             let assisting = matches!(e.orders.front(), Some(UnitOrder::Assist(_)));
             // Phase 81: T3 engineers start or assist strategic builds first.
-            if e.tier >= 3 && Self::strat_on(&p) && (idle || assisting) && !self.recent(e.id, tick, p.reorder) {
+            // Phase 196: while the army's T3 power is missing (wanted, none under way), a
+            // T3 engineer builds it before strategic work (pick_job's energy step).
+            let power_first = p.power_tech && v.want.pgens > 0 && v.want.power_tier >= 3 && v.planned_gen[3] == 0;
+            if e.tier >= 3
+                && Self::strat_on(&p)
+                && !power_first
+                && (idle || assisting)
+                && !self.recent(e.id, tick, p.reorder)
+            {
                 match self.strat_engineer(v, e, out) {
                     Some(true) => continue,
                     Some(false) => break,
                     None => {}
                 }
+            }
+            // Phase 196: while T2 / T3 power is wanted and none is under way, a T2+
+            // engineer on a (long, wandering) reclaim order is re-tasked to it — Bloom's
+            // T3 engineers otherwise reclaimed wrecks for minutes while their army waited.
+            // So is one whose own generator order never started (`POWER_STALE`).
+            let repick = p.power_tech
+                && e.tier >= 2
+                && v.want.pgens > 0
+                && v.want.power_tier >= 2
+                && v.planned_gen[2..].iter().sum::<u32>() == 0
+                && (matches!(e.orders.front(), Some(UnitOrder::Reclaim { .. })) || self.power_order_stale(e, tick));
+            if repick && !self.recent(e.id, tick, p.reorder) {
+                if let Some(Work::Build(items)) = self.pick_job(v, e, false) {
+                    self.issue_builds(v, e.id, items, out);
+                }
+                continue;
             }
             if !(idle || assisting) || self.recent(e.id, tick, if idle { p.reorder } else { 300 }) {
                 continue;
@@ -4324,6 +5487,29 @@ impl Smart {
                 Some(Work::Reclaim(wp)) => {
                     if out.push(Command::Reclaim { units: vec![e.id], x: wp.0, y: wp.1, queue: false }) {
                         self.mark(&[e.id], tick);
+                    }
+                }
+                Some(Work::Assist(t)) => {
+                    if !matches!(e.orders.front(), Some(UnitOrder::Assist(x)) if *x == t) {
+                        assist.entry(t).or_default().push(e.id);
+                    }
+                }
+                None if (p.power_tech || p.power_site)
+                    && idle
+                    && !reclaimed
+                    && e.tier <= 1
+                    && let Some(g) = p
+                        .power_tech
+                        .then(|| self.obsolete_pgen(v, pos(e)))
+                        .flatten()
+                        .or_else(|| nearest_of(&lone, pos(e))) =>
+                {
+                    // Phase 196: at the unit cap, an idle T1 engineer reclaims an obsolete
+                    // T1 generator (one per think). Phase 204: so it does a lone one
+                    // (`lone_pgens`) once T2 / T3 power carries the drain.
+                    if out.push(Command::Reclaim { units: vec![e.id], x: g.0, y: g.1, queue: false }) {
+                        self.mark(&[e.id], tick);
+                        reclaimed = true;
                     }
                 }
                 None => {
@@ -4811,9 +5997,26 @@ impl Smart {
                         }
                     }
                 }
-                // Hard: focus fire on an enemy commander in reach of the push.
                 let mut focused: BTreeSet<UnitId> = BTreeSet::new();
+                // Phase 136 (Nemesis): the learned per-unit engagement layer on the units
+                // of the push (give ground, chase leash, commander respect, target
+                // priority); the units it ordered sit out the rest of this think.
+                if let Some(m) = self.micro.filter(|m| m.needs_layer()) {
+                    let ids: Vec<UnitId> = front.iter().map(|u| u.id).collect();
+                    let enemies = engage::visible_enemies(v.w, self.army);
+                    let (cmds, touched) = self.micro_layer.orders(v.w, self.army, &ids, &enemies, &m, tick);
+                    for c in cmds {
+                        out.push(c);
+                    }
+                    // Like the micro arena's group brain: every unit the layer took
+                    // (ordered or held in place) is left alone for `reorder` ticks.
+                    let touched: Vec<UnitId> = touched.into_iter().collect();
+                    self.mark(&touched, tick);
+                    focused.extend(touched);
+                }
+                // Hard: focus fire on an enemy commander in reach of the push.
                 if p.micro
+                    && self.micro.is_none_or(|m| m.focus_acu)
                     && let Some(acu) = v
                         .contacts
                         .iter()
@@ -4823,13 +6026,37 @@ impl Smart {
                     let ids: Vec<UnitId> = army
                         .iter()
                         .filter(|u| {
-                            d2(pos(u), acu.pos) <= sq(50 * U)
+                            !focused.contains(&u.id)
+                                && d2(pos(u), acu.pos) <= sq(50 * U)
                                 && !matches!(u.orders.front(), Some(UnitOrder::Attack(x)) if *x == acu.id)
                         })
                         .map(|u| u.id)
                         .collect();
                     if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target: acu.id, queue: false })
                     {
+                        focused.extend(ids.iter().copied());
+                        self.mark(&ids, tick);
+                    }
+                }
+                // Phase 138 (Nemesis only): node hunting / hauler sniping / root denial —
+                // the push focuses the most valuable mechanic target in its reach.
+                if let Some(k) = v
+                    .contacts
+                    .iter()
+                    .filter(|k| k.mech > 0 && d2(k.pos, c) <= sq(55 * U))
+                    .max_by_key(|k| (k.mech, std::cmp::Reverse(d2(k.pos, c)), std::cmp::Reverse(k.id)))
+                {
+                    let ids: Vec<UnitId> = army
+                        .iter()
+                        .filter(|u| {
+                            !focused.contains(&u.id)
+                                && u.can_fire_surface
+                                && d2(pos(u), k.pos) <= sq(45 * U)
+                                && !matches!(u.orders.front(), Some(UnitOrder::Attack(x)) if *x == k.id)
+                        })
+                        .map(|u| u.id)
+                        .collect();
+                    if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target: k.id, queue: false }) {
                         focused.extend(ids.iter().copied());
                         self.mark(&ids, tick);
                     }
@@ -4895,7 +6122,7 @@ impl Smart {
                 return;
             }
             let arrived = d2(c, t) <= sq(18 * U);
-            let left = v.contacts.iter().any(|k| !k.air && k.eco > 0 && d2(k.pos, t) <= sq(30 * U));
+            let left = v.contacts.iter().any(|k| !k.air && k.eco + k.mech > 0 && d2(k.pos, t) <= sq(30 * U));
             if !(arrived && !left) {
                 let ids: Vec<UnitId> =
                     raiders.iter().filter(|u| self.needs(u, t, 15 * U, tick, p.reorder)).map(|u| u.id).collect();
@@ -5048,6 +6275,9 @@ impl Smart {
 
     fn plan_air_naval(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
         let p = v.p;
+        if p.air_war > 0 {
+            self.plan_air_scout(v, out);
+        }
         if self.air.on {
             self.plan_air_ctl(v, bt, out);
         } else {
@@ -5436,9 +6666,14 @@ mod tests {
             .count();
         assert_eq!(helping, 2, "two engineers sent to help");
 
-        // Alert ping: the army defends there.
+        // Alert ping: the army defends there. Phase 204: measured over the army's units — the
+        // base guards (`guards`, two for normal) stay home by design, and which tanks guard
+        // depends on the base layout.
         let alert = (60 * U, 60 * U);
         w.issue(0, Command::Ping { kind: 0, x: alert.0, y: alert.1 });
+        let Brain::Smart(sm) = &ai.brain else { panic!("smart brain") };
+        let tanks: Vec<UnitId> = tanks.into_iter().filter(|t| sm.tasks.get(t) != Some(&Task::Guard)).collect();
+        assert!(tanks.len() >= 4, "most tanks are in the army");
         let a0: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
         for _ in 0..300 {
             for c in ai.decide(&w) {
@@ -5474,7 +6709,7 @@ mod tests {
         let portfolio = strategy_portfolio();
         let hard = Profile::of(Difficulty::Hard);
         assert!(strategy_names().len() >= 8, "at least 8 plans: {:?}", strategy_names());
-        for f in FA_FACTIONS {
+        for f in PORTFOLIO_FACTIONS {
             let mine: Vec<_> = portfolio.iter().filter(|t| t.faction == f).collect();
             assert!(mine.len() >= 8, "{f} has {} templates", mine.len());
             for name in strategy_names() {
@@ -5504,13 +6739,21 @@ mod tests {
         assert!(parse_strategies("[uef:x]\nnope = 1\n").is_err(), "unknown knob rejected");
         assert!(parse_strategies("think = 1\n").is_err(), "knob outside a section rejected");
         // The chooser is deterministic, in-portfolio, and covers the portfolio.
-        for f in FA_FACTIONS {
+        for f in PORTFOLIO_FACTIONS {
             assert_eq!(choose_strategy(f, 42).unwrap().name, choose_strategy(f, 42).unwrap().name);
             let seen: std::collections::BTreeSet<&str> =
                 (0..512u64).map(|s| choose_strategy(f, s).unwrap().name.as_str()).collect();
             assert_eq!(seen.len(), strategy_names().len(), "{f}: chooser reaches every plan");
         }
-        assert!(choose_strategy("bloom", 1).is_none(), "new factions join in Phase 138");
+        assert!(choose_strategy("modded", 1).is_none(), "a faction outside the portfolio has no plans");
+        assert_eq!(portfolio.len(), 8 * PORTFOLIO_FACTIONS.len(), "Phase 138: all seven factions");
+        // Phase 138: the content templates carry their faction's traits.
+        let bloom = strategy_template("bloom", "rush").unwrap().profile;
+        assert!(bloom.pd_income > hard.pd_income && bloom.hurt_pct > hard.hurt_pct);
+        let rust = strategy_template("rustborn", "raid-heavy").unwrap().profile;
+        assert!(rust.raids > strategy_template("uef", "raid-heavy").unwrap().profile.raids);
+        let lat = strategy_template("lattice", "eco").unwrap().profile;
+        assert!(lat.energy_margin > hard.energy_margin);
     }
 
     #[test]
@@ -5545,7 +6788,9 @@ mod tests {
         assert!(e.wave_units > 0 && n.wave_units == 0);
         assert!(h.raids > 0 && n.raids == 0);
         assert!(e.sloppy_opening && !n.sloppy_opening);
-        assert_eq!(Profile::of(Difficulty::Adaptive), n);
+        // Phase 204: the menu's normal gained the power siting and tiers; the adaptive base
+        // keeps the plain normal.
+        assert_eq!(Profile::of(Difficulty::Adaptive), Profile { power_site: false, power_t1_cap: 0, air_war: 0, ..n });
     }
 
     #[test]
@@ -5612,7 +6857,10 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 71); // +2 in Phase 155 (react, tech_afford)
+        // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
+        // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
+        // (power_site, power_t1_cap), +1 in Phase 205 (air_war).
+        assert_eq!(Profile::KNOBS.len(), 78);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -5656,13 +6904,50 @@ mod tests {
         ] {
             let p = Profile::of(d);
             assert!(!p.react && !p.tech_afford, "{d} must play exactly as under rules 26");
+            assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
+            // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
+            // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
+            // (power_site, power_t1_cap), +1 in Phase 205 (air_war).
+            assert_eq!(Profile::KNOBS.len(), 78);
         }
-        for d in [Difficulty::Normal, Difficulty::Hard] {
+        let normal = Profile::of(Difficulty::Normal);
+        assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
+        // Phase 183: hard keeps the Phase 155 opponent and also expands through mass stalls.
+        let hard = Profile::of(Difficulty::Hard);
+        assert!(hard.react && hard.stall_expand && hard.tech_afford, "tuned hard (data/ai/hard.profile)");
+        // Phase 196: power follows tech in hard only; Phase 204: normal caps its T1 generators
+        // once T2 power stands, and every menu level sites its generators at the factories.
+        assert!(hard.power_tech && !normal.power_tech, "Phase 196: power follows tech in hard only");
+        assert!(normal.power_t1_cap > 0 && hard.power_t1_cap == 0, "Phase 204: normal's T1 cap");
+        for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Fortress, Difficulty::Nemesis] {
+            assert!(Profile::of(d).power_site, "{d}: Phase 204 siting is on for the menu levels");
+        }
+        for d in [Difficulty::Hard19, Difficulty::Hard52, Difficulty::StandinWeak, Difficulty::StandinStrong] {
             let p = Profile::of(d);
-            assert!(p.react && p.tech_afford, "{d} plays the Phase 155 opponent");
+            assert!(!p.power_site && !p.power_tech && p.power_t1_cap == 0, "{d}: benchmarks keep the old power");
         }
+        assert!(!adaptive::floor().power_site, "adaptive floor stays frozen");
+        // Phase 205: the air war for normal (a smaller share) and hard and what builds on it;
+        // easy (no air at all), the benchmarks, stand-ins and the adaptive floor keep the old air.
+        assert_eq!(normal.air_war, 10);
+        assert_eq!(hard.air_war, 20);
+        for d in [Difficulty::Fortress, Difficulty::Nemesis] {
+            assert!(Profile::of(d).air_war > 0, "{d}: Phase 205 air war");
+        }
+        for d in [
+            Difficulty::Easy,
+            Difficulty::Adaptive,
+            Difficulty::Hard19,
+            Difficulty::Hard52,
+            Difficulty::StandinWeak,
+            Difficulty::StandinStrong,
+        ] {
+            assert_eq!(Profile::of(d).air_war, 0, "{d}: no air war");
+        }
+        assert_eq!(adaptive::floor().air_war, 0, "adaptive floor stays frozen");
+        assert_eq!(hard.before_phase205(), Profile { air_war: 0, ..hard });
         let floor = adaptive::floor();
-        assert!(!floor.react && !floor.tech_afford, "adaptive floor stays frozen");
+        assert!(!floor.react && !floor.tech_afford && !floor.stall_expand, "adaptive floor stays frozen");
     }
 
     /// Phase 155: with strong enemy artillery seen, a reactive profile's land factories
@@ -5701,6 +6986,332 @@ mod tests {
         assert!(total_on > 250 && total_off > 250, "choices made: {total_on}/{total_off}");
         assert!(on > off * 2, "reactive artillery share {on} vs knob-off {off} (of ~300)");
         assert!(unseen <= off + 5, "no artillery seen, no reaction: {unseen} vs {off}");
+    }
+
+    /// Phase 196: with `power_tech`, energy is built at the army's generator tier — the
+    /// T2 engineer builds the T2 generator, a T1 engineer builds no T1 generator for a
+    /// plain shortfall (only in an emergency with nothing better under way); the old
+    /// rule (knob off) has the T1 engineer answer the same shortfall with a T1 generator.
+    #[test]
+    fn power_tech_builds_power_at_the_armys_tier() {
+        use crate::skirmish::tests::{test_catalog, ty};
+        let mut cat = test_catalog();
+        let mut g2 = ty("RP2", Role::Generator, 900, 0, 0, 0);
+        g2.tier = 2;
+        g2.cost_mass = 1_200 * U;
+        g2.cost_energy = 12_000 * U;
+        g2.energy_per_tick = 50_000;
+        cat.types.insert("RP2".into(), g2);
+        let mut e2 = ty("RENG2", Role::Engineer, 300, 2, 0, 0);
+        e2.tier = 2;
+        cat.types.insert("RENG2".into(), e2);
+        cat.factions[0].t2_pgen = "RP2".into();
+        cat.factions[0].t2_engineer = "RENG2".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![(40 * SCALE, 40 * SCALE), (60 * SCALE, 40 * SCALE), (210 * SCALE, 210 * SCALE)],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .unwrap();
+        w.spawn_unit(0, "RF", (60 * U, 50 * U)).unwrap();
+        // Two extractors stand, so the Phase 155 "second extractor first" step is past.
+        w.spawn_unit(0, "RM", (40 * U, 40 * U)).unwrap();
+        w.spawn_unit(0, "RM", (60 * U, 40 * U)).unwrap();
+        let t1 = w.spawn_unit(0, "RENG", (50 * U, 62 * U)).unwrap();
+        let t2 = w.spawn_unit(0, "RENG2", (54 * U, 62 * U)).unwrap();
+        w.rebuild_spatial();
+        let built = |work: Option<Work>| match work {
+            Some(Work::Build(items)) => items.first().map(|(ty, _)| ty.clone()),
+            _ => None,
+        };
+        let run = |power_tech: bool, emergency: bool, who: UnitId| -> Option<String> {
+            let mut p = Profile::of(Difficulty::Hard);
+            p.power_tech = power_tech;
+            let mut ai = ScriptedAi::with_profile(0, p);
+            let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+            s.initialize(&w);
+            let f = w.faction(0).expect("faction").clone();
+            let mut v = s.view(&w, &f, p);
+            // 20 mass/s, 300 energy/s against a 600 energy/s drain.
+            v.inc_m = 2_000;
+            v.inc_e = 30_000;
+            v.dem_e = 60_000;
+            v.energy_cap = 5_000 * U;
+            v.energy = if emergency { 0 } else { v.energy_cap / 2 };
+            s.compute_wants(&mut v);
+            assert!(v.want.pgens > 0, "a shortfall to answer");
+            assert_eq!(v.want.power_tier, if power_tech { 2 } else { 1 });
+            let b = w.unit(who).expect("builder");
+            built(s.pick_job(&mut v, b, false))
+        };
+        assert_eq!(run(true, false, t2).as_deref(), Some("RP2"), "the T2 engineer builds T2 power");
+        assert_ne!(run(true, false, t1).as_deref(), Some("RP"), "no T1 generator for a plain shortfall");
+        assert_eq!(run(true, true, t1).as_deref(), Some("RP"), "one T1 generator in an emergency");
+        assert_eq!(run(false, false, t1).as_deref(), Some("RP"), "knob off: the old T1 answer");
+    }
+
+    /// Phase 204: with `power_site`, T1 generators go flush against the factory's free
+    /// sides (never its south exit side or roll-off lane), then into compact rows against
+    /// each other; the factory's exit stays connected to the map. With the knob off, the
+    /// old ring search leaves gaps (no generator touches anything).
+    #[test]
+    fn power_site_rings_the_factory_then_builds_rows_and_keeps_the_exit_open() {
+        use crate::skirmish::RectBox;
+        let place = |power_site: bool| -> (Skirmish, RectBox, Vec<RectBox>) {
+            let mut w = crate::skirmish::tests::test_world(5);
+            let fac = w.spawn_unit(0, "RF", (60 * U, 50 * U)).unwrap();
+            w.spawn_unit(0, "RM", (40 * U, 40 * U)).unwrap();
+            w.spawn_unit(0, "RM", (60 * U, 40 * U)).unwrap();
+            let eng = w.spawn_unit(0, "RENG", (50 * U, 62 * U)).unwrap();
+            w.rebuild_spatial();
+            let fb = w.unit(fac).unwrap().footprint_box();
+            let mut p = Profile::of(Difficulty::Hard);
+            // The old T1 answer to a shortfall, so every call builds one T1 generator.
+            p.power_tech = false;
+            p.power_site = power_site;
+            let mut gens = Vec::new();
+            for _ in 0..24 {
+                let mut ai = ScriptedAi::with_profile(0, p);
+                let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+                s.initialize(&w);
+                let f = w.faction(0).expect("faction").clone();
+                let mut v = s.view(&w, &f, p);
+                v.inc_m = 2_000;
+                v.inc_e = 1_000;
+                v.dem_e = 60_000;
+                v.energy_cap = 5_000 * U;
+                v.energy = v.energy_cap / 2;
+                s.compute_wants(&mut v);
+                let b = w.unit(eng).expect("builder");
+                let Some(Work::Build(items)) = s.pick_job(&mut v, b, false) else { panic!("a generator job") };
+                let (ty, at) = items[0].clone();
+                assert_eq!(ty, "RP");
+                let id = w.spawn_unit(0, "RP", at).unwrap();
+                w.rebuild_spatial();
+                gens.push(w.unit(id).unwrap().footprint_box());
+            }
+            (w, fb, gens)
+        };
+        let (w, fb, gens) = place(true);
+        let lane = RectBox { x0: fb.x0 - EXIT_MARGIN, z0: fb.z1, x1: fb.x1 + EXIT_MARGIN, z1: fb.z1 + EXIT_LANE };
+        // An 8 m factory side holds four 2 m generators; north, east and west: twelve.
+        let at_factory = gens.iter().filter(|g| g.touches_edge(&fb)).count();
+        assert_eq!(at_factory, 12, "the factory's three free sides are filled first: {gens:?}");
+        assert!(gens[..12].iter().all(|g| g.touches_edge(&fb)), "factory sides before rows");
+        for (i, g) in gens.iter().enumerate() {
+            assert!(!g.overlaps(&lane), "generator {i} {g:?} stays out of the exit lane");
+            let touches = g.touches_edge(&fb) || gens.iter().enumerate().any(|(j, o)| j != i && o.touches_edge(g));
+            assert!(touches, "generator {i} {g:?} stands in a compact row");
+        }
+        assert_eq!(crate::skirmish_ai::power_probe::sealed_exits(&w, 0), (0, 1), "units still leave the factory");
+        let (_, fb, old) = place(false);
+        assert_eq!(old.iter().filter(|g| g.touches_edge(&fb)).count(), 0, "knob off: the old gapped ring search");
+    }
+
+    /// Phase 204: normal (`power_t1_cap`) stops adding T1 generators at its cap once a T2
+    /// generator stands; below the cap, without T2 power, or in an energy emergency it still
+    /// builds one.
+    #[test]
+    fn normal_caps_its_t1_generators_once_t2_power_stands() {
+        use crate::skirmish::tests::{test_catalog, ty};
+        let mut cat = test_catalog();
+        let mut g2 = ty("RP2", Role::Generator, 900, 0, 0, 0);
+        g2.tier = 2;
+        g2.energy_per_tick = 50_000;
+        cat.types.insert("RP2".into(), g2);
+        cat.factions[0].t2_pgen = "RP2".into();
+        let world = |t1: i64, t2: bool| {
+            let mut w = Skirmish::new(
+                cat.clone(),
+                crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+                (256 * SCALE, 256 * SCALE),
+                vec![(40 * SCALE, 40 * SCALE), (60 * SCALE, 40 * SCALE), (210 * SCALE, 210 * SCALE)],
+                &[
+                    crate::skirmish::ArmySetup {
+                        name: "A".into(),
+                        faction: 0,
+                        start: (50 * SCALE, 50 * SCALE),
+                        team: 0,
+                    },
+                    crate::skirmish::ArmySetup {
+                        name: "B".into(),
+                        faction: 1,
+                        start: (200 * SCALE, 200 * SCALE),
+                        team: 1,
+                    },
+                ],
+                7,
+            )
+            .unwrap();
+            w.spawn_unit(0, "RM", (40 * U, 40 * U)).unwrap();
+            w.spawn_unit(0, "RM", (60 * U, 40 * U)).unwrap();
+            for i in 0..t1 {
+                w.spawn_unit(0, "RP", (100 * U + (i % 10) * 2 * U, 100 * U + (i / 10) * 2 * U)).unwrap();
+            }
+            if t2 {
+                w.spawn_unit(0, "RP2", (140 * U, 60 * U)).unwrap();
+            }
+            let eng = w.spawn_unit(0, "RENG", (50 * U, 62 * U)).unwrap();
+            w.rebuild_spatial();
+            (w, eng)
+        };
+        let job = |t1: i64, t2: bool, emergency: bool| -> Option<String> {
+            let (w, eng) = world(t1, t2);
+            let p = Profile::of(Difficulty::Normal);
+            let mut ai = ScriptedAi::with_profile(0, p);
+            let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+            s.initialize(&w);
+            let f = w.faction(0).expect("faction").clone();
+            let mut v = s.view(&w, &f, p);
+            v.inc_m = 2_000;
+            v.inc_e = 30_000;
+            v.dem_e = 60_000;
+            v.energy_cap = 5_000 * U;
+            v.energy = if emergency { 0 } else { v.energy_cap / 2 };
+            s.compute_wants(&mut v);
+            assert!(v.want.pgens > 0, "a shortfall to answer");
+            match s.pick_job(&mut v, w.unit(eng).unwrap(), false) {
+                Some(Work::Build(items)) => items.first().map(|(ty, _)| ty.clone()),
+                _ => None,
+            }
+        };
+        let cap = Profile::of(Difficulty::Normal).power_t1_cap;
+        assert_eq!(job(cap, true, false).as_deref().filter(|t| *t == "RP"), None, "at the cap with T2 power: no T1");
+        assert_eq!(job(cap - 1, true, false).as_deref(), Some("RP"), "below the cap");
+        assert_eq!(job(cap, false, false).as_deref(), Some("RP"), "no T2 power yet");
+        assert_eq!(job(cap, true, true).as_deref(), Some("RP"), "an emergency still gets one");
+
+        // Mass pacing (`t1_mass_paced`): past the opening on two extractors, in a mass stall
+        // at 6 mass/s, two T1 generators under way are all the income feeds; the next
+        // engineer gets other work while a mass point is free. Normal (T1 path) and hard
+        // (`power_tech`); never in the opening and never without `power_site`.
+        for (d, site, paced) in
+            [(Difficulty::Normal, true, true), (Difficulty::Hard, true, true), (Difficulty::Hard, false, false)]
+        {
+            for (under_way, stall, free_mex, opening) in [
+                (2u32, true, true, false),
+                (1, true, true, false),
+                (2, false, true, false),
+                (2, true, false, false),
+                (2, true, true, true),
+            ] {
+                let (w, eng) = world(0, false);
+                let mut p = Profile::of(d);
+                p.power_site = site;
+                let mut ai = ScriptedAi::with_profile(0, p);
+                let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+                s.initialize(&w);
+                let f = w.faction(0).expect("faction").clone();
+                let mut v = s.view(&w, &f, p);
+                v.inc_m = 600;
+                v.dem_m = if stall { 1_500 } else { 300 };
+                v.mass = 0;
+                v.inc_e = 1_000;
+                v.dem_e = 60_000;
+                v.energy_cap = 5_000 * U;
+                v.energy = 0;
+                v.planned_gen[1] = under_way;
+                v.tick = if opening { PACE_AFTER - 1 } else { PACE_AFTER };
+                if !free_mex {
+                    // Every mass point already taken or targeted: nothing to send engineers to.
+                    v.tgt_mass.extend(0..w.mass_points().len());
+                }
+                s.compute_wants(&mut v);
+                v.want.pgens = v.want.pgens.max(1);
+                let t1 = matches!(s.pick_job(&mut v, w.unit(eng).unwrap(), false),
+                    Some(Work::Build(items)) if items.first().is_some_and(|(ty, _)| ty == "RP"));
+                let want_t1 = !(paced && stall && free_mex && !opening && under_way >= 2);
+                assert_eq!(
+                    t1, want_t1,
+                    "{d} power_site {site}: {under_way} under way, mass stall {stall}, free mass point {free_mex}, \
+                     opening {opening}"
+                );
+            }
+        }
+    }
+
+    /// Phase 204: a T1 generator that touches no adjacency partner is reclaimed only once
+    /// the army's T2 / T3 generators carry the drain and the income stays above the energy
+    /// target without it; a generator on a factory side is kept. In a played game the
+    /// army never stalls for it.
+    #[test]
+    fn lone_t1_generators_are_reclaimed_only_when_t2_power_carries_the_drain() {
+        use crate::skirmish::tests::{test_catalog, ty};
+        let mut cat = test_catalog();
+        let mut g2 = ty("RP2", Role::Generator, 900, 0, 0, 0);
+        g2.tier = 2;
+        g2.cost_mass = 1_200 * U;
+        g2.cost_energy = 12_000 * U;
+        g2.energy_per_tick = 50_000;
+        g2.skirt_cells = (4, 4);
+        cat.types.insert("RP2".into(), g2);
+        cat.factions[0].t2_pgen = "RP2".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![(40 * SCALE, 40 * SCALE), (60 * SCALE, 40 * SCALE), (210 * SCALE, 210 * SCALE)],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .unwrap();
+        w.spawn_unit(0, "RF", (60 * U, 50 * U)).unwrap();
+        // A T1 generator flush against the factory's west side (box x 55..57, factory 56..64).
+        w.spawn_unit(0, "RP", (55 * U, 50 * U)).unwrap();
+        let lone = w.spawn_unit(0, "RP", (90 * U, 90 * U)).unwrap();
+        w.spawn_unit(0, "RP2", (100 * U, 60 * U)).unwrap();
+        w.spawn_unit(0, "RENG", (50 * U, 62 * U)).unwrap();
+        w.rebuild_spatial();
+        let lone_pos = pos(w.unit(lone).unwrap());
+        let probe = |inc_e: i64, dem_e: i64, power_site: bool| -> Vec<(i64, i64)> {
+            let mut p = Profile::of(Difficulty::Hard);
+            p.power_site = power_site;
+            let mut ai = ScriptedAi::with_profile(0, p);
+            let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+            s.initialize(&w);
+            let f = w.faction(0).expect("faction").clone();
+            let mut v = s.view(&w, &f, p);
+            v.inc_m = 500;
+            v.inc_e = inc_e;
+            v.dem_e = dem_e;
+            v.energy_cap = 5_000 * U;
+            v.energy = v.energy_cap;
+            s.compute_wants(&mut v);
+            if v.want.pgens > 0 { Vec::new() } else { s.lone_pgens(&v) }
+        };
+        // T2 output 50 000 / tick carries a 30 000 drain; income 54 000 is far above the target.
+        assert_eq!(probe(54_000, 30_000, true), vec![lone_pos], "only the lone generator, not the factory's");
+        // The T2 generator alone does not carry a 52 000 drain.
+        assert!(probe(60_000, 52_000, true).is_empty(), "T2 / T3 power must carry the drain");
+        // Income just at the target: a reclaim would open a new shortfall.
+        assert!(probe(35_000, 30_000, true).is_empty(), "never below the energy target");
+
+        // Played: the hard AI with this army never stalls on energy while it reclaims.
+        let mut ai = ScriptedAi::with_difficulty(0, Difficulty::Hard);
+        let mut reclaimed = false;
+        for _ in 0..3_000 {
+            ai.think(&mut w);
+            w.step();
+            if w.unit(lone).is_none_or(|u| !u.alive) {
+                reclaimed = true;
+            }
+            let a = w.army(0).unwrap();
+            assert!(
+                a.eff_energy_ppm >= crate::skirmish::EFF_FULL || !reclaimed,
+                "an energy stall after the reclaim at tick {}",
+                w.tick()
+            );
+        }
+        assert!(reclaimed, "the idle engineer reclaimed the lone T1 generator");
     }
 
     /// Phase 155: the behaviour counters the report reads are wired to the decisions

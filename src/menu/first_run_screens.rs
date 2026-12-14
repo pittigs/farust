@@ -95,14 +95,15 @@ pub(super) fn load_menu_images(game_dir: &Path) -> ImageStore {
     images.load_scd_textures(
         game_dir,
         &[
-            ("bg", "textures/ui/common/scx_menu/campaign-select/bg.dds"),
             ("bg_classic", "textures/ui/common/menus/background-colossus_bmp.dds"),
             ("bg_classic_sub", "textures/ui/common/menus/background-paint01_bmp.dds"),
         ],
     );
-    if !images.contains("bg") {
-        images.load_scd_textures(game_dir, &[("bg", "textures/ui/common/marketing/splash.dds")]);
-    }
+    // Phase 169: Frontier Rift backdrops instead of the original game's front-end art
+    // (`scx_menu/campaign-select/bg.dds`, the three faction banners); see `backdrop.rs`.
+    images.insert(super::backdrop::KEY_HORIZON, super::backdrop::horizon());
+    images.insert(super::backdrop::KEY_EMBLEMS, super::backdrop::emblems());
+    images.insert(super::backdrop::KEY_BATTLE_STILL, super::backdrop::battle_still());
     // Phase 166: the Frontier Rift emblem is embedded, so it shows without a game folder too.
     images.insert(crate::branding::MENU_EMBLEM, crate::branding::menu_emblem());
     images
@@ -166,6 +167,10 @@ impl MenuState {
         }
         self.first_run = fr;
         self.focus = FocusField::None;
+        // Phase 169: Esc on the first page goes back to the screen that opened the wizard.
+        if !matches!(self.screen, ScreenId::FirstRun(_) | ScreenId::Main) && !self.nav.stack.contains(&self.screen) {
+            self.nav.stack.push(self.screen);
+        }
         self.screen = ScreenId::FirstRun(FirstRunStep::Install);
         let lang = self.first_run.language.clone();
         let msg = if self.first_run.diagnosis.ok() {
@@ -875,7 +880,9 @@ impl MenuState {
                 let tag = tr("ui.fr.recommended", "RECOMMENDED");
                 let tw = c.measure(bold(13.0), &tag) + 16.0;
                 let tr_ = Rect::new(r.right() - tw - 10.0, r.y + 6.0, tw, 22.0);
-                c.rect(tr_, [0.95, 0.82, 0.48, 0.20]);
+                // Phase 176: a faint fill and a gold outline (the 20 % fill left GOLD at 3 : 1).
+                c.rect(tr_, [0.95, 0.82, 0.48, 0.06]);
+                c.outline(tr_, 1.0, [0.95, 0.82, 0.48, 0.55]);
                 c.text_in(tr_, bold(13.0), &tag, theme::GOLD, Align::Center);
             }
             let v = p.values();
@@ -982,8 +989,7 @@ impl MenuState {
                 "ui.fr.update_check",
                 "Check GitHub once a day for a new version (only the request is sent; off by default)",
             );
-            let (ts, t) = c.fonts.fit_shrink(body(15.0), &q, r.w - 80.0, 10.0);
-            c.text_in(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), ts, &t, theme::TEXT, Align::Left);
+            c.text_in_2lines(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), body(15.0), &q, theme::TEXT, Align::Left);
         }
         if !self.first_run.current_ok {
             let warn = tr("ui.fr.no_game_data", "Without a working game folder only Options and Replays work.");

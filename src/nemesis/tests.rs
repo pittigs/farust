@@ -41,6 +41,7 @@ fn fake_facts(digest: &str, opening: &[&str]) -> GameFacts {
         worst_window_mass: 400,
         worst_window_tick: 1500,
         loss_by_band: [100, 400, 700, 0],
+        mech: MechFacts::default(),
     }
 }
 
@@ -119,6 +120,17 @@ const STANDIN_TOKENS: [&[&str]; 3] = [
 /// Plays one headless game: army 0 is the scripted stand-in (fixed opening,
 /// then tank production + attack moves), army 1 is the hard AI.
 fn record_standin_game(seed: u64, opening_idx: usize) -> Replay {
+    record_standin_game_vs(seed, opening_idx, ScriptedAi::with_difficulty(1, Difficulty::Hard), Vec::new())
+}
+
+/// [`record_standin_game`] against a given `opponent` AI for army 1, with its Nemesis
+/// setup `nemesis` in the replay header (Phase 137: the menu's Nemesis level).
+pub(crate) fn record_standin_game_vs(
+    seed: u64,
+    opening_idx: usize,
+    mut opponent: ScriptedAi,
+    nemesis: Vec<crate::replay::NemesisEntry>,
+) -> Replay {
     let cat = synthetic_catalog();
     let map = synthetic_map("SYN_VALLEY");
     let setups = vec![
@@ -137,12 +149,11 @@ fn record_standin_game(seed: u64, opening_idx: usize) -> Replay {
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
-        nemesis: Vec::new(),
+        nemesis,
     };
     let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
     let mut world = header.build_world(cat, &map, "nemesis stand-in").unwrap();
-    let mut opponent = ScriptedAi::with_difficulty(1, Difficulty::Hard);
     let acu = world.commander_of(0).unwrap().id;
     let start = map.starts[0].1;
     let enemy_start = map.starts[1].1;
@@ -679,8 +690,13 @@ fn phase133_exit_heldout_beats_population_baseline() {
         (bt2 - pt2) / bt2 * 100.0,
         (btg - ptg) / btg * 100.0
     );
-    assert!(pt2 <= bt2 * 0.8, "T2 timing: personal {pt2:.3} must beat population {bt2:.3} by >= 20%");
-    assert!(ptg <= btg * 0.8, "attack target: personal {ptg:.3} must beat population {btg:.3} by >= 20%");
+    // Strength bands (tests/ai-bands.txt): personal over population log-loss.
+    crate::ai_bands::value("phase133.t2_logloss_personal_over_population", pt2 / bt2, "T2 timing log-loss ratio");
+    crate::ai_bands::value(
+        "phase133.target_logloss_personal_over_population",
+        ptg / btg,
+        "attack target log-loss ratio",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -690,281 +706,18 @@ fn phase133_exit_heldout_beats_population_baseline() {
 use crate::nemesis::bandit::{BanditState, Outcome};
 use crate::replay::NemesisEntry;
 
-/// The Phase 134 fixed-opening stand-in: a scripted "human" that always plays
-/// the same opening (RP RF RM RP RM RPD) and the same macro (second factory,
-/// generator, radar, extra point defences; endless T1 tank waves at the enemy
-/// base — seven for the first wave, then six — with a forward point defence in
-/// its opening). Tuned (stand-in script only — the AI is never tuned for it) so
-/// plain `hard` sits near 50 % against it, halves flat (see the exit test).
-/// Phase 152 (rules 31, FA's proportional stall): the rules-30 macro (two
-/// expansion extractors, six extra point defences) beat `hard` 14 of 15; re-tuned
-/// with `standin134_sweep` to no expansion extractors and three extra point
-/// defences: `hard` 7/15 (first 7: 2, last 8: 5), Nemesis 9/18 early → 17/18 late.
-#[derive(Clone, Copy)]
-struct Standin134 {
-    wave: usize,
-    mex_extra: usize,
-    extra_pd: usize,
-    /// Tick the third factory is queued (fixed schedule); u64::MAX = never.
-    fac3_at: u64,
-    /// Tick the fifth extractor (third expansion) is queued; u64::MAX = never.
-    mex3_at: u64,
-    /// Every Nth produced unit is artillery instead of a tank (0 = never).
-    arty_every: usize,
-    /// Wave target mode: 0 = enemy base, 1 = expansion first, then alternate
-    /// expansion/base, 2 = alternate base/mid (split).
-    wave_mode: u8,
-    /// Opening includes its point defence (false = five builds, earlier wave).
-    opening_pd: bool,
-    /// Synthetic map the game plays on.
-    map: &'static str,
-}
-
+/// The Phase 134 stand-in game. Phase 134 to 190 played a fixed-opening rush (the
+/// `push` style of the Phase 135 tests); since rules 39 plain `hard` beats that rush by
+/// itself (15 / 15), so Phase 228 replaced it with the timed push
+/// (`TIMED_PUSH` in `nemesis/robust_tests.rs`): same opening and macro, artillery in
+/// every fourth batch, the army held home until 05:00. Tuned on the stand-in script only
+/// (the AI is never tuned for it) so plain `hard` sits near 50 % against it.
 fn play134_game(
     seed: u64,
     opponent: ScriptedAi,
     nemesis: Vec<NemesisEntry>,
 ) -> (Replay, Option<crate::skirmish::ArmyId>) {
-    play134_cfg(
-        seed,
-        opponent,
-        nemesis,
-        Standin134 {
-            wave: 6,
-            mex_extra: 0,
-            extra_pd: 3,
-            fac3_at: u64::MAX,
-            mex3_at: u64::MAX,
-            arty_every: 0,
-            wave_mode: 0,
-            opening_pd: true,
-            map: "SYN_VALLEY",
-        },
-    )
-}
-
-/// Re-tuning aid for the Phase 134 stand-in (`cargo test --release standin134_sweep --
-/// --ignored --nocapture`, configs from `FARUST_SWEEP134` as `wave,mex,pd,opening_pd` lines
-/// separated by `;`): plain `hard` wins against each config over the control seeds.
-#[test]
-#[ignore]
-fn standin134_sweep() {
-    let spec = std::env::var("FARUST_SWEEP134").unwrap_or_else(|_| "6,2,6,1".into());
-    let cfgs: Vec<Standin134> = spec
-        .split(';')
-        .filter_map(|c| {
-            let v: Vec<u64> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            (v.len() == 4).then(|| Standin134 {
-                wave: v[0] as usize,
-                mex_extra: v[1] as usize,
-                extra_pd: v[2] as usize,
-                fac3_at: u64::MAX,
-                mex3_at: u64::MAX,
-                arty_every: 0,
-                wave_mode: 0,
-                opening_pd: v[3] != 0,
-                map: "SYN_VALLEY",
-            })
-        })
-        .collect();
-    let hs: Vec<_> = cfgs
-        .into_iter()
-        .map(|cfg| {
-            std::thread::spawn(move || {
-                let r: Vec<_> = (0..15u64)
-                    .map(|g| {
-                        let (rep, w) = play134_cfg(
-                            41_000 + g * 17,
-                            ScriptedAi::with_difficulty(1, Difficulty::Hard),
-                            Vec::new(),
-                            cfg,
-                        );
-                        (w, rep.final_tick)
-                    })
-                    .collect();
-                (cfg, r)
-            })
-        })
-        .collect();
-    for h in hs {
-        let (c, r) = h.join().unwrap();
-        let wins = r.iter().filter(|(w, _)| *w == Some(1)).count();
-        let first7 = r.iter().take(7).filter(|(w, _)| *w == Some(1)).count();
-        let mean = r.iter().map(|(_, t)| *t).sum::<u64>() / r.len() as u64;
-        eprintln!(
-            "sweep134 wave {} mex {} pd {} opd {}: hard {wins}/15 (first7 {first7}) mean ticks {mean}",
-            c.wave, c.mex_extra, c.extra_pd, c.opening_pd
-        );
-    }
-}
-
-fn play134_cfg(
-    seed: u64,
-    opponent: ScriptedAi,
-    nemesis: Vec<NemesisEntry>,
-    cfg: Standin134,
-) -> (Replay, Option<crate::skirmish::ArmyId>) {
-    let cat = crate::skirmish::tests::test_catalog();
-    let map = synthetic_map(cfg.map);
-    let setups = vec![
-        ArmySetup { name: "StandIn".into(), faction: 0, start: map.starts[0].1, team: 0 },
-        ArmySetup { name: "Opponent".into(), faction: 1, start: map.starts[1].1, team: 1 },
-    ];
-    let header = crate::replay::ReplayHeader {
-        map_id: map.map_id.clone(),
-        seed,
-        setups: setups.clone(),
-        options: GameOptions::default(),
-        mods: vec![],
-        rules: crate::skirmish::RULES_VERSION,
-        mission: None,
-        build: crate::crash::build_id(),
-        mode: None,
-        session: SessionKind::Skirmish,
-        perspective: Some(0),
-        nemesis,
-    };
-    let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
-    rec.set_session(SessionKind::Skirmish, Some(0));
-    let mut world = header.build_world(cat, &map, "phase134 stand-in").unwrap();
-    let mut opponent = opponent;
-    let acu = world.commander_of(0).unwrap().id;
-    let start = map.starts[0].1;
-    let enemy_start = map.starts[1].1;
-    let mut mass_points: Vec<(i64, i64)> = map.mass_points.clone();
-    mass_points.sort_by_key(|p| (p.0 - start.0).pow(2) + (p.1 - start.1).pow(2));
-    let offsets = [(40, 0), (-40, 0), (0, 40), (0, -40), (40, 28), (-40, -28), (28, 40), (-28, -40)];
-    let opening: &[&str] =
-        if cfg.opening_pd { &["RP", "RF", "RM", "RP", "RM", "RPD"] } else { &["RP", "RF", "RM", "RP", "RM"] };
-    let mut issued = false;
-    let mut expanded = false;
-    let mut fac3_done = cfg.fac3_at == u64::MAX;
-    let mut mex3_done = cfg.mex3_at == u64::MAX;
-    let mut produced = 0usize;
-    let mut waves_sent = 0usize;
-    while world.tick() < 18000 && world.result().is_none() {
-        let tick = world.tick();
-        if !issued {
-            issued = true;
-            let mut mass_i = 0usize;
-            let mut off_i = 0usize;
-            for (i, ty) in opening.iter().enumerate() {
-                let (x, y) = if *ty == "RM" {
-                    let p = mass_points[mass_i % mass_points.len()];
-                    mass_i += 1;
-                    p
-                } else if *ty == "RPD" {
-                    // Forward point defence, toward the enemy approach.
-                    (start.0 + 28 * SCALE, start.1 + 28 * SCALE)
-                } else {
-                    let o = offsets[off_i % offsets.len()];
-                    off_i += 1;
-                    (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)
-                };
-                let cmd = Command::Build { builder: acu, unit_type: ty.to_string(), x, y, queue: i > 0 };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-        }
-        if !expanded && tick > 30 && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none()) {
-            expanded = true;
-            let mut queue: Vec<(String, (i64, i64))> =
-                vec![("RF".into(), (start.0 + 40 * SCALE, start.1 + 28 * SCALE))];
-            for p in mass_points.iter().skip(2).take(cfg.mex_extra) {
-                queue.push(("RM".into(), *p));
-            }
-            queue.push(("RP".into(), (start.0 - 40 * SCALE, start.1 - 28 * SCALE)));
-            queue.push(("RRAD".into(), (start.0 + 28 * SCALE, start.1 + 40 * SCALE)));
-            for i in 0..cfg.extra_pd {
-                let o = offsets[(2 + i) % offsets.len()];
-                queue.push(("RPD".into(), (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)));
-            }
-            let _ = &queue;
-            for (ty, (x, y)) in queue {
-                let cmd = Command::Build { builder: acu, unit_type: ty, x, y, queue: true };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-        }
-        if !mex3_done
-            && tick >= cfg.mex3_at
-            && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none())
-        {
-            mex3_done = true;
-            let p = mass_points[4 % mass_points.len()];
-            let cmd = Command::Build { builder: acu, unit_type: "RM".into(), x: p.0, y: p.1, queue: false };
-            rec.record(tick, 0, &cmd);
-            world.issue(0, cmd);
-        }
-        if !fac3_done
-            && tick >= cfg.fac3_at
-            && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none())
-        {
-            fac3_done = true;
-            let cmd = Command::Build {
-                builder: acu,
-                unit_type: "RF".into(),
-                x: start.0 - 40 * SCALE,
-                y: start.1 + 28 * SCALE,
-                queue: false,
-            };
-            rec.record(tick, 0, &cmd);
-            world.issue(0, cmd);
-        }
-        let opening_done = world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= 6;
-        if opening_done && tick > 0 && tick.is_multiple_of(30) {
-            for fid in world
-                .units()
-                .filter(|u| u.alive && u.army == 0 && u.role.is_factory() && u.production.len() < 4)
-                .map(|u| u.id)
-                .collect::<Vec<_>>()
-            {
-                produced += 1;
-                let ty = if cfg.arty_every > 0 && produced.is_multiple_of(cfg.arty_every) { "RA" } else { "RT" };
-                let cmd = Command::Produce { factory: fid, unit_type: ty.into(), count: 4 };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-            let tanks: Vec<UnitId> = world
-                .units()
-                .filter(|u| u.alive && u.army == 0 && (u.type_id == "RT" || u.type_id == "RA") && u.orders.is_empty())
-                .map(|u| u.id)
-                .collect();
-            if tanks.len() >= if waves_sent == 0 { cfg.wave + 1 } else { cfg.wave } {
-                waves_sent += 1;
-                let (x, y) = match cfg.wave_mode {
-                    // Expansion first: odd waves raid the far mid mass point,
-                    // even waves push the base.
-                    1 if !waves_sent.is_multiple_of(2) => (144 * SCALE, 144 * SCALE),
-                    // Split: even waves to the mid mass points.
-                    2 if waves_sent.is_multiple_of(2) => {
-                        if waves_sent.is_multiple_of(4) {
-                            (112 * SCALE, 112 * SCALE)
-                        } else {
-                            (144 * SCALE, 144 * SCALE)
-                        }
-                    }
-                    _ => enemy_start,
-                };
-                let cmd = Command::AttackMove { units: tanks, x, y, queue: false };
-                rec.record(tick, 0, &cmd);
-                world.issue(0, cmd);
-            }
-        }
-        for cmd in opponent.decide(&world) {
-            rec.record(tick, 1, &cmd);
-            world.issue(1, cmd);
-        }
-        world.step();
-        rec.maybe_checkpoint(world.tick(), world.state_hash());
-    }
-    let winner = match world.result() {
-        Some(crate::skirmish::GameResult::Victory(a)) => Some(a),
-        _ => None,
-    };
-    let mut rep = rec.finish(world.tick(), world.state_hash());
-    rep.header = header;
-    (rep, winner)
+    crate::nemesis::robust::tests::play_timed_push(seed, opponent, nemesis)
 }
 
 #[test]
@@ -984,6 +737,10 @@ fn nemesis_ai_plays_the_bandit_plan_on_a_portfolio_less_faction() {
     assert!(ai.prediction().is_some(), "predictor thinks from the first think");
 }
 
+/// Phase 134 exit. Rules gates (hard fail): every game replays to its final hash, also
+/// re-played live from the header's model snapshot alone. Strength bands (pinned in
+/// `tests/ai-bands.txt`): plain `hard` near 50 % and flat, Nemesis starting at <= 50 %
+/// and climbing to >= 80 % within 15 games.
 #[test]
 fn phase134_exit_nemesis_climbs_and_every_game_replays() {
     let cat = crate::skirmish::tests::test_catalog();
@@ -1077,8 +834,9 @@ fn phase134_exit_nemesis_climbs_and_every_game_replays() {
                 }));
             }
             for h in hs {
-                let report = h.join().unwrap().expect("nemesis game replays to its final hash");
-                assert!(report.checkpoints_verified >= 1);
+                let report = h.join().unwrap();
+                crate::ai_rule!(report.is_ok(), "nemesis game replays to its final hash: {:?}", report.err());
+                crate::ai_rule!(report.unwrap().checkpoints_verified >= 1, "the replay has verified checkpoints");
             }
         }
     }
@@ -1091,12 +849,15 @@ fn phase134_exit_nemesis_climbs_and_every_game_replays() {
         let rebuilt_model = PlayerModel::from_bytes(&entry.model).expect("header model parses");
         let run_facts: Vec<GameFacts> =
             r[..14].iter().map(|(_, _, rp)| extract_game_facts(rp, cat.clone(), &map, 0).expect("run facts")).collect();
-        assert_eq!(rebuilt_model, build_model("StandIn", &run_facts), "header snapshot is the model the match used");
+        crate::ai_rule!(
+            rebuilt_model == build_model("StandIn", &run_facts),
+            "run {ri}: header snapshot is the model the match used"
+        );
         let ai = ScriptedAi::with_difficulty(1, Difficulty::Hard)
             .with_nemesis(rebuilt_model, Some(entry.plan.clone()), entry.seed)
             .unwrap();
         let (rep2, _) = play134_game(rep.header.seed, ai, rep.header.nemesis.clone());
-        assert_eq!(rep2.final_hash, rep.final_hash, "run {ri}: header-only re-play matches the recorded hash");
+        crate::ai_rule!(rep2.final_hash == rep.final_hash, "run {ri}: header-only re-play matches the recorded hash");
     }
 
     let seq = |games: &[(String, Option<crate::skirmish::ArmyId>, Replay)]| -> String {
@@ -1136,23 +897,25 @@ fn phase134_exit_nemesis_climbs_and_every_game_replays() {
     let hard_late = hard_games.iter().skip(7).filter(|(_, w)| *w == Some(1)).count();
     eprintln!("phase134 hard control: {} ({hard_wins}/15, first7 {hard_early}, last8 {hard_late})", hard_seq.join(" "));
     eprintln!("phase134 nemesis pooled: early {early_w}/{early_n}, late {late_w}/{late_n}; hard {hard_wins}/15");
-    assert!(
-        (4..=11).contains(&hard_wins),
-        "hard stays near 50% vs the stand-in ({hard_wins}/15) — tune the stand-in, not the AI"
+    // Strength bands (tests/ai-bands.txt). The climb is measured on the first and last 3
+    // games of each run: hard counters need a 3-game model (see `counter_model_ready`), so
+    // the first games are played on plan profiles alone while the last games have the full
+    // model, counters and a converged bandit.
+    use crate::ai_bands::{count, rate};
+    count("phase134.hard_wins_of_15", hard_wins as i64, "plain hard vs the stand-in (tune the stand-in, not the AI)");
+    rate(
+        "phase134.hard_first7_minus_last8",
+        hard_early as i64 * 8 - hard_late as i64 * 7,
+        56,
+        &format!("hard first-7 rate minus last-8 rate ({hard_early}/7, {hard_late}/8)"),
     );
-    assert!(
-        hard_early * 8 <= hard_late * 7 + 28 && hard_late * 7 <= hard_early * 8 + 28,
-        "hard stays flat (first7 {hard_early}/7, last8 {hard_late}/8)"
-    );
-    // The climb, measured on the first and last 3 games of each run: hard
-    // counters need a 3-game model (see `counter_model_ready`), so the first
-    // games are played on plan profiles alone while the last games have the
-    // full model, counters and a converged bandit.
-    assert!(early_w * 100 <= early_n * 50, "nemesis starts at <= 50% (early {early_w}/{early_n})");
-    assert!(late_w * 100 >= late_n * 80, "nemesis climbs to >= 80% within 15 games (late {late_w}/{late_n})");
-    assert!(
-        late_w * 15 >= hard_wins * late_n + 20 * late_n / 5,
-        "nemesis late ({late_w}/{late_n}) beats flat hard ({hard_wins}/15) by a wide margin"
+    rate("phase134.nemesis_early", early_w as i64, early_n as i64, "Nemesis games 1-3");
+    rate("phase134.nemesis_late", late_w as i64, late_n as i64, "Nemesis games 13-15");
+    rate(
+        "phase134.nemesis_late_minus_hard",
+        late_w as i64 * 15 - hard_wins as i64 * late_n as i64,
+        15 * late_n as i64,
+        &format!("Nemesis late ({late_w}/{late_n}) minus flat hard ({hard_wins}/15)"),
     );
 }
 
@@ -1190,4 +953,136 @@ fn phase132_exit_50_standin_replays_byte_identical_and_openings_match() {
         "opening cluster matched scripted opening in {matched}/50 games (< 95%)\nmodel: {}",
         model1.format_text()
     );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 137: Nemesis as a menu level
+// ---------------------------------------------------------------------------
+
+/// Plays game `seed` of the stand-in (opening 0) against the menu's Nemesis level as the
+/// menu sets it up from `dir`, then runs the between-match learning step. Returns the
+/// replay and the report.
+pub(crate) fn play137_game(
+    dir: &std::path::Path,
+    seed: u64,
+    earlier: &[Replay],
+    outcome: Option<bandit::Outcome>,
+) -> (Replay, session::LearnedReport) {
+    let (cat, map) = (synthetic_catalog(), synthetic_map("SYN_VALLEY"));
+    let setups = session::menu_setups(dir, "StandIn", &[1], seed);
+    let rep = record_standin_game_vs(seed, 0, session::equip(1, setups.first(), 100), session::entries(&setups));
+    let facts = extract_game_facts(&rep, cat.clone(), &map, 0).unwrap();
+    let other: Vec<GameFacts> = earlier.iter().map(|r| extract_game_facts(r, cat.clone(), &map, 0).unwrap()).collect();
+    let report = session::learn_from_game(dir, "StandIn", &rep, outcome, &facts, &other).unwrap();
+    (rep, report)
+}
+
+pub(crate) fn temp_nemesis_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("farust-nemesis-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Phase 137 exit: after three games the learned report has a scored prediction for the
+/// stand-in's fixed opening and Nemesis commits to a plan; deleting the model puts it back
+/// on the base portfolio, bit for bit.
+#[test]
+fn phase137_exit_learns_over_three_games_and_delete_resets_to_the_base_portfolio() {
+    let dir = temp_nemesis_dir("exit137");
+    // Before anything is stored: the base portfolio (no model, the neutral plan chooser).
+    assert!(session::menu_setups(&dir, "StandIn", &[1], 13700).is_empty());
+    let base = record_standin_game_vs(13700, 0, session::equip(1, None, 100), Vec::new());
+    assert!(base.header.nemesis.is_empty());
+
+    // Without consent a game is described but nothing is stored.
+    let (_, off) = play137_game(&dir, 13700, &[], None);
+    assert!(!off.learning && off.games_after == 0 && off.rows.is_empty());
+    assert!(session::stored(&dir, "StandIn").model.is_none());
+
+    session::set_consent(&dir, "StandIn", true).unwrap();
+    let mut replays: Vec<Replay> = Vec::new();
+    let mut reports = Vec::new();
+    for g in 0..3u64 {
+        let (rep, report) = play137_game(&dir, 13701 + g, &replays, None);
+        replays.push(rep);
+        reports.push(report);
+    }
+    // Game 1 knew nothing; games 2 and 3 started from a 1- and 2-game model with no plan.
+    assert_eq!(reports.iter().map(|r| (r.games_before, r.games_after)).collect::<Vec<_>>(), [(0, 1), (1, 2), (2, 3)]);
+    assert!(reports[0].rows.is_empty() && replays[0].header.nemesis.is_empty());
+    assert!(reports.iter().all(|r| r.plan.is_none() && r.learning));
+    let third = &reports[2];
+    assert_eq!(third.rows.len(), 4, "opening, T2, attack time, attack target");
+    let opening = third.rows.iter().find(|r| r.kind == session::RowKind::Opening).unwrap();
+    assert_eq!(opening.hit, Some(true), "the stand-in plays one fixed opening: {opening:?}");
+    assert_eq!(third.games_until_counters(), 0);
+
+    // From the fourth game on Nemesis commits to a plan, and its result is recorded.
+    let setups = session::menu_setups(&dir, "StandIn", &[1], 13704);
+    assert!(setups.len() == 1 && !setups[0].plan.is_empty() && setups[0].model.games == 3);
+    let (rep4, fourth) = play137_game(&dir, 13704, &replays, Some(bandit::Outcome::Win));
+    assert_eq!(rep4.header.nemesis.len(), 1);
+    assert_eq!(fourth.plan.as_deref(), Some(setups[0].plan.as_str()));
+    assert_eq!(fourth.plan_record.map(|s| (s.wins, s.losses, s.draws)), Some((1, 0, 0)));
+    let stored = session::stored(&dir, "StandIn");
+    assert_eq!((stored.consent, stored.model.as_ref().map(|m| m.games), stored.bandit_games), (true, Some(4), 1));
+
+    // View / export show the stored data.
+    let text = session::stored_text(&dir, "StandIn").unwrap();
+    let out = session::export(&dir, "StandIn", &dir.join("exports")).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
+    assert!(text.contains("StandIn"));
+
+    // Learning off keeps the data but no match uses it.
+    session::set_consent(&dir, "StandIn", false).unwrap();
+    assert!(session::menu_setups(&dir, "StandIn", &[1], 13700).is_empty());
+    assert!(session::stored(&dir, "StandIn").model.is_some());
+
+    // Delete: nothing left, and the same seed plays the base portfolio game again.
+    assert!(session::delete(&dir, "StandIn"));
+    assert_eq!(session::stored(&dir, "StandIn"), session::Stored::default());
+    assert!(session::menu_setups(&dir, "StandIn", &[1], 13700).is_empty());
+    let again = record_standin_game_vs(13700, 0, session::equip(1, None, 100), Vec::new());
+    assert_eq!(
+        (again.final_tick, again.final_hash),
+        (base.final_tick, base.final_hash),
+        "base portfolio, hash-checked"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The strength slider: full strength is the plain Nemesis setup, lower strengths play a
+/// different (softer) game, and each is deterministic.
+#[test]
+fn nemesis_strength_scales_the_profile_deterministically() {
+    let play = |strength: u8| {
+        let r = record_standin_game_vs(13750, 0, session::equip(1, None, strength), Vec::new());
+        (r.final_tick, r.final_hash)
+    };
+    let plain = {
+        let ai = ScriptedAi::with_difficulty(1, Difficulty::Nemesis).with_plan("auto").unwrap();
+        let r = record_standin_game_vs(13750, 0, ai, Vec::new());
+        (r.final_tick, r.final_hash)
+    };
+    assert_eq!(play(100), plain, "100 % changes nothing");
+    assert_eq!(play(40), play(40), "deterministic");
+    assert_ne!(play(40), plain, "a lower strength plays a different profile");
+}
+
+#[test]
+fn nemesis_prefs_roundtrip_and_profile_keys() {
+    let dir = temp_nemesis_dir("prefs137");
+    assert_eq!(session::Prefs::load(&dir), session::Prefs::default());
+    let p = session::Prefs { strength: 65, profile: "Rival".into() };
+    p.save(&dir).unwrap();
+    assert_eq!(session::Prefs::load(&dir), p);
+    assert_eq!(p.profile_for("Red Leader 7"), "Rival");
+    assert_eq!(session::Prefs::default().profile_for("Red Leader 7"), "Red_Leader_7");
+    assert_eq!(session::profile_key("  "), "Commander");
+    // The prefs file is not a profile.
+    assert!(session::stored_profiles(&dir).is_empty());
+    session::set_consent(&dir, "Rival", true).unwrap();
+    save_model_in(&dir, &build_model("Rival", &[fake_facts("a", &["factory"])])).unwrap();
+    assert_eq!(session::stored_profiles(&dir), ["rival"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

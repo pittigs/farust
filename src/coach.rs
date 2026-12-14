@@ -354,6 +354,19 @@ pub struct ReferenceMeta {
 
 impl ReferenceMeta {
     /// Localized description displayed in the UI and CLI header.
+    /// Phase 176: [`Self::description`] without the map (the analysis legend; the map is
+    /// in the screen's subtitle).
+    pub fn legend_description(&self) -> String {
+        if !self.enabled {
+            return crate::loc::tr("coach.ref.none", "Reference disabled");
+        }
+        let key = match self.kind.as_str() {
+            "hard_ai_mission" => ("coach.ref.mission_short", "Hard AI on the same mission (seed {s})"),
+            _ => ("coach.ref.mirror_short", "Hard AI mirror (same factions & seed {s})"),
+        };
+        fmt_loc(&crate::loc::tr(key.0, key.1), &[("s", &self.seed.to_string())])
+    }
+
     pub fn description(&self) -> String {
         if !self.enabled {
             return crate::loc::tr("coach.ref.none", "Reference disabled");
@@ -781,6 +794,11 @@ pub struct PlayerSummary {
     pub net_army_trade: i64,
     /// Actions per minute × 10 (e.g. `425` = `42.5` APM).
     pub apm_x10: i64,
+    /// Phase 195: resources given to / received from allies through team sharing (whole units).
+    pub mass_given: i64,
+    pub mass_received: i64,
+    pub energy_given: i64,
+    pub energy_received: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2018,6 +2036,13 @@ pub fn analyze_replay(
                 army_mass_lost,
                 net_army_trade: army_mass_killed - army_mass_lost,
                 apm_x10,
+                mass_given: final_world.team_shares().totals(a.id, crate::skirmish::team_share::SHARE_MASS).0 / SCALE,
+                mass_received: final_world.team_shares().totals(a.id, crate::skirmish::team_share::SHARE_MASS).1
+                    / SCALE,
+                energy_given: final_world.team_shares().totals(a.id, crate::skirmish::team_share::SHARE_ENERGY).0
+                    / SCALE,
+                energy_received: final_world.team_shares().totals(a.id, crate::skirmish::team_share::SHARE_ENERGY).1
+                    / SCALE,
             },
             eco_curve: tr.eco_curve,
             reference_curve: ref_curve,
@@ -2374,7 +2399,7 @@ impl CoachReport {
             o.push_str(&format!(",\"team\":{},\"defeated\":{},\"won\":{},", p.team, p.defeated, p.won));
             let s = &p.summary;
             o.push_str(&format!(
-                "\"summary\":{{\"mass_collected\":{},\"mass_spent\":{},\"mass_wasted\":{},\"energy_collected\":{},\"energy_spent\":{},\"energy_wasted\":{},\"peak_mass_income_milli_s\":{},\"peak_energy_income_milli_s\":{},\"avg_mass_income_milli_s\":{},\"ref_avg_mass_income_milli_s\":{},\"eco_vs_ref_pct\":{},\"idle_factory_ticks\":{},\"idle_engineer_ticks\":{},\"mass_overflow_ticks\":{},\"energy_overflow_ticks\":{},\"mass_stall_ticks\":{},\"energy_stall_ticks\":{},\"units_built\":{},\"units_lost\":{},\"kills\":{},\"army_mass_killed\":{},\"army_mass_lost\":{},\"net_army_trade\":{},\"apm_x10\":{}}},",
+                "\"summary\":{{\"mass_collected\":{},\"mass_spent\":{},\"mass_wasted\":{},\"energy_collected\":{},\"energy_spent\":{},\"energy_wasted\":{},\"peak_mass_income_milli_s\":{},\"peak_energy_income_milli_s\":{},\"avg_mass_income_milli_s\":{},\"ref_avg_mass_income_milli_s\":{},\"eco_vs_ref_pct\":{},\"idle_factory_ticks\":{},\"idle_engineer_ticks\":{},\"mass_overflow_ticks\":{},\"energy_overflow_ticks\":{},\"mass_stall_ticks\":{},\"energy_stall_ticks\":{},\"units_built\":{},\"units_lost\":{},\"kills\":{},\"army_mass_killed\":{},\"army_mass_lost\":{},\"net_army_trade\":{},\"apm_x10\":{},\"mass_given\":{},\"mass_received\":{},\"energy_given\":{},\"energy_received\":{}}},",
                 s.mass_collected,
                 s.mass_spent,
                 s.mass_wasted,
@@ -2399,6 +2424,10 @@ impl CoachReport {
                 s.army_mass_lost,
                 s.net_army_trade,
                 s.apm_x10,
+                s.mass_given,
+                s.mass_received,
+                s.energy_given,
+                s.energy_received,
             ));
             o.push_str("\"eco_curve\":");
             push_eco_curve_json(&mut o, &p.eco_curve);
@@ -2609,6 +2638,12 @@ impl CoachReport {
                 s.net_army_trade,
                 s.apm_x10 as f64 / 10.0,
             ));
+            if s.mass_given + s.mass_received + s.energy_given + s.energy_received > 0 {
+                out.push_str(&format!(
+                    "  sharing: gave mass {} / energy {}  |  received mass {} / energy {}\n",
+                    s.mass_given, s.energy_given, s.mass_received, s.energy_received,
+                ));
+            }
 
             if p.findings.is_empty() {
                 out.push_str(&format!("  leaks:   {}\n", crate::loc::tr("coach.no_leaks", "No major leaks detected.")));

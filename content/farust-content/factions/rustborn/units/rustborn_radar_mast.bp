@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_radar_mast_select.wav',
     },
-    SizeX = 0.458, SizeY = 0.697, SizeZ = 0.681,
+    SizeX = 0.435, SizeY = 0.692, SizeZ = 0.598,
     Import = {
         Source = 'rustborn_radar_mast.glb',
-        SourceSha256 = '8679b626b84c4c53ab604370399f47377e8b71e3ddb9953c0e1fa83a7c63684a',
+        SourceSha256 = 'c21da8d6e916cd1739e3e6e5cff24eda30405b8d86aa0680350991c1b294d00b',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

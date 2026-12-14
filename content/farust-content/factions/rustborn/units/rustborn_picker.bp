@@ -47,10 +47,10 @@ UnitBlueprint {
         move = 'factions/rustborn/audio/movement/rustborn_picker_move.wav',
         select = 'factions/rustborn/audio/voice/rustborn_picker_select.wav',
     },
-    SizeX = 0.565, SizeY = 0.662, SizeZ = 0.991,
+    SizeX = 0.738, SizeY = 0.896, SizeZ = 1.259,
     Import = {
         Source = 'rustborn_picker.glb',
-        SourceSha256 = 'f4eda363d14a9ead22b7a58cbf669cb49a59ed43095a2a68b7131afe1ed023fb',
+        SourceSha256 = '9c2cd3cab74d258666442310fc0d944305cbc4c3af6a13b16265a815160b2455',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

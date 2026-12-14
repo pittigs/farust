@@ -373,3 +373,10 @@ fn verdant_bloom_replay_analyzes_cleanly_when_present() {
     assert!(f.start_tick.abs_diff(executed[0].actual_start_tick) <= TIMING_TOLERANCE_TICKS);
     assert!(f.end_tick.abs_diff(executed[0].actual_end_tick) <= TIMING_TOLERANCE_TICKS);
 }
+
+/// Phase 196: the suite plays its own frozen profile, not the shipped `hard`.
+#[test]
+fn phase196_coach_suite_plays_a_frozen_profile() {
+    let p = crate::skirmish_ai::Profile::parse_text(SUITE_PROFILE).expect("coach-suite.profile parses");
+    assert!(!p.power_tech, "the frozen coach opponent is the hard AI before Phase 196");
+}

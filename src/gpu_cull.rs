@@ -129,6 +129,12 @@ pub(crate) struct UnitDrawList {
     pub keys: Vec<String>,
     key_index: HashMap<String, u32>,
     pub records: Vec<CullRecord>,
+    /// Phase 202: translucent construction ghosts `(batch, instance)` (FA's `SeraphimBuild`):
+    /// not culled, cast no shadow, drawn alpha-blended after the opaque units.
+    pub translucent: Vec<(u32, GpuUnitInstance)>,
+    /// Phase 220: records (indices into [`Self::records`]) of units whose personal shield FA
+    /// draws as a translucent shell on their own mesh (`PhaseShield`).
+    pub phase_shell: Vec<usize>,
 }
 
 /// Normalized frustum planes + eye + LOD policy: the cull inputs shared by the CPU and GPU paths.
@@ -268,7 +274,7 @@ impl CullView {
 /// (`[0, 0, ..]` = opaque, so zeroed instances draw fully).
 #[inline]
 pub(crate) fn fade_of(inst: &GpuUnitInstance, lo: f32, hi: f32) -> [f32; 4] {
-    [lo, 1.0 - hi, inst.fade[2], 0.0]
+    [lo, 1.0 - hi, inst.fade[2], inst.fade[3]]
 }
 
 impl UnitDrawList {
@@ -305,6 +311,27 @@ impl UnitDrawList {
     pub(crate) fn push_always(&mut self, key: &str, inst: GpuUnitInstance) {
         let b = self.batch(key);
         self.push_always_in(b, inst);
+    }
+
+    /// Phase 202: a translucent construction ghost of template `key` (see [`Self::translucent`]).
+    pub(crate) fn push_translucent(&mut self, key: &str, inst: GpuUnitInstance) {
+        let b = self.batch(key);
+        self.translucent.push((b, inst));
+    }
+
+    /// Phase 220: draws record `rec` again as a `PhaseShield` shell (see [`Self::phase_shell`]).
+    pub(crate) fn push_phase_shell(&mut self, rec: usize) {
+        self.phase_shell.push(rec);
+    }
+
+    /// Phase 220: `(batch, instance)` of each phase shell (the record's finest LOD, posed).
+    pub(crate) fn phase_shell_instances(&self) -> Vec<(u32, GpuUnitInstance)> {
+        self.phase_shell
+            .iter()
+            .filter_map(|&i| self.records.get(i))
+            .filter(|r| r.lod[0] != DEAD_BATCH && r.lod[0] != NO_BATCH)
+            .map(|r| (r.lod[0], r.inst))
+            .collect()
     }
 
     /// [`Self::push_always`] into batch `b` (from [`Self::batch`]).
@@ -453,7 +480,7 @@ const ARGS_BYTES: u64 = 20;
 /// The cull shader: one invocation per record, a loop over the views (Phase 75 / 76: main
 /// view, shadow cascades, water reflection), [`CullView::emit`] per view (Phase 77 LOD chain
 /// and dither intervals), every emitted instance appended to its view's batch region.
-const CULL_WGSL: &str = r#"
+pub(crate) const CULL_WGSL: &str = r#"
 struct Inst {
     r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, tc: vec4<f32>, fl: vec4<f32>, ex: vec4<f32>, fd: vec4<f32>,
 };
@@ -491,7 +518,7 @@ fn emit_one(i: u32, v: u32, b: u32, lo: f32, hi: f32) {
     let slot = atomicAdd(&args[v * nb + b].instance_count, 1u);
     let o = v * slots + bases[b] + slot;
     var inst = records[i].inst;
-    inst.fd = vec4<f32>(lo, 1.0 - hi, inst.fd.z, 0.0);
+    inst.fd = vec4<f32>(lo, 1.0 - hi, inst.fd.z, inst.fd.w);
     out_inst[o] = inst;
     out_src[o] = i;
 }

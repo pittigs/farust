@@ -471,12 +471,20 @@ pub const BP_EXTENSIONS: &[(&str, &[BpKey])] = &[
     ),
     (
         "Presentation",
-        &[k(
-            "Display.ContentUnit",
-            "string",
-            "skirmish.rs",
-            "Art id of a content-package unit (mesh, textures, icon imported with `farust asset import`).",
-        )],
+        &[
+            k(
+                "Display.ContentUnit",
+                "string",
+                "skirmish.rs",
+                "Art id of a content-package unit (mesh, textures, icon imported with `farust asset import`).",
+            ),
+            k(
+                "Display.IdleLife",
+                "idle-life table",
+                "skirmish.rs",
+                "Presentation-only idle motion and ambient effects (Phase 179): bone rotators and sliders, the art's idle / open / loop clips and particle effects, drawn while the unit is finished; `When = 'Active'` items stop while it is paused, unpowered, intel- or shield-off or stunned, `When = 'Stopped'` items while it moves. Never read by the simulation. Schema: [Living structures](../idle-life.md).",
+            ),
+        ],
     ),
     (
         "Abilities (Phase 89)",
@@ -796,6 +804,7 @@ pub const FA_KEYS: &[&str] = &[
     "NewBuildRate",
     "NewDamageMod",
     "NewDamageRadius",
+    "NewDamageRadiusMod",
     "NewHealth",
     "NewJammerRadius",
     "NewMaxRadius",
@@ -865,6 +874,20 @@ pub const FA_KEYS: &[&str] = &[
     "WeaponCategory",
     "Winged",
     "ZephyrDamageMod",
+    // Phase 193: artillery ballistics, spread, MinRadius, unpacking, missile physics, stun tiers.
+    "Acceleration",
+    "BallisticArc",
+    "FiringRandomness",
+    "InitialSpeed",
+    "MinRadius",
+    "MuzzleVelocityReduceDistance",
+    "TargetAllow",
+    "TrackTarget",
+    "WeaponRepackTimeout",
+    "WeaponUnpackAnimation",
+    "WeaponUnpackAnimationRate",
+    "WeaponUnpackLocksMotion",
+    "WeaponUnpacks",
 ];
 
 /// Generic sub-keys of farust blocks (documented in their block's value column) and literals the
@@ -1005,7 +1028,7 @@ pub const ENHANCEMENT_FIELDS: &[Field] = &[
         "FA keys, translated to one permanent buff (`NewHealth` adds max health).",
     ),
     f(
-        "NewMaxRadius, NewRateOfFire, NewDamageRadius, ZephyrDamageMod / NewDamageMod / AdditionalDamage",
+        "NewMaxRadius, NewRateOfFire, NewDamageRadius / NewDamageRadiusMod, ZephyrDamageMod / NewDamageMod / AdditionalDamage",
         "numbers",
         "FA keys on the primary (first) weapon: new range, new shots per second, splash, added damage.",
     ),

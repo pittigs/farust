@@ -501,6 +501,11 @@ impl Broadcasts {
         }
     }
 
+    /// Phase 113: broadcasts held by the relay (metrics; a count only).
+    pub(super) fn count(&self) -> usize {
+        self.map.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
     fn config(&self) -> BroadcastConfig {
         self.cfg.lock().map(|c| *c).unwrap_or_default()
     }

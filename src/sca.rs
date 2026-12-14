@@ -669,11 +669,24 @@ impl AimPose {
     }
 }
 
+/// Phase 210: idle gates (`structure_idle::Gate`: always, active, stopped), each with its own
+/// clocks.
+pub const IDLE_GATES: usize = 3;
+
+/// Phase 194: max weapons with their own aim pose (battleships carry nine).
+pub const MAX_WEAPON_AIM: usize = 16;
+
 /// Procedural pose layered over sampled clips (Phase 17 aim/recoil + Phase 61 wheels, spinners,
 /// factory doors, landing gear and VTOL engine nacelles).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ProceduralPose {
     pub aim: AimPose,
+    /// Phase 194: aim per weapon (index = the weapon's order in `WeaponDisplayInfo`), for the
+    /// bones wired to that weapon; `weapon_aim_mask` bit `i` marks slot `i` as live. Ships aim
+    /// their main guns, AA and anti-torpedo turrets at different targets, so one shared
+    /// [`Self::aim`] pointed every turret of a battleship at the same thing.
+    pub weapon_aim: [AimPose; MAX_WEAPON_AIM],
+    pub weapon_aim_mask: u16,
     /// Monotonic shot index used to alternate multi-barrel recoil racks.
     pub shot_seq: u32,
     /// Cumulative wheel rotation angle (radians, around local X).
@@ -686,16 +699,113 @@ pub struct ProceduralPose {
     pub gear_deploy: f32,
     /// VTOL engine nacelle tilt (radians, around local X).
     pub nacelle_tilt: f32,
+    /// Phase 179: structure idle clocks (seconds, slowed by spin-up / spin-down) per gate
+    /// (`[Always, Active]`), driving [`RigBoneControls::idle_bones`] rotators and ping-pong
+    /// sliders.
+    pub idle_clock: [f32; IDLE_GATES],
+    /// Phase 179: seconds each gate has been running (counts back down when it stops), driving
+    /// held sliders and turn-once rotators.
+    pub idle_open: [f32; IDLE_GATES],
+    /// Phase 188: tread scroll phase (in pattern periods, `0..1`) of the −X and +X tracks.
+    pub tread_phase: [f32; 2],
+    /// The army's stored `[mass, energy]` as a fraction of its storage, for
+    /// [`IdleMotion::Storage`] bones (`None`: drawn full).
+    pub storage: Option<[f32; 2]>,
 }
 
 impl ProceduralPose {
     pub fn is_neutral(&self) -> bool {
         self.aim.is_neutral()
+            && self.weapon_aim.iter().all(|a| a.is_neutral())
             && self.wheel_angle.abs() < 1e-3
             && self.spinner_angle.abs() < 1e-3
             && self.door_open.abs() < 1e-3
             && self.gear_deploy.abs() < 1e-3
             && self.nacelle_tilt.abs() < 1e-3
+            && self.idle_clock.iter().chain(&self.idle_open).all(|v| v.abs() < 1e-4)
+            && self.tread_phase.iter().all(|v| v.abs() < 1e-5)
+            && self.storage.is_none()
+    }
+}
+
+/// Phase 179: how one idle bone moves (FA `CreateRotator` / `CreateSlider`, `Display.IdleLife`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum IdleMotion {
+    /// Spins about a local axis (`0` x, `1` y, `2` z) at `rad_per_sec`.
+    Spin { axis: u8, rad_per_sec: f32 },
+    /// Turns once to `goal_rad` at `rad_per_sec` and holds.
+    Turn { axis: u8, rad_per_sec: f32, goal_rad: f32 },
+    /// Swings between rest and `amp_rad` and back, once every `period` seconds.
+    Sweep { axis: u8, amp_rad: f32, period: f32 },
+    /// Sits between `empty` and `full` (raw mesh units, bone-local) by the army's stored
+    /// mass (`energy = false`) or energy.
+    Storage { energy: bool, empty: [f32; 3], full: [f32; 3] },
+    /// Slides to `goal` (raw mesh units, bone-local) at `speed` units/s and holds.
+    Hold { goal: [f32; 3], speed: f32 },
+    /// Glides between rest and `goal` at `speed` units/s.
+    PingPong { goal: [f32; 3], speed: f32 },
+}
+
+/// Phase 179: an idle-animated rig bone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdleBone {
+    pub bone: usize,
+    pub motion: IdleMotion,
+    /// Gate index (`0` always, `1` only while active, `2` only while standing still).
+    pub gate: u8,
+}
+
+impl IdleBone {
+    /// Local transform this bone adds at clocks `clock` / `open` (`None`: rest).
+    pub fn local_mat(
+        &self,
+        clock: [f32; IDLE_GATES],
+        open: [f32; IDLE_GATES],
+        storage: Option<[f32; 2]>,
+    ) -> Option<[[f32; 4]; 4]> {
+        let g = usize::from(self.gate).min(IDLE_GATES - 1);
+        let rot = |axis: u8, a: f32| match axis {
+            0 => mat4_rot_x(a),
+            1 => mat4_rot_y(a),
+            _ => mat4_rot_z(a),
+        };
+        let slide = |goal: [f32; 3], k: f32| {
+            let mut t = mat4_identity();
+            t[3][0] = goal[0] * k;
+            t[3][1] = goal[1] * k;
+            t[3][2] = goal[2] * k;
+            t
+        };
+        match self.motion {
+            IdleMotion::Spin { axis, rad_per_sec } => {
+                let a = (clock[g] * rad_per_sec).rem_euclid(std::f32::consts::TAU);
+                (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
+            }
+            IdleMotion::Storage { energy, empty, full } => {
+                let k = storage.map_or(1.0, |s| s[usize::from(energy)]).clamp(0.0, 1.0);
+                let o = [0, 1, 2].map(|i| empty[i] + (full[i] - empty[i]) * k);
+                (o.iter().any(|v| v.abs() > 1e-6) && o.iter().all(|v| v.is_finite())).then(|| slide(o, 1.0))
+            }
+            IdleMotion::Sweep { axis, amp_rad, period } => {
+                let a = amp_rad * 0.5 * (1.0 - (clock[g] * std::f32::consts::TAU / period.max(1e-3)).cos());
+                (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
+            }
+            IdleMotion::Turn { axis, rad_per_sec, goal_rad } => {
+                let a = (open[g] * rad_per_sec.abs()).min(goal_rad.abs()) * goal_rad.signum();
+                (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
+            }
+            IdleMotion::Hold { goal, speed } => {
+                let len = (goal[0] * goal[0] + goal[1] * goal[1] + goal[2] * goal[2]).sqrt().max(1e-6);
+                let k = (open[g] * speed / len).clamp(0.0, 1.0);
+                (k > 1e-5).then(|| slide(goal, k))
+            }
+            IdleMotion::PingPong { goal, speed } => {
+                let len = (goal[0] * goal[0] + goal[1] * goal[1] + goal[2] * goal[2]).sqrt().max(1e-6);
+                let phase = clock[g] * speed / len;
+                let k = 0.5 - 0.5 * (phase * std::f32::consts::PI).cos();
+                (k > 1e-5 && k.is_finite()).then(|| slide(goal, k))
+            }
+        }
     }
 }
 
@@ -704,6 +814,13 @@ impl ProceduralPose {
 pub struct RigBoneControls {
     pub yaw_bones: Vec<usize>,
     pub pitch_bones: Vec<usize>,
+    /// Phase 194: `(bone, weapon slot)` for yaw / pitch bones that belong to one weapon, and
+    /// `(yaw bone, bind-pose facing offset in radians from the hull forward)` so a stern
+    /// turret's rest facing is backwards, not forwards.
+    pub yaw_bone_weapon: Vec<(usize, u8)>,
+    pub pitch_bone_weapon: Vec<(usize, u8)>,
+    pub muzzle_bone_weapon: Vec<(usize, u8)>,
+    pub yaw_bone_bind: Vec<(usize, f32)>,
     /// `(rack bone, RackRecoilDistance)` in raw mesh units along the bone's local Z.
     pub recoil_bones: Vec<(usize, f32)>,
     /// Resolved weapon muzzle bone indices (for exact world-space flashes, beams and tracers).
@@ -724,6 +841,25 @@ pub struct RigBoneControls {
     pub gear_bones: Vec<usize>,
     /// Procedural VTOL engine nacelle bones (`Jet_*`, `*Engine*` on non-winged aircraft).
     pub nacelle_bones: Vec<usize>,
+    /// Phase 179: structure idle rotators and sliders (FA unit scripts, `Display.IdleLife`).
+    pub idle_bones: Vec<IdleBone>,
+    /// Phase 188: scrolling tread bones of content rigs (never set for FA units).
+    pub tread_bones: Vec<TreadControl>,
+    /// Phase 212: wheel bones `Display.IdleLife.Wheels` declares (they roll like name-rule
+    /// wheels but are not moved by their name).
+    pub declared_wheels: Vec<usize>,
+}
+
+/// Phase 188: one scrolling tread bone (`crate::content_look::tread_bones`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreadControl {
+    pub bone: usize,
+    /// `0` = hull side −X, `1` = +X (the two tracks run at different speeds in a turn).
+    pub side: u8,
+    /// U per raw mesh unit along the belt.
+    pub uv_per_unit: f32,
+    /// Lateral position (raw mesh X).
+    pub side_x: f32,
 }
 
 /// Smoothstep crossfade weight of the *new* clip `elapsed` seconds into a `duration` fade.
@@ -846,6 +982,9 @@ pub struct UnitRig {
     pub transport_open: Option<AnimClip>,
     /// Amphibious water-mode clip (`Display.AnimationWater`, e.g. `*_awheels.sca`).
     pub water: Option<AnimClip>,
+    /// Phase 179: structure idle clip played forward once and held while running, reversed
+    /// when stopped (`IdleLife.open_clip`, e.g. UEB1102's hydrocarbon plant opening).
+    pub hold_open: Option<AnimClip>,
 }
 
 impl UnitRig {
@@ -874,6 +1013,7 @@ impl UnitRig {
             takeoff: None,
             transport_open: None,
             water: None,
+            hold_open: None,
         }
     }
 
@@ -939,6 +1079,62 @@ impl UnitRig {
         }
     }
 
+    /// Phase 194: bind-pose facing of bone `idx` as a yaw offset from the hull forward (+Z),
+    /// from the bind rotations of its ancestor chain.
+    pub fn bone_bind_yaw(&self, idx: usize) -> f32 {
+        let mut chain = Vec::new();
+        let mut cur = idx;
+        while cur < self.bones.len() && !chain.contains(&cur) {
+            chain.push(cur);
+            let p = self.bones[cur].parent_index;
+            if p < 0 || p as usize >= self.bones.len() || p as usize == cur {
+                break;
+            }
+            cur = p as usize;
+        }
+        let mut global = mat4_identity();
+        for &bi in chain.iter().rev() {
+            let b = &self.bones[bi];
+            global = mat4_mul(&global, &mat4_from_trs_wxyz(b.position, b.rotation));
+        }
+        // Local +Z in world space (the third basis vector, read as in `skin_point`).
+        let f = [global[2][0], global[2][1], global[2][2]];
+        if f[0].abs() + f[2].abs() < 1e-6 { 0.0 } else { f[0].atan2(f[2]) }
+    }
+
+    /// Phase 194: wires each weapon's yaw / pitch bones to its slot (the weapon's order in the
+    /// caller's weapon list, capped at [`MAX_WEAPON_AIM`]) and records bind facings.
+    pub fn set_weapon_aim_bones(&mut self, weapons: &[(Option<&str>, Option<&str>, Vec<&str>)]) {
+        let find = |n: &str| self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(n));
+        let bind: Vec<(usize, f32)> = self.controls.yaw_bones.iter().map(|&b| (b, self.bone_bind_yaw(b))).collect();
+        let c = &mut self.controls;
+        c.yaw_bone_bind = bind;
+        c.yaw_bone_weapon.clear();
+        c.pitch_bone_weapon.clear();
+        c.muzzle_bone_weapon.clear();
+        for (wi, (yaw, pitch, muzzles)) in weapons.iter().enumerate().take(MAX_WEAPON_AIM) {
+            if let Some(i) = yaw.and_then(find) {
+                c.yaw_bone_weapon.push((i, wi as u8));
+            }
+            if let Some(i) = pitch.and_then(find)
+                && !c.yaw_bone_weapon.iter().any(|(b, _)| *b == i)
+            {
+                c.pitch_bone_weapon.push((i, wi as u8));
+            }
+            for n in muzzles {
+                if let Some(i) = find(n) {
+                    c.muzzle_bone_weapon.push((i, wi as u8));
+                }
+            }
+        }
+    }
+
+    /// Phase 194: bind facing offset of the weapon slot's yaw bone, if wired.
+    pub fn weapon_bind_yaw(&self, slot: usize) -> Option<f32> {
+        let &(bone, _) = self.controls.yaw_bone_weapon.iter().find(|(_, w)| *w as usize == slot)?;
+        self.controls.yaw_bone_bind.iter().find(|(b, _)| *b == bone).map(|(_, o)| *o)
+    }
+
     /// Resolves `General.BuildBones.BuildEffectBones` and `BuildAttachBone` onto rig bone indices.
     pub fn set_build_bones(&mut self, effect_bones: &[&str], attach_bone: Option<&str>) {
         let find = |n: &str| self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(n));
@@ -961,6 +1157,12 @@ impl UnitRig {
 
     /// Scans skeleton bone names once at load time to populate procedural wheel, radar/spinner,
     /// factory door, landing-gear, VTOL nacelle and transport attach-point bone controls.
+    ///
+    /// Phase 210: `by_name = false` (FA units) keeps only the transport attach points. FA moves
+    /// none of these bones by their name: spinners and dishes turn from the unit script (the
+    /// Phase 179 extractor), wheels and landing gear from clips (`AnimationWalk`,
+    /// `AnimationWater` `*_awheels.sca`, `AnimationLand` / `AnimationTakeOff`), and nothing
+    /// tilts engine nacelles or opens factory doors without a clip.
     pub fn detect_procedural_bones(
         &mut self,
         is_air: bool,
@@ -968,10 +1170,12 @@ impl UnitRig {
         is_factory: bool,
         is_transport_or_staging: bool,
         is_land_vehicle: bool,
+        by_name: bool,
     ) {
         let c = &mut self.controls;
         c.transport_attach_bones.clear();
         c.wheel_bones.clear();
+        c.declared_wheels.clear();
         c.spinner_bones.clear();
         c.door_bones.clear();
         c.gear_bones.clear();
@@ -997,12 +1201,24 @@ impl UnitRig {
                 };
                 c.transport_attach_bones.push((i, class));
             }
-            // Ground vehicle rotating wheels.
-            if is_land_vehicle && (l.contains("wheel") || l.contains("tire")) {
+            if !by_name {
+                continue;
+            }
+            // Ground vehicle rotating wheels: one bone per wheel only. A plural bone
+            // (`L_Wheels`, `Wheels_Right` on the UEF engineers) carries a whole row of
+            // wheels around one pivot, so spinning it swings the row like a paddle.
+            if is_land_vehicle
+                && (l.contains("wheel") || l.contains("tire"))
+                && !l.contains("wheels")
+                && !l.contains("tires")
+            {
                 c.wheel_bones.push(i);
             }
             // Radar dishes, spinners, turbine blades (never hijack weapon yaw/pitch/recoil bones).
-            if (l.contains("spinner") || l.contains("radar") || l.contains("blade") || l.contains("rotor"))
+            // `blade` / `rotor` only on aircraft: a bulldozer's `blade` is no propeller.
+            if (l.contains("spinner")
+                || l.contains("radar")
+                || (is_air && (l.contains("blade") || l.contains("rotor"))))
                 && !c.yaw_bones.contains(&i)
                 && !c.pitch_bones.contains(&i)
             {
@@ -1088,11 +1304,113 @@ impl UnitRig {
             || self.takeoff.is_some()
             || self.transport_open.is_some()
             || self.water.is_some()
+            || self.hold_open.is_some()
             || !self.controls.wheel_bones.is_empty()
             || !self.controls.spinner_bones.is_empty()
             || !self.controls.door_bones.is_empty()
             || !self.controls.gear_bones.is_empty()
             || !self.controls.nacelle_bones.is_empty()
+            || !self.controls.idle_bones.is_empty()
+    }
+
+    /// Phase 179: resolves idle rotators / sliders onto rig bones (case-insensitive names,
+    /// `""` = the root bone). Bones the idle bones take over stop spinning as procedural
+    /// `Spinner*` / `Radar*` bones. Returns how many items resolved.
+    pub fn set_idle_bones(&mut self, life: &crate::structure_idle::IdleLife, mesh_per_m: f32) -> usize {
+        use crate::structure_idle::{Axis, SlideMode};
+        let find = |n: &str| {
+            if n.is_empty() {
+                (!self.bones.is_empty()).then_some(0)
+            } else {
+                self.bones.iter().position(|b| b.name.trim().eq_ignore_ascii_case(n))
+            }
+        };
+        let mut out = Vec::new();
+        let mut resolved = 0usize;
+        for r in &life.rotators {
+            let Some(bone) = find(&r.bone) else { continue };
+            resolved += 1;
+            let axis = match r.axis {
+                Axis::X => 0,
+                Axis::Y => 1,
+                Axis::Z => 2,
+            };
+            let rad = r.speed.to_radians();
+            let motion = match (r.sweep, r.goal) {
+                // Ramp up and down each way: 2 × sweep / speed per leg, two legs per swing.
+                (Some(sw), _) => IdleMotion::Sweep {
+                    axis,
+                    amp_rad: sw.to_radians(),
+                    period: (4.0 * sw.abs() / r.speed.abs().max(1e-3)).clamp(0.2, 600.0),
+                },
+                (None, Some(g)) => IdleMotion::Turn { axis, rad_per_sec: rad, goal_rad: g.to_radians() },
+                (None, None) => IdleMotion::Spin { axis, rad_per_sec: rad },
+            };
+            out.push(IdleBone { bone, motion, gate: r.gate.index() as u8 });
+        }
+        for sl in &life.sliders {
+            let Some(bone) = find(&sl.bone) else { continue };
+            resolved += 1;
+            let motion = match sl.mode {
+                SlideMode::Hold => IdleMotion::Hold { goal: sl.goal, speed: sl.speed },
+                SlideMode::PingPong => IdleMotion::PingPong { goal: sl.goal, speed: sl.speed },
+            };
+            out.push(IdleBone { bone, motion, gate: sl.gate.index() as u8 });
+        }
+        // FA gives storage offsets in metres: the rig poses raw mesh units.
+        let k = if mesh_per_m.is_finite() && mesh_per_m > 0.0 { mesh_per_m } else { 1.0 };
+        for st in &life.storage {
+            let Some(bone) = find(&st.bone) else { continue };
+            resolved += 1;
+            let motion =
+                IdleMotion::Storage { energy: st.energy, empty: st.empty.map(|v| v * k), full: st.full.map(|v| v * k) };
+            out.push(IdleBone { bone, motion, gate: 0 });
+        }
+        // A bone the idle life declares moves only as declared: no name rule on top (Phase 210).
+        let taken = |b: &usize| !out.iter().any(|i| i.bone == *b);
+        let c = &mut self.controls;
+        c.spinner_bones.retain(taken);
+        c.wheel_bones.retain(taken);
+        c.gear_bones.retain(taken);
+        c.nacelle_bones.retain(taken);
+        c.door_bones.retain(|(b, _)| taken(b));
+        c.idle_bones = out;
+        resolved + self.apply_declared_motion(life)
+    }
+
+    /// Phase 212: applies `life`'s declared wheels (`Wheels`: roll with the ground speed, like
+    /// the wheel name rule) and clip-only bones (`ClipOnly`: no rule moves them) and takes them
+    /// out of every name list. Idempotent; returns how many declared bones resolved. Whether
+    /// the wheels roll is the motion model's call (only tracked / wheeled land units roll).
+    pub fn apply_declared_motion(&mut self, life: &crate::structure_idle::IdleLife) -> usize {
+        let find = |n: &str| self.bones.iter().position(|b| b.name.trim().eq_ignore_ascii_case(n.trim()));
+        let wheels: Vec<usize> = life.wheels.iter().filter_map(|n| find(n)).collect();
+        let still: Vec<usize> = life.clip_only.iter().filter_map(|n| find(n)).collect();
+        let free = |b: &usize| !wheels.contains(b) && !still.contains(b);
+        let c = &mut self.controls;
+        c.spinner_bones.retain(free);
+        c.wheel_bones.retain(free);
+        c.gear_bones.retain(free);
+        c.nacelle_bones.retain(free);
+        c.door_bones.retain(|(b, _)| free(b));
+        c.idle_bones.retain(|ib| !still.contains(&ib.bone));
+        c.wheel_bones.extend(wheels.iter().copied());
+        c.declared_wheels = wheels;
+        c.declared_wheels.len() + still.len()
+    }
+
+    /// Phase 210: bones moved only because of their name (`(bone, rule)`: `spinner`, `wheel`,
+    /// `door`, `gear`, `nacelle`). Empty for FA units; for content units these are the bones
+    /// their blueprint should declare in `Display.IdleLife`.
+    pub fn name_motion_bones(&self) -> Vec<(usize, &'static str)> {
+        let c = &self.controls;
+        let mut out: Vec<(usize, &'static str)> = Vec::new();
+        out.extend(c.spinner_bones.iter().map(|&b| (b, "spinner")));
+        out.extend(c.wheel_bones.iter().filter(|b| !c.declared_wheels.contains(b)).map(|&b| (b, "wheel")));
+        out.extend(c.door_bones.iter().map(|&(b, _)| (b, "door")));
+        out.extend(c.gear_bones.iter().map(|&b| (b, "gear")));
+        out.extend(c.nacelle_bones.iter().map(|&b| (b, "nacelle")));
+        out
     }
 
     /// Computes a bone's normalized template-space position with `aim` applied along its ancestor
@@ -1223,6 +1541,24 @@ impl UnitRig {
     pub fn palette_from_pose_ex_into(&self, pose: &[ScaBonePose], pp: ProceduralPose, out: &mut [[[f32; 4]; 4]]) {
         let aim = pp.aim;
         let yaw = wrap_angle_pi(aim.yaw);
+        // Phase 194: the (few) bones with their own weapon aim, resolved once per pose; the
+        // bone loop below scans this tiny list instead of the unit-wide aim only.
+        let mut bone_aim = [(0u16, 0.0f32, 0.0f32); MAX_WEAPON_AIM * 2];
+        let mut bone_aim_n = 0usize;
+        if pp.weapon_aim_mask != 0 {
+            for &(b, w) in self.controls.yaw_bone_weapon.iter().chain(&self.controls.pitch_bone_weapon) {
+                if pp.weapon_aim_mask & (1u16 << w) != 0 && bone_aim_n < bone_aim.len() {
+                    let a = pp.weapon_aim[usize::from(w)];
+                    if let Some(e) = bone_aim[..bone_aim_n].iter_mut().find(|e| e.0 as usize == b) {
+                        e.1 = wrap_angle_pi(a.yaw);
+                        e.2 = a.pitch;
+                    } else {
+                        bone_aim[bone_aim_n] = (b as u16, wrap_angle_pi(a.yaw), a.pitch);
+                        bone_aim_n += 1;
+                    }
+                }
+            }
+        }
         let recoil_n = self.controls.recoil_bones.len();
         let active_recoil_slot = if recoil_n > 1 { Some((pp.shot_seq as usize) % recoil_n) } else { None };
         let locals: Vec<[[f32; 4]; 4]> = (0..self.bones.len())
@@ -1232,12 +1568,17 @@ impl UnitRig {
                     .copied()
                     .unwrap_or(ScaBonePose { position: self.bones[i].position, rotation_wxyz: self.bones[i].rotation });
                 let mut m = mat4_from_trs_wxyz(p.position, p.rotation_wxyz);
-                if yaw.abs() > 1e-4 && self.controls.yaw_bones.contains(&i) {
-                    m = mat4_mul(&m, &mat4_rot_y(yaw));
+                // Phase 194: a bone wired to a weapon with its own aim uses that aim, not the
+                // unit-wide one (a battleship's AA must not follow its main guns).
+                let own = bone_aim[..bone_aim_n].iter().find(|e| e.0 as usize == i);
+                let yaw_i = own.map_or(yaw, |e| e.1);
+                let pitch_i = own.map_or(aim.pitch, |e| e.2);
+                if yaw_i.abs() > 1e-4 && self.controls.yaw_bones.contains(&i) {
+                    m = mat4_mul(&m, &mat4_rot_y(yaw_i));
                 }
-                if aim.pitch.abs() > 1e-4 && self.controls.pitch_bones.contains(&i) {
+                if pitch_i.abs() > 1e-4 && self.controls.pitch_bones.contains(&i) {
                     // `mat4_rot_x(+a)` dips local +Z; elevation is the opposite rotation.
-                    m = mat4_mul(&m, &mat4_rot_x(-aim.pitch));
+                    m = mat4_mul(&m, &mat4_rot_x(-pitch_i));
                 }
                 if aim.recoil.abs() > 1e-4
                     && let Some((slot, (_, d))) =
@@ -1279,10 +1620,24 @@ impl UnitRig {
                 if pp.nacelle_tilt.abs() > 1e-4 && self.controls.nacelle_bones.contains(&i) {
                     m = mat4_mul(&m, &mat4_rot_x(pp.nacelle_tilt));
                 }
+                // Phase 179: idle rotators / sliders (several may drive one bone: UAB1301's
+                // sphere spins on three axes).
+                for ib in self.controls.idle_bones.iter().filter(|ib| ib.bone == i) {
+                    if let Some(l) = ib.local_mat(pp.idle_clock, pp.idle_open, pp.storage) {
+                        m = mat4_mul(&m, &l);
+                    }
+                }
                 m
             })
             .collect();
         skin_from_local_mats_into(&self.bones, &locals, self.norm_offset, self.norm_scale, out);
+        // Phase 188: the tread scroll rides in the matrix's fourth row, which skinning never
+        // reads (`(bm * p).xyz`); the instanced shader shifts U by it.
+        for t in &self.controls.tread_bones {
+            if let Some(m) = out.get_mut(t.bone) {
+                m[0][3] = crate::content_look::tread_offset(pp.tread_phase[usize::from(t.side.min(1))]);
+            }
+        }
     }
 
     /// Phase 151: advances the walk clock `walk_t` (clip seconds) by `dt` at `ground_speed`
@@ -1357,6 +1712,42 @@ pub fn skin_dir(m: &[[f32; 4]; 4], d: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_bones_spin_turn_and_slide_on_their_own_clocks() {
+        let spin = IdleBone { bone: 0, motion: IdleMotion::Spin { axis: 2, rad_per_sec: 1.0 }, gate: 1 };
+        // Gate 1 reads the active clock only: a paused unit (active clock 0) rests.
+        assert!(spin.local_mat([5.0, 0.0, 0.0], [0.0; 3], None).is_none());
+        let m = spin.local_mat([0.0, std::f32::consts::FRAC_PI_2, 0.0], [0.0; 3], None).unwrap();
+        assert!((m[0][1].abs() - 1.0).abs() < 1e-5, "{m:?}");
+        let sweep = IdleBone { bone: 0, motion: IdleMotion::Sweep { axis: 0, amp_rad: -0.8, period: 12.0 }, gate: 0 };
+        // Rest at the start and after a full swing, the far end half way.
+        assert!(sweep.local_mat([0.0; 3], [0.0; 3], None).is_none());
+        assert!(sweep.local_mat([12.0, 0.0, 0.0], [0.0; 3], None).is_none());
+        let far = sweep.local_mat([6.0, 0.0, 0.0], [0.0; 3], None).unwrap();
+        assert!((far[1][1] - (0.8f32).cos()).abs() < 1e-5, "{far:?}");
+        let tank = IdleBone {
+            bone: 0,
+            motion: IdleMotion::Storage { energy: true, empty: [0.0, 0.0, -4.0], full: [0.0; 3] },
+            gate: 0,
+        };
+        // Full stores (or no reading) rest; 25 % energy sits three quarters of the way down.
+        assert!(tank.local_mat([0.0; 3], [0.0; 3], None).is_none());
+        assert!(tank.local_mat([0.0; 3], [0.0; 3], Some([0.0, 1.0])).is_none());
+        let low = tank.local_mat([0.0; 3], [0.0; 3], Some([1.0, 0.25])).unwrap();
+        assert!((low[3][2] + 3.0).abs() < 1e-5, "{low:?}");
+        let turn =
+            IdleBone { bone: 0, motion: IdleMotion::Turn { axis: 1, rad_per_sec: 1.0, goal_rad: -0.5 }, gate: 0 };
+        let a = turn.local_mat([0.0; 3], [9.0, 0.0, 0.0], None).unwrap();
+        let b = turn.local_mat([0.0; 3], [0.5, 0.0, 0.0], None).unwrap();
+        assert_eq!(a, b, "turns hold at the goal");
+        let hold = IdleBone { bone: 0, motion: IdleMotion::Hold { goal: [0.0, 2.0, 0.0], speed: 1.0 }, gate: 0 };
+        assert!((hold.local_mat([0.0; 3], [1.0, 0.0, 0.0], None).unwrap()[3][1] - 1.0).abs() < 1e-5);
+        assert!((hold.local_mat([0.0; 3], [30.0, 0.0, 0.0], None).unwrap()[3][1] - 2.0).abs() < 1e-5);
+        let pp = IdleBone { bone: 0, motion: IdleMotion::PingPong { goal: [0.0, 0.0, 1.0], speed: 1.0 }, gate: 0 };
+        assert!((pp.local_mat([1.0, 0.0, 0.0], [0.0; 3], None).unwrap()[3][2] - 1.0).abs() < 1e-5);
+        assert!(pp.local_mat([2.0, 0.0, 0.0], [0.0; 3], None).is_none(), "back at rest after a full cycle");
+    }
 
     fn build_synthetic_sca() -> Vec<u8> {
         let mut out = Vec::new();
@@ -1743,6 +2134,54 @@ mod tests {
         assert!(pr[0].abs() < 1e-4 && (pr[1] - 1.0).abs() < 1e-4 && (pr[2] - 1.0).abs() < 1e-4);
     }
 
+    /// Phase 194: two turrets of one hull aim independently, and a stern turret's bind facing
+    /// is backwards.
+    #[test]
+    fn per_weapon_aim_turns_only_its_own_turret() {
+        let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3], rot: [f32; 4]| crate::scm::ScmBone {
+            inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0],
+            name: name.to_string(),
+            parent_index: parent,
+            position: pos,
+            rotation: rot,
+        };
+        let id = [1.0, 0.0, 0.0, 0.0];
+        let flip = [0.0, 0.0, 1.0, 0.0]; // 180 deg about Y (wxyz)
+        let bones = vec![
+            mk("Hull", -1, [0.0; 3], [0.0; 3], id),
+            mk("FrontTurret", 0, [0.0, 1.0, 2.0], [0.0, 1.0, 2.0], id),
+            mk("FrontMuzzle", 1, [0.0, 0.0, 2.0], [0.0, 1.0, 4.0], id),
+            mk("BackTurret", 0, [0.0, 1.0, -2.0], [0.0, 1.0, -2.0], flip),
+            mk("BackMuzzle", 3, [0.0, 0.0, 2.0], [0.0, 1.0, -4.0], id),
+        ];
+        let mut rig = UnitRig::new(bones, [0.0; 3], 1.0);
+        rig.set_weapon_bones_ex(&["FrontTurret", "BackTurret"], &[], &[], &["FrontMuzzle", "BackMuzzle"], 10.0);
+        rig.set_weapon_aim_bones(&[
+            (Some("FrontTurret"), None, vec!["FrontMuzzle"]),
+            (Some("BackTurret"), None, vec!["BackMuzzle"]),
+        ]);
+        assert!(rig.weapon_bind_yaw(0).is_some_and(|o| o.abs() < 1e-3), "{:?}", rig.weapon_bind_yaw(0));
+        assert!(
+            (rig.weapon_bind_yaw(1).unwrap_or(0.0).abs() - std::f32::consts::PI).abs() < 1e-3,
+            "{:?}",
+            rig.weapon_bind_yaw(1)
+        );
+        assert_eq!(rig.controls.muzzle_bone_weapon, vec![(2, 0), (4, 1)]);
+
+        let mut weapon_aim = [AimPose::default(); MAX_WEAPON_AIM];
+        weapon_aim[0] = AimPose { yaw: std::f32::consts::FRAC_PI_2, ..AimPose::default() };
+        let pal = rig.palette_from_pose_ex(
+            &rig.bind_pose(),
+            ProceduralPose { weapon_aim, weapon_aim_mask: 0b11, ..ProceduralPose::default() },
+        );
+        // Front muzzle swings about its turret at (0,1,2): (0,1,4) -> (2,1,2); the stern
+        // muzzle stays aft at (0,1,-4).
+        let front = skin_point(&pal[2], [0.0, 1.0, 4.0]);
+        let back = skin_point(&pal[4], [0.0, 1.0, -4.0]);
+        assert!((front[0] - 2.0).abs() < 1e-3 && (front[2] - 2.0).abs() < 1e-3, "{front:?}");
+        assert!(back[0].abs() < 1e-3 && (back[2] + 4.0).abs() < 1e-3, "{back:?}");
+    }
+
     #[test]
     fn procedural_bones_and_alternating_recoil_work() {
         let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3]| crate::scm::ScmBone {
@@ -1765,8 +2204,35 @@ mod tests {
         let mut rig = UnitRig::new(bones, [0.0; 3], 1.0);
         rig.set_weapon_bones_ex(&[], &[], &[("Barrel_L", -1.0), ("Barrel_R", -1.0)], &[], 10.0);
         rig.set_build_bones(&["Build_Muzzle"], Some("Attachpoint_Med_01"));
-        rig.detect_procedural_bones(false, false, true, true, true);
+        rig.detect_procedural_bones(false, false, true, true, true, true);
         assert_eq!(rig.controls.wheel_bones, vec![3]);
+        // A bone holding a whole row of wheels never spins (UEL0208 `L_Wheels`).
+        let mut row = UnitRig::new(
+            vec![mk("Root", -1, [0.0; 3], [0.0; 3]), mk("L_Wheels", 0, [1.0, 0.5, 0.0], [1.0, 0.5, 0.0])],
+            [0.0; 3],
+            1.0,
+        );
+        row.detect_procedural_bones(false, false, false, false, true, true);
+        assert!(row.controls.wheel_bones.is_empty());
+        // A dozer's `blade` is no propeller (Rustborn bulldozer); an aircraft's still spins.
+        let dozer = || {
+            UnitRig::new(
+                vec![mk("root", -1, [0.0; 3], [0.0; 3]), mk("blade", 0, [0.0, 0.2, 0.6], [0.0, 0.2, 0.6])],
+                [0.0; 3],
+                1.0,
+            )
+        };
+        let mut land = dozer();
+        land.detect_procedural_bones(false, false, false, false, true, true);
+        assert!(land.controls.spinner_bones.is_empty());
+        let mut air = dozer();
+        air.detect_procedural_bones(true, false, false, false, false, true);
+        assert_eq!(air.controls.spinner_bones, vec![1]);
+        // Phase 210: an FA unit moves no bone by its name, only transport slots stay.
+        let mut fa = UnitRig::new(rig.bones.clone(), [0.0; 3], 1.0);
+        fa.detect_procedural_bones(true, false, true, true, true, false);
+        assert!(fa.name_motion_bones().is_empty(), "{:?}", fa.name_motion_bones());
+        assert_eq!(fa.controls.transport_attach_bones, vec![(6, 2)]);
         assert_eq!(rig.controls.spinner_bones, vec![4]);
         assert_eq!(rig.controls.door_bones, vec![(5, -1.0)]);
         assert_eq!(rig.controls.transport_attach_bones, vec![(6, 2)]);

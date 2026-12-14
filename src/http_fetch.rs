@@ -40,6 +40,26 @@ impl Response {
     }
 }
 
+/// `POST url` with `Content-Type: content_type` and raw `body`; response body capped at `max_bytes`.
+/// Sends only the request, `User-Agent`, `Content-Type`, `Content-Length` and `Connection: close`
+/// (no cookies, no redirect-following on POST so payloads are never forwarded silently).
+pub fn post(
+    url: &str,
+    user_agent: &str,
+    content_type: &str,
+    body: &[u8],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Response, String> {
+    if let Some(rest) = url.strip_prefix("http://") {
+        post_plain(rest, user_agent, content_type, body, timeout, max_bytes)
+    } else if url.starts_with("https://") {
+        post_curl(url, user_agent, content_type, body, timeout, max_bytes)
+    } else {
+        Err(format!("unsupported URL scheme: {url}"))
+    }
+}
+
 /// `GET url` with `Accept: accept`; the body is capped at `max_bytes`.
 pub fn get(url: &str, accept: &str, timeout: Duration, max_bytes: usize) -> Result<Response, String> {
     if let Some(rest) = url.strip_prefix("http://") {
@@ -145,6 +165,155 @@ fn split_plain(rest: &str) -> Result<(String, u16, String), String> {
         _ => (authority.to_string(), 80),
     };
     Ok((host, port, path.to_string()))
+}
+
+fn post_curl(
+    url: &str,
+    user_agent: &str,
+    content_type: &str,
+    body: &[u8],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Response, String> {
+    use std::process::Stdio;
+    let secs = timeout.as_secs().max(1).to_string();
+    let mut child = std::process::Command::new("curl")
+        .args([
+            "-q",
+            "-sS",
+            "--proto",
+            "=https",
+            "--connect-timeout",
+            &secs,
+            "--max-time",
+            &secs,
+            "-A",
+            user_agent,
+            "-X",
+            "POST",
+            "-H",
+            &format!("Content-Type: {content_type}"),
+            "--data-binary",
+            "@-",
+            "-w",
+            "\n%{http_code}",
+            url,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl not available ({e})"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(body).map_err(|e| format!("write request body to curl: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("curl failed ({e})"))?;
+    if !out.status.success() {
+        return Err(format!("request failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let mut resp_body = out.stdout;
+    let nl = resp_body.iter().rposition(|&b| b == b'\n').ok_or("curl printed no status")?;
+    let status: u16 = std::str::from_utf8(&resp_body[nl + 1..])
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .ok_or("curl printed no status")?;
+    resp_body.truncate(nl);
+    if resp_body.len() > max_bytes {
+        return Err(format!("response larger than {max_bytes} bytes"));
+    }
+    Ok(Response { status, body: resp_body })
+}
+
+fn post_plain(
+    rest: &str,
+    user_agent: &str,
+    content_type: &str,
+    body: &[u8],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Response, String> {
+    let (host, port, path) = split_plain(rest)?;
+    if path.contains(['\r', '\n', ' ']) || host.contains(['\r', '\n', ' ']) {
+        return Err("invalid characters in URL".into());
+    }
+    let addr = (host.trim_matches(|c| c == '[' || c == ']'), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {host}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("resolve {host}: no address"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("connect {host}:{port}: {e}"))?;
+    stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {user_agent}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).map_err(|e| format!("send headers: {e}"))?;
+    stream.write_all(body).map_err(|e| format!("send body: {e}"))?;
+    read_response(BufReader::new(stream), max_bytes).map(|(status, _, body)| Response { status, body })
+}
+
+fn read_response(mut rd: BufReader<TcpStream>, max_bytes: usize) -> Result<(u16, Option<String>, Vec<u8>), String> {
+    let mut line = String::new();
+    rd.read_line(&mut line).map_err(|e| format!("read status: {e}"))?;
+    let status: u16 = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("bad HTTP status line '{}'", line.trim()))?;
+    let (mut length, mut chunked, mut location) = (None::<usize>, false, None::<String>);
+    loop {
+        line.clear();
+        if rd.read_line(&mut line).map_err(|e| format!("read headers: {e}"))? == 0 {
+            break;
+        }
+        let l = line.trim_end();
+        if l.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = l.split_once(':') {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            match k.as_str() {
+                "content-length" => length = v.parse().ok(),
+                "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+                "location" => location = Some(v.to_string()),
+                _ => {}
+            }
+        }
+    }
+    let too_big = || format!("response larger than {max_bytes} bytes");
+    let mut body = Vec::new();
+    if chunked {
+        loop {
+            line.clear();
+            rd.read_line(&mut line).map_err(|e| format!("read chunk: {e}"))?;
+            let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
+                .map_err(|_| format!("bad chunk size '{}'", line.trim()))?;
+            if size == 0 {
+                break;
+            }
+            if body.len() + size > max_bytes {
+                return Err(too_big());
+            }
+            let start = body.len();
+            body.resize(start + size, 0);
+            rd.read_exact(&mut body[start..]).map_err(|e| format!("read chunk: {e}"))?;
+            line.clear();
+            rd.read_line(&mut line).map_err(|e| format!("read chunk: {e}"))?;
+        }
+    } else if let Some(n) = length {
+        if n > max_bytes {
+            return Err(too_big());
+        }
+        body.resize(n, 0);
+        rd.read_exact(&mut body).map_err(|e| format!("read body: {e}"))?;
+    } else {
+        rd.take(max_bytes as u64 + 1).read_to_end(&mut body).map_err(|e| format!("read body: {e}"))?;
+        if body.len() > max_bytes {
+            return Err(too_big());
+        }
+    }
+    Ok((status, location, body))
 }
 
 fn get_plain(rest: &str, accept: &str, timeout: Duration, max_bytes: usize, depth: u8) -> Result<Response, String> {
@@ -342,5 +511,54 @@ mod tests {
         let t0 = std::time::Instant::now();
         assert!(get("http://127.0.0.1:9/x", "*/*", Duration::from_secs(2), 10).is_err());
         assert!(t0.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn plain_post_sends_body_and_minimal_headers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let cap2 = captured.clone();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut rd = BufReader::new(s.try_clone().unwrap());
+            let mut req = String::new();
+            let mut cl = 0usize;
+            let mut line = String::new();
+            while rd.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    cl = v.trim().parse().unwrap_or(0);
+                }
+                req.push_str(&line);
+                line.clear();
+            }
+            let mut body = vec![0u8; cl];
+            let _ = rd.read_exact(&mut body);
+            req.push_str("\r\n");
+            req.push_str(&String::from_utf8_lossy(&body));
+            *cap2.lock().unwrap() = req;
+            let _ = s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+        let r = post(
+            &format!("http://{addr}/v1/telemetry"),
+            "farust-telemetry/1",
+            "application/json",
+            br#"{"a":1}"#,
+            Duration::from_secs(5),
+            1024,
+        )
+        .unwrap();
+        assert_eq!((r.status, r.text().as_str()), (202, "ok"));
+        let raw = captured.lock().unwrap().clone();
+        assert!(raw.starts_with("POST /v1/telemetry HTTP/1.1\r\n"), "{raw}");
+        assert!(raw.contains("User-Agent: farust-telemetry/1\r\n"), "{raw}");
+        assert!(raw.contains("Content-Type: application/json\r\n"), "{raw}");
+        assert!(raw.ends_with("\r\n{\"a\":1}"), "{raw}");
+        assert!(!raw.to_ascii_lowercase().contains("cookie"), "{raw}");
     }
 }

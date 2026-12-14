@@ -7,7 +7,7 @@ use crate::hud::{HudAction, push_line, push_rect, push_rect_outline};
 use crate::play::{PlaySession, army_rgb};
 use crate::sim::SCALE;
 use crate::ui_kit::{ClassicPalette, Fonts, TextStyle, body, bold};
-use crate::ui_parity::{UnitView, WheelItem, fmt_rate};
+use crate::ui_parity::{UnitView, WheelItem};
 use crate::viewer::HudVertex;
 
 /// Unit-view panel size (logical px). Phase 142: FA's unit-view panel
@@ -22,7 +22,7 @@ pub const CELL_GAP: f32 = 4.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UnitViewMode {
     Detail(Box<UnitView>),
-    Grid,
+    Grid(Vec<crate::ui_parity::SelGroup>),
 }
 
 /// Unit-view panel geometry.
@@ -69,7 +69,8 @@ impl UnitViewLayout {
                 ([rect[0] + 8.0 + c * (CELL + CELL_GAP), rect[1] + 28.0 + r * (CELL + CELL_GAP), CELL, CELL], i)
             })
             .collect();
-        Some(Self { panel: rect, mode: UnitViewMode::Grid, cells, more: groups.len() - shown })
+        let more = groups.len() - shown;
+        Some(Self { panel: rect, mode: UnitViewMode::Grid(groups), cells, more })
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<HudAction> {
@@ -149,7 +150,7 @@ impl Draw<'_> {
                 self.outline([r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0], 1.0, p.border_inner);
             }
             None => {
-                // Phase 179: Modern finish (solid / liquid-glass / frosted-ice).
+                // Phase 250: Modern finish (solid / liquid-glass / frosted-ice).
                 let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
                 self.bg(r, fill);
                 self.outline(r, 1.2, brd);
@@ -160,7 +161,7 @@ impl Draw<'_> {
         }
     }
 
-    fn title_col(&self) -> [f32; 4] {
+    pub(crate) fn title_col(&self) -> [f32; 4] {
         self.pal.map_or([1.0, 0.92, 0.55, 1.0], |p| p.title_gold)
     }
 
@@ -171,8 +172,8 @@ impl Draw<'_> {
     /// Width of `s` at `px` (TrueType when available, else the 3×5 font).
     pub fn measure(&self, s: &str, px: f32, strong: bool) -> f32 {
         match self.fonts {
-            Some(f) => f.measure(Self::style(px, strong), s),
-            None => s.chars().count() as f32 * 4.0 * bitmap_scale(px),
+            Some(f) => crate::hud::cached_measure_ttf(f, Self::style(px, strong), s),
+            None => crate::hud::text_w(s, bitmap_scale(px)),
         }
     }
 
@@ -183,39 +184,24 @@ impl Draw<'_> {
         match self.fonts {
             Some(f) => {
                 let st = Self::style(px, strong);
-                let fit = f.fit(st, s, mw);
-                let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
-                let lh = f.line_height(st);
-                let truncated_from = (fit != s).then(|| s.to_string());
-                crate::hud::hud_audit_text(
-                    &fit,
-                    crate::ui_kit::Rect::new(x, y, tw, lh),
-                    Some(crate::ui_kit::Rect::new(x, y, mw, lh)),
-                    px,
-                    strong,
-                    c,
-                    truncated_from,
+                crate::hud::draw_cached_fitted_ttf(
+                    f, self.ttf_v, self.ttf_i, x, y, st, s, mw, c, self.w, self.h, strong,
                 );
             }
             None => {
                 let sc = bitmap_scale(px);
-                let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
-                let upper = s.to_uppercase();
-                let truncated = upper.chars().count() > max_chars;
-                let t: String = upper.chars().take(max_chars).collect();
                 let ty = y + (px - 5.0 * sc) * 0.3;
-                crate::hud::draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
-                let tw = t.chars().count() as f32 * 4.0 * sc;
-                let lh = 5.0 * sc;
-                let rec_text = if truncated { t.as_str() } else { s };
-                crate::hud::hud_audit_text(
-                    rec_text,
-                    crate::ui_kit::Rect::new(x, ty, tw, lh),
-                    Some(crate::ui_kit::Rect::new(x, ty, mw, lh)),
-                    px,
-                    strong,
+                crate::hud::draw_fitted_3x5(
+                    self.fg_v,
+                    self.fg_i,
+                    x,
+                    ty,
+                    sc,
+                    (px, strong),
+                    s,
+                    max_w,
                     c,
-                    truncated.then(|| s.to_string()),
+                    (self.w, self.h),
                 );
             }
         }
@@ -364,16 +350,40 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 d.text(cx, y, 11.0, false, &stats, cw, white);
                 y += 13.0;
             }
-            let mut eco = v.econ_line();
+            // Phase 180: produced / consumed per resource, live, in the stall
+            // colour while the army cannot pay (Phase 172 efficiency).
+            let econ_col = if v.econ.stalling { [1.0, 0.45, 0.38, 1.0] } else { [0.70, 0.95, 0.75, 1.0] };
+            for line in v.econ_lines().iter().take(3) {
+                if y + 11.0 > y0 + ph - 4.0 {
+                    break;
+                }
+                d.text(cx, y, 11.0, false, line, cw, econ_col);
+                y += 12.0;
+            }
+            // Phase 197: economy rank pips (teal, under the veterancy pips) + line.
+            if let Some((rank, _pct, frac)) = v.eco_rank {
+                let ry = star_y + 30.0;
+                for k in 0..5u8 {
+                    let r = [pr[0] + k as f32 * 13.0, ry, 11.0, 7.0];
+                    let on = k < rank;
+                    d.fg(r, if on { [0.35, 0.95, 0.75, 1.0] } else { [0.14, 0.20, 0.20, 0.95] });
+                }
+                d.bar([pr[0], ry + 9.0, pr[2], 4.0], frac, [0.35, 0.95, 0.75, 0.85], "");
+                if y + 11.0 <= y0 + ph - 4.0 {
+                    d.text(cx, y, 11.0, false, &v.eco_rank_line(), cw, [0.62, 0.97, 0.82, 1.0]);
+                    y += 12.0;
+                }
+            }
+            let mut eco = String::new();
             if let Some(m) = v.missiles {
                 let msl_lbl = crate::loc::tr("hud.uv.missiles", "MISSILES");
-                eco = if eco.is_empty() { format!("{msl_lbl} {m}") } else { format!("{eco}  {msl_lbl} {m}") };
+                eco = format!("{msl_lbl} {m}");
             }
             if !v.flags.is_empty() {
                 let f = v.flags.join(" ");
                 eco = if eco.is_empty() { f } else { format!("{eco}  {f}") };
             }
-            if !eco.is_empty() {
+            if !eco.is_empty() && y + 11.0 <= y0 + ph - 4.0 {
                 d.text(cx, y, 11.0, false, &eco, cw, [0.70, 0.95, 0.75, 1.0]);
                 y += 13.0;
             }
@@ -413,14 +423,21 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 }
             }
         }
-        UnitViewMode::Grid => {
-            let groups = session.selection_grid_groups();
+        UnitViewMode::Grid(groups) => {
             let active = session.active_subgroup();
             let total: usize = groups.iter().map(|g| g.units.len()).sum();
             let head = crate::loc::tr("hud.sel.header", "SELECTION  {n} UNITS  {t} TYPES")
                 .replace("{n}", &total.to_string())
                 .replace("{t}", &groups.len().to_string());
             d.text(x0 + 8.0, y0 + 7.0, 12.5, true, &head, pw - 16.0, d.title_col());
+            // Phase 180: summed production / consumption of the whole selection.
+            let all_ids: Vec<crate::skirmish::UnitId> = groups.iter().flat_map(|g| g.units.iter().copied()).collect();
+            let tot = crate::ui_parity::selection_econ(&session.world, &all_ids);
+            let tot_line = tot.econ_lines().join("   ");
+            if !tot_line.is_empty() {
+                let tot_col = if tot.stalling { [1.0, 0.45, 0.38, 1.0] } else { [0.70, 0.95, 0.75, 1.0] };
+                d.text(x0 + 8.0, y0 + 18.5, 9.5, false, &tot_line, pw - 16.0, tot_col);
+            }
             let hint = crate::loc::tr("hud.sel.hint", "CLICK: ONLY  SHIFT: REMOVE  CTRL: ONE  CTRL+TAB: CYCLE");
             let hw = d.measure(&hint, 9.0, false);
             if hw < pw * 0.5 {
@@ -571,12 +588,44 @@ pub fn wrap(d: &Draw, text: &str, px: f32, width: f32, max: usize) -> Vec<String
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in text.split_whitespace() {
-        let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if d.measure(&cand, px, false) <= width || cur.is_empty() {
-            cur = cand;
-        } else {
-            lines.push(std::mem::take(&mut cur));
-            cur = word.to_string();
+        // U-35: Chinese / Japanese text has no spaces: it may break before any Han, kana or
+        // full-width character except closing punctuation (Korean is spaced: breaks at spaces).
+        let mut pieces: Vec<&str> = Vec::new();
+        let mut start = 0;
+        for (i, c) in word.char_indices() {
+            let han = matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF);
+            let closing = matches!(
+                c,
+                '、' | '。'
+                    | '，'
+                    | '．'
+                    | '：'
+                    | '；'
+                    | '！'
+                    | '？'
+                    | '）'
+                    | '」'
+                    | '』'
+                    | '】'
+                    | '〉'
+                    | '》'
+                    | 'ー'
+            );
+            if han && !closing && i > start {
+                pieces.push(&word[start..i]);
+                start = i;
+            }
+        }
+        pieces.push(&word[start..]);
+        for (pi, piece) in pieces.into_iter().enumerate() {
+            let sep = if cur.is_empty() || pi > 0 { "" } else { " " };
+            let cand = format!("{cur}{sep}{piece}");
+            if d.measure(&cand, px, false) <= width || cur.is_empty() {
+                cur = cand;
+            } else {
+                lines.push(std::mem::take(&mut cur));
+                cur = piece.to_string();
+            }
         }
     }
     if !cur.is_empty() {
@@ -625,22 +674,22 @@ pub fn draw_econ_overlay(
         if x < 0.0 || y < 0.0 || x > d.w || y > d.h || skip(x, y) {
             continue;
         }
-        let mut parts: Vec<(String, [f32; 4])> = Vec::new();
+        // Phase 180: separate produced / consumed per resource (TrueType via
+        // `Draw::text`), one row per resource, stall colour while stalling.
         let pal = crate::colorblind::hud_palette();
-        if e.mass_in != 0.0 || e.mass_out != 0.0 {
-            parts.push((fmt_rate(e.mass_net()), crate::colorblind::rgba(pal.mass, 1.0)));
-        }
-        if e.energy_in != 0.0 || e.energy_out != 0.0 {
-            parts.push((fmt_rate(e.energy_net()), crate::colorblind::rgba(pal.energy, 1.0)));
-        }
-        let widths: Vec<f32> = parts.iter().map(|(t, _)| d.measure(t, 10.0, true)).collect();
-        let total = widths.iter().sum::<f32>() + 4.0 * parts.len() as f32 + 2.0;
-        let bx = x - total * 0.5;
-        d.fg([bx, y - 14.0, total, 13.0], [0.0, 0.0, 0.0, 0.55]);
-        let mut cx = bx + 3.0;
-        for ((t, c), tw) in parts.iter().zip(widths) {
-            d.text(cx, y - 14.0, 10.0, true, t, tw + 2.0, *c);
-            cx += tw + 4.0;
+        let rows: [(Option<String>, [f32; 4]); 2] = [
+            (e.mass_line(), crate::colorblind::rgba(pal.mass, 1.0)),
+            (e.energy_line(), crate::colorblind::rgba(pal.energy, 1.0)),
+        ];
+        let col = if e.stalling { [1.0, 0.45, 0.38, 1.0] } else { [0.92, 0.95, 1.0, 1.0] };
+        let mut ly = y - 14.0;
+        for (t, _c) in rows.iter() {
+            let Some(t) = t else { continue };
+            let tw = d.measure(t, 10.0, true);
+            let bx = x - (tw + 6.0) * 0.5;
+            d.fg([bx, ly, tw + 6.0, 13.0], [0.0, 0.0, 0.0, 0.55]);
+            d.text(bx + 3.0, ly, 10.0, true, t, tw + 2.0, col);
+            ly -= 13.0;
         }
         drawn += 1;
     }

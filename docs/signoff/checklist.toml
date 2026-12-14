@@ -1,0 +1,1742 @@
+# Owner sign-off checklist (Phase 248). One [[item]] per open owner row in docs/PLAN.md.
+#
+# Hand-editable. `farust signoff check` (and the test `signoff::tests::checklist_covers_the_plan`)
+# fails when a PLAN phase heading says it awaits the owner but no row here names that phase.
+#
+# Fields
+#   id        unique, "p<phase>-<slug>"
+#   phase     the PLAN phase the row comes from; `source` quotes where in its section
+#   faction   uef | cybran | aeon | seraphim | bloom | lattice | rustborn | all
+#   area      build | combat | deaths | nukes | motion | units | terrain | water | hud | menus |
+#             controls | sound | ai | campaign | feedback | network | release | server | modding
+#   kind      look      - look at something and say pass / fail
+#             decision  - pick one of `options` (write the pick as the note)
+#             listening - listen and say pass / fail
+#             play      - play a match and judge how it feels
+#             task      - something only the owner's hands can do outside the game
+#   look      what to look at, in one plain sentence
+#   how       how to get there, in words
+#   scene     what `farust signoff play` loads (empty: not an in-game row). Commands, separated
+#             by ';':  map ID | armies F0 F1 | skirmish | ai DIFFICULTY | line U.. | water |
+#             spawn ARMY UNIT N | build U.. | nuke [N] | kill U.. | select UNIT|all | at X Z |
+#             camera DISTANCE PITCH | fog
+#   tool      the phase's own headless tool for the same look (optional)
+#   options   decision rows only: the choices as the PLAN states them
+#   reference an original (non-FA) image committed by the phase (optional; FA art is never committed)
+#   scratch   a file outside the repo the phase names, shown when it exists (optional)
+#   state     open | pass | fail | waived  (rows start open; only the owner changes them)
+#   note      fail / waive reason, decision pick
+#
+# Results from `farust signoff set` and `farust signoff play` go to a separate results file in
+# the user data directory (see docs/signoff/README.md); `farust signoff merge` copies them here
+# when the owner asks for it.
+
+# ---------------------------------------------------------------- weapons and combat looks
+
+[[item]]
+id = "p208-cybran-fight"
+phase = 208
+faction = "cybran"
+area = "combat"
+kind = "look"
+look = "Cybran weapon fire: Loyalist, Monkeylord, Rhino and the ACU's gun shoot thin FA-style shots, no thick pink beams across the screen."
+how = "Firing line of Cybran units against held UEF tanks, close camera."
+scene = "map SCMP_001; armies cybran uef; line URL0303 URL0303 URL0402 URL0202 XRL0305 URL0107; camera 95 1.25"
+tool = "farust weapon-fire snapshot --faction cybran --out /tmp/signoff/p208"
+source = "Phase 208, Open for the owner: a look check of a Cybran fight (Loyalist, Monkeylord, Rhino, ACU with MLG)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p208-beam-floor"
+phase = 208
+faction = "cybran"
+area = "combat"
+kind = "decision"
+look = "Is the thin FA-width beam right, or does it need a larger pixel floor?"
+how = "Watch the Cybran firing line at play zoom and zoomed out."
+scene = "map SCMP_001; armies cybran uef; line URL0402 URL0303 URL0303; camera 220 1.0"
+options = ["keep the FA width (2 px floor)", "raise the pixel floor"]
+source = "Phase 208, Open for the owner: is the thin FA-width beam right, or does it need a larger pixel floor?"
+state = "open"
+note = ""
+
+[[item]]
+id = "p214-uef-fight"
+phase = 214
+faction = "uef"
+area = "combat"
+kind = "look"
+look = "UEF weapon fire: Battlecruiser, bombers, ACU, Fatboy and a T1 / T2 gun line look like FA's."
+how = "Firing line of UEF land units against held targets; ships on water in a second scene."
+scene = "map SCMP_001; armies uef uef; line UEL0303 UEL0303 UEL0401 UEL0202 XEL0305 UEL0201; camera 95 1.25"
+tool = "farust weapon-fire snapshot --faction uef --out /tmp/signoff/p214"
+source = "Phase 214, Open points: owner look check of a UEF fight: Battlecruiser, bombers, ACU, Fatboy, a T1 / T2 gun line."
+state = "open"
+note = ""
+
+[[item]]
+id = "p214-uef-ships"
+phase = 214
+faction = "uef"
+area = "combat"
+kind = "look"
+look = "UEF ships fire like FA's (Battlecruiser and frigates on open water)."
+how = "Ships in a line on the SCMP_001 lake, firing at held frigates."
+scene = "map SCMP_001; armies uef uef; water; line UES0302 UES0201 UES0103; camera 120 1.15"
+tool = "farust weapon-fire snapshot --faction uef --units UES0302,UES0201,UES0103 --water --out /tmp/signoff/p214"
+source = "Phase 214, Open points (Battlecruiser) and Not verified: air and naval units were shown on one map only."
+state = "open"
+note = ""
+
+[[item]]
+id = "p214-muzzle-glow"
+phase = 214
+faction = "uef"
+area = "combat"
+kind = "look"
+look = "Without the generic muzzle glow (FA has none), do shots still read at game zoom?"
+how = "UEF firing line at the default play camera."
+scene = "map SCMP_001; armies uef uef; line UEL0201 UEL0202 UEL0303; camera 220 1.0"
+source = "Phase 214, Not verified: whether dropping the generic muzzle glow reads well at game zoom. FA has none; the owner should judge."
+state = "open"
+note = ""
+
+[[item]]
+id = "p214-emitter-budget"
+phase = 214
+faction = "all"
+area = "combat"
+kind = "decision"
+look = "Keep the per-shot emitter budget (muzzle 3, impact union 4, trail 2) or raise it (touches every faction and the particle budget)?"
+how = "Seraphim weigh most (54 of 69 rows waived): compare a Seraphim firing line with the FA game."
+scene = "map SCMP_001; armies seraphim uef; line XSL0303 XSL0303 XSL0401 XSL0202 XSL0305 XSL0201; camera 95 1.25"
+options = ["keep muzzle 3 / impact 4 / trail 2", "raise the budget (perf decision)"]
+source = "Phase 214, Open points: owner / perf decision on the emitter budget (muzzle 3, impact union 4); Phase 216 Open."
+state = "open"
+note = ""
+
+[[item]]
+id = "p215-aeon-fight"
+phase = 215
+faction = "aeon"
+area = "combat"
+kind = "look"
+look = "Aeon weapon fire: CZAR, Colossus, Oblivion ships / PD, Sprite Striker and bombers look like FA's."
+how = "Firing line of Aeon land units against held targets."
+scene = "map SCMP_001; armies aeon uef; line UAL0303 UAL0303 UAL0401 UAL0202 XAL0203 UAL0201; camera 95 1.25"
+tool = "farust weapon-fire snapshot --faction aeon --out /tmp/signoff/p215"
+source = "Phase 215, Open for the owner: look check of an Aeon fight: CZAR, Colossus, Oblivion ships / PD, Sprite Striker, bombers."
+state = "open"
+note = ""
+
+[[item]]
+id = "p215-first-shot-charge"
+phase = 215
+faction = "aeon"
+area = "combat"
+kind = "decision"
+look = "On the first shot of an engagement, show the charge flash together with the muzzle flash, or the flash only?"
+how = "Watch an Oblivion or Sprite Striker open fire."
+scene = "map SCMP_001; armies aeon uef; water; line UAS0302 UAS0202 UAS0103; camera 120 1.15"
+options = ["flash + charge together (now, at most 3)", "flash only on the first shot"]
+source = "Phase 215, Open for the owner: is a charge flash on the first shot wanted, or should the first shot show the flash only?"
+state = "open"
+note = ""
+
+[[item]]
+id = "p216-seraphim-fight"
+phase = 216
+faction = "seraphim"
+area = "combat"
+kind = "look"
+look = "Seraphim weapon fire: Ythotha (its arm bolter is fainter now), Ultrachromatic PD, destroyer, bombers and the artillery charge."
+how = "Firing line of Seraphim land units against held targets."
+scene = "map SCMP_001; armies seraphim uef; line XSL0401 XSL0303 XSL0303 XSL0202 XSL0305 XSL0201; camera 95 1.25"
+tool = "farust weapon-fire snapshot --faction seraphim --out /tmp/signoff/p216"
+source = "Phase 216, Open for the owner: look check of a Seraphim fight (Ythotha, Ultrachromatic PD and destroyer, bombers, artillery charge); Not verified: the Ythotha's arm bolter."
+state = "open"
+note = ""
+
+[[item]]
+id = "p181-projectiles"
+phase = 181
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Projectiles: no long cross-map lines, shells and trails read at play zoom, impacts at the hit point."
+how = "UEF against Cybran fight up close and at play zoom (or the phase's replay: farust replay play docs/phase181/fight_scmp016_uef_cybran.farust-replay, from 11:00)."
+scene = "map SCMP_016; armies uef cybran; line UEL0201 UEL0202 UEL0103 UEL0111; camera 140 1.1"
+tool = "farust effects strip projectile:UEL0202"
+source = "Phase 181 heading: pending owner look check; PLAY-SESSION.md, Phase 181 row."
+state = "open"
+note = ""
+
+[[item]]
+id = "p193-t3-artillery"
+phase = 193
+faction = "all"
+area = "combat"
+kind = "play"
+look = "Deployed T3 artillery (Demolisher, Trebuchet, Suthanus) stays deployed while a target is in range; its move order runs after it packs. Does that feel right?"
+how = "Give a deployed T3 mobile artillery a move order with an enemy in range."
+scene = "map SCMP_001; armies cybran uef; line URL0304 URL0304; select URL0304; camera 140 1.1"
+source = "Phase 193, Open: deployed T3 artillery and move orders (owner feel check)."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- nukes
+
+[[item]]
+id = "p207-nuke-uef"
+phase = 207
+faction = "uef"
+area = "nukes"
+kind = "look"
+look = "UEF nuke: flash, fireball, rings, mushroom and scorch, at close and at strategic zoom."
+how = "A UEF missile lands among UEF structures; zoom out after the blast (F8 restarts the row)."
+scene = "map SCMP_001; armies uef uef; nuke; camera 160 0.95"
+tool = "farust nuke-fx snapshot --faction uef --out /tmp/signoff/p207"
+source = "Phase 207, Open points for the owner (1): look check in a match, all four factions plus Bloom, Lattice and Rustborn, at close and strategic zoom."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-nuke-cybran"
+phase = 207
+faction = "cybran"
+area = "nukes"
+kind = "look"
+look = "Cybran nuke at close and strategic zoom."
+how = "A Cybran missile lands among UEF structures (F8 restarts the row)."
+scene = "map SCMP_001; armies cybran uef; nuke; camera 160 0.95"
+tool = "farust nuke-fx snapshot --faction cybran --out /tmp/signoff/p207"
+source = "Phase 207, Open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-nuke-aeon"
+phase = 207
+faction = "aeon"
+area = "nukes"
+kind = "look"
+look = "Aeon nuke at close and strategic zoom."
+how = "An Aeon missile lands among UEF structures (F8 restarts the row)."
+scene = "map SCMP_001; armies aeon uef; nuke; camera 160 0.95"
+tool = "farust nuke-fx snapshot --faction aeon --out /tmp/signoff/p207"
+source = "Phase 207, Open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-nuke-seraphim"
+phase = 207
+faction = "seraphim"
+area = "nukes"
+kind = "look"
+look = "Seraphim nuke at close and strategic zoom (FA waits 5 s before the main blast)."
+how = "A Seraphim missile lands among UEF structures (F8 restarts the row)."
+scene = "map SCMP_001; armies seraphim uef; nuke; camera 160 0.95"
+tool = "farust nuke-fx snapshot --faction seraphim --out /tmp/signoff/p207"
+source = "Phase 207, Open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-nuke-bloom"
+phase = 207
+faction = "bloom"
+area = "nukes"
+kind = "look"
+look = "Bloom rot seed: sap-green flash, spore burst, purple-brown rot cloud that settles."
+how = "A Bloom missile lands among UEF structures (F8 restarts the row)."
+scene = "map SCMP_001; armies bloom uef; nuke; camera 160 0.95"
+tool = "farust nuke-fx snapshot --faction bloom --out /tmp/signoff/p207"
+source = "Phase 207, Content factions (own looks, procedural, for the owner's check); Open points (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-nuke-lattice"
+phase = 207
+faction = "lattice"
+area = "nukes"
+kind = "look"
+look = "Lattice cascade: short cyan-white flash, light pillar and crystal glints, gone in about 3 s."
+how = "A Lattice missile lands among UEF structures (F8 restarts the row)."
+scene = "map SCMP_001; armies lattice uef; nuke; camera 160 0.95"
+tool = "farust nuke-fx snapshot --faction lattice --out /tmp/signoff/p207"
+source = "Phase 207, Content factions (own looks, procedural, for the owner's check); Open points (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-nuke-rustborn"
+phase = 207
+faction = "rustborn"
+area = "nukes"
+kind = "look"
+look = "Rustborn dirty bomb: orange flash, dirty fireball, stem and brown cap with a toxic green cast."
+how = "A Rustborn missile lands among UEF structures (F8 restarts the row)."
+scene = "map SCMP_001; armies rustborn uef; nuke; camera 160 0.95"
+tool = "farust nuke-fx snapshot --faction rustborn --out /tmp/signoff/p207"
+source = "Phase 207, Content factions (own looks, procedural, for the owner's check); Open points (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-light-wash"
+phase = 207
+faction = "all"
+area = "nukes"
+kind = "decision"
+look = "Is the long pale light wash of the Aeon / Cybran nukes (FA radius 200 m, 20 s) too strong?"
+how = "Watch the Cybran nuke for 20 s after the blast."
+scene = "map SCMP_001; armies cybran uef; nuke; camera 300 0.95"
+options = ["keep FA's light (r 200, 20 s)", "weaken it"]
+source = "Phase 207, Open points for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-seraphim-delay"
+phase = 207
+faction = "seraphim"
+area = "nukes"
+kind = "decision"
+look = "Seraphim keeps FA's 5 s delay before its main blast: fine at strategic zoom?"
+how = "Watch the Seraphim nuke from far out."
+scene = "map SCMP_001; armies seraphim uef; nuke; camera 600 0.95"
+options = ["keep FA's 5 s delay", "shorten it"]
+source = "Phase 207, Open points for the owner (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-uef-cues"
+phase = 207
+faction = "uef"
+area = "sound"
+kind = "decision"
+look = "UEF plays both FA impact cues; keep both?"
+how = "Listen to the UEF nuke impact."
+scene = "map SCMP_001; armies uef uef; nuke; camera 160 0.95"
+options = ["keep both cues", "play one"]
+source = "Phase 207, Open points for the owner (4)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p207-lodcutoff"
+phase = 207
+faction = "all"
+area = "nukes"
+kind = "decision"
+look = "Follow FA's LODCutoff 500 (most nuke emitters hidden past 500 m camera distance) or keep drawing them at strategic zoom?"
+how = "Watch a nuke from beyond 500 m."
+scene = "map SCMP_001; armies uef uef; nuke; camera 650 0.95"
+options = ["follow FA's LODCutoff 500", "keep drawing at any zoom (owner asked to see a nuke at strategic zoom)"]
+source = "Phase 207, Open points for the owner (5)."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- deaths, wrecks, clips
+
+[[item]]
+id = "p217-deaths-uef"
+phase = 217
+faction = "uef"
+area = "deaths"
+kind = "look"
+look = "UEF deaths and wrecks: explosion size, death lights, dust ring, wreck placement."
+how = "UEF units die one after another (F8 restarts the row)."
+scene = "map SCMP_001; armies uef uef; kill UEL0201 UEL0202 UEL0303 UEB1101; camera 70 1.0"
+tool = "farust death-fx snapshot --faction uef --out /tmp/signoff/p217"
+source = "Phase 217, Open for the owner: look check of the strips."
+state = "open"
+note = ""
+
+[[item]]
+id = "p217-deaths-cybran"
+phase = 217
+faction = "cybran"
+area = "deaths"
+kind = "look"
+look = "Cybran deaths and wrecks (the Monkeylord's concussion ring, FA end size 40)."
+how = "Cybran units die one after another (F8 restarts the row)."
+scene = "map SCMP_001; armies cybran uef; kill URL0107 URL0202 URL0303 URL0402; camera 90 1.0"
+tool = "farust death-fx snapshot --faction cybran --out /tmp/signoff/p217"
+source = "Phase 217, Open for the owner: look check of the strips; Not verified: the Monkeylord concussion ring."
+state = "open"
+note = ""
+
+[[item]]
+id = "p217-deaths-aeon"
+phase = 217
+faction = "aeon"
+area = "deaths"
+kind = "look"
+look = "Aeon deaths and wrecks."
+how = "Aeon units die one after another (F8 restarts the row)."
+scene = "map SCMP_001; armies aeon uef; kill UAL0201 UAL0202 UAL0303 UAB1101; camera 70 1.0"
+tool = "farust death-fx snapshot --faction aeon --out /tmp/signoff/p217"
+source = "Phase 217, Open for the owner: look check of the strips."
+state = "open"
+note = ""
+
+[[item]]
+id = "p217-deaths-seraphim"
+phase = 217
+faction = "seraphim"
+area = "deaths"
+kind = "look"
+look = "Seraphim deaths and wrecks."
+how = "Seraphim units die one after another (F8 restarts the row)."
+scene = "map SCMP_001; armies seraphim uef; kill XSL0201 XSL0202 XSL0303 XSB1101; camera 70 1.0"
+tool = "farust death-fx snapshot --faction seraphim --out /tmp/signoff/p217"
+source = "Phase 217, Open for the owner: look check of the strips."
+state = "open"
+note = ""
+
+[[item]]
+id = "p144-acu-death"
+phase = 144
+faction = "all"
+area = "deaths"
+kind = "look"
+look = "The ACU explodes like a nuclear bomb: white flash, fireball, shockwave ring, mushroom, long smoke, large scorch, camera shake, nuke sound."
+how = "A UEF commander dies in the open (F8 restarts the row)."
+scene = "map SCMP_001; armies uef uef; kill UEL0001; camera 160 0.95"
+tool = "farust death-fx snapshot --faction uef --units UEL0001 --out /tmp/signoff/p144"
+source = "Phase 144 heading: awaiting the owner's sign-off; Open: the owner's sign-off after playing."
+state = "open"
+note = ""
+
+[[item]]
+id = "p218-clip-strips"
+phase = 218
+faction = "all"
+area = "motion"
+kind = "look"
+look = "Upgrade, deploy, open and take-off clips play at FA's moments (strips judged by eye against the FA Lua only)."
+how = "Run the strip tool and look at the strips; in game, watch a T3 artillery unpack."
+scene = "map SCMP_001; armies uef uef; line UEL0304 XEL0305; camera 90 1.1"
+tool = "farust anim --clip-strips --out /tmp/signoff/p218"
+source = "Phase 218, Open points for the owner: look at the strips."
+state = "open"
+note = ""
+
+[[item]]
+id = "p218-bone-layering"
+phase = 218
+faction = "all"
+area = "motion"
+kind = "decision"
+look = "Is per-bone layering (needed for the holding clips on walkers and air units, now waived) worth a phase?"
+how = "No scene: a planning decision."
+options = ["yes, plan a phase", "no, keep the waivers"]
+source = "Phase 218, Open points for the owner: decide whether per-bone layering is worth a phase."
+state = "open"
+note = ""
+
+[[item]]
+id = "p218-silo-hatch"
+phase = 218
+faction = "all"
+area = "motion"
+kind = "decision"
+look = "Should the silo-hatch timing (FA opens the hatch before it fires; the sim launches at once) move into the sim?"
+how = "No scene: a rules decision."
+options = ["yes, in a rules phase", "no, keep it visual only"]
+source = "Phase 218, Open points for the owner: decide whether the silo-hatch timing should move into the sim."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- building looks
+
+[[item]]
+id = "p202-seraphim-build"
+phase = 202
+faction = "seraphim"
+area = "build"
+kind = "look"
+look = "Seraphim structures being built look like FA's Seraphim build (not the UEF one); compare with FA's game."
+how = "A Seraphim engineer builds a power generator and a land factory."
+scene = "map SCMP_001; armies seraphim seraphim; build XSB1101 XSB0101; camera 45 0.9"
+tool = "farust build-looks snapshot --faction seraphim --out /tmp/signoff/p202"
+source = "Phase 202, Open points for the owner: compare Seraphim and Aeon builds with FA's game."
+state = "open"
+note = ""
+
+[[item]]
+id = "p202-aeon-build"
+phase = 202
+faction = "aeon"
+area = "build"
+kind = "look"
+look = "Aeon structures rise from the mercury pool like FA's; compare with FA's game."
+how = "An Aeon engineer builds a power generator and a land factory."
+scene = "map SCMP_001; armies aeon aeon; build UAB1101 UAB0101; camera 45 0.9"
+tool = "farust build-looks snapshot --faction aeon --out /tmp/signoff/p202"
+source = "Phase 202, Open points for the owner: compare Seraphim and Aeon builds with FA's game."
+state = "open"
+note = ""
+
+[[item]]
+id = "p202-seraphim-brightness"
+phase = 202
+faction = "seraphim"
+area = "build"
+kind = "decision"
+look = "Should the Seraphim build look be brighter (the falloff row), and does the visible step at 100 % bother?"
+how = "Watch a Seraphim structure finish."
+scene = "map SCMP_001; armies seraphim seraphim; build XSB1101; camera 40 0.9"
+options = ["fine as is", "brighter (falloff row)", "remove the step at 100 %"]
+source = "Phase 202, Open points for the owner: say if the Seraphim build should be brighter (the falloff row) or the 100 % step bothers."
+state = "open"
+note = ""
+
+[[item]]
+id = "p159-aeon-beams"
+phase = 159
+faction = "aeon"
+area = "build"
+kind = "look"
+look = "Aeon build beams: glow plus two material strands aimed at the base, ending in the mercury pool."
+how = "An Aeon engineer builds a land factory, close camera."
+scene = "map SCMP_001; armies aeon aeon; build UAB0101; camera 40 0.9"
+tool = "farust aeon-pool snapshot --out /tmp/signoff/p159"
+source = "Phase 159, Aeon beam material and Aeon mercury pool: look awaiting owner."
+state = "open"
+note = ""
+
+[[item]]
+id = "p219-tarmac-pads"
+phase = 219
+faction = "all"
+area = "build"
+kind = "look"
+look = "Tarmac pads under FA structures match the owner's base shots (FA's Display.Tarmacs decal)."
+how = "A UEF base with factory, generators and storage; compare with your FA base shots (R-24 to R-35)."
+scene = "map SCMP_001; armies uef uef; spawn 0 UEB0101 1; spawn 0 UEB1101 3; spawn 0 UEB1105 1; camera 70 1.0"
+source = "Phase 219 heading: look awaits the owner's base shots; Phase 159 building ground pads (R-24 ... R-35)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p191-construction-content"
+phase = 191
+faction = "all"
+area = "build"
+kind = "look"
+look = "Bloom, Lattice and Rustborn each have their own construction look in a live skirmish."
+how = "A content-faction engineer builds a structure (repeat with each faction)."
+scene = "map SCMP_001; armies bloom lattice; build BLOOM_SUN_SPIRE BLOOM_LAND_NURSERY; camera 45 0.9"
+reference = "docs/art/phase191/construction_bloom.png"
+source = "Phase 191, Not verified: the look in a live skirmish by the owner."
+state = "open"
+note = ""
+
+[[item]]
+id = "p191-commander-symbol"
+phase = 191
+faction = "all"
+area = "units"
+kind = "look"
+look = "Was the commander octagon the 'experimental logo' you meant? The content commanders now have their own symbol."
+how = "Select a content commander and zoom out to the strategic icons."
+scene = "map SCMP_001; armies rustborn bloom; spawn 0 RUSTBORN_FOREMAN 1; spawn 1 BLOOM_GARDENER 1; select RUSTBORN_FOREMAN; camera 260 1.2"
+reference = "docs/art/phase191/symbols_before_after_zoom260.png"
+source = "Phase 191, Not verified: which symbol the owner meant. The commander octagon is the most likely reading but was not confirmed."
+state = "open"
+note = ""
+
+[[item]]
+id = "p191-bundled-default"
+phase = 191
+faction = "all"
+area = "menus"
+kind = "decision"
+look = "Enable the bundled factions by default? It changes the mod set multiplayer peers must have, and replays record it (a protocol / replay decision)."
+how = "No scene: a release decision."
+options = ["keep them opt-in", "enable by default (protocol / replay change)"]
+source = "Phase 191, Not changed: whether the bundled factions are enabled by default ... needs a protocol / replay decision."
+state = "open"
+note = ""
+
+[[item]]
+id = "p162-adjacency-cables"
+phase = 162
+faction = "all"
+area = "build"
+kind = "look"
+look = "Adjacency links look like FA's cables: routed thin wires with node pegs, readable at play zoom."
+how = "A land factory with generators flush against it."
+scene = "map SCMP_001; armies uef uef; spawn 0 UEB0101 1; spawn 0 UEB1101 2; camera 60 1.0"
+tool = "farust adjacency snapshot --out /tmp/signoff/p162"
+source = "Phase 162 heading: look awaiting owner; Phase 159 adjacency links (R-08)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p145-adjacency-economy"
+phase = 145
+faction = "all"
+area = "build"
+kind = "play"
+look = "Adjacency is visible in play: a generator flush against a factory lowers its energy drain on the economy bar."
+how = "Build a T1 generator flush against a building land factory and watch the economy bar."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 145 heading: owner confirmation in play pending."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- motion and structures
+
+[[item]]
+id = "p201-cybran-radar"
+phase = 201
+faction = "cybran"
+area = "motion"
+kind = "look"
+look = "Cybran radars: the mast stands upright, the three dishes swing (no spinning mast)."
+how = "Cybran T1 / T2 / T3 radars, close camera."
+scene = "map SCMP_001; armies cybran cybran; spawn 0 URB3101 1; spawn 0 URB3201 1; spawn 0 URB3104 1; camera 45 0.9"
+source = "Phase 201 heading: awaiting the owner's look check; Not verified: the look in a live match."
+state = "open"
+note = ""
+
+[[item]]
+id = "p201-storage-tanks"
+phase = 201
+faction = "all"
+area = "motion"
+kind = "look"
+look = "Mass and energy storages show their fill: tanks low when empty, raised when full, never sliding sideways."
+how = "FA T1 storages of all four factions; spend or fill the stores and watch."
+scene = "map SCMP_001; armies uef cybran; spawn 0 UEB1105 1; spawn 0 UEB1106 1; spawn 1 URB1105 1; spawn 1 URB1106 1; camera 50 0.9"
+source = "Phase 201, third item: Not verified: the look in a match, and that FA's offsets are metres along the bone's own axes."
+state = "open"
+note = ""
+
+[[item]]
+id = "p201-bulldozer"
+phase = 201
+faction = "rustborn"
+area = "motion"
+kind = "look"
+look = "The Rustborn bulldozer's blade no longer spins like a propeller."
+how = "A Rustborn bulldozer driving around."
+scene = "map SCMP_001; armies rustborn uef; spawn 0 RUSTBORN_BULLDOZER 2; select RUSTBORN_BULLDOZER; camera 35 0.9"
+source = "Phase 201, fourth item: Not verified in a match."
+state = "open"
+note = ""
+
+[[item]]
+id = "p210-shield-generators"
+phase = 210
+faction = "all"
+area = "motion"
+kind = "look"
+look = "FA shield generators get their shield-on rotators, clips and effects; nothing else moves by bone name."
+how = "T2 shield generators of the four FA factions."
+scene = "map SCMP_001; armies uef aeon; spawn 0 UEB4202 1; spawn 1 UAB4202 1; spawn 0 UEB4301 1; spawn 1 UAB4301 1; camera 60 0.95"
+source = "Phase 210 heading: awaiting the owner's look check; Not verified: no live look in the game."
+state = "open"
+note = ""
+
+[[item]]
+id = "p212-content-turrets"
+phase = 212
+faction = "all"
+area = "motion"
+kind = "look"
+look = "Content units turn their turret toward the target with a slew; the removed second motions are gone."
+how = "A firing line of Bloom units (repeat with Lattice / Rustborn if wanted)."
+scene = "map SCMP_001; armies bloom uef; line BLOOM_THORNBACK BLOOM_THORNBACK BLOOM_LANCER_BEETLE BLOOM_SIEGESHELL; camera 70 1.1"
+source = "Phase 212 heading: awaiting the owner's look check; Not verified: no live match watched."
+state = "open"
+note = ""
+
+[[item]]
+id = "p212-aircraft-cone"
+phase = 212
+faction = "all"
+area = "combat"
+kind = "decision"
+look = "Rules phase for the 6 fixed-mount content aircraft (forward fire cone) and a yaw slew for the 12 non-turreted units with a rig turret?"
+how = "No scene: a rules decision."
+options = ["plan the rules phase", "leave as is"]
+source = "Phase 212, Open for the owner: rules phase (not done here, it would change the sim)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p179-idle-content"
+phase = 179
+faction = "all"
+area = "motion"
+kind = "look"
+look = "Content factions' economy structures have idle life in play (and FA power generators move)."
+how = "Power structures of the three content factions."
+scene = "map SCMP_001; armies bloom rustborn; spawn 0 BLOOM_SUN_SPIRE 2; spawn 1 RUSTBORN_GENERATOR 2; camera 50 0.9"
+source = "Phase 179, Open 6: the owner's look check of the content factions' idle life in play; PLAY-SESSION.md Phase 179 row."
+state = "open"
+note = ""
+
+[[item]]
+id = "p192-cybran-structures"
+phase = 192
+faction = "cybran"
+area = "motion"
+kind = "look"
+look = "Cybran factory doors cycle right in a live skirmish (the 60 fps door cycle the owner saw)."
+how = "A Cybran land factory producing tanks."
+scene = "map SCMP_001; armies cybran uef; spawn 0 URB0101 1; select URB0101; camera 45 0.9"
+source = "Phase 192, Not verified: the look in a live skirmish by the owner."
+state = "open"
+note = ""
+
+[[item]]
+id = "p151-motion-feel"
+phase = 151
+faction = "all"
+area = "motion"
+kind = "play"
+look = "Motion and animation feel: turning, acceleration, walking, group moves."
+how = "Move groups of land units around in a skirmish."
+scene = "map SCMP_001; armies cybran uef; skirmish"
+source = "Phase 151 heading: owner feel check awaiting owner."
+state = "open"
+note = ""
+
+[[item]]
+id = "p139-ground-contact"
+phase = 139
+faction = "all"
+area = "units"
+kind = "play"
+look = "Units and structures touch the ground everywhere (no floating), also on slopes."
+how = "Play a skirmish and look at units close up."
+scene = "map SCMP_001; armies uef aeon; skirmish"
+source = "Phase 139 heading: awaiting the owner's play check."
+state = "open"
+note = ""
+
+[[item]]
+id = "p159-unit-scale"
+phase = 159
+faction = "all"
+area = "units"
+kind = "look"
+look = "Unit scale: the engineer is smaller than the ACU, T1 tanks at FA's ratio."
+how = "ACU, engineer and T1 tank of each FA faction side by side."
+scene = "map SCMP_001; armies uef cybran; spawn 0 UEL0001 1; spawn 0 UEL0105 1; spawn 0 UEL0201 1; spawn 1 URL0001 1; spawn 1 URL0105 1; spawn 1 URL0107 1; camera 45 1.0"
+source = "Phase 159 status: every visual sign-off below waits for the owner (unit scale fixed)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p159-air-fuel"
+phase = 159
+faction = "all"
+area = "units"
+kind = "play"
+look = "Aircraft fuel durations (FA's FuelUseTime 1:1): does it feel too short in play?"
+how = "Keep aircraft on patrol in a skirmish and watch them return to refuel."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 159, Aircraft fuel: how it feels in play is the owner's call."
+state = "open"
+note = ""
+
+[[item]]
+id = "p159-own-shots-fog"
+phase = 159
+faction = "all"
+area = "combat"
+kind = "decision"
+look = "Enemy shots in the fog are hidden now; should your own shot effects be hideable too (a separate option)?"
+how = "No scene: an option decision."
+options = ["no option (own and allied shots always show)", "add an option to hide them"]
+source = "Phase 159, Shot effects visible through fog: open point: whether the owner also wants his own shot effects hidden."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- content art
+
+[[item]]
+id = "p184-pilots-bloom"
+phase = 184
+faction = "bloom"
+area = "units"
+kind = "look"
+look = "Bloom pilot units (Thornback, Wasp, Land Nursery) to the art standard: detail, edges, visible weapons, motion."
+how = "Pilot units at play zoom; the committed sheets show close-ups and before / after."
+scene = "map SCMP_001; armies bloom uef; spawn 0 BLOOM_THORNBACK 2; spawn 0 BLOOM_WASP 1; spawn 0 BLOOM_LAND_NURSERY 1; camera 40 0.95"
+reference = "docs/art/phase184/bloom_thornback.png"
+source = "Phase 184: the owner's look check of the nine sheets gates 185-187; Not verified: no owner look check yet."
+state = "open"
+note = ""
+
+[[item]]
+id = "p184-pilots-lattice"
+phase = 184
+faction = "lattice"
+area = "units"
+kind = "look"
+look = "Lattice pilot units (Needle, Prism Drone, Land Matrix) to the art standard."
+how = "Pilot units at play zoom; the committed sheets show close-ups."
+scene = "map SCMP_001; armies lattice uef; spawn 0 LATTICE_NEEDLE 2; spawn 0 LATTICE_PRISM_DRONE 1; spawn 0 LATTICE_LAND_MATRIX 1; camera 40 0.95"
+reference = "docs/art/phase184/lattice_needle.png"
+source = "Phase 184: the owner's look check of the nine sheets."
+state = "open"
+note = ""
+
+[[item]]
+id = "p184-pilots-rustborn"
+phase = 184
+faction = "rustborn"
+area = "units"
+kind = "look"
+look = "Rustborn pilot units (Clanker, Buzzard, Generator) to the art standard."
+how = "Pilot units at play zoom; the committed sheets show close-ups."
+scene = "map SCMP_001; armies rustborn uef; spawn 0 RUSTBORN_CLANKER 2; spawn 0 RUSTBORN_BUZZARD 1; spawn 0 RUSTBORN_GENERATOR 1; camera 40 0.95"
+reference = "docs/art/phase184/rustborn_clanker.png"
+source = "Phase 184: the owner's look check of the nine sheets."
+state = "open"
+note = ""
+
+[[item]]
+id = "p185-bloom-roster"
+phase = 185
+faction = "bloom"
+area = "units"
+kind = "look"
+look = "Whole Bloom roster; known weak spots: Gnat team area, Seedling nozzles, Spitter bladders, Hydra Bloom heads, Glider speckle, small Lilypad / Eel, T2 / T3 sharing T1 art."
+how = "Look at the six batch sheets, then the units in play."
+scene = "map SCMP_001; armies bloom uef; spawn 0 BLOOM_GNAT 2; spawn 0 BLOOM_SEEDLING 1; spawn 0 BLOOM_SPITTER 1; spawn 0 BLOOM_HYDRA_BLOOM 1; camera 45 0.95"
+reference = "docs/art/phase185/batch1_land_t1_t2.png"
+source = "Phase 185 heading: awaiting the owner's look check; Known weak spots (for the owner's look check)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p186-rustborn-roster"
+phase = 186
+faction = "rustborn"
+area = "units"
+kind = "look"
+look = "Whole Rustborn roster; weaker by eye: small plain smoke truck, bulldozer blade as slats, short junk bomber, shared meshes across tiers."
+how = "Look at the six batch sheets, then the units in play."
+scene = "map SCMP_001; armies rustborn uef; spawn 0 RUSTBORN_SMOKE_TRUCK 1; spawn 0 RUSTBORN_BULLDOZER 1; spawn 0 RUSTBORN_JUNK_BOMBER 1; spawn 0 RUSTBORN_LAND_CRAWLER_T1 1; camera 45 0.95"
+reference = "docs/art/phase186/batch1_land_core.png"
+source = "Phase 186 heading: awaiting the owner's look check; Not verified: weaker units by eye."
+state = "open"
+note = ""
+
+[[item]]
+id = "p187-lattice-roster"
+phase = 187
+faction = "lattice"
+area = "units"
+kind = "look"
+look = "Whole Lattice roster to the art standard (readability on the darkest grounds went to the Phase 188 rim light)."
+how = "Look at the six batch sheets, then the units in play."
+scene = "map SCMP_001; armies lattice uef; spawn 0 LATTICE_SPARK 2; spawn 0 LATTICE_GLINT 1; spawn 0 LATTICE_SHARD 1; spawn 0 LATTICE_LANCET 1; camera 45 0.95"
+reference = "docs/art/phase187/batch1.png"
+source = "Phase 187 heading: awaiting the owner's look check."
+state = "open"
+note = ""
+
+[[item]]
+id = "p130-scaffold"
+phase = 130
+faction = "all"
+area = "modding"
+kind = "look"
+look = "The faction modding kit scaffold's placeholder art and synthesised cues in a live game."
+how = "Make a faction with the kit (farust faction new ...), enable it and start a skirmish with it."
+source = "Phase 130: the owner has not looked at the scaffold's placeholder art or listened to its synthesised cues in a live game."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- terrain, water, readability
+
+[[item]]
+id = "p146-terrain-light"
+phase = 146
+faction = "all"
+area = "terrain"
+kind = "look"
+look = "Terrain lighting: maps are not too dark (Varga Pass stays dark by FA's data, now with relief and lava visible); no unit-sized dark blotches."
+how = "Varga Pass (SCMP_023) at play zoom; also Seton's Clutch."
+scene = "map SCMP_023; armies uef cybran; skirmish"
+source = "Phase 146 heading: owner confirmation in play pending."
+state = "open"
+note = ""
+
+[[item]]
+id = "p153-water-sky"
+phase = 153
+faction = "all"
+area = "water"
+kind = "look"
+look = "Water, sky, shadows and atmosphere: sky colours, wave size and density, tree fall and fire, contact blob strength."
+how = "Seton's Clutch shoreline at play zoom."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+source = "Phase 153, Open: owner verdict in play (sky colours, wave size / density, tree fall and fire look, contact blob strength)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p140-readability"
+phase = 140
+faction = "all"
+area = "units"
+kind = "look"
+look = "Units are readable close up and zoomed out, on light and dark ground."
+how = "Play zoom and far zoom on a skirmish map."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 140, Open (owner): owner confirmation in play pending."
+state = "open"
+note = ""
+
+[[item]]
+id = "p140-outline-default"
+phase = 140
+faction = "all"
+area = "units"
+kind = "decision"
+look = "Should the unit outline option become the default (meshes then pass the readability gate everywhere)?"
+how = "Options -> Graphics: try the unit outline on and off in a match."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+options = ["keep it off (FA look)", "make it the default"]
+source = "Phase 140, Open (owner): decide whether the outline becomes the default."
+state = "open"
+note = ""
+
+[[item]]
+id = "p141-strategic-zoom"
+phase = 141
+faction = "all"
+area = "units"
+kind = "look"
+look = "Strategic zoom: FA's NATO-style icons with the right choice and size; a big battle stays readable fully zoomed out."
+how = "Zoom fully out over two armies."
+scene = "map SCMP_001; armies uef cybran; spawn 0 UEL0201 8; spawn 1 URL0107 8; spawn 0 UEL0103 4; camera 600 1.2"
+source = "Phase 141 heading: awaiting the owner's sign-off."
+state = "open"
+note = ""
+
+[[item]]
+id = "p209-seabed-walkers"
+phase = 209
+faction = "all"
+area = "water"
+kind = "look"
+look = "Seabed walkers (ACUs, Monkeylord, Fatboy ...) walk on the sea bed, not on the surface."
+how = "Send a commander into the lake."
+scene = "map SCMP_001; armies cybran uef; water; spawn 0 URL0402 1; spawn 0 URL0001 1; select all; camera 90 1.0"
+source = "Phase 209, Not verified: not watched in a live match."
+state = "open"
+note = ""
+
+[[item]]
+id = "p209-layer-rules"
+phase = 209
+faction = "all"
+area = "water"
+kind = "decision"
+look = "Take FA's layer rules (Seabed layer, FireTargetLayerCapsTable) in Phase 222?"
+how = "No scene: a rules decision."
+options = ["yes, FA's layer rules in 222 (recommended, FA parity)", "no"]
+source = "Phase 209, Owner decisions (1): take FA's layer rules as above in 222."
+state = "open"
+note = ""
+
+[[item]]
+id = "p209-ai-threat"
+phase = 209
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "If yes: do the AI threat changes ship in the same rules bump or one after?"
+how = "No scene: a rules decision."
+options = ["same rules bump", "one bump after"]
+source = "Phase 209, Owner decisions (2)."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- HUD and controls
+
+[[item]]
+id = "p172-economy-glance"
+phase = 172
+faction = "all"
+area = "hud"
+kind = "play"
+look = "Can you read your economy at a glance? Alerts readable, Alt+Space jumps right, health / shield bars right in live play."
+how = "Play a skirmish; get attacked once."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 172: owner hands-on play check; PLAY-SESSION.md Phase 172 row."
+state = "open"
+note = ""
+
+[[item]]
+id = "p142-hud-play"
+phase = 142
+faction = "all"
+area = "hud"
+kind = "play"
+look = "In-game HUD: panel sizes and layout match FA in play (2-3 skirmishes, complaints with F9)."
+how = "Play a skirmish; press F9 on anything that looks wrong."
+scene = "map SCMP_001; armies cybran uef; skirmish"
+source = "Phase 142 heading: awaiting the owner's play check."
+state = "open"
+note = ""
+
+[[item]]
+id = "p143-controls"
+phase = 143
+faction = "all"
+area = "controls"
+kind = "play"
+look = "A full game without a control that behaves unlike FA (clicks, box select, hover targets, keys)."
+how = "Play a full skirmish."
+scene = "map SCMP_001; armies uef aeon; skirmish"
+source = "Phase 143 heading: awaiting the owner's sign-off; Open: the owner's sign-off after playing."
+state = "open"
+note = ""
+
+[[item]]
+id = "p173-queue-area"
+phase = 173
+faction = "all"
+area = "controls"
+kind = "play"
+look = "Queue editing and area orders in one full skirmish."
+how = "Drag a waypoint, Shift+right-click into a queue, area reclaim / repair with Ctrl+RMB."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 173, Open: one full skirmish using queue editing and area orders."
+state = "open"
+note = ""
+
+[[item]]
+id = "p173-split-out"
+phase = 173
+faction = "all"
+area = "controls"
+kind = "decision"
+look = "Is a rules bump wanted for waypoint deletion and factory-queue drag reorder (with the waived UI-PARITY 5 / 6 / 62 items)?"
+how = "No scene: a rules decision."
+options = ["yes, one rules bump", "no, keep them reported only"]
+source = "Phase 173, Open: plus the two split-out items above if a rules bump is wanted."
+state = "open"
+note = ""
+
+[[item]]
+id = "p174-hints"
+phase = 174
+faction = "all"
+area = "hud"
+kind = "play"
+look = "First match with hints on (wording, timing); the FA key preset with FA muscle memory."
+how = "Options -> hints on, key preset FA; play a short skirmish."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 174, Open: one first match with hints on, and a look at the FA preset with FA muscle memory."
+state = "open"
+note = ""
+
+[[item]]
+id = "p149-symbol-defaults"
+phase = 149
+faction = "all"
+area = "hud"
+kind = "decision"
+look = "Pick the defaults of 'Symbols instead of unit pictures' and 'Unit symbols on the battlefield' (both ship off, FA's look)."
+how = "Options -> Interface: try both in a match."
+scene = "map SCMP_001; armies bloom uef; skirmish"
+options = ["both off (FA look)", "panel symbols on", "battlefield symbols on", "both on"]
+source = "Phase 149, Open: the owner picks the defaults of the two new options and confirms in play."
+state = "open"
+note = ""
+
+[[item]]
+id = "p195-team-share"
+phase = 195
+faction = "all"
+area = "hud"
+kind = "look"
+look = "Team resource sharing: the share panel (Ctrl+Shift+T) and the flows on the economy bar in a team game."
+how = "A 2v2 with an AI ally; open the share panel and give a share."
+source = "Phase 195 heading: awaiting the owner's look check; PLAY-SESSION.md Phase 195 row."
+state = "open"
+note = ""
+
+[[item]]
+id = "p111-gamepad"
+phase = 111
+faction = "all"
+area = "controls"
+kind = "play"
+look = "The tutorial and a skirmish on a real pad / Steam Deck: stick feel, radial timing, snap radius."
+how = "Connect a pad; play the tutorial, then a skirmish."
+source = "Phase 111, Open: play the tutorial and a skirmish on a real pad / Steam Deck."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- menus and UI sign-off
+
+[[item]]
+id = "p176-session-1"
+phase = 176
+faction = "all"
+area = "menus"
+kind = "task"
+look = "Play session 1 of docs/PLAY-SESSION.md (English, 1920x1080): menus, one campaign op, a 2v2 skirmish, a replay, with F9 reports."
+how = "Follow docs/PLAY-SESSION.md, session 1."
+source = "Phase 176, Open (owner only): the two play sessions in docs/PLAY-SESSION.md, with F9 reports (they include the look checks for 172, 173, 179, 180 and 181)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p176-session-2"
+phase = 176
+faction = "all"
+area = "menus"
+kind = "task"
+look = "Play session 2 of docs/PLAY-SESSION.md (German, 1280x800): menus in German, a short match, F9 in a match and a menu."
+how = "Follow docs/PLAY-SESSION.md, session 2."
+source = "Phase 176, Open (owner only): the two play sessions."
+state = "open"
+note = ""
+
+[[item]]
+id = "p176-u25-content-text"
+phase = 176
+faction = "all"
+area = "menus"
+kind = "decision"
+look = "U-25: translate the content text (achievements, briefings, lore, changelog, tips; 2910 strings) per language, or waive it as English-only?"
+how = "Look at an achievement or briefing in German."
+options = ["translate per language", "waive: content text English-only"]
+source = "Phase 176, Open (owner only): U-25 (content text in English): translate per language or waive as English-only; Phase 168 Open (4)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p176-issue-rows"
+phase = 176
+faction = "all"
+area = "menus"
+kind = "decision"
+look = "Close or waive the remaining rows of docs/UI-ISSUES.md and docs/HUD-ISSUES.md (including the waived ones)."
+how = "Read both issue lists."
+options = ["accept the lists as they stand", "reopen named rows (note them)"]
+source = "Phase 176, Open (owner only): the remaining HUD-ISSUES rows: close or waive; Phase 142 exit."
+state = "open"
+note = ""
+
+[[item]]
+id = "p176-finished-product"
+phase = 176
+faction = "all"
+area = "menus"
+kind = "decision"
+look = "Sign off menus and HUD as finished product for 1.0."
+how = "After both play sessions."
+options = ["signed off", "not yet (note what is missing)"]
+source = "Phase 176, Open (owner only): sign-off of menus and HUD as finished product for 1.0."
+state = "open"
+note = ""
+
+[[item]]
+id = "p168-menu-walk"
+phase = 168
+faction = "all"
+area = "menus"
+kind = "task"
+look = "Owner menu walkthrough, about 15 minutes, with F9."
+how = "Checklist in docs/UI-ISSUES.md / docs/PLAY-SESSION.md."
+source = "Phase 168 heading: the owner menu walkthrough is open; Open (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p169-backdrop"
+phase = 169
+faction = "all"
+area = "menus"
+kind = "decision"
+look = "Pick the main-menu backdrop."
+how = "The three candidates are in docs/phase169/backdrops/."
+options = ["horizon", "emblems", "battle"]
+reference = "docs/phase169/main_play_us_1920x1080.png"
+source = "Phase 169, Open (1): owner picks the backdrop (horizon / emblems / battle, docs/phase169/backdrops/)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p169-hub"
+phase = 169
+faction = "all"
+area = "menus"
+kind = "look"
+look = "The front-end hub layout (Play, Online, Library, Commander) reads well."
+how = "Start the game and walk the hubs."
+reference = "docs/phase169/main_library_us_1920x1080.png"
+source = "Phase 169, Open (1): ... and confirms the hub layout."
+state = "open"
+note = ""
+
+[[item]]
+id = "p170-widgets"
+phase = 170
+faction = "all"
+area = "menus"
+kind = "look"
+look = "Type Chinese / Korean with an IME into a text field; open a few dropdowns by mouse and keyboard."
+how = "Any menu text field (player name, chat) and the Options dropdowns."
+source = "Phase 170, Open (1): owner menu check."
+state = "open"
+note = ""
+
+[[item]]
+id = "p171-lobby"
+phase = 171
+faction = "all"
+area = "menus"
+kind = "look"
+look = "The new skirmish map browser and slot row."
+how = "Play -> Skirmish."
+source = "Phase 171, Open (1): owner menu check of the new browser / slot row."
+state = "open"
+note = ""
+
+[[item]]
+id = "p128-faction-presentation"
+phase = 128
+faction = "all"
+area = "menus"
+kind = "look"
+look = "Faction Select screen, per-faction Modern HUD panel tints and the three tutorial challenges, interactively."
+how = "Skirmish -> faction select; play each content faction briefly; Challenges -> the three tutorials."
+source = "Phase 128, Open (awaiting owner look/listen review): visual review in live play."
+state = "open"
+note = ""
+
+[[item]]
+id = "p128-voices"
+phase = 128
+faction = "all"
+area = "sound"
+kind = "decision"
+look = "Keep the non-verbal synthesised faction voice signatures, or later swap in spoken recordings / licensed TTS?"
+how = "Listen to the content factions' announcer and unit voices in play."
+scene = "map SCMP_001; armies bloom lattice; skirmish"
+options = ["keep the non-verbal signatures", "swap in spoken recordings / TTS later"]
+source = "Phase 128, Open: audio listening review ... decide whether to keep the non-verbal faction voice signatures or later swap in original spoken recordings."
+state = "open"
+note = ""
+
+[[item]]
+id = "p137-nemesis-ui"
+phase = 137
+faction = "all"
+area = "menus"
+kind = "play"
+look = "Nemesis difficulty and its screens in a running game (seen by nobody yet)."
+how = "Skirmish -> opponent Nemesis; play a match and look at the between-match screens."
+source = "Phase 137, Not seen in a running game by anyone yet: owner play check pending."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- AI power (Phase 204)
+
+[[item]]
+id = "p204-ai-base-power"
+phase = 204
+faction = "all"
+area = "ai"
+kind = "play"
+look = "The AI now puts its generators flush against its factories and in compact rows, and stops piling up T1 generators once T2 / T3 power stands. Does the base look right, and can its units still get out?"
+how = "Play against a normal and a hard AI for 20 minutes and scout its base at 10 and 20 min; or look at the before / after stills under /tmp/p204-stills if they still exist."
+scene = ""
+scratch = "/tmp/p204-stills/aeon-10min-after.png"
+tool = "farust ai-tune power"
+source = "Phase 204, owner report 2026-12-13 (generators not next to the factories, too many low-tier ones); decision 1 (the proposed exit numbers)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p204-normal-stronger"
+phase = 204
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "With the power changes the normal AI is clearly stronger: +12 to +18 points against hard and nemesis in the matrix, and easy fell further behind every level (3 to 10 %). Keep that or restore the old gaps?"
+how = "No scene: a tuning decision. See the matrix in the Phase 204 section."
+scene = ""
+options = ["keep normal as it is now", "tune normal down to the old gap", "also lift easy"]
+source = "Phase 204, decisions for the owner (2) and (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p204-balance-sample-gate"
+phase = 204
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The balance-patch sample (sample-striker) now fails one of its own gates: uef vs cybran moves 50.0 to 66.7 %, over its 15-point limit (4 of 24 games), because the unpatched pairing now starts at 50 %. Leave the sample or change it?"
+how = "farust balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic"
+scene = ""
+options = ["leave the sample as is", "re-tune the sample's gates"]
+source = "Phase 204, decisions for the owner (5)."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- AI air war (Phase 205)
+
+[[item]]
+id = "p205-ai-air-war"
+phase = 205
+faction = "all"
+area = "ai"
+kind = "play"
+look = "The AI now flies on land maps too: an air scout once its air factory stands, bombers and gunships in pairs against extractors, engineers and lone structures away from its flak, interceptors and mobile anti-air once you fly. Does it fight in the air, and does its land opening still hold?"
+how = "Play a land map (e.g. SCMP_016) against a normal and a hard AI for 20 minutes; fly a few bombers at its extractors around minute 8 to 12. Or look at the stills under /tmp/p205-stills if they still exist."
+scene = ""
+scratch = "/tmp/p205-stills/uef-base-anti-air-09m48.png"
+tool = "farust ai-tune air"
+source = "Phase 205, owner report 2026-12-13 (\"they dont fight with aircrafts\"); open point 1 (the proposed exit numbers)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p205-exit-numbers"
+phase = 205
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Proposed exit numbers for the air war (land maps, four FA factions pooled): at 10 min at least 60 % of normal-and-up armies fly with sorties and air damage above zero; at 20 min at least 80 % fly, 5 sorties, 2 000 damage dealt by air and 2 enemy aircraft shot down per army. Accept them?"
+how = "No scene: see the before / after tables in the Phase 205 section (farust ai-tune air)."
+scene = ""
+options = ["accept", "raise them", "lower them"]
+source = "Phase 205, open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p205-level-gaps"
+phase = 205
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The air war made every level from normal up stronger against its pre-change self (55 to 73 % score). In the level matrix normal gained 5 to 6 points against hard, fortress and nemesis (now 23 to 31 %), and fortress moved 6.7 points further ahead of hard. normal already plays a lighter air war (half the share, no queue jump for the first air factory, its full first land wave first), which gave back half of what the full air war cost. Keep, or give normal less air to restore the old gaps?"
+how = "No scene: a tuning decision. See the matrix in the Phase 205 section."
+scene = ""
+options = ["keep the levels as they are now", "give normal less air", "give normal no strike planes"]
+source = "Phase 205, open points for the owner (2)."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- shields
+
+[[item]]
+id = "p220-shield-looks"
+phase = 220
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Each FA faction's shield bubble under fire: the bubble look per faction, the impact patch where a shot hits, the bubble gone while the shield is down and back at once. The Aeon bubble may be too dark on a bright map."
+how = "Build a T2 or T3 shield per faction and shoot at it; or look at the crops under /tmp/p220 if they still exist."
+scene = ""
+scratch = "/tmp/p220/crop_aeon_0.png"
+tool = "farust shield-fx parity --check"
+source = "Phase 220, Open for the owner: look check of the strips (Aeon darkness above all)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p220-personal-shields"
+phase = 220
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Personal shields (Obsidian, Titan, ACU / SCU shield upgrades) are drawn as a shell on the unit's own body, not as a bubble."
+how = "Spawn an Aeon Obsidian (UAL0202) and a UEF Titan (UEL0303) and shoot at them."
+scene = ""
+scratch = "/tmp/p220/crop_personal.png"
+source = "Phase 220, table row 'Personal on the unit's mesh'."
+state = "open"
+note = ""
+
+[[item]]
+id = "p220-aeon-sky-cube"
+phase = 220
+faction = "aeon"
+area = "combat"
+kind = "decision"
+look = "The Aeon shield reflects a sky gradient made from the fog colour, so it is darker than FA's on a bright map. Wire the map's real sky cube into it?"
+how = "Compare an Aeon shield on a bright map with FA."
+scene = ""
+options = ["keep the gradient", "use the map's sky cube"]
+source = "Phase 220, Open for the owner."
+state = "open"
+note = ""
+
+[[item]]
+id = "p220-shield-rules-first"
+phase = 220
+faction = "all"
+area = "combat"
+kind = "decision"
+look = "Two shield rules differ from FA and change fights most: one splash shell drains a shield once for every unit under it (FA: once per shell), and nukes are absorbed by shields (FA: strategic missiles pass through). Do these two go first in the rules arc?"
+how = "No scene: a rules decision. See the sim deltas 8 and 9 in the Phase 220 section."
+scene = ""
+options = ["yes, first in Arc AG", "with the rest of the shield rules later"]
+source = "Phase 220, Open for the owner; Sim deltas 8 and 9."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- sound
+
+[[item]]
+id = "p150-match-mix"
+phase = 150
+faction = "all"
+area = "sound"
+kind = "listening"
+look = "Listen to a 10-minute match mix: acknowledgements, weapons, construction, ambient, warnings, music, nuke siren."
+how = "Play the rendered mix if it still exists, or record one: farust audio trace --skirmish SCMP_001 --ticks 6000; or just listen in a match."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+scratch = "/tmp/farust-phase150-match-mix.wav"
+tool = "farust audio mix-check"
+source = "Phase 150, Done: ... owner has not yet listened to the mix; Phase 221 says Phase 150 awaits the owner's listening review."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-fight-mix"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "listening"
+look = "Listen to a fight before and after Phase 221: each weapon its own fire sound, beams that start, hold and stop once, impacts by what was hit, movement start / loop / stop, unit deaths."
+how = "Play the two rendered mixes if they still exist, then work through the per-faction listening list in the Phase 221 section in a match."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+scratch = "/tmp/farust-phase221/fight_after_scmp009_t3500-4700.wav"
+tool = "farust audio coverage --keys --check"
+source = "Phase 221 heading: nothing listened to, awaiting the owner; the listening list per faction in its section."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-structure-hums"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "listening"
+look = "Are the constant hums of finished structures (power, mass, shields) too present in a base?"
+how = "Stand the camera in a finished base with generators, extractors and a shield and listen for a minute."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+source = "Phase 221, decisions for the owner (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-voice-limits"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "decision"
+look = "Two voice-line limits are proposals because FA has no rule for them: 'shield down' at most every 60 s; 'storage low' and 'storage empty' of one resource share one replay clock."
+how = "Play a match with shields and a full or empty storage and judge how often the lines come."
+scene = ""
+options = ["keep both proposals", "change them (say how in the note)"]
+source = "Phase 221, decisions for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-ambient"
+phase = 221
+faction = "all"
+area = "sound"
+kind = "decision"
+look = "FA maps have no ambient sound. Keep farust's own biome ambience (Phase 43) or go silent like FA?"
+how = "Listen to a quiet moment on a map with the camera away from any base."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+options = ["keep the biome ambience", "silent like FA"]
+source = "Phase 221, decisions for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p221-uef-nuke-two-cues"
+phase = 221
+faction = "uef"
+area = "sound"
+kind = "decision"
+look = "The UEF nuke impact plays the UEF and the Cybran impact cue together (from Phase 207). Intended?"
+how = "Launch a UEF nuke and listen to the impact."
+scene = "map SCMP_001; armies uef cybran; nuke; camera 300 0.95"
+options = ["keep both cues", "UEF cue only"]
+source = "Phase 221, decisions for the owner (4)."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- AI
+
+[[item]]
+id = "p155-ai-levels"
+phase = 155
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Play each AI level (easy / normal / hard / adaptive) and note your win rate per level."
+how = "One skirmish per level, 1 vs 1."
+scene = "map SCMP_001; armies uef cybran; skirmish; ai easy"
+source = "Phase 155: owner judgement of 'plays like an opponent' is pending; the owner still has to play each level and record a win rate per level."
+state = "open"
+note = ""
+
+[[item]]
+id = "p131-nemesis-plans"
+phase = 131
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Judge how Nemesis plays its strategy plans."
+how = "Play against Nemesis a few times."
+source = "Phase 131: owner judgement of Nemesis plan play is pending: awaiting owner."
+state = "open"
+note = ""
+
+[[item]]
+id = "p183-candidate"
+phase = 183
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Adopt the re-tuned hard AI candidate anyway (re-calibrating the stand-in, the Lattice gate, the coach window and the golden pin), or keep the shipped fix and re-tune with the stand-in in the pool?"
+how = "No scene: data/ai/hard-phase183-candidate.profile against the shipped hard."
+options = ["adopt the candidate", "keep the shipped bare fix and re-tune with the stand-in in the pool"]
+source = "Phase 183: owner decision needed: adopt the candidate anyway? ... Or keep the shipped bare fix and re-tune with the stand-in in the pool."
+state = "open"
+note = ""
+
+[[item]]
+id = "p228-standin-habit"
+phase = 228
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Is the timed push the habit you want Nemesis measured against?"
+how = "No scene: the alternatives tried are in Phase 228's table."
+options = ["yes, the timed push", "another habit (name it)"]
+source = "Phase 228, Open points for the owner: is the timed push the habit you want Nemesis measured against?"
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-fortress-notes"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "What looked bad in the Fortress AI? A replay or F9 notes from one match settle it."
+how = "Play one match against Fortress and press F9 where it plays badly."
+scene = "map SCMP_001; armies uef cybran; skirmish; ai fortress"
+options = ["no defence where the attack came", "too slow", "no pushes", "weak economy", "base layout"]
+source = "Phase 206, Open question for the owner: what looked bad: no defence where the attack came, too slow, no pushes, a weak economy, or how the base is laid out?"
+state = "open"
+note = ""
+
+[[item]]
+id = "p203-produce-hole"
+phase = 203
+faction = "all"
+area = "campaign"
+kind = "decision"
+look = "Close Command::Produce's slot fallback too (factories produce only their BuildableCategory)? It changes campaign waves and needs a mission pass."
+how = "No scene: a rules decision."
+options = ["close it, with a mission pass", "leave it open"]
+source = "Phase 203, Open points for the owner (1): production hole."
+state = "open"
+note = ""
+
+[[item]]
+id = "p203-campaign-engineers"
+phase = 203
+faction = "all"
+area = "campaign"
+kind = "decision"
+look = "Campaign bases that can no longer rebuild (X1CA_006 m2_fletcher, X1CA_001 m2_assault): declare real engineers, or leave them as FA's rules make them?"
+how = "No scene: a mission decision."
+options = ["declare engineers (UEL0309 x2, UAL0309 x2)", "leave them as FA's rules make them"]
+source = "Phase 203, Open points for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p203-fortress-shield"
+phase = 203
+faction = "cybran"
+area = "ai"
+kind = "decision"
+look = "Fortress Cybran has no T3 shield slot now (ED2-ED5 are upgrades): add an 'upgrade the ED1 to ED3+' step for Fortress / the AIs?"
+how = "No scene: an AI decision."
+options = ["add the upgrade step", "leave it"]
+source = "Phase 203, Open points for the owner (3)."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- campaign, feedback, network
+
+[[item]]
+id = "p129-frontier-ops"
+phase = 129
+faction = "all"
+area = "campaign"
+kind = "play"
+look = "Play the three Frontier Rift ops: pacing, the forward-relay help in FC_003, briefing map markers, the Frontier Rift tab."
+how = "Campaign -> Frontier Rift tab, or farust play --mission missions/fc_001.farust-mission."
+source = "Phase 129, Open (owner): play check of the three ops in the real client."
+state = "open"
+note = ""
+
+[[item]]
+id = "p156-playthrough"
+phase = 156
+faction = "all"
+area = "campaign"
+kind = "play"
+look = "Owner session with F9: first run, tutorial, campaign ops, skirmish options, game modes, challenges, save / load mid-mission, analysis screen."
+how = "Fresh profile; walk the list in docs/phase156/README.md."
+source = "Phase 156: owner session awaiting owner; Not done: the owner session with F9 reports."
+state = "open"
+note = ""
+
+[[item]]
+id = "p147-f9-reports"
+phase = 147
+faction = "all"
+area = "feedback"
+kind = "play"
+look = "File five F9 reports in a live match: the note box, pause while typing and the 'Report N saved' toast."
+how = "Any skirmish; press F9, type, Enter; five times."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 147, Open: the owner files five reports in a live match."
+state = "open"
+note = ""
+
+[[item]]
+id = "p148-fa-captures"
+phase = 148
+faction = "all"
+area = "feedback"
+kind = "task"
+look = "Capture the real FA reference shots (batch 1 first) and run farust side-by-side all."
+how = "Follow docs/REFERENCE-SHOTS.md; save into <user data dir>/farust/reference/."
+tool = "farust side-by-side list"
+source = "Phase 148, Awaiting owner: capture the real FA shots (batch 1 first) ... run farust side-by-side all, and file the first batch of differences."
+state = "open"
+note = ""
+
+[[item]]
+id = "p157-two-machines"
+phase = 157
+faction = "all"
+area = "network"
+kind = "task"
+look = "Two-machine checks: re-run the five first-run matches, the mismatching data set, the musl server, ten matches on two OSes, real menu input on both sides, host migration and spectators, a content-faction match, replay exchange."
+how = "docs/TWO-MACHINES.md with the second machine."
+source = "Phase 157, Awaiting the owner: the two-machine re-run ... and the replay exchange; Phases 63 / 114: the live match stays with the owner."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- release, server
+
+[[item]]
+id = "p113-docker-compose"
+phase = 113
+faction = "all"
+area = "server"
+kind = "task"
+look = "docker compose up on the friend's Hetzner server: rendezvous healthy, metrics answer, server added in ONLINE > SERVERS, backup / restore work."
+how = "cd packaging/docker && ./init-secrets.sh && docker compose up -d --build (see Phase 113)."
+source = "Phase 113 heading: owner's docker compose up check open; Owner decisions 2026-12-12: test the Docker image on the friend's Hetzner server."
+state = "open"
+note = ""
+
+[[item]]
+id = "p113-registry"
+phase = 113
+faction = "all"
+area = "server"
+kind = "decision"
+look = "GHCR publishing of the server image needs a decision on the registry name and the release workflow."
+how = "No scene: a release decision."
+options = ["publish to a registry (name it)", "keep building the image locally from the repo"]
+source = "Phase 113, Open / not verified: no GHCR publishing ... That needs a decision on the registry name and the release workflow."
+state = "open"
+note = ""
+
+[[item]]
+id = "p167-msi-install"
+phase = 167
+faction = "all"
+area = "release"
+kind = "task"
+look = "Hands-on MSI install on the Windows-on-ARM laptop (RELEASE.md checklist)."
+how = "docs/RELEASE.md, Windows section."
+source = "Phase 167: the owner's hands-on install on the Windows-on-ARM laptop (RELEASE.md checklist)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p177-msi-elevated"
+phase = 177
+faction = "all"
+area = "release"
+kind = "task"
+look = "The elevated MSI smoke test on the laptop (accept the UAC prompt)."
+how = "On the laptop, as in Phase 177."
+source = "Phase 177, Open: the elevated MSI smoke test on the laptop (UAC prompt not accepted twice)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p213-sim-deltas"
+phase = 213
+faction = "all"
+area = "build"
+kind = "decision"
+look = "Should units under construction become units in the sim (can be shot, outlive their builder, leave a wreck at their fraction, see their vision radius), as FA does?"
+how = "Read the Phase 213 table and its ordered list of sim deltas in docs/PLAN.md."
+options = ["take deltas 1-4 into the next rules phase, as one change", "take only some of them (say which)", "keep construction as a site on the builder"]
+source = "Phase 213, open points for the owner: whether deltas 1-3 (and 4) go into the next rules phase."
+state = "open"
+note = ""
+
+[[item]]
+id = "p213-upgrade-hum"
+phase = 213
+faction = "uef"
+area = "sound"
+kind = "listening"
+look = "A T1 mass extractor upgrading to T2 keeps its hum for the whole upgrade, and a half-built one hums nowhere."
+how = "In a skirmish, build an extractor, upgrade it, and keep the camera on it while it upgrades."
+scene = "map SCMP_009; armies uef cybran; skirmish"
+source = "Phase 213, open points for the owner: listen to an extractor upgrading to T2."
+state = "open"
+note = ""
+
+# ---------------------------------------------------------------- exemptions
+
+[[exempt]]
+phase = 248
+reason = "Phase 248 is this checklist; its open part is the owner's session over the rows above."

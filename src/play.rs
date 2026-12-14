@@ -49,6 +49,26 @@ pub fn sample_terrain_y(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
     if scmap.water.has_water { terrain.max(scmap.water.elevation) } else { terrain }
 }
 
+/// Phase 209: drawn ground height of a unit standing at `(wx, wz)`: the seabed (the drawn
+/// terrain under the water) for a seabed walker, else [`sample_terrain_y`] (terrain or the
+/// water surface).
+pub fn sample_ground_y(scmap: &ScMap, wx: f32, wz: f32, seabed: bool) -> f32 {
+    if seabed { scene::sample_terrain_mesh_height(scmap, wx, wz) } else { sample_terrain_y(scmap, wx, wz) }
+}
+
+/// Phase 209: how far (`<= 0`) a seabed walker at `(wx, wz)` is drawn below
+/// [`sample_terrain_y`]: minus the water depth over the drawn terrain, `0` on land. It is
+/// continuous at the waterline, so a walker follows the shore slope down with no pop.
+pub fn seabed_drop(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
+    sample_ground_y(scmap, wx, wz, true) - sample_terrain_y(scmap, wx, wz)
+}
+
+/// Phase 209: whether `u` is drawn on the seabed when over water (a `RULEUMT_Amphibious`
+/// walker that is not riding a transport).
+pub fn walks_on_seabed(u: &crate::skirmish::Unit) -> bool {
+    u.motion.seabed && u.carried_by.is_none() && u.domain != crate::flowfield::NavDomain::Air
+}
+
 pub fn pick_terrain_point(
     camera: &OrbitCamera,
     scmap: &ScMap,
@@ -170,6 +190,31 @@ pub struct UnitMeshCache {
 }
 
 impl UnitMeshCache {
+    /// Phase 184: frees the CPU copies of the unit textures once they live on the GPU
+    /// ([`upload_unit_templates`] has run). Each `Some` texture keeps its `Some` (the
+    /// "has a texture" checks still hold) as a 1 × 1 placeholder; at 512² a content unit's
+    /// albedo + spec / glow copy is ≈ 1.3 MiB, so the full rebuilt roster would otherwise keep
+    /// ≈ 270 MiB of pixels nobody reads again. Returns the bytes freed.
+    pub(crate) fn release_cpu_textures(&mut self) -> usize {
+        let mut freed = 0;
+        let meshes = self.by_type.values_mut().chain(self.fallback.iter_mut().map(|(_, m)| m));
+        for m in meshes {
+            if let Some(a) = m.albedo.as_mut()
+                && a.pixels.len() > 4
+            {
+                freed += a.pixels.len();
+                *a = RgbaImage { width: 1, height: 1, pixels: vec![128, 128, 128, 0] };
+            }
+            if let Some(g) = m.spec_glow.as_mut()
+                && g.pixels.len() > 2
+            {
+                freed += g.pixels.len();
+                *g = SpecGlowMap { width: 1, height: 1, pixels: vec![0, 0] };
+            }
+        }
+        freed
+    }
+
     /// Phase 142b: normalized mesh of a unit type (HUD mesh icons).
     pub fn mesh(&self, type_id: &str) -> Option<&NormalizedMesh> {
         self.by_type.get(type_id)
@@ -279,25 +324,28 @@ impl UnitMeshCache {
 
             let mut by_type = by_type;
             // Phase 124: content-package units (Verdant Bloom) load their art from the package.
-            let mut art_cache: BTreeMap<String, Option<NormalizedMesh>> = BTreeMap::new();
+            // Phase 189: grouped by art and span first, so each art loads once and its last user
+            // takes the mesh by move (a cache of every decoded texture next to the per-type
+            // copies doubled the load's peak heap).
+            let mut users: BTreeMap<String, (&str, f32, Vec<&String>)> = BTreeMap::new();
             for (id, utype) in &catalog.types {
                 let Some(art) = utype.ext.content_art.as_deref() else { continue };
                 let span = (utype.size[0].max(utype.size[2]) as f32 / SCALE as f32).max(1.6);
-                let key = format!("{art}@{span}");
-                let mesh = art_cache
-                    .entry(key)
-                    .or_insert_with(|| {
-                        catalog.content_dirs.iter().find_map(|dir| {
-                            let cu = crate::asset_import::load_content_unit(dir, art).ok()?;
-                            let mut norm = normalize_scm(&cu.lods.first()?.0, span)?;
-                            norm.albedo = Some(cu.albedo_team.clone());
-                            norm.spec_glow = Some(cu.spec_glow.clone());
-                            Some(norm)
-                        })
-                    })
-                    .clone();
-                if let Some(m) = mesh {
-                    by_type.insert(id.clone(), m);
+                users.entry(format!("{art}@{span}")).or_insert((art, span, Vec::new())).2.push(id);
+            }
+            for (art, span, ids) in users.into_values() {
+                let mesh = catalog.content_dirs.iter().find_map(|dir| {
+                    let cu = crate::asset_import::load_content_unit(dir, art).ok()?;
+                    let mut norm = normalize_scm(&cu.lods.first()?.0, span)?;
+                    norm.albedo = Some(cu.albedo_team);
+                    norm.spec_glow = Some(cu.spec_glow);
+                    Some(norm)
+                });
+                if let (Some(m), Some((last, rest))) = (mesh, ids.split_last()) {
+                    for id in rest {
+                        by_type.insert((*id).clone(), m.clone());
+                    }
+                    by_type.insert((*last).clone(), m);
                 }
             }
             let living =
@@ -723,6 +771,8 @@ pub struct PlaySession {
     pub caster: crate::caster::CasterState,
     /// Phase 74: sim-derived HUD pieces (observer rows, minimap dots), rebuilt per sim change.
     pub hud_cache: std::cell::RefCell<hud::HudCache>,
+    /// Phase 175a: HUD number tickers and panel slides (client-side, render-only).
+    pub hud_motion: std::cell::RefCell<crate::hud_motion::HudMotion>,
     /// Phase 104: live achievement tracker of the human army (`None` for spectators, replays,
     /// loaded saves and mid-game joins — those games are evaluated from their replay).
     pub achievements: Option<crate::achievements::Tracker>,
@@ -742,6 +792,9 @@ pub struct PlaySession {
     pub top_bar: crate::hud_alerts::TopBarState,
     /// Phase 172: unified notification feed (combat, stall, idle, experimental, objective).
     pub alerts: crate::hud_alerts::AlertFeed,
+    /// Phase 248: the owner's sign-off panel (`farust signoff play` only; `None` in every
+    /// normal match, so nothing here changes match UI or input).
+    pub signoff: Option<crate::signoff::Overlay>,
 }
 
 impl PlaySession {
@@ -780,6 +833,7 @@ impl PlaySession {
             toasts: Vec::new(),
             toast_seen: 0,
             playtest: Default::default(),
+            signoff: None,
             top_bar: Default::default(),
             alerts,
             world,
@@ -818,6 +872,7 @@ impl PlaySession {
             latency_probe: Default::default(),
             caster: Default::default(),
             hud_cache: Default::default(),
+            hud_motion: Default::default(),
         }
     }
 
@@ -837,6 +892,7 @@ impl PlaySession {
             toasts: Vec::new(),
             toast_seen: 0,
             playtest: Default::default(),
+            signoff: None,
             top_bar: Default::default(),
             alerts: Default::default(),
             world,
@@ -872,6 +928,7 @@ impl PlaySession {
             latency_probe: Default::default(),
             caster: Default::default(),
             hud_cache: Default::default(),
+            hud_motion: Default::default(),
         }
     }
 
@@ -1419,6 +1476,37 @@ impl PlaySession {
         }
     }
 
+    /// Phase 195: opens the team-share panel (closes it when open).
+    pub fn toggle_share_panel(&mut self) {
+        let open = matches!(self.menu, hud::MatchMenu::TeamShare(_));
+        self.menu = if open { hud::MatchMenu::None } else { hud::MatchMenu::TeamShare(Default::default()) };
+        self.ui_sound(if open { crate::ui_parity::UiSound::MenuClose } else { crate::ui_parity::UiSound::MenuOpen });
+    }
+
+    /// Phase 195: sets the player's share to `to` (players only; observers / replays read).
+    pub fn set_share(&mut self, to: ArmyId, resource: u8, pct: u8) {
+        if hud::share_viewer(self).is_none() {
+            return;
+        }
+        let cur = self.world.team_shares().pct_of(self.human_army, to, resource);
+        if cur != pct {
+            self.issue_local(Command::SetShare { to, resource, pct });
+            self.ui_sound(crate::ui_parity::UiSound::Economy);
+        }
+    }
+
+    /// Phase 195: a key while the share panel is open; `true` when the panel used it.
+    pub fn share_panel_key(&mut self, key: crate::team_share_ui::ShareKey) -> bool {
+        let view = crate::team_share_ui::ShareView::compute(&self.world, hud::share_viewer(self));
+        let hud::MatchMenu::TeamShare(panel) = &mut self.menu else {
+            return false;
+        };
+        if let Some(Command::SetShare { to, resource, pct }) = crate::team_share_ui::on_key(panel, &view, key) {
+            self.set_share(to, resource, pct);
+        }
+        true
+    }
+
     pub fn trigger_hud_action(&mut self, action: HudAction, shift: bool) {
         let count = crate::interaction173::modifier_count(shift, self.ui.ctrl_held);
         match action {
@@ -1453,17 +1541,24 @@ impl PlaySession {
                 };
             }
             HudAction::ToggleAi => self.toggle_spectate(),
+            // Phase 174: first-time hint card buttons.
+            HudAction::HintOk => self.ui.hints.dismiss(),
+            HudAction::HintsOff => {
+                self.ui.hints.turn_off();
+                self.persist_hints();
+            }
+            HudAction::TeamShare => self.toggle_share_panel(),
             HudAction::IdleEngineer => {
                 self.cycle_idle_engineer();
             }
             HudAction::UnloadTransport => self.trigger_unload_mode(),
             HudAction::ToggleRepeat => self.trigger_toggle_repeat(),
-            HudAction::EnhanceNext => {
-                // Phase 142 (H-09): the Enhance action opens the panel;
-                // cycling the choice only happens while it is open.
-                self.ui.enh_open = true;
-                self.trigger_enhance_selected(shift);
-            }
+            // Phase 198: K opens / closes the panel (or installs the row chosen with
+            // Shift+K); it no longer starts an enhancement on its own.
+            HudAction::EnhanceNext => self.upgrades_key(shift),
+            HudAction::ToggleUpgrades => self.toggle_upgrades(),
+            HudAction::EnhRemove(idx) => self.remove_enhancement_row(idx as usize),
+            HudAction::EnhCancel(idx) => self.cancel_enhance_row(idx as usize),
             HudAction::ToggleShield => self.trigger_toggle_shield(),
             HudAction::Order(kind) => self.trigger_order(kind),
             HudAction::CardItem(idx) => self.trigger_card_item(idx as usize, shift, false),
@@ -1667,21 +1762,49 @@ pub(crate) fn unit_team_tint(rgb: [f32; 3]) -> [f32; 4] {
     [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), 0.45]
 }
 
+/// A render setting held per thread: the thread that sets it ([`upload_frame_resources`], a
+/// benchmark, `readability-audit`) is the one that builds the frame reading it, so parallel
+/// renders and tests never see each other's value (`store` / `load` mirror the atomics these
+/// were; the ordering is ignored).
+pub(crate) struct ThreadSetting<T: Copy + 'static>(&'static std::thread::LocalKey<std::cell::Cell<T>>);
+
+impl<T: Copy + 'static> ThreadSetting<T> {
+    pub(crate) fn store(&self, v: T, _: std::sync::atomic::Ordering) {
+        self.0.with(|c| c.set(v));
+    }
+
+    pub(crate) fn load(&self, _: std::sync::atomic::Ordering) -> T {
+        self.0.with(|c| c.get())
+    }
+}
+
+thread_local! {
+    static VIEWPORT_H_CELL: std::cell::Cell<u32> = const { std::cell::Cell::new(1080) };
+    static AUDIT_MASK_UNITS_CELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AUDIT_SWAP_ARMY_COLOURS_CELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AUDIT_HIDE_UNIT_OVERLAYS_CELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Phase 140: height in pixels of the viewport the frame is built for (overlay pixel floors);
 /// set by [`upload_frame_resources`].
-pub(crate) static VIEWPORT_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1080);
+pub(crate) static VIEWPORT_H: ThreadSetting<u32> = ThreadSetting(&VIEWPORT_H_CELL);
+
+/// Sets the viewport height read by [`build_skirmish_render_frame`] when running headless benchmarks.
+pub(crate) fn set_viewport_h_for_bench(height: u32) {
+    VIEWPORT_H.store(height.max(1), std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Phase 140: `farust readability-audit` draws unit meshes untextured magenta to find their
 /// exact pixels.
-pub(crate) static AUDIT_MASK_UNITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static AUDIT_MASK_UNITS: ThreadSetting<bool> = ThreadSetting(&AUDIT_MASK_UNITS_CELL);
 
 /// Phase 140: `farust readability-audit` swaps armies 1 and 2's colours to measure what the
 /// team colour changes on each unit.
-pub(crate) static AUDIT_SWAP_ARMY_COLOURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static AUDIT_SWAP_ARMY_COLOURS: ThreadSetting<bool> = ThreadSetting(&AUDIT_SWAP_ARMY_COLOURS_CELL);
 
 /// Phase 140: `farust readability-audit` measures bare units (no health bars / selection
 /// rings in its unit masks).
-pub(crate) static AUDIT_HIDE_UNIT_OVERLAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static AUDIT_HIDE_UNIT_OVERLAYS: ThreadSetting<bool> = ThreadSetting(&AUDIT_HIDE_UNIT_OVERLAYS_CELL);
 
 fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     let c = army_rgb(world, army);
@@ -1765,6 +1888,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let interp = session.interp.borrow();
     {
         let _p = crate::profiler::scope("render.begin_frame");
+        let vh = VIEWPORT_H.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        meshes.living.set_camera_view(camera, vh);
         meshes.living.begin_frame(world, &alive, &interp, scmap, fow_viewer, zoom_boost);
     }
     let frame_time = meshes.living.frame_time();
@@ -1773,12 +1898,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let frustum = viewer::Frustum::from_view_proj(&camera.view_proj_matrix());
 
     let mut army_colors = [[0.7, 0.7, 0.7, 0.85]; 8];
-    let mut army_is_cybran = [false; 8];
     for idx in 0..8usize {
-        let a = idx as ArmyId;
-        army_colors[idx] = army_color(world, a);
-        army_is_cybran[idx] =
-            world.army(a).and_then(|ar| world.catalog().factions.get(ar.faction)).is_some_and(|f| f.key == "cybran");
+        army_colors[idx] = army_color(world, idx as ArmyId);
     }
     let sel_lookup: Option<std::collections::HashSet<UnitId>> =
         (selected_set.len() > 8).then(|| selected_set.iter().copied().collect());
@@ -1924,7 +2045,37 @@ pub(crate) fn build_skirmish_render_frame_ex(
     // Bars face the camera sideways (they used to lie in the world x axis).
     let bar_right = [camera.yaw.cos(), 0.0, -camera.yaw.sin()];
     let mask_units = AUDIT_MASK_UNITS.load(std::sync::atomic::Ordering::Relaxed);
-    let tick = world.tick();
+    // Phase 188: the frame's ground darkness map (read here: the unit pass runs on a pool).
+    let ground = crate::content_look::frame_ground();
+    let prof_bars = crate::profiler::enabled();
+    let battlefield = crate::settings::battlefield_symbols();
+    let bar_ctx = crate::readability::BarLayoutCtx::new(camera, viewport_h);
+    let to_lin_bar =
+        |c: [f32; 3]| [c[0].clamp(0.0, 1.0).powf(2.2), c[1].clamp(0.0, 1.0).powf(2.2), c[2].clamp(0.0, 1.0).powf(2.2)];
+    let hp_pal = crate::colorblind::hud_palette().hp;
+    let hp_cols_lin: [[f32; 4]; 3] = hp_pal.map(|c| {
+        let l = to_lin_bar(c);
+        [l[0], l[1], l[2], 0.0]
+    });
+    let shield_on_col = {
+        let l = to_lin_bar([0.22, 0.72, 0.98]);
+        [l[0], l[1], l[2], 0.0]
+    };
+    let shield_off_col = {
+        let l = to_lin_bar([0.36, 0.42, 0.50]);
+        [l[0], l[1], l[2], 0.0]
+    };
+    let build_bar_col = {
+        let l = to_lin_bar([0.18, 0.76, 0.92]);
+        [l[0], l[1], l[2], 0.0]
+    };
+    let army_frames: Vec<[f32; 4]> = army_colors
+        .iter()
+        .map(|c| {
+            let l = to_lin_bar([c[0], c[1], c[2]]);
+            [l[0] * 0.85, l[1] * 0.85, l[2] * 0.85, 0.0]
+        })
+        .collect();
 
     let units_span = crate::profiler::scope("render.units");
     // One fixed record slot per live unit (dead when drawn as icon / blip / not at all), so the
@@ -1987,7 +2138,6 @@ pub(crate) fn build_skirmish_render_frame_ex(
         // cross-fades into the Phase 141 icon with no doubling and no pop.
         // Hidden under fog: `Hidden` returned above, `RadarBlip` returns
         // before this point, so neither draws a symbol.
-        let battlefield = crate::settings::battlefield_symbols();
         if (icons_on || battlefield) && u.carried_by.is_none() {
             let state = crate::strategic_icons::IconState::of(is_sel, hover_unit == Some(u.id));
             let dist = crate::mesh_lod::lod_distance(camera);
@@ -2025,7 +2175,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 let use_tex = if tex_lookup.has_albedo(&u.type_id, u.role) { 1.0 } else { 0.0 };
                 let levels =
                     view.lod_levels(&u.type_id).unwrap_or_else(|| vec![(u.type_id.clone(), crate::gpu_cull::NEVER)]);
-                (use_tex, levels, unit_light_model(world.catalog(), &u.type_id))
+                let content = world.catalog().get(&u.type_id).is_some_and(|t| t.ext.content_art.is_some());
+                (use_tex, levels, unit_light_model(world.catalog(), &u.type_id), content)
             });
             let inst = GpuUnitInstance::from_pos_yaw_scale(
                 [wx, wy, wz],
@@ -2041,7 +2192,13 @@ pub(crate) fn build_skirmish_render_frame_ex(
             let gate_r = cull_r * POSE_GATE_SCALE + POSE_GATE_PAD;
             let pose_gate = frustum.sphere_visible([wx, wy, wz], gate_r)
                 || shadow_views.iter().any(|v| v.sphere_visible([wx, wy, wz], gate_r));
-            let (inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
+            let (mut inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
+            // Phase 188: content units get the rim light, scaled by the ground's darkness.
+            if tb.3 && !mask_units {
+                let d =
+                    ground.as_deref().map_or(crate::content_look::GROUND_DARKNESS_FALLBACK, |g| g.darkness_at(wx, wz));
+                inst.fade[3] = crate::content_look::rim_weight(d);
+            }
             *rec = crate::gpu_cull::make_record(inst, [wx, wy, wz], cull_r, tb.1);
             if let Some(p) = pose {
                 out.poses.push((unit_rec_base + i, p));
@@ -2049,10 +2206,10 @@ pub(crate) fn build_skirmish_render_frame_ex(
         }
 
         let radius_m = (u.radius as f32 / scale) * render_scale;
-        // Phase 140: ring / bar sizes with screen-pixel floors.
-        let ov = crate::readability::overlay_sizes(camera, [wx, wy, wz], viewport_h, radius_m, zoom_boost);
 
         if is_sel && on_screen && u.carried_by.is_none() && !hide_overlays {
+            // Phase 140: ring / bar sizes with screen-pixel floors.
+            let ov = bar_ctx.overlay_sizes([wx, wy, wz], radius_m, zoom_boost);
             append_ring(
                 &mut out.verts,
                 &mut out.indices,
@@ -2068,145 +2225,131 @@ pub(crate) fn build_skirmish_render_frame_ex(
         // frame, green -> yellow -> red fill (zero specular so sunlight never
         // washes bars to flat white), shield bar stacked directly above health,
         // visible only for selected, damaged, or hovered units.
-        let foot_w = world
-            .catalog()
-            .get(&u.type_id)
-            .map(|t| (t.size[0] as f32 / scale) * render_scale)
-            .unwrap_or_else(|| radius_m * 2.0);
-        let bar = crate::readability::bar_layout(camera, [wx, wy, wz], viewport_h, foot_w);
-        let is_hover = hover_unit == Some(u.id);
-        let shield_damaged = u.shield_max_hp > 0 && u.shield_on && u.shield_hp < u.shield_max_hp;
-        let show_hp = on_screen
-            && u.carried_by.is_none()
-            && !hide_overlays
-            && ((is_sel && draw_full_hp_sel_bars) || is_hover || u.hp < u.max_hp || shield_damaged);
-        // Phase 172: linear-light sRGB conversion so 3D health/shield/build bars stay
-        // rich and saturated under HDR lighting instead of washing out to pastel white.
-        let to_lin = |c: [f32; 3]| {
-            [c[0].clamp(0.0, 1.0).powf(2.2), c[1].clamp(0.0, 1.0).powf(2.2), c[2].clamp(0.0, 1.0).powf(2.2)]
-        };
-        let army_lin = to_lin([color[0], color[1], color[2]]);
-        let army_frame = [army_lin[0] * 0.85, army_lin[1] * 0.85, army_lin[2] * 0.85, 0.0];
-        let mut stack_y = wy + bar.y_offset;
-        if show_hp {
-            let (bar_w, bar_h) = (bar.width, bar.height);
-            let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
-            // Phase 172: linear-light colour + alpha = 0.0 (zero specular) keeps crisp FA hues.
-            let hp = crate::colorblind::hud_palette().hp;
-            let rgb = to_lin(if frac > 0.55 {
-                hp[0]
-            } else if frac >= 0.25 {
-                hp[1]
-            } else {
-                hp[2]
-            });
-            let hp_col = [rgb[0], rgb[1], rgb[2], 0.0];
-            append_bar_billboard(
-                &mut out.verts,
-                &mut out.indices,
-                [wx, stack_y, wz],
-                bar_w,
-                bar_h,
-                bar.frame_w,
-                bar.frame_h,
-                frac,
-                hp_col,
-                army_frame,
-                bar_right,
-            );
-            stack_y += bar_h + bar.stack_gap;
+        let can_draw_bars = on_screen && u.carried_by.is_none() && !hide_overlays;
+        if can_draw_bars {
+            let is_hover = hover_unit == Some(u.id);
+            let shield_damaged = u.shield_max_hp > 0 && u.shield_on && u.shield_hp < u.shield_max_hp;
+            let show_hp = (is_sel && draw_full_hp_sel_bars) || is_hover || u.hp < u.max_hp || shield_damaged;
+            if show_hp || u.build.is_some() {
+                let t_bar = prof_bars.then(std::time::Instant::now);
+                let foot_w = world
+                    .catalog()
+                    .get(&u.type_id)
+                    .map(|t| (t.size[0] as f32 / scale) * render_scale)
+                    .unwrap_or_else(|| radius_m * 2.0);
+                let bar = bar_ctx.bar_layout([wx, wy, wz], foot_w);
+                let army_frame = army_frames.get(usize::from(u.army)).copied().unwrap_or_else(|| {
+                    let l = to_lin_bar([color[0], color[1], color[2]]);
+                    [l[0] * 0.85, l[1] * 0.85, l[2] * 0.85, 0.0]
+                });
+                let mut stack_y = wy + bar.y_offset;
+                if show_hp {
+                    let (bar_w, bar_h) = (bar.width, bar.height);
+                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
+                    let hp_col = if frac > 0.55 {
+                        hp_cols_lin[0]
+                    } else if frac >= 0.25 {
+                        hp_cols_lin[1]
+                    } else {
+                        hp_cols_lin[2]
+                    };
+                    append_bar_billboard(
+                        &mut out.verts,
+                        &mut out.indices,
+                        [wx, stack_y, wz],
+                        bar_w,
+                        bar_h,
+                        bar.frame_w,
+                        bar.frame_h,
+                        frac,
+                        hp_col,
+                        army_frame,
+                        bar_right,
+                    );
+                    stack_y += bar_h + bar.stack_gap;
 
-            if u.shield_max_hp > 0 {
-                let s_frac = (u.shield_hp as f32 / u.shield_max_hp.max(1) as f32).clamp(0.0, 1.0);
-                let s_rgb =
-                    to_lin(if u.shield_on && u.shield_hp > 0 { [0.22, 0.72, 0.98] } else { [0.36, 0.42, 0.50] });
-                let s_col = [s_rgb[0], s_rgb[1], s_rgb[2], 0.0];
-                append_bar_billboard(
-                    &mut out.verts,
-                    &mut out.indices,
-                    [wx, stack_y, wz],
-                    bar_w,
-                    bar.shield_height,
-                    bar.frame_w,
-                    bar.frame_h,
-                    s_frac,
-                    s_col,
-                    army_frame,
-                    bar_right,
-                );
-                stack_y += bar.shield_height + bar.stack_gap;
+                    if u.shield_max_hp > 0 {
+                        let s_frac = (u.shield_hp as f32 / u.shield_max_hp.max(1) as f32).clamp(0.0, 1.0);
+                        let s_col = if u.shield_on && u.shield_hp > 0 { shield_on_col } else { shield_off_col };
+                        append_bar_billboard(
+                            &mut out.verts,
+                            &mut out.indices,
+                            [wx, stack_y, wz],
+                            bar_w,
+                            bar.shield_height,
+                            bar.frame_w,
+                            bar.frame_h,
+                            s_frac,
+                            s_col,
+                            army_frame,
+                            bar_right,
+                        );
+                        stack_y += bar.shield_height + bar.stack_gap;
+                    }
+                }
+                if let Some(ref job) = u.build {
+                    let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
+                    // Phase 149 / 172: build bar follows the health/shield stack above the base anchor.
+                    let bar_y = if show_hp { stack_y } else { wy + bar.y_offset + bar.height + bar.stack_gap };
+                    append_bar_billboard(
+                        &mut out.verts,
+                        &mut out.indices,
+                        [wx, bar_y, wz],
+                        bar.width,
+                        bar.height,
+                        bar.frame_w,
+                        bar.frame_h,
+                        prog,
+                        build_bar_col,
+                        army_frame,
+                        bar_right,
+                    );
+                }
+                if let Some(t0) = t_bar {
+                    out.bar_ns += t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                }
             }
         }
-
-        if let Some(ref job) = u.build {
-            if on_screen && u.carried_by.is_none() && !hide_overlays {
-                let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-                // Phase 149 / 172: build bar follows the health/shield stack above the base anchor.
-                let bar_y = if show_hp { stack_y } else { wy + bar.y_offset + bar.height + bar.stack_gap };
-                let bar_w = bar.width;
-                let b_rgb = to_lin([0.18, 0.76, 0.92]);
-                append_bar_billboard(
+        if let Some(ref job) = u.build
+            && (u.role.is_builder() || u.role.is_factory())
+            && !view.has_effect_library()
+            // Phase 191: content builders draw their faction's own effect (render_prep).
+            && crate::construction_style::style_for(world, u.army, &u.type_id)
+                == crate::construction_style::ConstructionStyle::Fa
+        {
+            let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
+                (wx, wz)
+            } else {
+                (job.x as f32 / scale, job.y as f32 / scale)
+            };
+            let by = sample_terrain_y(scmap, bx, bz) + 1.2;
+            let origins = view.builder_beam_origins(u.id);
+            if origins.is_empty() {
+                append_beam(
                     &mut out.verts,
                     &mut out.indices,
-                    [wx, bar_y, wz],
-                    bar_w,
-                    bar.height,
-                    bar.frame_w,
-                    bar.frame_h,
-                    prog,
-                    [b_rgb[0], b_rgb[1], b_rgb[2], 0.0],
-                    army_frame,
-                    bar_right,
+                    [wx, wy + 1.6 * render_scale, wz],
+                    [bx, by, bz],
+                    0.22 * zoom_boost.sqrt(),
+                    [1.0, 0.85, 0.25, 0.80],
                 );
-            }
-            if (u.role.is_builder() || u.role.is_factory()) && !view.has_effect_library() {
-                let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
-                    (wx, wz)
-                } else {
-                    (job.x as f32 / scale, job.y as f32 / scale)
-                };
-                let by = sample_terrain_y(scmap, bx, bz) + 1.2;
-                let origins = view.builder_beam_origins(u.id);
-                if origins.is_empty() {
+            } else {
+                for &orig in origins {
                     append_beam(
                         &mut out.verts,
                         &mut out.indices,
-                        [wx, wy + 1.6 * render_scale, wz],
+                        orig,
                         [bx, by, bz],
                         0.22 * zoom_boost.sqrt(),
                         [1.0, 0.85, 0.25, 0.80],
                     );
-                } else {
-                    for &orig in origins {
-                        append_beam(
-                            &mut out.verts,
-                            &mut out.indices,
-                            orig,
-                            [bx, by, bz],
-                            0.22 * zoom_boost.sqrt(),
-                            [1.0, 0.85, 0.25, 0.80],
-                        );
-                    }
                 }
             }
         }
 
-        if let Some((tid, shot_tick)) = u.last_shot
-            && tick.saturating_sub(shot_tick) <= 2
-            && !view.has_weapon_beam(&u.type_id)
-            && let Some(t) = world.unit(tid)
-        {
-            let tvis = view.unit_visual_by_id(t);
-            let (tx, tz) = (tvis.xz[0], tvis.xz[1]);
-            let ty = sample_terrain_y(scmap, tx, tz)
-                + 1.2
-                + crate::render_prep::LivingBattlefield::unit_lift_visual(t, tvis, frame_time);
-            let is_cybran = army_is_cybran.get(usize::from(u.army)).copied().unwrap_or(false);
-            let tracer_col = if is_cybran { [1.0, 0.28, 0.22, 0.95] } else { [0.45, 0.88, 1.0, 0.95] };
-            let muzzle = slot.muzzle_pos().unwrap_or([wx, wy + 1.3 * render_scale, wz]);
-            append_beam(&mut out.verts, &mut out.indices, muzzle, [tx, ty, tz], 0.28 * zoom_boost.sqrt(), tracer_col);
-        }
+        // Phase 181: weapons no longer emit legacy full-range `append_beam` slabs on `u.last_shot`;
+        // projectiles, beam weapons, and hitscan AA tracers all render through `LivingBattlefield`'s
+        // VFX pass (`render_prep.rs`) with authentic FA lengths, curves, and lifetime bounds.
     };
     let chunks = meshes.living.par_unit_pass(&alive, &interp, &mut batches.records[unit_rec_base..], unit_body);
     drop(units_span);
@@ -2220,6 +2363,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let mut poses = Vec::with_capacity(chunks.len());
     let mut icons = Vec::new();
     let mut builders = Vec::new();
+    let mut total_bar_ns = 0u64;
     for (start, n, c) in chunks {
         let r0 = unit_rec_base + start;
         batches.remap_range(r0..r0 + n, &c.keys);
@@ -2227,10 +2371,15 @@ pub(crate) fn build_skirmish_render_frame_ex(
         poses.push(c.poses);
         icons.extend(c.icons);
         builders.extend(c.builders);
+        total_bar_ns += c.bar_ns;
+    }
+    if prof_bars {
+        crate::profiler::record_ms("hud.readability_bars", total_bar_ns as f64 / 1e6);
     }
     meshes.living.push_icons(icons);
     drop(merge_span);
     meshes.living.resolve_poses(&mut batches, poses);
+    meshes.living.push_phase_shells(&alive, &mut batches, unit_rec_base);
     let _pfi = crate::profiler::scope("render.frame_instances");
     meshes.living.append_frame_instances(
         world,
@@ -2313,7 +2462,8 @@ const POSE_GATE_PAD: f32 = 2.0;
 
 /// `(use_tex, LOD chain over chunk-local batches, light model)` of one unit type in a
 /// [`UnitChunk`] (light model: see [`unit_light_model`]).
-type TypeBatch = (f32, crate::gpu_cull::LodChain, f32);
+/// `(use_tex, LOD chain, light model, content unit (Phase 188 rim))`.
+type TypeBatch = (f32, crate::gpu_cull::LodChain, f32, bool);
 
 /// One worker chunk of the parallel unit pass in [`build_skirmish_render_frame`].
 #[derive(Default)]
@@ -2328,21 +2478,23 @@ struct UnitChunk {
     icons: Vec<crate::render_prep::IconAnchor>,
     /// Indices (into the frame's live units) of units with a build job (construction ghosts).
     builders: Vec<usize>,
+    /// Phase 175a: accumulated CPU time spent building unit readability bars in this chunk (ns).
+    bar_ns: u64,
 }
 
 impl UnitChunk {
-    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>, f32)) -> TypeBatch {
+    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>, f32, bool)) -> TypeBatch {
         if let Some(&t) = self.types.get(type_id) {
             return t;
         }
-        let (use_tex, levels, light) = info();
+        let (use_tex, levels, light, content) = info();
         let mut intern = |k: &str| {
             let i = self.keys.len() as u32;
             self.keys.push(k.to_string());
             i
         };
         let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (intern(k), *c)).collect();
-        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv), light);
+        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv), light, content);
         self.types.insert(type_id.to_string(), t);
         t
     }
@@ -2900,6 +3052,56 @@ pub(crate) fn upload_unit_templates(
     templates
 }
 
+/// Phase 219: FA's tarmac pads — loads the textures this map's structures can draw (on first
+/// use; the rest when a pad first needs one), resolves new pads against the map and rebuilds
+/// the geometry when the pads or their camera-distance fade change.
+pub(crate) fn sync_tarmacs(
+    device: &wgpu::Device,
+    resources: &mut GpuSceneResources,
+    pads: &mut crate::tarmacs::PadTracker,
+    world: &crate::skirmish::Skirmish,
+    scmap: &crate::scmap::ScMap,
+    eye: [f32; 3],
+) {
+    let Some(rules) = pads.rules().cloned() else { return };
+    if !crate::tarmacs::enabled() || rules.book.is_empty() {
+        return;
+    }
+    if !resources.tarmac_preloaded {
+        resources.tarmac_preloaded = true;
+        let factions: std::collections::BTreeSet<usize> = world
+            .armies()
+            .iter()
+            .filter_map(|a| world.faction(a.id))
+            .filter_map(|f| crate::tarmacs::faction_index(&f.commander))
+            .collect();
+        let wanted: Vec<String> = rules.textures_for_map(scmap, &factions).into_iter().collect();
+        resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &wanted));
+    }
+    pads.resolve(scmap);
+    let list = pads.pads();
+    let missing: Vec<String> = list
+        .iter()
+        .map(|(p, _)| p.texture.clone())
+        .filter(|t| !resources.tarmac_textures().contains(t))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !missing.is_empty() {
+        resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &missing));
+    }
+    let key = (pads.revision, crate::tarmacs::fade_signature(&list, eye));
+    if key != resources.tarmac_key {
+        let meshes = crate::tarmacs::geometry(&list, resources.tarmac_textures(), scmap, eye);
+        resources.set_tarmac_geometry(device, &meshes);
+        resources.tarmac_key = key;
+    }
+}
+
+/// Phase 194: frame interval (ms) of the wall-clock surface animation while nothing else
+/// asks for frames (paused game, speed 0, idle camera).
+const AMBIENT_FRAME_MS: u64 = 33;
+
 #[allow(clippy::too_many_arguments)] // established render entry point: device, resources and per-frame inputs
 pub(crate) fn upload_frame_resources(
     device: &wgpu::Device,
@@ -2914,10 +3116,12 @@ pub(crate) fn upload_frame_resources(
 ) {
     let _p = crate::profiler::scope("render.prep_upload");
     VIEWPORT_H.store(height.max(1), std::sync::atomic::Ordering::Relaxed);
+    crate::content_look::set_frame_ground(resources.ground_luma());
     // Phase 41: dynamic terrain marks (rebuilt only when the tracker's revision moves).
     {
         let _p = crate::profiler::scope("render.decals");
         let mut t = session.decals.borrow_mut();
+        t.pads.set_rules(meshes.living.tarmac_rules());
         t.observe(&session.world);
         if t.revision != resources.dyn_decal_rev {
             for k in 0..crate::decals::KINDS {
@@ -2926,6 +3130,8 @@ pub(crate) fn upload_frame_resources(
             }
             resources.dyn_decal_rev = t.revision;
         }
+        let _q = crate::profiler::scope("render.tarmacs");
+        sync_tarmacs(device, resources, &mut t.pads, &session.world, &map.scmap, camera.eye_position());
     }
     {
         // Phase 153: trees knocked over / set on fire by what the world shows (render only).
@@ -3067,6 +3273,11 @@ pub(crate) fn upload_frame_resources(
     resources.set_hud(device, &g.mm_v, &g.mm_i, &g.bg_v, &g.bg_i, &g.ic_v, &g.ic_i, &g.fg_v, &g.fg_i);
     resources.set_hud_dots(device, &g.dots);
     resources.set_hud_ttf(device, &g.ttf_v, &g.ttf_i);
+    // U-35: fallback-font glyphs (CJK, ...) and the glyph cache they sample.
+    if !g.gl_i.is_empty() {
+        resources.sync_hud_glyph_texture(device, &hud::hud_glyph_fonts());
+    }
+    resources.set_hud_glyphs(device, &g.gl_v, &g.gl_i);
 }
 
 pub(crate) fn upload_hud_icons(
@@ -3083,10 +3294,10 @@ pub(crate) fn upload_hud_icons(
         let hud_fonts = std::sync::Arc::new(crate::ui_kit::Fonts::load(dir));
         if hud_fonts.has_faces() {
             resources.set_hud_font_texture(device, queue, &hud_fonts.atlas);
-            hud::set_hud_fonts(Some(hud_fonts));
-        } else {
-            hud::set_hud_fonts(None);
         }
+        // U-35: published with or without TrueType faces: their fallback chain draws the
+        // HUD characters the primary font (or the 3x5 font) lacks.
+        hud::set_hud_fonts(Some(hud_fonts));
     } else {
         hud::set_hud_fonts(None);
     }
@@ -3103,6 +3314,8 @@ pub(crate) fn upload_hud_icons(
     crate::hud_alerts::load_fa_top_bar_metrics(game_dir);
     let mut extra = crate::command_card::order_icons(game_dir);
     extra.extend(crate::command_card::hud_top_icons(game_dir));
+    // Phase 198: enhancement pictograms (and FA's enhancement buttons when installed).
+    extra.extend(crate::upgrades::enhancement_icons(game_dir));
     // Phase 149: symbol tiles for content factions (and for every faction
     // with the panel-symbols option); the pale mesh silhouettes are gone.
     // FA unit pictures stay for FA factions by default, even where the
@@ -3310,6 +3523,56 @@ pub fn render_skirmish_snapshot_fixed(
     } else {
         session
     };
+    // Phase 174: `FARUST_SNAPSHOT_HELP=overlay` opens the F1 hotkey overlay, `=hint:<id>`
+    // shows a first-time hint card (`adjacency`, `overflow`, `stall`, ...).
+    let helped;
+    let session = if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_HELP") {
+        let mut s = session.clone();
+        let spec = spec.trim().to_ascii_lowercase();
+        if spec == "overlay" {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        } else if let Some(h) = spec.strip_prefix("hint:").and_then(crate::hints::HintId::from_id) {
+            s.ui.hints.load(true, "");
+            s.ui.hints.current = Some((h, 0.0));
+        }
+        helped = s;
+        &helped
+    } else {
+        session
+    };
+    // Phase 111: `FARUST_SNAPSHOT_PAD=radial|orders|overlay[,shapes]` — pad prompts, the
+    // build / order radial menu or the gamepad controls overlay.
+    let padded;
+    let session = if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_PAD") {
+        let mut s = session.clone();
+        let spec = spec.trim().to_ascii_lowercase();
+        let style = if spec.contains("shapes") {
+            crate::pad_input::GlyphStyle::Shapes
+        } else {
+            crate::pad_input::GlyphStyle::Letters
+        };
+        crate::pad_input::note_pad(style);
+        s.ui.pad.style = style;
+        if spec.contains("radial") || spec.contains("orders") {
+            s.select_commander();
+            let kind = if spec.contains("orders") {
+                crate::pad_match::RadialKind::Order
+            } else {
+                crate::pad_match::RadialKind::Build
+            };
+            s.pad_open_radial(kind, None);
+            if let Some(r) = s.ui.pad.radial.as_mut() {
+                r.hover = Some(0);
+            }
+        }
+        if spec.contains("overlay") {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        padded = s;
+        &padded
+    } else {
+        session
+    };
     let (scene, minimap_img) = build_terrain_loaded_scene(game_dir, map, camera.clone());
 
     let instance = crate::gpu_ctx::instance();
@@ -3447,7 +3710,7 @@ pub fn run_play_window(
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     let mut app = PlayApp::new(game_dir, session, map, meshes, width, height);
     event_loop.run_app(&mut app).map_err(|e| format!("event loop error: {e}"))?;
-    if let Some(err) = app.init_err {
+    if let Some(err) = app.init_err.take() {
         return Err(err);
     }
     Ok(())
@@ -3488,6 +3751,8 @@ struct PlayGpuState {
     sim_clock: crate::interp::SimClock,
     net_pause_accum: f64,
     dirty_dynamic: bool,
+    /// Phase 194: last frame asked for only because water / sky animate on the wall clock.
+    last_ambient_frame: Instant,
     /// Phase 23: window focus (edge scrolling) and the OS cursor currently shown.
     focused: bool,
     cursor_icon: winit::window::CursorIcon,
@@ -3513,6 +3778,33 @@ fn sync_hover_world(session: &mut PlaySession, st: &PlayGpuState, scmap: &ScMap)
     let changed = session.hover_world != new_hit;
     session.hover_world = new_hit;
     changed
+}
+
+/// Phase 111: the window's camera as a [`crate::pad_match::PadView`] (logical px).
+struct WindowPadView<'a> {
+    camera: &'a crate::camera::OrbitCamera,
+    scmap: &'a ScMap,
+    w: u32,
+    h: u32,
+    scale: f32,
+}
+
+impl crate::pad_match::PadView for WindowPadView<'_> {
+    fn size(&self) -> (f32, f32) {
+        (self.w as f32 / self.scale, self.h as f32 / self.scale)
+    }
+
+    fn to_world(&self, p: (f32, f32)) -> Option<(i64, i64)> {
+        pick_terrain_point(self.camera, self.scmap, p.0 * self.scale, p.1 * self.scale, self.w, self.h)
+            .map(world_f32_to_milli)
+    }
+
+    fn to_screen(&self, wp: (i64, i64)) -> Option<(f32, f32)> {
+        let (x, z) = (wp.0 as f32 / SCALE as f32, wp.1 as f32 / SCALE as f32);
+        let p = [x, sample_terrain_y(self.scmap, x, z), z];
+        crate::controls::project_to_screen(self.camera, p, self.w as f32, self.h as f32)
+            .map(|(sx, sy)| (sx / self.scale, sy / self.scale))
+    }
 }
 
 /// How the player asked to leave a running match (pause menu / end-of-game screen).
@@ -3546,8 +3838,21 @@ pub(crate) struct PlayApp {
     /// Phase 90: gamepad camera / cursor and its settings (re-read every 2 s).
     pads: crate::gamepad::Gamepads,
     pad_cfg: Option<(Instant, crate::gamepad::PadConfig)>,
+    /// Phase 111: the pad is dispatching synthetic clicks (they do not count as mouse input).
+    pad_dispatching: bool,
     /// Phase 147: background playtest report writers (file IO off the render thread).
     playtest_jobs: Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
+    /// Phase 117: opt-in per-session telemetry collector (no-op when telemetry is off).
+    telemetry: Option<crate::telemetry::SessionCollector>,
+    telemetry_last_frame: Option<Instant>,
+}
+
+impl Drop for PlayApp {
+    fn drop(&mut self) {
+        if let Some(col) = self.telemetry.take() {
+            crate::telemetry::finish_session_background(col);
+        }
+    }
 }
 
 impl PlayApp {
@@ -3576,7 +3881,10 @@ impl PlayApp {
             embedded: false,
             pads: crate::gamepad::Gamepads::new(),
             pad_cfg: None,
+            pad_dispatching: false,
             playtest_jobs: Vec::new(),
+            telemetry: Some(crate::telemetry::SessionCollector::new("match")),
+            telemetry_last_frame: None,
         }
     }
 
@@ -3584,8 +3892,11 @@ impl PlayApp {
     /// stick moves the cursor (dispatched as ordinary cursor events, so hover, tooltips and
     /// box-select work unchanged), `select` / `command` buttons act as left / right clicks
     /// and every other binding runs its key-map action (held for pan / orbit actions).
+    /// Phase 111: everything goes through [`PlaySession::pad_apply`] first (radial build /
+    /// order menus, cursor snap, group cycling); the window applies its [`PadOutcome`].
+    ///
+    /// [`PadOutcome`]: crate::pad_match::PadOutcome
     fn pump_gamepad(&mut self, event_loop: &ActiveEventLoop) {
-        use crate::gamepad::PadBinding;
         let now = Instant::now();
         if self.pad_cfg.as_ref().is_none_or(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
             let cfg = crate::gamepad::PadConfig::from_settings(&crate::settings::input_settings());
@@ -3597,6 +3908,11 @@ impl PlayApp {
         let Some(frame) = self.pads.poll(cfg) else {
             return;
         };
+        if frame.is_active() {
+            let style = crate::pad_input::GlyphStyle::for_pad_name(self.pads.name.as_deref());
+            crate::pad_input::note_pad(style);
+            self.session.ui.pad.style = style;
+        }
         if frame.is_idle() || self.session.chat.is_typing() || self.session.nis_letterbox() {
             return;
         }
@@ -3608,7 +3924,18 @@ impl PlayApp {
         }
         let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
         let window_id = st.window.id();
-        if !self.session.menu.is_open() {
+        let (w, h) = (st.config.width, st.config.height);
+        let s = crate::settings::ui_scale_for(w, h);
+        let cur_phys = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
+        let cursor = (cur_phys.0 as f32 / s, cur_phys.1 as f32 / s);
+        let out = {
+            let view = WindowPadView { camera: &st.camera, scmap: &self.map.scmap, w, h, scale: s };
+            self.session.pad_apply(&frame, &view, cursor)
+        };
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        if !self.session.menu.is_open() && !out.sticks_taken {
             if frame.pan != (0.0, 0.0) {
                 self.session.caster.follow = None;
                 st.smooth_cam.pan_smooth(&st.camera, frame.pan.0, frame.pan.1, bounds);
@@ -3617,15 +3944,19 @@ impl PlayApp {
                 st.smooth_cam.add_zoom(&mut st.camera, frame.zoom.ln() / 0.85f32.ln());
                 st.resources.update_camera(&st.queue, &st.camera);
             }
-            st.dirty_dynamic = true;
-            st.window.request_redraw();
         }
-        if frame.cursor != (0.0, 0.0) {
-            let (w, h) = (st.config.width, st.config.height);
-            let s = f64::from(crate::settings::ui_scale_for(w, h));
-            let cur = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
-            let nx = (cur.0 + f64::from(frame.cursor.0) * s).clamp(0.0, f64::from(w.max(1) - 1));
-            let ny = (cur.1 + f64::from(frame.cursor.1) * s).clamp(0.0, f64::from(h.max(1) - 1));
+        if let Some(c) = out.center_on {
+            let wx = (c.0 as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_width);
+            let wz = (c.1 as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_height);
+            let wy = sample_terrain_y(&self.map.scmap, wx, wz);
+            self.session.caster.follow = None;
+            st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+        }
+        st.dirty_dynamic = true;
+        st.window.request_redraw();
+        if let Some(p) = out.cursor.filter(|_| !out.sticks_taken) {
+            let nx = f64::from(p.0 * s).clamp(0.0, f64::from(w.max(1) - 1));
+            let ny = f64::from(p.1 * s).clamp(0.0, f64::from(h.max(1) - 1));
             let pos = winit::dpi::PhysicalPosition::new(nx, ny);
             // Moves the OS cursor where supported (X11, Windows, macOS); Wayland keeps the
             // virtual cursor only.
@@ -3637,51 +3968,48 @@ impl PlayApp {
             );
         }
         let swap = crate::settings::mouse_swap();
-        for (bind, pressed) in
-            frame.pressed.iter().map(|b| (*b, true)).chain(frame.released.iter().map(|b| (*b, false)))
-        {
-            use crate::camera::CameraKey as CK;
-            use crate::keymap::Action as KA;
-            let click = |left: bool| {
-                // The mouse handler applies `mouse_swap`; pre-swap so select stays select.
-                if left != swap { MouseButton::Left } else { MouseButton::Right }
-            };
-            match bind {
-                PadBinding::Select | PadBinding::Command => {
-                    let state = if pressed { ElementState::Pressed } else { ElementState::Released };
-                    let button = click(bind == PadBinding::Select);
-                    self.window_event(
-                        event_loop,
-                        window_id,
-                        WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button },
-                    );
-                }
-                PadBinding::Key(action) => {
-                    let ck = match action {
-                        KA::PanUp => Some(CK::PanUp),
-                        KA::PanDown => Some(CK::PanDown),
-                        KA::PanLeft => Some(CK::PanLeft),
-                        KA::PanRight => Some(CK::PanRight),
-                        KA::OrbitLeft => Some(CK::OrbitLeft),
-                        KA::OrbitRight => Some(CK::OrbitRight),
-                        _ => None,
-                    };
-                    match (ck, pressed) {
-                        (Some(k), _) => {
-                            if let Some(st) = self.state.as_mut() {
-                                st.smooth_cam.set_key(k, pressed, &mut st.camera, bounds);
-                                st.window.request_redraw();
-                            }
-                        }
-                        (None, true) => self.run_key_action(action, false),
-                        (None, false) => {}
-                    }
-                }
-            }
+        self.pad_dispatching = true;
+        for (left, pressed) in out.clicks {
+            // The mouse handler applies `mouse_swap`; pre-swap so select stays select.
+            let button = if left != swap { MouseButton::Left } else { MouseButton::Right };
+            let state = if pressed { ElementState::Pressed } else { ElementState::Released };
+            self.window_event(
+                event_loop,
+                window_id,
+                WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button },
+            );
             if self.exit.is_some() {
+                self.pad_dispatching = false;
                 return;
             }
         }
+        for (action, pressed) in out.keys {
+            use crate::camera::CameraKey as CK;
+            use crate::keymap::Action as KA;
+            let ck = match action {
+                KA::PanUp => Some(CK::PanUp),
+                KA::PanDown => Some(CK::PanDown),
+                KA::PanLeft => Some(CK::PanLeft),
+                KA::PanRight => Some(CK::PanRight),
+                KA::OrbitLeft => Some(CK::OrbitLeft),
+                KA::OrbitRight => Some(CK::OrbitRight),
+                _ => None,
+            };
+            match (ck, pressed) {
+                (Some(k), _) => {
+                    if let Some(st) = self.state.as_mut() {
+                        st.smooth_cam.set_key(k, pressed, &mut st.camera, bounds);
+                        st.window.request_redraw();
+                    }
+                }
+                (None, true) => self.run_key_action(action, false),
+                (None, false) => {}
+            }
+            if self.exit.is_some() {
+                break;
+            }
+        }
+        self.pad_dispatching = false;
     }
 
     /// Takes the pending exit request, if the player asked to leave the match.
@@ -3695,9 +4023,19 @@ impl PlayApp {
         self.analysis_replay.take()
     }
 
+    /// Phase 137: see [`PlaySession::nemesis_handoff`].
+    pub(crate) fn nemesis_handoff(&self) -> Option<(Replay, ArmyId, Option<crate::nemesis::bandit::Outcome>)> {
+        self.session.nemesis_handoff(&self.map.map_id)
+    }
+
     /// Phase 67: the running session (the shell builds the campaign debrief from it).
     pub(crate) fn session(&self) -> &PlaySession {
         &self.session
+    }
+
+    /// Phase 248: the sign-off host runs its row's timed scene actions and reads the verdict.
+    pub(crate) fn session_mut(&mut self) -> &mut PlaySession {
+        &mut self.session
     }
 
     pub(crate) fn take_init_err(&mut self) -> Option<String> {
@@ -3735,6 +4073,9 @@ impl PlayApp {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
+        if let Some(col) = self.telemetry.as_mut() {
+            col.set_adapter(&adapter.get_info(), width, height);
+        }
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
 
@@ -3752,7 +4093,11 @@ impl PlayApp {
         surface.configure(&device, &config);
 
         let aspect = width as f32 / height as f32;
-        let camera = initial_army_camera(&self.session.world, &self.map.scmap, self.session.human_army, aspect);
+        let mut camera = initial_army_camera(&self.session.world, &self.map.scmap, self.session.human_army, aspect);
+        // Phase 248: a sign-off row frames its scene (centre, distance, pitch).
+        if let Some(view) = self.session.signoff.as_ref().and_then(|o| o.camera) {
+            crate::signoff::apply_camera(&mut camera, &self.map.scmap, view);
+        }
         let (terrain_scene, minimap_img) =
             build_terrain_loaded_scene(self.game_dir.as_deref(), &self.map, camera.clone());
         let clear_color = terrain_scene.clear_color;
@@ -3772,6 +4117,8 @@ impl PlayApp {
         );
         upload_hud_icons(self.game_dir.as_deref(), &device, &queue, &mut resources, &self.session, &self.meshes);
         let templates = upload_unit_templates(&device, &queue, &resources, &self.meshes);
+        // The window's GPU state is built once per match: the textures now live on the GPU.
+        self.meshes.release_cpu_textures();
         upload_frame_resources(
             &device,
             &mut resources,
@@ -3815,6 +4162,7 @@ impl PlayApp {
             sim_clock: crate::interp::SimClock::new(),
             net_pause_accum: 0.0,
             dirty_dynamic: false,
+            last_ambient_frame: Instant::now(),
             focused: true,
             cursor_icon: winit::window::CursorIcon::Default,
             props_hidden: 0,
@@ -4096,6 +4444,13 @@ impl PlayApp {
                 self.session.end_shown = true;
                 self.session.menu = hud::MatchMenu::None;
             }
+            hud::MatchMenuAction::SetShare { to, resource, pct } => self.session.set_share(to, resource, pct),
+            hud::MatchMenuAction::FocusShare(k) => {
+                if let hud::MatchMenu::TeamShare(p) = &mut self.session.menu {
+                    p.focus = k;
+                    p.typed = Some(String::new());
+                }
+            }
             hud::MatchMenuAction::QuitToMenu => self.leave_match(event_loop, PlayExit::ToMenu),
             hud::MatchMenuAction::QuitGame => self.leave_match(event_loop, PlayExit::Quit),
         }
@@ -4112,6 +4467,16 @@ impl PlayApp {
         match action {
             KA::CancelOrMenu if self.session.ui.ping_wheel.is_some() => {
                 self.session.close_ping_wheel(None);
+                ui_changed = true;
+            }
+            // Phase 174: Esc closes the hotkey overlay first.
+            KA::CancelOrMenu if self.session.ui.hotkey_overlay.is_some() => {
+                self.session.ui.hotkey_overlay = None;
+                ui_changed = true;
+            }
+            // Phase 198: Esc closes the upgrades panel first.
+            KA::CancelOrMenu if self.session.ui.enh_open && self.session.upgrades_unit().is_some() => {
+                self.session.toggle_upgrades();
                 ui_changed = true;
             }
             // Phase 101: Esc closes the transmission log first.
@@ -4144,6 +4509,11 @@ impl PlayApp {
                             hud::MatchMenu::None
                         }
                         hud::MatchMenu::Pause => hud::MatchMenu::None,
+                        // Phase 195: Esc ends typed entry first, then closes the panel.
+                        hud::MatchMenu::TeamShare(p) if p.typed.is_some() => {
+                            hud::MatchMenu::TeamShare(hud::MatchMenu::share_without_typing(p))
+                        }
+                        hud::MatchMenu::TeamShare(_) => hud::MatchMenu::None,
                     };
                     self.session.ui_sound(if self.session.menu.is_open() {
                         crate::ui_parity::UiSound::MenuOpen
@@ -4357,6 +4727,11 @@ impl PlayApp {
                 self.session.toggle_transmission_log();
                 ui_changed = true;
             }
+            // Phase 174: hotkey overlay (FA's F1 key bindings), generated from the key map.
+            KA::HotkeyOverlay => {
+                self.session.toggle_hotkey_overlay();
+                ui_changed = true;
+            }
             KA::RangeOverlay => {
                 self.session.ui.range_overlay = !self.session.ui.range_overlay;
                 self.session.status_banner = format!(
@@ -4505,6 +4880,10 @@ impl PlayApp {
             }
             KA::GiveToAlly => {
                 self.session.trigger_give_to_ally();
+                ui_changed = true;
+            }
+            KA::TeamShare => {
+                self.session.toggle_share_panel();
                 ui_changed = true;
             }
             KA::Pause => {
@@ -4746,8 +5125,12 @@ impl ApplicationHandler for PlayApp {
                     if will_be_last {
                         self.session.interp.borrow_mut().capture_before_step(&self.session.world);
                     }
+                    let t_sim = Instant::now();
                     let _p = crate::profiler::scope("sim.step_sim");
                     self.session.step_sim();
+                    if let Some(col) = self.telemetry.as_mut() {
+                        col.record_sim_tick(t_sim.elapsed().as_secs_f64() * 1000.0);
+                    }
                     self.session.world.tick()
                 },
             );
@@ -4817,6 +5200,14 @@ impl ApplicationHandler for PlayApp {
         self.session.pending.reconcile(&self.session.world, is_net, ui_now);
         let markers_active = self.session.pending.has_active_markers(ui_now);
         if markers_active {
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        // Phase 174: contextual first-time hints (shown once per profile, stored in settings).
+        let hint_before = self.session.ui.hints.shown(ui_now);
+        self.session.update_hints(ui_now);
+        self.session.persist_hints();
+        if self.session.ui.hints.shown(ui_now) != hint_before {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
@@ -4901,6 +5292,16 @@ impl ApplicationHandler for PlayApp {
                 }
             }
         }
+        // Phase 207: FA's `ShakeCamera` calls of the nuke stages that fired this frame: FA's
+        // falloff from the epicenter to `radius` around the camera's focus, held for FA's
+        // interval. FA's magnitude has no world unit; 10 maps to ~1 % of the view distance.
+        for sh in self.meshes.living.take_nuke_shakes() {
+            let s = sh.strength_at([st.camera.target[0], st.camera.target[2]]);
+            if s > 0.0 {
+                let amp = s * 0.1 * (st.camera.distance * 0.012).clamp(0.6, 6.0);
+                st.smooth_cam.hold_shake(amp, sh.secs);
+            }
+        }
         // Phase 62: step smooth camera pan / zoom / orbit interpolation.
         let cam_anim =
             st.smooth_cam.step(&mut st.camera, dt as f32, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
@@ -4910,12 +5311,34 @@ impl ApplicationHandler for PlayApp {
             st.window.request_redraw();
         }
 
+        // Phase 194: water, wakes, shore surf and sky cirrus run on the wall clock, so a paused
+        // game (or speed 0) still asks for frames while they are on screen, at 30 Hz. Reduced
+        // motion keeps a still screen instead.
+        if !animating_sim
+            && !st.occluded
+            && !st.minimized
+            && !crate::settings::reduced_motion()
+            && st.resources.surface_animating()
+            && now.duration_since(st.last_ambient_frame) >= Duration::from_millis(AMBIENT_FRAME_MS)
+        {
+            st.last_ambient_frame = now;
+            st.window.request_redraw();
+        }
         let wake_ms = if animating_sim || cam_anim || markers_active || nis_anim { 4 } else { 16 };
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(wake_ms)));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         crate::audio_play::window_event(&mut self.session, &event);
+        // Phase 111: real keyboard / mouse input switches prompts back from pad glyphs.
+        if !self.pad_dispatching
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+            )
+        {
+            crate::pad_input::note_keyboard_mouse();
+        }
         let Some(st) = self.state.as_mut() else {
             return;
         };
@@ -5588,8 +6011,16 @@ impl ApplicationHandler for PlayApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
-                // Phase 101: the open transmission log takes the wheel (up = older lines).
-                if steps.abs() > 0.0 && self.session.ui.transmission_log.is_some() {
+                // Phase 174: the open hotkey overlay takes the wheel (one column per notch).
+                if steps.abs() > 0.0 && self.session.ui.hotkey_overlay.is_some() {
+                    let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
+                    let (lw, lh) = (st.config.width as f32 / s, st.config.height as f32 / s);
+                    let rows = crate::help::overlay_grid(lw, lh).1 as i32;
+                    let k = crate::help::OverlayKey::Scroll(if steps > 0.0 { -rows } else { rows });
+                    self.session.hotkey_overlay_key(k, lw, lh);
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                } else if steps.abs() > 0.0 && self.session.ui.transmission_log.is_some() {
                     self.session.scroll_transmission_log(if steps > 0.0 { 2 } else { -2 });
                     st.window.request_redraw();
                 } else if steps.abs() > 0.0 && !self.session.nis_letterbox() {
@@ -5650,9 +6081,19 @@ impl ApplicationHandler for PlayApp {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {
                             self.session.playtest.cancel();
+                            // Phase 248: Esc in the note drops a pending sign-off verdict.
+                            if let Some(so) = self.session.signoff.as_mut() {
+                                so.note_cancelled();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
                             if let Some(note) = self.session.playtest.submit() {
+                                // Phase 248: the note completes a pending sign-off verdict; the
+                                // report keeps the row id in front of the note.
+                                let note = match self.session.signoff.as_mut() {
+                                    Some(so) => so.note_filed(note),
+                                    None => note,
+                                };
                                 Self::capture_playtest(
                                     st,
                                     &mut self.session,
@@ -5672,6 +6113,17 @@ impl ApplicationHandler for PlayApp {
                             }
                         }
                     }
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
+                // Phase 248: in sign-off mode the panel keys (F5-F8, Page Up / Down, Home) come
+                // first; every other key plays the match as usual.
+                if !self.session.chat.is_typing()
+                    && let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(so) = self.session.signoff.as_mut()
+                    && so.key(code, &mut self.session.playtest)
+                {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                     return;
@@ -5698,6 +6150,36 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                     return;
                 }
+                // Phase 174: the open hotkey overlay takes the keyboard (typing searches).
+                if self.session.ui.hotkey_overlay.is_some() {
+                    let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
+                    let (lw, lh) = (st.config.width as f32 / s, st.config.height as f32 / s);
+                    let (cols, rows) = crate::help::overlay_grid(lw, lh);
+                    let rows_i = rows as i32;
+                    let alt = st.modifiers.alt_key();
+                    use crate::help::OverlayKey as OK2;
+                    let k = match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) => OK2::Close,
+                        PhysicalKey::Code(code)
+                            if crate::keymap::active().lookup(code, ctrl, shift, alt, false)
+                                == Some(crate::keymap::Action::HotkeyOverlay) =>
+                        {
+                            OK2::Close
+                        }
+                        PhysicalKey::Code(KeyCode::Backspace) => OK2::Backspace,
+                        PhysicalKey::Code(KeyCode::ArrowDown) => OK2::Scroll(rows_i),
+                        PhysicalKey::Code(KeyCode::ArrowUp) => OK2::Scroll(-rows_i),
+                        PhysicalKey::Code(KeyCode::PageDown) => OK2::Scroll(rows_i * cols as i32),
+                        PhysicalKey::Code(KeyCode::PageUp) => OK2::Scroll(-rows_i * cols as i32),
+                        PhysicalKey::Code(KeyCode::Home) => OK2::Home,
+                        _ if ctrl || alt => OK2::Ignore,
+                        _ => event.text.as_ref().map_or(OK2::Ignore, |t| OK2::Type(t.to_string())),
+                    };
+                    self.session.hotkey_overlay_key(k, lw, lh);
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
                 // Phase 67: during a NIS only Esc / Space (skip) are handled.
                 if self.session.nis_letterbox() {
                     if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape | KeyCode::Space))
@@ -5714,6 +6196,32 @@ impl ApplicationHandler for PlayApp {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                     return;
+                }
+                // Phase 195: the open team-share panel takes arrows, digits, Backspace and Enter.
+                if matches!(self.session.menu, hud::MatchMenu::TeamShare(_)) {
+                    use crate::team_share_ui::ShareKey as SK;
+                    let key = match event.physical_key {
+                        PhysicalKey::Code(KeyCode::ArrowUp) => Some(SK::Up),
+                        PhysicalKey::Code(KeyCode::ArrowDown | KeyCode::Tab) => Some(SK::Down),
+                        PhysicalKey::Code(KeyCode::ArrowLeft) => Some(SK::Step { up: false, fine: shift }),
+                        PhysicalKey::Code(KeyCode::ArrowRight) => Some(SK::Step { up: true, fine: shift }),
+                        PhysicalKey::Code(KeyCode::Backspace) => Some(SK::Backspace),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => Some(SK::Enter),
+                        _ if ctrl || st.modifiers.alt_key() => None,
+                        _ => event
+                            .text
+                            .as_ref()
+                            .and_then(|t| t.chars().next())
+                            .and_then(|c| c.to_digit(10))
+                            .map(|d| SK::Digit(d as u8)),
+                    };
+                    if let Some(k) = key
+                        && self.session.share_panel_key(k)
+                    {
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                        return;
+                    }
                 }
                 // Phase 23: every binding goes through the (remappable) key map.
                 let PhysicalKey::Code(code) = event.physical_key else {
@@ -5774,7 +6282,11 @@ impl ApplicationHandler for PlayApp {
                         rt.mission.objectives.iter().map(|o| rt.objectives[&o.id]).collect();
                     for (i, o) in rt.mission.objectives.iter().enumerate() {
                         if self.session.ui.mission_objectives.get(i).is_some_and(|s| *s != states[i]) {
-                            banner = Some(format!("Objective {:?}: {}", states[i], o.text));
+                            banner = Some(format!(
+                                "Objective {:?}: {}",
+                                states[i],
+                                crate::help::expand_key_placeholders(&o.text)
+                            ));
                             sounds.push(match states[i] {
                                 crate::mission::ObjectiveState::Complete => {
                                     crate::ui_parity::UiSound::ObjectiveComplete
@@ -5877,6 +6389,9 @@ impl ApplicationHandler for PlayApp {
                     prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
                     st.cached_hud = None;
                     st.dirty_dynamic = false;
+                } else if st.resources.water2_active() {
+                    // Phase 194: shore surf keeps rolling on frames without new unit data.
+                    st.resources.update_shore_waves(&st.device, &st.camera);
                 }
                 let frame = match st.surface.get_current_texture() {
                     Ok(f) => f,
@@ -5920,6 +6435,12 @@ impl ApplicationHandler for PlayApp {
                     frame.present();
                 }
                 st.frame_index = st.frame_index.wrapping_add(1);
+                let now_f = Instant::now();
+                if let Some(prev) = self.telemetry_last_frame.replace(now_f)
+                    && let Some(col) = self.telemetry.as_mut()
+                {
+                    col.record_frame(now_f.duration_since(prev).as_secs_f64() * 1000.0);
+                }
                 self.session.latency_probe.on_frame_presented(st.frame_index, prep_ms, gpu_ms);
                 crate::profiler::end_frame(None);
                 if crate::profiler::overlay_visible() {

@@ -97,7 +97,8 @@ fn draw_tier(c: &mut Canvas, x: f32, y: f32, size: f32, t: MedalTier, earned: bo
     } else {
         c.outline(ribbon, 1.0, [0.5, 0.55, 0.6, 0.35]);
         c.outline(disc, 1.0, [0.5, 0.55, 0.6, 0.5]);
-        c.text_in(disc, bold(size * 0.42), badge, [0.5, 0.55, 0.6, 0.5], Align::Center);
+        // Phase 176: DIM (the half-transparent digit was 3 : 1).
+        c.text_in(disc, bold(size * 0.42), badge, theme::DIM, Align::Center);
     }
 }
 
@@ -485,8 +486,15 @@ impl MenuState {
             );
             let desc_x = if two_lines { r.x + 8.0 } else { r.x + 8.0 + c.fonts.measure(bold(ns), &name) + 12.0 };
             let desc_w = if two_lines { r.w - 16.0 } else { r.right() - desc_x - vw };
-            let desc = c.fonts.fit(body(12.0), &achievements::description_of(d), desc_w.max(40.0));
-            c.text(desc_x, if two_lines { r.y + 19.0 } else { r.y + 3.0 }, body(12.0), &desc, theme::DIM);
+            // Phase 176: a long description wraps onto two lines beside the name.
+            let desc = achievements::description_of(d);
+            if two_lines {
+                let (ds, desc) = c.fonts.fit_shrink(body(12.0), &desc, desc_w.max(40.0), 9.0);
+                c.text(desc_x, r.y + 19.0, ds, &desc, theme::DIM);
+            } else {
+                let dr = Rect::new(desc_x, r.y, desc_w.max(40.0), r.h - 3.0);
+                c.text_in_2lines(dr, body(12.0), &desc, theme::DIM, Align::Left);
+            }
         }
         let b = f.footer_button(0, false, 160.0);
         c.button(b, &tr("ui.back", "BACK"), WState { hover: c.is_hover(b), ..Default::default() });

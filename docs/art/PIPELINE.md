@@ -78,14 +78,16 @@ Reserved bone names the engine and blueprints refer to:
 | Bone | Used by | Notes |
 |---|---|---|
 | `root`, `body` | all | see above |
-| `turret`, `turret_pitch` | armed units | yaw, then pitch; sim aims them |
+| `turret`, `turret_pitch` | armed units | yaw, then pitch; sim aims them. Phase 212: more turrets as `turret_02` / `turret_pitch_02` …, each with its own `barrel*` / `muzzle*` bones below it; the gameplay blueprint's `TurretBoneYaw` / `TurretBonePitch` name the group each weapon aims with (the generators pick it, `src/rig_bones.py`) |
 | `muzzle_01` … | armed units | projectile spawn, +Z of the bone = fire direction |
+| `barrel`, `barrel_01` … | armed units | Phase 184: the engine kicks it back along its local −Z on each shot (6 % of the mesh span, 0.32 s); `fire` clips leave it alone |
 | `exhaust_01` …, `light_01` … | all | VFX attach points |
 | `build_01` … | engineers, factories, ACUs | build-beam emitters |
 | `reclaim_01` … | Rustborn reclaimers | reclaim-beam emitters; scrap flies to `hold_fill` |
-| `wheel_l_01`, `bogie_r_02`, `track_l` | Rustborn ground | wheels spin, track UVs scroll from speed |
+| `wheel_l_01`, `bogie_r_02`, `track_l` | Rustborn ground | wheels spin from speed (Phase 212: as `Display.IdleLife.Wheels` declares them; the generators list every `wheel_*` bone); `track_l` / `track_r` carry the pod (no scrolling) |
+| `tread_l`, `tread_r`, `tread*` | tracked units | Phase 188, opt-in: the belt's UVs scroll from each side's track speed (§3.4); skin only the belt to it |
 | `leg_l_01` … | Bloom walkers, Lattice node walkers | IK baked into `move` |
-| `rotor_01` …, `wing_l` / `wing_r` | air | spin / bank |
+| `rotor_01` …, `wing_l` / `wing_r` | air | spin / bank in the unit's own clips (Phase 212: listed in `Display.IdleLife.ClipOnly`, so nothing spins them a second time) |
 | `attach_01` … | transports, Crawler T2 racks, Cargo Frame, Big Hauler deck | carried-unit sockets |
 | `hold_fill` | every unit with a hold | **scalable** in local Z from `0.05` (empty) to `1.0` (full); the engine drives it from hold mass |
 | `cassette_01`, `cassette_02` | Rustborn modular units, Field Depot rack | cassette `.glb` files attach here; the dovetail rail sits exactly at the bone |
@@ -143,12 +145,48 @@ live next to the `.glb` in `src/<faction>/<unit_id>/`.
 <unit_id>_cutout_albedo.png RGBA8   only for the cut-out material: A = opacity (threshold 0.35)
 <faction>_trim_<name>_{albedo_team,normal,rme}.png   shared trim sheets
 ```
-Shipping encodings (done by the importer, full mip chain): `textures/<unit_id>_Albedo.dds`
-(RGB), `textures/<unit_id>_SpecTeam.dds` (R metallic, G legacy specular
-`(1 − rough) × (0.35 + 0.65 × metal)`, B emissive, A team mask: the layout the unit shader
-already reads for FA units) and `textures/<unit_id>_normalsTS.dds`, all uncompressed BGRA8 for
-now; BC7 / BC5 KTX2 shipping copies are a later step. `_rme` must have the size of
-`_albedo_team`; the normal map may be smaller.
+Shipping encodings (done by the importer, full mip chain, block-compressed since Phase 189):
+
+| File | Format | Channels | Why this format |
+|---|---|---|---|
+| `textures/<unit_id>_Albedo.dds` | DXT1 (BC1) | RGB; alpha is always opaque | The team mask lives in SpecTeam A, so the albedo needs no alpha: 0.5 byte/texel |
+| `textures/<unit_id>_SpecTeam.dds` | DXT5 (BC3) | R metallic, G legacy specular `(1 − rough) × (0.35 + 0.65 × metal)`, B emissive, A team mask | Four live channels, as in FA's own SpecTeam maps; the team mask gets BC3's 8-bit interpolated alpha block |
+| `textures/<unit_id>_normalsTS.dds` | DXT5nm (BC3) | A = tangent X, G = tangent Y, R = B = 0 | FA's normal-map layout. X gets the alpha block, Y the 6-bit green endpoints, and Z is rebuilt. The unit shader draws no normal map; `art-audit` reads it |
+
+- **The encoder** is `src/bc_encode.rs`, integer maths only, so a source gives the same bytes
+  on every platform (the manifest pins them). Per colour block it does:
+  1. a principal-axis range fit;
+  2. a least-squares refinement;
+  3. a cluster fit over all 969 ordered splits;
+  4. a greedy 5:6:5 endpoint search.
+
+  Alpha blocks search both BC3 modes, so 0 / 255 team-mask texels stay exact. On the roster it
+  matches ImageMagick's cluster-fit DXT1 (Hopper albedo R / G / B 36.3 / 38.2 / 37.2 dB, against
+  ImageMagick's 36.5 / 38.1 / 37.1).
+- **Quality gate.** The importer compares every encoded level of at least 16 px with the same
+  level of the uncompressed chain. A channel below its floor is an import warning, so `--strict`
+  fails. `farust art-audit --textures [--check]` re-runs the check on the committed package
+  against `src/`. Floors (PSNR, worst level):
+  - **31 dB for colour channels** (albedo RGB, metallic, specular, emissive): RMS error about
+    7 of 255 levels. The worst committed channel is 32.9 dB (Rustborn albedo blue); typical
+    values are 35–39 dB. The floor sits about 1.5 dB under the roster. Ordinary paint passes;
+    a broken encoder, or paint BC1 cannot hold (per-texel noise, 1-px colour checkers, which
+    land in the high 20s), is flagged.
+  - **40 dB for the team mask**: RMS 2.6 levels, a 1 % army-colour blend. The mask drives the
+    army colour directly, so it gets a stricter floor. The roster's worst is 45.0 dB.
+  - **30 dB for the normal map**: drawn by no shader, read only by `art-audit`'s high-pass. The
+    roster's worst is 32.3 dB.
+- **Exceptions.** `src/uncompressed_albedo.txt` lists units whose albedo ships as BGRA8, one id
+  per line with the reason. Use it only when DXT1 moves an `art-audit` or Phase 140
+  readability verdict across its bar. Phase 189 lists three units: the Generator, Shard and
+  Hopper were within 0.2–4 % of a bar, and ImageMagick's encoder flips the Generator and Shard
+  too. Remove a line once the art has margin again.
+- **Regenerating.** `farust asset reimport <pkg> [--faction F] [--units ..] [--check]` re-runs
+  the import for every committed unit. It takes the class and name from the committed
+  blueprint. Then run `farust asset pack <pkg>`. `--check` proves that the committed files are
+  a fresh import (151 units, about 4 s).
+
+`_rme` must have the size of `_albedo_team`; the normal map may be smaller.
 
 ### 3.2 Painting rules (summary of ART_STYLE §1.3–1.6)
 - **Albedo** between `#282A2E` and `#D2D5DC`; chassis saturation ≤ 45 % HSV; no lighting
@@ -169,6 +207,38 @@ Ground layers (roots, biomass, Rustborn delivery rings, Lattice field edge) are 
 `shared/` or the faction's `decals/` folder: `<faction>_decal_<name>_{albedo,normal}.png`,
 tileable 256² or 512². Overlay patterns (stipple, chevron, tessellation, hatch) are small
 tileable greyscale masks `overlay_<name>.png`; the engine colours them.
+
+### 3.4 Scrolling treads (Phase 188)
+A tracked unit's belt scrolls with its speed. The engine does it per bone, with no extra vertex
+data, so the belt has to follow these rules (the worked example is `rustborn_clanker`,
+`tread_cell` and `tread_pod` in its author script):
+- **Bone.** Skin the belt, and nothing else, to a tread bone: any name starting with `tread`
+  (`tread_l` / `tread_r`). The engine scrolls the U of every vertex on that bone. Pod sides,
+  skirts and wheels stay on `track_l` / `track_r` and the wheel bones; the Clanker's
+  `tread_l` / `tread_r` are children of its track bones, so the belts follow the tracks' clip
+  motion. `track*` bones never scroll: the other Rustborn pods are not laid out for it. Which
+  side a belt is on comes from its mean vertex X.
+- **UV layout.** U runs continuously along the belt loop in the direction the belt moves when
+  the unit drives forward (+Z): forward along the top run, backward along the bottom run.
+  V runs across the belt. The engine measures the belt's U per metre from the mesh (the median
+  over edges that run along U), so keep one texel density for the whole loop; the Clanker uses
+  128 px per metre.
+- **Period.** The scroll offset wraps every 1/64 of the texture width (8 px on a 512² atlas;
+  `TREAD_PERIOD_UV` in `src/content_look.rs`). The tread texture must repeat exactly every
+  period along U: no non-periodic noise or dirt along U. The loop length in U must be a whole
+  number of periods so the seam is invisible.
+- **Strips.** A long loop can be cut into strips stacked in V, as long as each cut falls on a
+  whole period. The Clanker cuts its 30-period loop into three 10-period strips, one per 10 px
+  band of the repeating cell.
+- **Headroom.** The engine subtracts up to one period from U, so each strip needs at least one
+  period (8 px) of the same pattern below its lowest U, inside the cell. The Clanker starts its
+  strips at 13 px: a 3 px gutter, one period and 2 px.
+- **LODs.** LOD1 and LOD2 carry the same belt on the same bones. A slightly different U per metre
+  on a coarser LOD is fine.
+
+`farust asset view … --tread METRES` renders the belt rolled forward by that distance.
+`farust asset view … --no-rim` turns off the Phase 188 content rim light, for before/after
+renders.
 
 ---
 
@@ -211,6 +281,52 @@ filled with the faction's default army colour. The faction's card frame is added
 baked in.
 
 ---
+
+### 4.4 The Phase 184 art standard and `farust art-audit`
+`farust art-audit [--units ID,..|--pilots] [--check] [--no-fa]` scores a unit against FA's own
+units of the same role bucket (land, structure, air, naval): triangle count, hard-edge share,
+silhouette detail, texture detail, visible weapon geometry, move-cycle amplitude and clip
+coverage (move, turret aim, recoil / fire, build, death). Thresholds are FA percentiles
+(hard edges and texture detail at the median, the rest at the 25th percentile) computed from
+the local FA install, or read from `data/art_audit/thresholds.json` when there is none
+(`--write-thresholds` refreshes that file; it holds numbers only, no FA data). Units built to
+the standard use the shared kit `src/artkit.py` (hard-edged primitives, a 512² atlas of 4 × 4
+material cells, emboss + AO bake with a dark floor, hand-authored LOD meshes
+`<id>_LOD1..3`, IK leg helpers) and the "Phase 184" section at the end of each faction's
+`*_common.py`. See `docs/PLAN.md` Phase 184 for the recipe and the pitfalls.
+
+**Look metrics (Phase 184 second pass).** The audit also renders LOD0 on the CPU with the
+engine's default light (orthographic, 50° elevation, the army colour on the team mask) and
+scores the value structure, so a unit cannot pass on fine noise alone:
+
+| Metric | What it measures | Bar |
+| --- | --- | --- |
+| `lum50` | median rendered luminance | at most the FA 75th percentile ("too light") |
+| `dark` | share of rendered pixels with luminance below 0.25 | at least FA p25 |
+| `blown` | share of non-team pixels above 0.92 | at most FA p90 |
+| `color` | mean chroma (max − min) of non-team pixels | at least FA p50 |
+| `team` | mean team-mask weight over the render | at least FA p50 |
+| army colour | chroma of the team-coloured pixels | at least FA p25 (units with team pixels) |
+| `play` | detail that survives a 6 × box downscale (32 px, play zoom) | at least FA p50 |
+| `gcont` | contrast against a light and a dark ground at that size (worse of the two) | at least FA p50 |
+| texture noise | texture detail | at most FA p90 |
+
+The bars live in `data/art_audit/thresholds.json` (format `farust-art-audit-2`, p25 / p50 /
+p75 / p90 per bucket; numbers only). Authoring rules that follow from them, in the kits:
+`HMesh.tone` / `write_glb(tone=…)` move top-, side- and bottom-facing faces to lighter /
+darker variant cells (lit tops, darker flanks, near-black bellies and treads); `bake` takes a
+per-region value gain and an optional in-region `soften`; team areas are dark paint
+(≈ #141416) under a 0.64 mask, which the importer accepts as a mid mask over dark paint.
+`farust asset view … --ground '#RRGGBB'` renders on any ground colour (the review sheets use
+the default and `#040504`).
+
+**Content rim light (Phase 188).** In play, content units on dark ground get a subtle edge
+light. Surfaces seen at more than 60° from head-on pick up sky light in proportion to their
+own albedo, tinted with the sun colour. Its weight follows the darkness of the ground under
+the unit: full below a lit ground luminance of 0.05, none above 0.075. Mid-tone and light
+ground therefore keep the look above; FA units never get it. Paint for the plain look; the rim
+is a safety net for the darkest maps, not part of the value structure. `art-audit --rim`
+scores the content units with the rim at full weight, the darkest-ground case.
 
 ## 5. `farust-content` package layout
 

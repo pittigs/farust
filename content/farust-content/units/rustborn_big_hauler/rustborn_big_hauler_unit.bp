@@ -14,6 +14,9 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'rustborn_hauler',
         UniformScale = 1.6,
+        IdleLife = {
+            Wheels = { 'wheel_l_01', 'wheel_r_01', 'wheel_l_02', 'wheel_r_02', 'wheel_l_03', 'wheel_r_03' },
+        },
     },
     Economy = {
         BuildCostMass = 300,

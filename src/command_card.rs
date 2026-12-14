@@ -171,15 +171,11 @@ fn sort_items(cat: &Catalog, items: &mut [CardItem]) {
 /// Whether `builder` (given `faction`) may place structure / experimental `t`
 /// — matches [`crate::skirmish::Skirmish`] `Command::Build` validation.
 pub fn unit_can_build(cat: &Catalog, faction: usize, builder: &crate::skirmish::Unit, t: &UnitType) -> bool {
+    // Phase 203: `Catalog::unit_may_build` with the target type already in hand.
     if builder.role == Role::Commander && t.tier > builder_tier(builder) {
         return false;
     }
-    if !cat.roster.options.is_empty() && cat.roster.options.contains_key(&builder.type_id) {
-        cat.builder_can_build(&builder.type_id, &t.id)
-            || (cat.faction_can_build(faction, &t.id) && builder_accepts(builder_tier(builder), t.tier))
-    } else {
-        cat.faction_can_build(faction, &t.id) && builder_accepts(builder_tier(builder), t.tier)
-    }
+    cat.may_build_type(faction, &builder.type_id, builder_tier(builder), &t.id)
 }
 
 /// Whether `factory` (given `faction`) may queue mobile unit `t`
@@ -221,10 +217,23 @@ pub fn construction_options_for_units(
             unique.push(b);
         }
     }
-    let mut out: Vec<CardItem> = cat
-        .types
-        .values()
-        .filter(|t| unique.iter().any(|b| unit_can_build(cat, faction, b, t)))
+    // Phase 203: a roster builder's card is its own option list (what the sim accepts);
+    // only hand-made builders outside the roster scan the whole catalog.
+    let mut ids: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for b in &unique {
+        if cat.roster.options.contains_key(&b.type_id) {
+            for o in cat.build_options(&b.type_id) {
+                if cat.types.get(&o.id).is_some_and(|t| unit_can_build(cat, faction, b, t)) {
+                    ids.insert(o.id.as_str());
+                }
+            }
+        } else {
+            ids.extend(cat.types.values().filter(|t| unit_can_build(cat, faction, b, t)).map(|t| t.id.as_str()));
+        }
+    }
+    let mut out: Vec<CardItem> = ids
+        .into_iter()
+        .filter_map(|id| cat.types.get(id))
         .map(|t| CardItem { unit_type: t.id.clone(), tier: t.tier.clamp(1, 4), group: structure_group(t) })
         .collect();
     sort_items(cat, &mut out);
@@ -1008,11 +1017,19 @@ pub const MAX_ICONS: usize = 512;
 
 #[derive(Debug, Clone, Default)]
 struct AtlasIds {
-    ids: Vec<String>,
-    rows: usize,
+    uv_map: std::collections::HashMap<String, [f32; 4]>,
 }
 
-static ATLAS: RwLock<Option<AtlasIds>> = RwLock::new(None);
+static ATLAS: RwLock<Option<std::sync::Arc<AtlasIds>>> = RwLock::new(None);
+
+thread_local! {
+    /// The table this thread published last (`Some(None)`: "no atlas"), read before
+    /// [`ATLAS`]: the thread that uploads an icon atlas is the one that builds the HUD
+    /// sampling it, so an offline render (clip, snapshot) keeps its own icon UVs while other
+    /// threads (parallel renders, tests) publish theirs.
+    static THREAD_ATLAS: std::cell::RefCell<Option<Option<std::sync::Arc<AtlasIds>>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Unit ids packed into the icon atlas (sorted, capped at [`MAX_ICONS`]).
 pub fn atlas_icon_ids(cat: &Catalog) -> Vec<String> {
@@ -1076,11 +1093,27 @@ pub fn load_icon_atlas(game_dir: &Path, ids: &[String]) -> Option<(RgbaImage, Ve
 
 /// Publishes the id list of the atlas currently bound for the HUD (`None` = no atlas).
 pub fn set_atlas_ids(ids: Option<Vec<String>>) {
+    let table = ids.map(|ids| {
+        let rows = ids.len().div_ceil(ICON_COLS).max(1);
+        let cols_f = ICON_COLS as f32;
+        let rows_f = rows as f32;
+        let inset = 0.5 / ICON_CELL as f32;
+        let mut uv_map = std::collections::HashMap::with_capacity(ids.len());
+        for (slot, id) in ids.into_iter().enumerate() {
+            let (cx, cy) = ((slot % ICON_COLS) as f32, (slot / ICON_COLS) as f32);
+            let uv = [
+                (cx + inset) / cols_f,
+                (cy + inset) / rows_f,
+                (cx + 1.0 - inset) / cols_f,
+                (cy + 1.0 - inset) / rows_f,
+            ];
+            uv_map.entry(id.to_ascii_lowercase()).or_insert(uv);
+        }
+        std::sync::Arc::new(AtlasIds { uv_map })
+    });
+    THREAD_ATLAS.with(|t| *t.borrow_mut() = Some(table.clone()));
     if let Ok(mut g) = ATLAS.write() {
-        *g = ids.map(|ids| {
-            let rows = ids.len().div_ceil(ICON_COLS).max(1);
-            AtlasIds { ids, rows }
-        });
+        *g = table;
     }
 }
 
@@ -1374,26 +1407,51 @@ pub fn icon_variant(type_id: &str) -> u32 {
 }
 
 /// Atlas id of an order icon (`order:move`, …) in the bound HUD atlas.
-pub fn order_icon_id(kind: OrderKind) -> String {
-    format!("order:{}", order_fa(kind).0)
+pub fn order_icon_id_str(kind: OrderKind) -> &'static str {
+    match kind {
+        OrderKind::Move => "order:move",
+        OrderKind::Attack | OrderKind::AttackGround => "order:attack",
+        OrderKind::Patrol => "order:patrol",
+        OrderKind::Stop | OrderKind::Pause => "order:stop",
+        OrderKind::Assist => "order:area-assist",
+        OrderKind::Guard => "order:guard",
+        OrderKind::FireState => "order:stand-ground",
+        OrderKind::Overcharge => "order:overcharge",
+        OrderKind::ToggleShield => "order:shield",
+        OrderKind::Unload => "order:unload",
+        OrderKind::Load => "order:load",
+        OrderKind::LaunchMissile => "order:launch-nuke",
+        OrderKind::Teleport | OrderKind::Gate => "order:teleport",
+        OrderKind::Ferry => "order:ferry",
+        OrderKind::Reclaim | OrderKind::Scrap => "order:reclaim",
+        OrderKind::Deploy => "order:deploy",
+        OrderKind::Repair | OrderKind::IdleEngineer => "order:repair",
+        OrderKind::ToggleRepeat | OrderKind::PauseBuild | OrderKind::Ai => "order:production",
+        OrderKind::Fog | OrderKind::Tether => "order:intel",
+        OrderKind::MutateA
+        | OrderKind::MutateB
+        | OrderKind::Hardpoint0
+        | OrderKind::Hardpoint1
+        | OrderKind::Hardpoint2 => "order:activate-weapon",
+    }
 }
 
 // --- Phase 142b original pictograms (no-install fallback for order icons) ---
 
-struct Pic {
+pub(crate) struct Pic {
     px: [u8; 48 * 48 * 4],
 }
 impl Pic {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { px: [0; 48 * 48 * 4] }
     }
-    fn set(&mut self, x: i32, y: i32, c: [u8; 4]) {
+    pub(crate) fn set(&mut self, x: i32, y: i32, c: [u8; 4]) {
         if (0..48).contains(&x) && (0..48).contains(&y) {
             let i = ((y * 48 + x) * 4) as usize;
             self.px[i..i + 4].copy_from_slice(&c);
         }
     }
-    fn line(&mut self, mut a: (i32, i32), b: (i32, i32), c: [u8; 4], thick: i32) {
+    pub(crate) fn line(&mut self, mut a: (i32, i32), b: (i32, i32), c: [u8; 4], thick: i32) {
         let (dx, dy) = ((b.0 - a.0).abs(), -(b.1 - a.1).abs());
         let (sx, sy) = (if a.0 < b.0 { 1 } else { -1 }, if a.1 < b.1 { 1 } else { -1 });
         let mut err = dx + dy;
@@ -1419,7 +1477,7 @@ impl Pic {
             }
         }
     }
-    fn circle(&mut self, cx: i32, cy: i32, r: i32, c: [u8; 4], thick: i32) {
+    pub(crate) fn circle(&mut self, cx: i32, cy: i32, r: i32, c: [u8; 4], thick: i32) {
         for a in 0..360i32 {
             let (s, co) = ((a as f32).to_radians().sin(), (a as f32).to_radians().cos());
             for rr in (r - thick)..=(r + thick) {
@@ -1427,7 +1485,7 @@ impl Pic {
             }
         }
     }
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 4], fill: bool) {
+    pub(crate) fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 4], fill: bool) {
         for yy in y..y + h {
             for xx in x..x + w {
                 if fill || xx == x || xx == x + w - 1 || yy == y || yy == y + h - 1 {
@@ -1436,7 +1494,7 @@ impl Pic {
             }
         }
     }
-    fn tri(&mut self, a: (i32, i32), b: (i32, i32), c: (i32, i32), col: [u8; 4]) {
+    pub(crate) fn tri(&mut self, a: (i32, i32), b: (i32, i32), c: (i32, i32), col: [u8; 4]) {
         let edge = |p: (i32, i32), q: (i32, i32), r: (i32, i32)| (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0);
         let (x0, x1) = (a.0.min(b.0).min(c.0), a.0.max(b.0).max(c.0));
         let (y0, y1) = (a.1.min(b.1).min(c.1), a.1.max(b.1).max(c.1));
@@ -1450,7 +1508,7 @@ impl Pic {
             }
         }
     }
-    fn arrow(&mut self, from: (i32, i32), to: (i32, i32), c: [u8; 4]) {
+    pub(crate) fn arrow(&mut self, from: (i32, i32), to: (i32, i32), c: [u8; 4]) {
         self.line(from, to, c, 1);
         let ang = (to.1 - from.1) as f32;
         let angx = (to.0 - from.0) as f32;
@@ -1460,7 +1518,7 @@ impl Pic {
             self.line(to, (to.0 + (a.cos() * 9.0) as i32, to.1 + (a.sin() * 9.0) as i32), c, 1);
         }
     }
-    fn img(self) -> RgbaImage {
+    pub(crate) fn img(self) -> RgbaImage {
         RgbaImage { width: 48, height: 48, pixels: self.px.to_vec() }
     }
 }
@@ -1975,15 +2033,22 @@ pub fn extend_atlas(base: (RgbaImage, Vec<String>), extra: Vec<(String, RgbaImag
     (RgbaImage { width: tw as u32, height: th as u32, pixels }, ids)
 }
 
-/// UV rect `[u0, v0, u1, v1]` of `unit_type` in the bound atlas.
+/// UV rect `[u0, v0, u1, v1]` of `unit_type` in the bound atlas (`O(1)`, zero-alloc for ASCII).
 pub fn icon_uv(unit_type: &str) -> Option<[f32; 4]> {
-    let g = ATLAS.read().ok()?;
-    let a = g.as_ref()?;
-    let slot = a.ids.iter().position(|i| i.eq_ignore_ascii_case(unit_type))?;
-    let (cx, cy) = ((slot % ICON_COLS) as f32, (slot / ICON_COLS) as f32);
-    let (cols, rows) = (ICON_COLS as f32, a.rows as f32);
-    let inset = 0.5 / ICON_CELL as f32;
-    Some([(cx + inset) / cols, (cy + inset) / rows, (cx + 1.0 - inset) / cols, (cy + 1.0 - inset) / rows])
+    let a = match THREAD_ATLAS.with(|t| t.borrow().clone()) {
+        Some(own) => own?,
+        None => ATLAS.read().ok()?.clone()?,
+    };
+    if unit_type.len() <= 64 && unit_type.is_ascii() {
+        let mut buf = [0u8; 64];
+        for (dst, &b) in buf.iter_mut().zip(unit_type.as_bytes()) {
+            *dst = b.to_ascii_lowercase();
+        }
+        let key = std::str::from_utf8(&buf[..unit_type.len()]).ok()?;
+        a.uv_map.get(key).copied()
+    } else {
+        a.uv_map.get(&unit_type.to_ascii_lowercase()).copied()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1996,7 +2061,7 @@ fn builder_tier(u: &crate::skirmish::Unit) -> u8 {
 }
 
 impl PlaySession {
-    fn human_faction(&self) -> Option<usize> {
+    pub(crate) fn human_faction(&self) -> Option<usize> {
         self.world.army(self.human_army).map(|a| a.faction)
     }
 
@@ -2621,7 +2686,12 @@ impl PlaySession {
                 out.push((OrderKind::ToggleRepeat, repeat_on));
             }
         }
-        out.push((OrderKind::Pause, self.paused));
+        // The match pause (it shares the stop icon) stays off a unit's order bar: there a
+        // pause button reads as "pause this unit" (owner report 2026-12-13). Space, the Esc
+        // menu and the bar with nothing selected still pause the match.
+        if self.is_replay() || self.selected.is_empty() {
+            out.push((OrderKind::Pause, self.paused));
+        }
         out.push((OrderKind::Fog, self.fog_of_war));
         if !self.is_replay() {
             out.push((OrderKind::Ai, self.spectate));
@@ -3169,6 +3239,48 @@ mod tests {
 
     fn ids(v: &[CardItem]) -> Vec<&str> {
         v.iter().map(|i| i.unit_type.as_str()).collect()
+    }
+
+    /// Phase 175a: the allocation-free order icon id stays in step with [`order_fa`].
+    #[test]
+    fn order_icon_id_str_matches_order_fa() {
+        use OrderKind::*;
+        for k in [
+            Move,
+            Attack,
+            Patrol,
+            Stop,
+            Assist,
+            Guard,
+            Repair,
+            Reclaim,
+            Load,
+            Unload,
+            Overcharge,
+            LaunchMissile,
+            ToggleShield,
+            ToggleRepeat,
+            Pause,
+            Fog,
+            Ai,
+            IdleEngineer,
+            AttackGround,
+            FireState,
+            PauseBuild,
+            Ferry,
+            Teleport,
+            MutateA,
+            MutateB,
+            Gate,
+            Tether,
+            Deploy,
+            Hardpoint0,
+            Hardpoint1,
+            Hardpoint2,
+            Scrap,
+        ] {
+            assert_eq!(order_icon_id_str(k), format!("order:{}", order_fa(k).0), "{k:?}");
+        }
     }
 
     #[test]

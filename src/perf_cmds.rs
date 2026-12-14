@@ -218,6 +218,115 @@ fn spawn_showcase(catalog: &Catalog, map: &MapContext, types: &[String]) -> Resu
     Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32)))
 }
 
+/// Phase 191 (`bench-render --construction FACTION[:N]`): `n` engineers of `faction` (army 0,
+/// rows near its start) each building that faction's first real structure (factory, else
+/// generator) next to it, resources topped up so the jobs are running.
+fn spawn_construction(
+    catalog: &Catalog,
+    map: &MapContext,
+    key: &str,
+    n: usize,
+) -> Result<(Skirmish, (f32, f32)), String> {
+    let fi = catalog.faction_index(key).ok_or_else(|| format!("--construction: no faction {key}"))?;
+    let mut w = Skirmish::on_map(catalog.clone(), map, &[(0, fi), (1, fi)], sim::DEFAULT_SEED)?;
+    let f = w.faction(0).cloned().ok_or("faction")?;
+    let target = [f.factory.clone(), f.generator.clone()]
+        .into_iter()
+        .find(|t| catalog.get(t).is_some_and(|u| u.role.is_structure()))
+        .ok_or("--construction: no structure")?;
+    let s0 = w.armies()[0].start;
+    let cols = (n as f64).sqrt().ceil() as i64;
+    let mut placed = 0;
+    for i in 0..(n as i64 * 3) {
+        if placed >= n {
+            break;
+        }
+        let (cx, cy) = (i % cols - cols / 2, i / cols - cols / 2);
+        let site = w.snap_build_pos(&target, s0.0 + cx * 16 * SCALE, s0.1 + 12 * SCALE + cy * 16 * SCALE);
+        let site =
+            (site.0.clamp(30 * SCALE, map.size.0 - 30 * SCALE), site.1.clamp(30 * SCALE, map.size.1 - 30 * SCALE));
+        if !w.site_is_free(&target, site.0, site.1) {
+            continue;
+        }
+        let Some(eng) = w.spawn_unit(0, &f.engineer, (site.0 - 5 * SCALE, site.1)) else {
+            continue;
+        };
+        let cmd = crate::skirmish::Command::Build {
+            builder: eng,
+            unit_type: target.clone(),
+            x: site.0,
+            y: site.1,
+            queue: false,
+        };
+        if w.apply_command_direct(0, cmd) {
+            placed += 1;
+        }
+    }
+    // Start every job (the engineers walk a few metres) with resources topped up.
+    for _ in 0..sim::TICK_HZ * 4 {
+        let (m, e) = w.army(0).map_or((0, 0), |a| (a.mass_cap, a.energy_cap));
+        w.bench_set_resources(0, m, e);
+        w.step();
+    }
+    w.rebuild_spatial();
+    Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32 + 12.0)))
+}
+
+/// Phase 219 (`bench-render --structures FACTION[:N]`): a finished base of `n` structures of
+/// `faction` (army 0) on a 13 m grid around its start — factories, generators, defences,
+/// radar, storages in turn (no shield domes: they hide the ground) — for the tarmac pad cost and the before / after stills.
+fn spawn_structures(
+    catalog: &Catalog,
+    map: &MapContext,
+    key: &str,
+    n: usize,
+) -> Result<(Skirmish, (f32, f32)), String> {
+    let fi = catalog.faction_index(key).ok_or_else(|| format!("--structures: no faction {key}"))?;
+    let mut w = Skirmish::on_map(catalog.clone(), map, &[(0, fi), (1, fi)], sim::DEFAULT_SEED)?;
+    let f = w.faction(0).cloned().ok_or("faction")?;
+    let kinds: Vec<String> = [
+        &f.factory,
+        &f.generator,
+        &f.point_defense,
+        &f.air_factory,
+        &f.radar,
+        &f.anti_air,
+        &f.mass_storage,
+        &f.energy_storage,
+        &f.t2_pgen,
+        &f.tac_defense,
+        &f.t2_land_factory,
+    ]
+    .into_iter()
+    .filter(|t| catalog.get(t).is_some_and(|u| u.role.is_structure()))
+    .cloned()
+    .collect();
+    if kinds.is_empty() {
+        return Err("--structures: no structures".into());
+    }
+    let s0 = w.armies()[0].start;
+    let cols = (n as f64 * 1.5).sqrt().ceil() as i64;
+    let mut placed = 0;
+    for i in 0..(n as i64 * 6) {
+        if placed >= n {
+            break;
+        }
+        let ty = &kinds[(placed + i as usize) % kinds.len()];
+        let (cx, cy) = (i % cols - cols / 2, i / cols - cols / 2);
+        let site = w.snap_build_pos(ty, s0.0 + cx * 13 * SCALE, s0.1 + 16 * SCALE + cy * 13 * SCALE);
+        let site =
+            (site.0.clamp(30 * SCALE, map.size.0 - 30 * SCALE), site.1.clamp(30 * SCALE, map.size.1 - 30 * SCALE));
+        if !w.site_is_free(ty, site.0, site.1) {
+            continue;
+        }
+        if w.spawn_unit(0, ty, site).is_some() {
+            placed += 1;
+        }
+    }
+    w.rebuild_spatial();
+    Ok((w, (s0.0 as f32 / SCALE as f32, s0.1 as f32 / SCALE as f32 + 16.0)))
+}
+
 /// Phase 76 (`bench-render --naval N`): `n` ships per army in the deep water closest to the map
 /// centre, both groups ordered across it on parallel lanes so they pass each other (wakes).
 /// Returns the fleet centre for the camera, `None` when the map has no open water.
@@ -488,7 +597,24 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
 
     let t_load = Instant::now();
     crate::low_end::reset_texture_bytes();
-    let catalog = Catalog::load(&game_dir)?;
+    // Phase 191: `--construction FACTION[:N]` = N engineers of FACTION each building a
+    // factory (the bundled content package is loaded for the content factions).
+    let construction = crate::flag_str(args, "--construction").map(|v| {
+        let (k, n) = v.split_once(':').unwrap_or((v, "16"));
+        (k.trim().to_ascii_lowercase(), n.trim().parse::<usize>().unwrap_or(16).clamp(1, 200))
+    });
+    // Phase 219: `--structures FACTION[:N]` = a finished base of N structures of FACTION.
+    let structures = crate::flag_str(args, "--structures").map(|v| {
+        let (k, n) = v.split_once(':').unwrap_or((v, "200"));
+        (k.trim().to_ascii_lowercase(), n.trim().parse::<usize>().unwrap_or(200).clamp(1, 400))
+    });
+    let catalog = match &construction {
+        Some(_) => {
+            let content = crate::faction::default_content_dir().ok_or("no content package found")?;
+            Catalog::load_with_mods(&game_dir, &[crate::mods::Mod::load_dir(&content)?])?
+        }
+        None => Catalog::load(&game_dir)?,
+    };
     let map = MapContext::load(&game_dir, &map_name)?;
     let meshes = UnitMeshCache::load(Some(&game_dir), &catalog);
     let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
@@ -549,7 +675,13 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
     profiler::set_enabled(true);
     let mut rows = Vec::new();
     for (ci, &n) in counts.iter().enumerate() {
-        let (mut world, show_at) = if teams {
+        let (mut world, show_at) = if let Some((key, n)) = &construction {
+            let (w, at) = spawn_construction(&catalog, &map, key, *n)?;
+            (w, Some(at))
+        } else if let Some((key, n)) = &structures {
+            let (w, at) = spawn_structures(&catalog, &map, key, *n)?;
+            (w, Some(at))
+        } else if teams {
             (spawn_team_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
         } else if showcase.is_empty() {
             (spawn_battle(&catalog, &map, n, Some(Arc::clone(&pool)))?, None)
@@ -749,6 +881,16 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
         }
         if !json {
             print_row(&row);
+            if structures.is_some() {
+                let d = session.decals.borrow();
+                println!(
+                    "  structures: {} alive, tarmac pads {} live / {} dead (FARUST_TARMACS={})",
+                    session.world.units().filter(|u| u.alive && u.role.is_structure()).count(),
+                    d.pads.live_len(),
+                    d.pads.dead_len(),
+                    if crate::tarmacs::enabled() { "on" } else { "0" }
+                );
+            }
             print_low_end(&row, emulate, sim_each_frame);
             println!("  spans (avg ms/frame):\n{}", indent(&profiler::report_table(None), "    "));
         }
@@ -1058,8 +1200,10 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 27] = [
+    const VALUED: [&str; 29] = [
         "--sim-every",
+        "--construction",
+        "--structures",
         "--profile",
         "--render-scale",
         "--emulate",
@@ -1311,6 +1455,8 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
                 energy_required: 0,
                 energy_drain_per_tick: 0,
                 energy_charge_first: false,
+                fire: crate::skirmish::FireModel::default(),
+                bp_slot: crate::skirmish::NO_BP_SLOT,
             }]
         } else {
             Vec::new()
@@ -1885,9 +2031,943 @@ pub fn cmd_latency_probe(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Phase 175a: `hud-profile` — headless HUD + readability-bar profiler & gate
+// ---------------------------------------------------------------------------
+
+/// Configuration for [`run_hud_profile`].
+#[derive(Debug, Clone)]
+pub struct HudProfileConfig {
+    pub selected_units: usize,
+    pub frames: usize,
+    pub width: u32,
+    pub height: u32,
+    pub theme: crate::settings::UiTheme,
+    pub low_end: bool,
+    pub emulate: Option<crate::low_end::IgpuModel>,
+    pub fonts_dir: Option<PathBuf>,
+    pub sim_every: usize,
+    pub econ_overlay: bool,
+    pub slowdown: Option<(String, u32)>,
+}
+
+impl Default for HudProfileConfig {
+    fn default() -> Self {
+        Self {
+            selected_units: 200,
+            frames: 180,
+            width: 1920,
+            height: 1080,
+            theme: crate::settings::UiTheme::Modern,
+            low_end: false,
+            emulate: None,
+            fonts_dir: None,
+            sim_every: 6,
+            econ_overlay: false,
+            slowdown: None,
+        }
+    }
+}
+
+/// Result of [`run_hud_profile`].
+#[derive(Debug, Clone)]
+pub struct HudProfileReport {
+    pub width: u32,
+    pub height: u32,
+    pub selected_units: usize,
+    pub total_units: usize,
+    pub frames: usize,
+    pub sim_every: usize,
+    pub ttf_fonts: bool,
+    pub low_end: bool,
+    pub cpu_factor: f64,
+    pub hud_build_p50_ms: f64,
+    pub hud_build_p95_ms: f64,
+    pub hud_build_mean_ms: f64,
+    pub hud_dynamic_p50_ms: f64,
+    pub hud_dynamic_p95_ms: f64,
+    pub hud_inter_tick_p50_ms: f64,
+    pub bars_p50_ms: f64,
+    pub bars_p95_ms: f64,
+    pub total_hud_p50_ms: f64,
+    pub total_hud_p95_ms: f64,
+    pub total_hud_dynamic_p50_ms: f64,
+    pub ref_sim_step_ms: f64,
+    pub hud_to_sim_ratio: f64,
+    pub hud_dynamic_to_sim_ratio: f64,
+    pub budget_ms: f64,
+    pub spans: Vec<(String, f64, f64, f64)>,
+}
+
+/// Builds the deterministic headless HUD benchmark scene: `selected_units` mixed units for
+/// army 0 (ACU, engineers, factories with/without queues, extractors, generators, point
+/// defenses, tanks) clustered inside the 1920x1080 frustum, plus enemy units and active alerts.
+pub fn build_hud_profile_scene(selected_units: usize) -> Result<(MapContext, PlaySession, OrbitCamera), String> {
+    use crate::hud_alerts::AlertKind;
+    use crate::skirmish::{ArmySetup, Command};
+
+    let (map, cat) = synthetic_probe_map_and_catalog();
+    let size = map.size;
+    let starts = map.starts.clone();
+    let setups = vec![
+        ArmySetup { name: "Player".into(), faction: 0, start: starts[0].1, team: 0 },
+        ArmySetup { name: "Enemy".into(), faction: 1, start: starts[1].1, team: 1 },
+    ];
+    let mut world = Skirmish::new(cat, map.grid.clone(), size, map.mass_points.clone(), &setups, sim::DEFAULT_SEED)?;
+    world.attach_map(&map);
+
+    let base = starts[0].1;
+    let target_n = selected_units.max(16);
+    let mut sel_ids = Vec::with_capacity(target_n);
+    if let Some(acu) = world.commander_of(0) {
+        sel_ids.push(acu.id);
+    }
+    let clampx = |v: i64| v.clamp(24 * SCALE, size.0 - 24 * SCALE);
+    let clampy = |v: i64| v.clamp(24 * SCALE, size.1 - 24 * SCALE);
+
+    // Compact formation centered on army 0's start so all 200 units are visible at mid zoom.
+    let spawn_n = target_n.saturating_sub(sel_ids.len());
+    let cols = (spawn_n as f64).sqrt().ceil().max(1.0) as i64;
+    let mut facs = Vec::new();
+    let mut engs = Vec::new();
+    for i in 0..spawn_n as i64 {
+        let ox = ((i % cols) - cols / 2) * (3 * SCALE);
+        let oy = ((i / cols) - cols / 2) * (3 * SCALE);
+        let pos = (clampx(base.0 + ox), clampy(base.1 + oy));
+        let ty = match i {
+            0..=9 => "S0ENG",
+            10..=15 => "S0FAC",
+            16..=19 => "S0MEX",
+            20..=23 => "S0PGN",
+            24..=27 => "S0PD",
+            _ => "S0TNK",
+        };
+        if let Some(id) = world.spawn_unit(0, ty, pos) {
+            sel_ids.push(id);
+            if ty == "S0FAC" {
+                facs.push(id);
+            } else if ty == "S0ENG" {
+                engs.push(id);
+            }
+        }
+    }
+    // Give half the factories production orders and half the engineers move orders so idle
+    // counters, build bars, and production queues are all non-zero.
+    for &f in facs.iter().take(facs.len() / 2) {
+        world.issue(0, Command::Produce { factory: f, unit_type: "S0TNK".into(), count: 5 });
+    }
+    for &e in engs.iter().take(engs.len() / 2) {
+        world.issue(0, Command::Move { units: vec![e], x: base.0 + 30 * SCALE, y: base.1 + 30 * SCALE, queue: false });
+    }
+    // Enemy cluster in the distance for minimap dots & alert jump targets.
+    for i in 0..40i64 {
+        let ox = (i % 8) * 3 * SCALE;
+        let oy = (i / 8) * 3 * SCALE;
+        world.spawn_unit(1, "S1TNK", (clampx(starts[1].1.0 + ox), clampy(starts[1].1.1 + oy)));
+    }
+    world.rebuild_spatial();
+    world.run(5);
+
+    let mut session = PlaySession::new(world, 0, false, 1);
+    session.ais.clear();
+    session.selected = sel_ids;
+    let tick = session.world.tick();
+    session.alerts.push(AlertKind::BaseUnderAttack, tick, Some((base.0 + 10 * SCALE, base.1)), String::new());
+    session.alerts.push(AlertKind::MassStall, tick, None, "68%".into());
+    session.alerts.push(AlertKind::IdleEngineers, tick, Some(base), "5".into());
+
+    let cx = base.0 as f32 / SCALE as f32;
+    let cz = base.1 as f32 / SCALE as f32;
+    let cy = play::sample_terrain_y(&map.scmap, cx, cz);
+    let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, cy, 16.0 / 9.0);
+    cam.target = [cx, cy, cz];
+    cam.yaw = 0.5;
+    cam.pitch = 0.9;
+    cam.distance = 85.0;
+    Ok((map, session, cam))
+}
+
+/// Runs the headless HUD + readability-bar CPU benchmark on a single thread.
+pub fn run_hud_profile(cfg: &HudProfileConfig) -> Result<HudProfileReport, String> {
+    let run_inner = || -> Result<HudProfileReport, String> {
+        let (map, mut session, mut cam) = build_hud_profile_scene(cfg.selected_units)?;
+        cam.set_aspect(cfg.width, cfg.height);
+        session.ui.econ_overlay = cfg.econ_overlay;
+        let meshes = UnitMeshCache::load(None, session.world.catalog());
+
+        // Optional TrueType fonts and string tables when a game dir is supplied (as in a match).
+        if let Some(d) = cfg.fonts_dir.as_deref() {
+            crate::loc::init(d);
+        }
+        let prev_fonts =
+            crate::hud::set_hud_fonts_scoped(cfg.fonts_dir.as_deref().map(|d| Arc::new(crate::ui_kit::Fonts::load(d))));
+        let ttf_fonts = prev_fonts.1;
+
+        let sim_every = cfg.sim_every.max(1);
+        let warm = 12usize;
+        let frames = cfg.frames.max(12);
+
+        // Reference sim step on the exact same thread (cancels CI machine-speed variance).
+        let ref_sim_step_ms = {
+            let mut ref_w = crate::sim_profile::build_profile_world(&crate::sim_profile::ProfileConfig {
+                units_per_army: 200,
+                ticks: 60,
+                seed: sim::DEFAULT_SEED,
+            })?;
+            ref_w.run(10);
+            let mut samples = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let t0 = Instant::now();
+                for _ in 0..20 {
+                    ref_w.step();
+                }
+                samples.push(t0.elapsed().as_secs_f64() * 1000.0 / 20.0);
+            }
+            crate::sim_profile::median(&samples)
+        };
+
+        let was_enabled = profiler::enabled();
+        profiler::set_enabled(true);
+        profiler::reset();
+
+        // Warmup frames (populate caches & warm CPU).
+        for f in 0..warm {
+            if f % sim_every == 0 {
+                session.step_sim();
+            }
+            let _ = crate::hud::build_hud_geometry_split(&session, &map, &cam, cfg.width, cfg.height, cfg.theme);
+            let _ = play::build_skirmish_render_frame(&session, &map.scmap, &meshes, &cam);
+        }
+
+        profiler::reset();
+        profiler::set_thread_slowdown(cfg.slowdown.as_ref().map(|(n, p)| (n.as_str(), *p)));
+        let mut hud_all = Vec::with_capacity(frames);
+        let mut hud_dyn = Vec::with_capacity(frames);
+        let mut hud_inter_tick = Vec::with_capacity(frames);
+        let mut bars_all = Vec::with_capacity(frames);
+        let mut total_all = Vec::with_capacity(frames);
+        let mut total_dyn = Vec::with_capacity(frames);
+
+        // Pin VIEWPORT_H to the requested viewport height so readability bars size for 1080p.
+        play::set_viewport_h_for_bench(cfg.height);
+
+        // Place cursor over the first economy row on every 4th tick frame to include tooltip work.
+        let layout_probe = crate::hud::HudLayout::compute_with_theme(&session, cfg.width, cfg.height, cfg.theme);
+        let econ_pt = (
+            (layout_probe.econ_rows[0][0] + 40.0) * layout_probe.scale,
+            (layout_probe.econ_rows[0][1] + 12.0) * layout_probe.scale,
+        );
+
+        for f in 0..frames {
+            let ticked = f % sim_every == 0;
+            if ticked {
+                session.step_sim();
+                // Toggle hover occasionally to exercise tooltip + hover redraw paths.
+                session.ui.cursor_px = if (f / sim_every).is_multiple_of(4) { Some(econ_pt) } else { None };
+            }
+            let t0 = Instant::now();
+            let _g = crate::hud::build_hud_geometry_split(&session, &map, &cam, cfg.width, cfg.height, cfg.theme);
+            let hud_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let _rf = play::build_skirmish_render_frame(&session, &map.scmap, &meshes, &cam);
+            profiler::end_frame(Some(hud_ms));
+            let bars_ms = profiler::last_frame()
+                .and_then(|fr| fr.spans.iter().find(|(n, _)| *n == "hud.readability_bars").map(|(_, s)| s.total_ms))
+                .unwrap_or(0.0);
+
+            hud_all.push(hud_ms);
+            bars_all.push(bars_ms);
+            total_all.push(hud_ms + bars_ms);
+            if ticked {
+                hud_dyn.push(hud_ms);
+                total_dyn.push(hud_ms + bars_ms);
+            } else {
+                hud_inter_tick.push(hud_ms);
+            }
+        }
+        profiler::set_thread_slowdown(None);
+        let (raw_spans, total_frames) = profiler::totals();
+        profiler::set_enabled(was_enabled);
+        drop(prev_fonts.0);
+
+        let div = total_frames.max(1) as f64;
+        let spans: Vec<(String, f64, f64, f64)> = raw_spans
+            .into_iter()
+            .filter(|(n, _)| n.starts_with("hud."))
+            .map(|(n, s)| (n.to_string(), s.total_ms / div, s.max_ms, s.calls as f64 / div))
+            .collect();
+
+        let cf = cfg.emulate.map_or(1.0, |m| f64::from(m.cpu_factor));
+        let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+        let hud_build_p50_ms = profiler::percentile(&hud_all, 50.0) * cf;
+        let hud_build_p95_ms = profiler::percentile(&hud_all, 95.0) * cf;
+        let hud_build_mean_ms = mean(&hud_all) * cf;
+        let hud_dynamic_p50_ms = profiler::percentile(&hud_dyn, 50.0) * cf;
+        let hud_dynamic_p95_ms = profiler::percentile(&hud_dyn, 95.0) * cf;
+        let hud_inter_tick_p50_ms = profiler::percentile(&hud_inter_tick, 50.0) * cf;
+        let bars_p50_ms = profiler::percentile(&bars_all, 50.0) * cf;
+        let bars_p95_ms = profiler::percentile(&bars_all, 95.0) * cf;
+        let total_hud_p50_ms = profiler::percentile(&total_all, 50.0) * cf;
+        let total_hud_p95_ms = profiler::percentile(&total_all, 95.0) * cf;
+        let total_hud_dynamic_p50_ms = profiler::percentile(&total_dyn, 50.0) * cf;
+        let ref_sim_scaled = ref_sim_step_ms * cf;
+        let hud_to_sim_ratio = if ref_sim_scaled > 0.0 { total_hud_p50_ms / ref_sim_scaled } else { 0.0 };
+        let hud_dynamic_to_sim_ratio =
+            if ref_sim_scaled > 0.0 { total_hud_dynamic_p50_ms / ref_sim_scaled } else { 0.0 };
+
+        Ok(HudProfileReport {
+            width: cfg.width,
+            height: cfg.height,
+            selected_units: session.selected.len(),
+            total_units: session.world.units().count(),
+            frames,
+            sim_every,
+            ttf_fonts,
+            low_end: cfg.low_end,
+            cpu_factor: cf,
+            hud_build_p50_ms,
+            hud_build_p95_ms,
+            hud_build_mean_ms,
+            hud_dynamic_p50_ms,
+            hud_dynamic_p95_ms,
+            hud_inter_tick_p50_ms,
+            bars_p50_ms,
+            bars_p95_ms,
+            total_hud_p50_ms,
+            total_hud_p95_ms,
+            total_hud_dynamic_p50_ms,
+            ref_sim_step_ms: ref_sim_scaled,
+            hud_to_sim_ratio,
+            hud_dynamic_to_sim_ratio,
+            budget_ms: if cfg.low_end || cfg.emulate.is_some() { 2.0 } else { 1.0 },
+            spans,
+        })
+    };
+
+    if cfg.low_end {
+        let mut s = crate::settings::Settings::default();
+        crate::first_run::GraphicsPreset::Min.apply(&mut s);
+        crate::settings::with_thread_override(s, run_inner)
+    } else {
+        run_inner()
+    }
+}
+
+/// Phase 175a: one HUD input of the latency probe: input handling, the next frame (3D prep +
+/// HUD build) and whether that frame shows the feedback.
+#[derive(Debug, Clone)]
+pub struct HudLatencyRow {
+    pub name: &'static str,
+    pub input_ms: f64,
+    pub frame_ms: f64,
+    pub total_ms: f64,
+    /// The frame right after the input differs from the frame before it (no sim tick between).
+    pub feedback: bool,
+}
+
+/// Phase 175a: feedback budget of a HUD input (Phase 143: under 50 ms, within one frame).
+pub const HUD_LATENCY_BUDGET_MS: f64 = 50.0;
+
+impl HudLatencyRow {
+    pub fn pass(&self) -> bool {
+        self.feedback && self.total_ms < HUD_LATENCY_BUDGET_MS
+    }
+}
+
+/// Phase 175a: the Phase 143 input-latency probe for the Phase 172 / 173 HUD parts, on the
+/// `hud-profile` scene: economy-row click (rate / stored), idle-engineer counter click, alert
+/// card click and the jump-to-last-alert key (camera glide as `PlayApp` does it), queue
+/// copy and paste. Each input is followed by exactly one frame, without a sim tick.
+pub fn run_hud_latency_probe(
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+) -> Result<Vec<HudLatencyRow>, String> {
+    use crate::camera::SmoothCamera;
+    use std::hash::{Hash, Hasher};
+
+    let (map, mut session, mut cam) = build_hud_profile_scene(200)?;
+    cam.set_aspect(width, height);
+    let meshes = UnitMeshCache::load(None, session.world.catalog());
+    let bounds = (map.scmap.map_width, map.scmap.map_height);
+    let mut smooth = SmoothCamera::new(&cam);
+
+    // One rendered frame: 3D frame prep + HUD build; returns its geometry hash and cost.
+    let frame = |session: &PlaySession, cam: &OrbitCamera| -> (u64, f64) {
+        let t0 = Instant::now();
+        let _rf = play::build_skirmish_render_frame(session, &map.scmap, &meshes, cam);
+        let g = crate::hud::build_hud_geometry_split(session, &map, cam, width, height, theme);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for layer in [&g.mm_v, &g.bg_v, &g.ic_v, &g.fg_v, &g.ttf_v, &g.gl_v] {
+            layer.len().hash(&mut h);
+            for v in layer.iter() {
+                for c in v.pos.iter().chain(&v.uv).chain(&v.color) {
+                    c.to_bits().hash(&mut h);
+                }
+            }
+        }
+        (h.finish(), ms)
+    };
+    // A left click at a HUD rect's inner point, through the real hit test.
+    let click = |session: &mut PlaySession, r: Option<[f32; 4]>| -> bool {
+        let Some(r) = r else { return false };
+        let l = crate::hud::HudLayout::compute_with_theme(session, width, height, theme);
+        let hit = l.hit_test_button((r[0] + r[2].min(20.0)) * l.scale, (r[1] + r[3].min(20.0) * 0.5) * l.scale);
+        match hit {
+            Some(a) => {
+                session.trigger_hud_action(a, false);
+                true
+            }
+            None => false,
+        }
+    };
+    // `PlayApp`: a pending / key alert jump glides the camera and draws the next frame.
+    let glide = |session: &mut PlaySession, cam: &mut OrbitCamera, smooth: &mut SmoothCamera, pos: (i64, i64)| {
+        session.top_bar.pending_camera_jump = None;
+        let wx = (pos.0 as f32 / SCALE as f32).clamp(0.0, bounds.0);
+        let wz = (pos.1 as f32 / SCALE as f32).clamp(0.0, bounds.1);
+        let wy = play::sample_terrain_y(&map.scmap, wx, wz);
+        smooth.glide_to(cam, [wx, wy, wz], None, None, bounds);
+        smooth.step(cam, 1.0 / 60.0, bounds, |x, z| play::sample_terrain_y(&map.scmap, x, z));
+    };
+
+    for _ in 0..3 {
+        frame(&session, &cam);
+    }
+    let mut rows = Vec::new();
+    let mut measure =
+        |name: &'static str,
+         session: &mut PlaySession,
+         cam: &mut OrbitCamera,
+         smooth: &mut SmoothCamera,
+         act: &mut dyn FnMut(&mut PlaySession, &mut OrbitCamera, &mut SmoothCamera) -> bool| {
+            let (before, _) = frame(session, cam);
+            let tick = session.world.tick();
+            let t0 = Instant::now();
+            let handled = act(session, cam, smooth);
+            let input_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let (after, frame_ms) = frame(session, cam);
+            let total_ms = input_ms + frame_ms;
+            let feedback = handled && after != before && session.world.tick() == tick;
+            rows.push(HudLatencyRow { name, input_ms, frame_ms, total_ms, feedback });
+        };
+
+    let layout = |s: &PlaySession| crate::hud::HudLayout::compute_with_theme(s, width, height, theme);
+    // Phase 172 economy panel: click the Mass row (rate <-> stored), then back.
+    let econ = layout(&session).econ_rows;
+    measure("econ_toggle", &mut session, &mut cam, &mut smooth, &mut |s, _, _| click(s, Some(econ[0])));
+    measure("econ_toggle_back", &mut session, &mut cam, &mut smooth, &mut |s, _, _| click(s, Some(econ[0])));
+    // Phase 172 idle-engineer counter: selects the idle engineers.
+    let idle = layout(&session).idle_eng;
+    measure("idle_engineers", &mut session, &mut cam, &mut smooth, &mut |s, _, _| click(s, idle));
+    // Phase 172 alert card click (queues the camera jump) and the jump-to-last-alert key.
+    // Look away first (not timed) so each jump has somewhere to go.
+    let look_away = |cam: &mut OrbitCamera, smooth: &mut SmoothCamera| {
+        cam.target = [bounds.0 * 0.8, cam.target[1], bounds.1 * 0.8];
+        *smooth = SmoothCamera::new(cam);
+    };
+    let alert = layout(&session).alerts.first().map(|a| a.0);
+    look_away(&mut cam, &mut smooth);
+    measure("alert_click", &mut session, &mut cam, &mut smooth, &mut |s, c, sm| {
+        click(s, alert)
+            && s.top_bar.pending_camera_jump.is_some_and(|p| {
+                glide(s, c, sm, p);
+                true
+            })
+    });
+    look_away(&mut cam, &mut smooth);
+    measure("alert_jump_key", &mut session, &mut cam, &mut smooth, &mut |s, c, sm| {
+        s.alerts.last_jump_target().is_some_and(|p| {
+            glide(s, c, sm, p);
+            true
+        })
+    });
+    // Phase 173 queue copy (a producing factory) and paste (onto an idle one).
+    let own_factories: Vec<&crate::skirmish::Unit> =
+        session.world.units().filter(|u| u.alive && u.army == 0 && session.world.is_producer(u)).collect();
+    let producing = own_factories.iter().find(|u| u.build.is_some() || !u.production.is_empty()).map(|u| u.id);
+    let idle_fac = own_factories.iter().find(|u| u.build.is_none() && u.production.is_empty()).map(|u| u.id);
+    if let Some(f) = producing {
+        session.selected = vec![f];
+    }
+    measure("queue_copy", &mut session, &mut cam, &mut smooth, &mut |s, _, _| {
+        s.copy_queue();
+        s.ui.queue_clipboard.is_some()
+    });
+    if let Some(f) = idle_fac {
+        session.selected = vec![f];
+    }
+    measure("queue_paste", &mut session, &mut cam, &mut smooth, &mut |s, _, _| {
+        s.status_banner.clear();
+        s.paste_queue();
+        !s.status_banner.is_empty()
+    });
+    Ok(rows)
+}
+
+/// `farust hud-profile [--units N] [--frames F] [--size WxH] [--theme modern|classic]
+/// [--profile min|stock] [--emulate igpu|680m] [--fonts GAME_DIR] [--sim-every N]
+/// [--econ-overlay] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS]
+/// [--inject-slowdown SPAN=PCT]`
+pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
+    let mut cfg = HudProfileConfig::default();
+    if let Some(n) = crate::flag_usize(args, "--units") {
+        cfg.selected_units = n.clamp(16, 4096);
+    }
+    if let Some(f) = crate::flag_usize(args, "--frames") {
+        cfg.frames = f.clamp(12, 10_000);
+    }
+    if let Some((w, h)) = crate::parse_size_flag(args) {
+        cfg.width = w.clamp(640, 7680);
+        cfg.height = h.clamp(360, 4320);
+    }
+    if let Some(t) = crate::flag_str(args, "--theme") {
+        cfg.theme = crate::settings::UiTheme::parse(t)
+            .ok_or_else(|| format!("--theme must be modern or classic, got '{t}'"))?;
+    }
+    if let Some(p) = crate::flag_str(args, "--profile") {
+        match p.trim().to_ascii_lowercase().as_str() {
+            "min" | "low" | "low-end" => cfg.low_end = true,
+            "stock" | "default" | "high" => cfg.low_end = false,
+            other => return Err(format!("--profile must be min or stock, got '{other}'")),
+        }
+    }
+    if let Some(e) = crate::flag_str(args, "--emulate") {
+        cfg.emulate = Some(
+            crate::low_end::IgpuModel::parse(e)
+                .ok_or_else(|| format!("--emulate must be igpu (iris-xe) or 680m, got '{e}'"))?,
+        );
+    }
+    if let Some(dir) = crate::flag_str(args, "--fonts") {
+        cfg.fonts_dir = Some(PathBuf::from(dir));
+    }
+    if let Some(se) = crate::flag_usize(args, "--sim-every") {
+        cfg.sim_every = se.clamp(1, 60);
+    }
+    cfg.econ_overlay = args.iter().any(|a| a == "--econ-overlay");
+    if let Some(spec) = crate::flag_str(args, "--inject-slowdown") {
+        let (name, pct) =
+            spec.split_once('=').ok_or_else(|| format!("--inject-slowdown expects SPAN=PCT, got '{spec}'"))?;
+        let pct =
+            pct.trim_end_matches('%').parse::<u32>().map_err(|_| format!("--inject-slowdown: bad percent '{pct}'"))?;
+        cfg.slowdown = Some((name.to_string(), pct));
+    }
+    let json = args.iter().any(|a| a == "--json");
+    let out_file = crate::flag_str(args, "--out").map(PathBuf::from);
+    let gate_on = args.iter().any(|a| a == "--gate");
+    let max_ratio = crate::flag_str(args, "--max-ratio")
+        .map(|v| v.parse::<f64>().map_err(|_| format!("--max-ratio: bad number '{v}'")))
+        .transpose()?;
+    let max_ms = crate::flag_str(args, "--max-ms")
+        .map(|v| v.parse::<f64>().map_err(|_| format!("--max-ms: bad number '{v}'")))
+        .transpose()?;
+
+    let rep = run_hud_profile(&cfg)?;
+    let latency = run_hud_latency_probe(cfg.width, cfg.height, cfg.theme)?;
+    let latency_pass = latency.iter().all(HudLatencyRow::pass);
+    let pass_ms = max_ms.map_or(rep.total_hud_dynamic_p50_ms <= rep.budget_ms, |m| rep.total_hud_dynamic_p50_ms <= m);
+    let pass_ratio = max_ratio.is_none_or(|r| rep.hud_dynamic_to_sim_ratio <= r);
+    let gate_pass = pass_ms && pass_ratio && latency_pass;
+
+    let text = if json || out_file.is_some() {
+        let spans_json: Vec<String> = rep
+            .spans
+            .iter()
+            .map(|(n, avg, mx, c)| {
+                format!("{{\"name\":\"{n}\",\"avg_ms\":{avg:.4},\"max_ms\":{mx:.4},\"calls_per_frame\":{c:.2}}}")
+            })
+            .collect();
+        let latency_json: Vec<String> = latency
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"name\":\"{}\",\"input_ms\":{:.4},\"frame_ms\":{:.4},\"total_ms\":{:.4},\"feedback\":{}}}",
+                    r.name, r.input_ms, r.frame_ms, r.total_ms, r.feedback
+                )
+            })
+            .collect();
+        format!(
+            "{{\"format\":\"farust-hud-profile-1\",\"width\":{},\"height\":{},\"selected_units\":{},\"total_units\":{},\"frames\":{},\"sim_every\":{},\"ttf_fonts\":{},\"low_end\":{},\"cpu_factor\":{:.2},\"hud_build_p50_ms\":{:.4},\"hud_build_p95_ms\":{:.4},\"hud_build_mean_ms\":{:.4},\"hud_dynamic_p50_ms\":{:.4},\"hud_dynamic_p95_ms\":{:.4},\"hud_inter_tick_p50_ms\":{:.4},\"bars_p50_ms\":{:.4},\"bars_p95_ms\":{:.4},\"total_hud_p50_ms\":{:.4},\"total_hud_p95_ms\":{:.4},\"total_hud_dynamic_p50_ms\":{:.4},\"ref_sim_step_ms\":{:.4},\"hud_to_sim_ratio\":{:.4},\"hud_dynamic_to_sim_ratio\":{:.4},\"budget_ms\":{:.2},\"pass\":{},\"spans\":[{}],\"latency_budget_ms\":{:.0},\"latency_pass\":{},\"latency\":[{}]}}",
+            rep.width,
+            rep.height,
+            rep.selected_units,
+            rep.total_units,
+            rep.frames,
+            rep.sim_every,
+            rep.ttf_fonts,
+            rep.low_end,
+            rep.cpu_factor,
+            rep.hud_build_p50_ms,
+            rep.hud_build_p95_ms,
+            rep.hud_build_mean_ms,
+            rep.hud_dynamic_p50_ms,
+            rep.hud_dynamic_p95_ms,
+            rep.hud_inter_tick_p50_ms,
+            rep.bars_p50_ms,
+            rep.bars_p95_ms,
+            rep.total_hud_p50_ms,
+            rep.total_hud_p95_ms,
+            rep.total_hud_dynamic_p50_ms,
+            rep.ref_sim_step_ms,
+            rep.hud_to_sim_ratio,
+            rep.hud_dynamic_to_sim_ratio,
+            rep.budget_ms,
+            gate_pass,
+            spans_json.join(","),
+            HUD_LATENCY_BUDGET_MS,
+            latency_pass,
+            latency_json.join(",")
+        )
+    } else {
+        let mut s = format!(
+            "hud-profile: {}x{} | selected={} (total {}) | frames={} (sim every {}) | fonts={} | profile={}{}\n",
+            rep.width,
+            rep.height,
+            rep.selected_units,
+            rep.total_units,
+            rep.frames,
+            rep.sim_every,
+            if rep.ttf_fonts { "truetype" } else { "fallback-3x5" },
+            if rep.low_end { "min(low-end)" } else { "stock" },
+            if (rep.cpu_factor - 1.0).abs() > 1e-3 { format!(" (cpu x{:.2})", rep.cpu_factor) } else { String::new() }
+        );
+        s.push_str(&format!(
+            "  hud.build:        p50={:.3} ms  p95={:.3} ms  mean={:.3} ms  (tick/dynamic p50={:.3} ms p95={:.3} ms{})\n",
+            rep.hud_build_p50_ms,
+            rep.hud_build_p95_ms,
+            rep.hud_build_mean_ms,
+            rep.hud_dynamic_p50_ms,
+            rep.hud_dynamic_p95_ms,
+            if rep.sim_every > 1 { format!(" | inter-tick p50={:.3} ms", rep.hud_inter_tick_p50_ms) } else { String::new() },
+        ));
+        s.push_str(&format!("  readability bars: p50={:.3} ms  p95={:.3} ms\n", rep.bars_p50_ms, rep.bars_p95_ms));
+        s.push_str(&format!(
+            "  total HUD+bars:   p50={:.3} ms  p95={:.3} ms  | worst-case tick p50={:.3} ms  (budget <= {:.2} ms)\n",
+            rep.total_hud_p50_ms, rep.total_hud_p95_ms, rep.total_hud_dynamic_p50_ms, rep.budget_ms
+        ));
+        s.push_str(&format!(
+            "  ref sim step:     {:.3} ms/tick | ratio all={:.3}x  tick={:.3}x\n",
+            rep.ref_sim_step_ms, rep.hud_to_sim_ratio, rep.hud_dynamic_to_sim_ratio
+        ));
+        s.push_str(&format!("  {:<26} {:>10} {:>10} {:>9}\n", "span", "avg ms", "max ms", "calls/f"));
+        for (n, avg, mx, c) in &rep.spans {
+            s.push_str(&format!("  {n:<26} {avg:>10.4} {mx:>10.4} {c:>9.2}\n"));
+        }
+        s.push_str(&format!("  HUD input -> feedback in the next frame (budget < {HUD_LATENCY_BUDGET_MS:.0} ms):\n"));
+        for r in &latency {
+            s.push_str(&format!(
+                "    {:<18} input {:>7.3} ms  frame {:>7.3} ms  total {:>7.3} ms  feedback {}\n",
+                r.name,
+                r.input_ms,
+                r.frame_ms,
+                r.total_ms,
+                if r.feedback { "yes" } else { "NO" }
+            ));
+        }
+        s
+    };
+
+    if let Some(p) = out_file {
+        std::fs::write(&p, format!("{text}\n")).map_err(|e| format!("write {}: {e}", p.display()))?;
+    } else {
+        print!("{text}");
+    }
+
+    if gate_on {
+        if let Some(r) = latency.iter().find(|r| !r.pass()) {
+            return Err(format!(
+                "hud-profile gate failed: HUD input '{}' feedback={} in {:.3} ms (budget < {HUD_LATENCY_BUDGET_MS:.0} ms)",
+                r.name, r.feedback, r.total_ms
+            ));
+        }
+        if let Some(r) = max_ratio
+            && rep.hud_dynamic_to_sim_ratio > r
+        {
+            return Err(format!(
+                "hud-profile gate failed: dynamic HUD/sim ratio {:.3}x > max {:.3}x (hud={:.3} ms, sim={:.3} ms)",
+                rep.hud_dynamic_to_sim_ratio, r, rep.total_hud_dynamic_p50_ms, rep.ref_sim_step_ms
+            ));
+        }
+        if let Some(m) = max_ms
+            && rep.total_hud_dynamic_p50_ms > m
+        {
+            return Err(format!(
+                "hud-profile gate failed: dynamic HUD+bars p50 {:.3} ms > max {:.3} ms",
+                rep.total_hud_dynamic_p50_ms, m
+            ));
+        }
+        if max_ratio.is_none() && max_ms.is_none() && rep.total_hud_dynamic_p50_ms > rep.budget_ms {
+            return Err(format!(
+                "hud-profile gate failed: dynamic HUD+bars p50 {:.3} ms > budget {:.2} ms",
+                rep.total_hud_dynamic_p50_ms, rep.budget_ms
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Phase 175b: `menu-profile` — menu draw cost per state & menu input latency
+// ---------------------------------------------------------------------------
+
+/// Phase 175b: budget of one menu frame (median over all menu states).
+pub const MENU_BUDGET_MS: f64 = 2.0;
+/// Phase 175b: budget of one menu frame on the low-end profile (Phase 94).
+pub const MENU_BUDGET_LOW_MS: f64 = 3.0;
+/// Phase 175b: menu inputs must show feedback in the next frame under this budget.
+pub const MENU_LATENCY_BUDGET_MS: f64 = 50.0;
+
+/// `farust menu-profile [--frames F] [--size WxH] [--profile min|stock] [--emulate igpu|680m]
+/// [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]`
+pub fn cmd_menu_profile(args: &[String]) -> Result<(), String> {
+    let mut frames = 30usize;
+    if let Some(f) = crate::flag_usize(args, "--frames") {
+        frames = f.clamp(3, 10_000);
+    }
+    let (mut width, mut height) = (1920u32, 1080u32);
+    if let Some((w, h)) = crate::parse_size_flag(args) {
+        width = w.clamp(640, 7680);
+        height = h.clamp(360, 4320);
+    }
+    let mut low_end = false;
+    if let Some(p) = crate::flag_str(args, "--profile") {
+        match p.trim().to_ascii_lowercase().as_str() {
+            "min" | "low" | "low-end" => low_end = true,
+            "stock" | "default" | "high" => low_end = false,
+            other => return Err(format!("--profile must be min or stock, got '{other}'")),
+        }
+    }
+    let mut emulate: Option<crate::low_end::IgpuModel> = None;
+    if let Some(e) = crate::flag_str(args, "--emulate") {
+        emulate = Some(
+            crate::low_end::IgpuModel::parse(e)
+                .ok_or_else(|| format!("--emulate must be igpu (iris-xe) or 680m, got '{e}'"))?,
+        );
+    }
+    let mut slowdown: Option<(String, u32)> = None;
+    if let Some(spec) = crate::flag_str(args, "--inject-slowdown") {
+        let (name, pct) =
+            spec.split_once('=').ok_or_else(|| format!("--inject-slowdown expects SPAN=PCT, got '{spec}'"))?;
+        let pct =
+            pct.trim_end_matches('%').parse::<u32>().map_err(|_| format!("--inject-slowdown: bad percent '{pct}'"))?;
+        slowdown = Some((name.to_string(), pct));
+    }
+    let json = args.iter().any(|a| a == "--json");
+    let out_file = crate::flag_str(args, "--out").map(PathBuf::from);
+    let gate_on = args.iter().any(|a| a == "--gate");
+    let max_ratio = crate::flag_str(args, "--max-ratio")
+        .map(|v| v.parse::<f64>().map_err(|_| format!("--max-ratio: bad number '{v}'")))
+        .transpose()?;
+    let max_ms = crate::flag_str(args, "--max-ms")
+        .map(|v| v.parse::<f64>().map_err(|_| format!("--max-ms: bad number '{v}'")))
+        .transpose()?;
+
+    // Reference sim step on this thread (same ratio approach as `hud-profile`).
+    let ref_sim_step_ms = {
+        let mut ref_w = crate::sim_profile::build_profile_world(&crate::sim_profile::ProfileConfig {
+            units_per_army: 200,
+            ticks: 60,
+            seed: sim::DEFAULT_SEED,
+        })?;
+        ref_w.run(10);
+        let mut samples = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            for _ in 0..20 {
+                ref_w.step();
+            }
+            samples.push(t0.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        }
+        crate::sim_profile::median(&samples)
+    };
+
+    let was_enabled = profiler::enabled();
+    profiler::set_enabled(true);
+    profiler::set_thread_slowdown(slowdown.as_ref().map(|(n, p)| (n.as_str(), *p)));
+    let run = || crate::menu::run_menu_profile(width, height, frames);
+    let states = if low_end {
+        let mut s = crate::settings::Settings::default();
+        crate::first_run::GraphicsPreset::Min.apply(&mut s);
+        crate::settings::with_thread_override(s, run)?
+    } else {
+        run()?
+    };
+    profiler::set_thread_slowdown(None);
+    profiler::set_enabled(was_enabled);
+    let latency = crate::menu::run_menu_latency_probe(width, height)?;
+
+    let cf = emulate.map_or(1.0, |m| f64::from(m.cpu_factor));
+    let budget = if low_end || emulate.is_some() { MENU_BUDGET_LOW_MS } else { MENU_BUDGET_MS };
+    let scaled: Vec<(String, f64, f64)> =
+        states.iter().map(|s| (s.id.clone(), s.median_ms * cf, s.p95_ms * cf)).collect();
+    let worst = scaled.iter().max_by(|a, b| a.1.total_cmp(&b.1)).cloned().unwrap_or_default();
+    let medians: Vec<f64> = scaled.iter().map(|s| s.1).collect();
+    let overall = crate::sim_profile::median(&medians);
+    let ratio = if ref_sim_step_ms > 0.0 { worst.1 / ref_sim_step_ms } else { 0.0 };
+    let latency_pass = latency.iter().all(crate::menu::MenuLatencyRow::pass);
+    let pass_ms = max_ms.map_or(worst.1 <= budget, |m| worst.1 <= m);
+    let pass_ratio = max_ratio.is_none_or(|r| ratio <= r);
+    let gate_pass = pass_ms && pass_ratio && latency_pass;
+
+    let text = if json || out_file.is_some() {
+        let states_json: Vec<String> = scaled
+            .iter()
+            .map(|(n, med, p95)| format!("{{\"name\":\"{n}\",\"median_ms\":{med:.4},\"p95_ms\":{p95:.4}}}"))
+            .collect();
+        let latency_json: Vec<String> = latency
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"name\":\"{}\",\"input_ms\":{:.4},\"frame_ms\":{:.4},\"total_ms\":{:.4},\"feedback\":{}}}",
+                    r.name, r.input_ms, r.frame_ms, r.total_ms, r.feedback
+                )
+            })
+            .collect();
+        format!(
+            "{{\"format\":\"farust-menu-profile-1\",\"width\":{width},\"height\":{height},\"states\":{},\"frames\":{frames},\"low_end\":{low_end},\"cpu_factor\":{cf:.2},\"worst_state\":\"{}\",\"worst_median_ms\":{:.4},\"median_ms\":{:.4},\"ref_sim_step_ms\":{:.4},\"menu_to_sim_ratio\":{:.4},\"budget_ms\":{budget:.2},\"pass\":{gate_pass},\"per_state\":[{}],\"latency_budget_ms\":{MENU_LATENCY_BUDGET_MS:.0},\"latency_pass\":{latency_pass},\"latency\":[{}]}}",
+            scaled.len(),
+            worst.0,
+            worst.1,
+            overall,
+            ref_sim_step_ms,
+            ratio,
+            states_json.join(","),
+            latency_json.join(",")
+        )
+    } else {
+        let mut s = format!(
+            "menu-profile: {width}x{height} | states={} | frames/state={frames} | profile={}{}\n",
+            scaled.len(),
+            if low_end { "min(low-end)" } else { "stock" },
+            if (cf - 1.0).abs() > 1e-3 { format!(" (cpu x{cf:.2})") } else { String::new() }
+        );
+        s.push_str(&format!(
+            "  worst state: {} median={:.3} ms p95={:.3} ms | median of states={:.3} ms (budget <= {budget:.2} ms)\n",
+            worst.0, worst.1, worst.2, overall
+        ));
+        s.push_str(&format!("  ref sim step: {:.3} ms/tick | worst/sim ratio={ratio:.3}x\n", ref_sim_step_ms));
+        for (n, med, p95) in &scaled {
+            s.push_str(&format!("    {n:<28} median {med:>7.3} ms  p95 {p95:>7.3} ms\n"));
+        }
+        s.push_str(&format!("  menu input -> feedback in the next frame (budget < {MENU_LATENCY_BUDGET_MS:.0} ms):\n"));
+        for r in &latency {
+            s.push_str(&format!(
+                "    {:<16} input {:>7.3} ms  frame {:>7.3} ms  total {:>7.3} ms  feedback {}\n",
+                r.name,
+                r.input_ms,
+                r.frame_ms,
+                r.total_ms,
+                if r.feedback { "yes" } else { "NO" }
+            ));
+        }
+        s
+    };
+    if let Some(p) = out_file {
+        std::fs::write(&p, format!("{text}\n")).map_err(|e| format!("write {}: {e}", p.display()))?;
+    } else {
+        print!("{text}");
+    }
+    if gate_on {
+        if let Some(r) = latency.iter().find(|r| !r.pass()) {
+            return Err(format!(
+                "menu-profile gate failed: menu input '{}' feedback={} in {:.3} ms (budget < {MENU_LATENCY_BUDGET_MS:.0} ms)",
+                r.name, r.feedback, r.total_ms
+            ));
+        }
+        if let Some(r) = max_ratio
+            && ratio > r
+        {
+            return Err(format!(
+                "menu-profile gate failed: worst menu/sim ratio {ratio:.3}x > max {r:.3}x (menu={:.3} ms, sim={:.3} ms)",
+                worst.1, ref_sim_step_ms
+            ));
+        }
+        if let Some(m) = max_ms
+            && worst.1 > m
+        {
+            return Err(format!(
+                "menu-profile gate failed: worst state '{}' median {:.3} ms > max {m:.3} ms",
+                worst.0, worst.1
+            ));
+        }
+        if max_ratio.is_none() && max_ms.is_none() && worst.1 > budget {
+            return Err(format!(
+                "menu-profile gate failed: worst state '{}' median {:.3} ms > budget {budget:.2} ms",
+                worst.0, worst.1
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 175a: `hud-profile` measures the HUD build, the readability bars and the
+    /// reference sim step, with per-span scopes, and applies the low-end budget.
+    #[test]
+    fn hud_profile_reports_spans_and_budgets() {
+        let cfg = HudProfileConfig { selected_units: 32, frames: 12, ..Default::default() };
+        let rep = run_hud_profile(&cfg).expect("hud-profile");
+        assert_eq!(rep.budget_ms, 1.0);
+        assert!(rep.selected_units >= 16 && rep.ref_sim_step_ms > 0.0 && rep.hud_build_p50_ms > 0.0);
+        for span in ["hud.build", "hud.layout", "hud.top_bar", "hud.command_cluster", "hud.readability_bars"] {
+            assert!(rep.spans.iter().any(|(n, ..)| n == span), "missing span {span}: {:?}", rep.spans);
+        }
+        let low = HudProfileConfig { low_end: true, emulate: crate::low_end::IgpuModel::parse("igpu"), ..cfg };
+        assert_eq!(run_hud_profile(&low).expect("low-end").budget_ms, 2.0);
+    }
+
+    /// Phase 175a: every Phase 172 / 173 HUD input shows its feedback in the very next frame
+    /// (no sim tick). The 50 ms budget is wall time: `hud-profile --gate` enforces it in CI
+    /// (and FARUST_STRICT_PERF=1 here); under the parallel suite it is reported.
+    #[test]
+    fn hud_inputs_show_feedback_in_the_next_frame() {
+        let rows = run_hud_latency_probe(1920, 1080, crate::settings::UiTheme::Modern).expect("probe");
+        let names: Vec<&str> = rows.iter().map(|r| r.name).collect();
+        assert_eq!(
+            names,
+            [
+                "econ_toggle",
+                "econ_toggle_back",
+                "idle_engineers",
+                "alert_click",
+                "alert_jump_key",
+                "queue_copy",
+                "queue_paste"
+            ]
+        );
+        for r in &rows {
+            assert!(r.feedback, "{}: no visible feedback in the next frame", r.name);
+            crate::test_support::wall_clock_budget(cfg!(debug_assertions) || r.pass(), || {
+                format!("{}: {:.2} ms (budget {HUD_LATENCY_BUDGET_MS} ms)", r.name, r.total_ms)
+            });
+        }
+    }
+
+    /// Phase 175b: `menu-profile` covers every menu state within budget, and every menu
+    /// input shows its feedback in the very next frame (no sim tick involved).
+    #[test]
+    fn menu_profile_covers_all_states_and_menu_inputs_feedback_next_frame() {
+        let states = crate::menu::run_menu_profile(1920, 1080, 3).expect("menu-profile");
+        assert!(states.len() >= 40, "only {} states", states.len());
+        for s in &states {
+            assert!(s.median_ms > 0.0, "{}: no draw time", s.id);
+        }
+        // The absolute budget is enforced by the `menu-profile --gate` CLI step in CI
+        // (idle machine); under the parallel test suite the timings only prove coverage.
+        let rows = crate::menu::run_menu_latency_probe(1920, 1080).expect("menu latency probe");
+        let names: Vec<&str> = rows.iter().map(|r| r.name).collect();
+        assert_eq!(names, ["hub_open", "dropdown_open", "text_typing", "list_scroll", "modal_open", "tab_switch"]);
+        for r in &rows {
+            assert!(r.feedback, "{}: no visible feedback in the next frame", r.name);
+            crate::test_support::wall_clock_budget(cfg!(debug_assertions) || r.pass(), || {
+                format!("{}: {:.2} ms (budget {MENU_LATENCY_BUDGET_MS} ms)", r.name, r.total_ms)
+            });
+        }
+    }
 
     #[test]
     fn latency_probe_passes_one_frame_at_60fps_with_2000_selected_units_headless() {
@@ -1909,10 +2989,8 @@ mod tests {
             "p95={:.2} ms (input={:.2} ms, prep={:.2} ms) at 2000 selected units",
             rep.summary.p95_ms, rep.summary.p95_input_ms, rep.summary.p95_prep_ms
         );
-        if std::env::var_os("FARUST_STRICT_PERF").is_some() {
-            assert!(rep.summary.passes_60fps_one_frame(), "expected <= 16.67 ms p95, got {timing}");
-        } else if !rep.summary.passes_60fps_one_frame() {
-            eprintln!("latency probe over the 60 fps budget on this (loaded?) machine: {timing}");
-        }
+        crate::test_support::wall_clock_budget(rep.summary.passes_60fps_one_frame(), || {
+            format!("latency probe expected <= 16.67 ms p95, got {timing}")
+        });
     }
 }

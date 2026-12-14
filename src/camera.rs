@@ -232,6 +232,8 @@ pub struct SmoothCamera {
     /// Phase 144: explosion camera shake (world-unit amplitude, decaying; render-only).
     shake_amp: f32,
     shake_phase: f32,
+    /// Phase 207: FA `ShakeCamera` interval — a floor `(amp, left s, total s)` fading linearly.
+    shake_hold: (f32, f32, f32),
 }
 
 /// See [`SmoothCamera::add_zoom_at`]: world point `p` stays at screen position `ndc`.
@@ -284,6 +286,7 @@ impl SmoothCamera {
             zoom_anchor: None,
             shake_amp: 0.0,
             shake_phase: 0.0,
+            shake_hold: (0.0, 0.0, 0.0),
         }
     }
 
@@ -294,8 +297,28 @@ impl SmoothCamera {
         }
     }
 
+    /// Phase 207: a shake held for `secs` (FA `ShakeCamera`'s interval), fading linearly to
+    /// zero over that time; a stronger hold replaces a weaker one.
+    pub fn hold_shake(&mut self, amp: f32, secs: f32) {
+        if !amp.is_finite() || !secs.is_finite() || amp <= 0.0 || secs <= 0.0 {
+            return;
+        }
+        let amp = amp.clamp(0.0, 8.0);
+        let (a, left, total) = self.shake_hold;
+        if amp >= a * (left / total.max(1e-3)).max(0.0) {
+            self.shake_hold = (amp, secs, secs);
+        }
+        self.kick_shake(amp);
+    }
+
     /// Phase 144: current shake offset; decays over ~1.2 s. Zero when settled.
     pub fn shake_offset(&mut self, dt: f32) -> [f32; 3] {
+        let (a, left, total) = self.shake_hold;
+        if left > 0.0 {
+            let left = (left - dt.max(0.0)).max(0.0);
+            self.shake_hold.1 = left;
+            self.shake_amp = self.shake_amp.max(a * left / total.max(1e-3));
+        }
         if self.shake_amp <= 0.01 {
             self.shake_amp = 0.0;
             return [0.0; 3];
@@ -792,6 +815,27 @@ mod tests {
         assert!((hit[0] - cam.target[0]).abs() < 1e-3);
         assert!((hit[1] - cam.target[1]).abs() < 1e-3);
         assert!((hit[2] - cam.target[2]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn phase207_held_shake_lasts_its_interval_then_settles() {
+        let cam = OrbitCamera::for_map(1024.0, 1024.0, 22.0, 16.0 / 9.0);
+        let mut sc = SmoothCamera::new(&cam);
+        sc.hold_shake(2.0, 5.0);
+        let mut t = 0.0;
+        let mut late = 0.0f32;
+        while t < 6.0 {
+            let o = sc.shake_offset(0.05);
+            if (3.0..4.0).contains(&t) {
+                late = late.max(o[0].abs().max(o[2].abs()));
+            }
+            t += 0.05;
+        }
+        assert!(late > 0.2, "still shaking 3-4 s into a 5 s hold ({late})");
+        for _ in 0..200 {
+            sc.shake_offset(0.05);
+        }
+        assert_eq!(sc.shake_offset(0.05), [0.0; 3], "settled after the hold");
     }
 
     #[test]

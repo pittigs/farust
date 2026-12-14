@@ -1440,7 +1440,16 @@ mod tests {
 
     fn world(hs: &Handshake) -> Result<Skirmish, String> {
         let grid = PathGrid::new(64, 64, 4 * SCALE);
-        let mass = hs.setups.iter().map(|s| (s.start.0 - 5 * SCALE, s.start.1 - 5 * SCALE)).collect();
+        // Each start's extractor at its own distance: the bracket's mirror matches are
+        // decided at the tick limit by materiel, and two identical AIs on a symmetric map
+        // build alike (Phase 204: generators flush against the factory left every match a
+        // draw at any limit). The second and fourth starts walk 16 m further to their mass.
+        let mass = hs
+            .setups
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.start.0 - (5 + 16 * (i as i64 % 2)) * SCALE, s.start.1 - 5 * SCALE))
+            .collect();
         Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, &hs.setups, hs.seed)
     }
 
@@ -1452,7 +1461,12 @@ mod tests {
             map_pool: vec!["SCMP_001".into()],
             faction_rule: FactionRule::Any,
             game_mode: "assassination".into(),
-            tick_limit: 240,
+            // The bracket's mirror matches are decided at the limit by materiel, i.e. by which
+            // commander finishes its first building a tick earlier. Phase 190 (rules 39:
+            // builders step off their site first) made both commanders build alike, so 240
+            // ticks left every match a draw (single elimination has no draws); at 300 ticks
+            // one side is ahead.
+            tick_limit: 300,
             checkin_secs: 600,
             seed: 7,
         }

@@ -180,7 +180,8 @@ pub struct VfxVertex {
     /// `0.0` = procedural additive glow, `1.0` = procedural alpha smoke puff,
     /// `2.0` = procedural expanding shockwave ring, `3.0` = procedural water foam wake,
     /// `4.0` = FA textured alpha billboard, `5.0` = FA textured additive billboard,
-    /// `6.0` = FA textured beam/trail alpha (repeat UV), `7.0` = FA textured beam/trail additive (repeat UV).
+    /// `6.0` = FA textured beam/trail alpha (repeat UV), `7.0` = FA textured beam/trail additive (repeat UV),
+    /// `8.0` = procedural additive soft-core tracer/beam ribbon, `9.0` = procedural alpha soft ribbon.
     pub mode: f32,
     /// Layer index into the GPU VFX `texture_2d_array` (`0` for procedural / fallback sprite).
     pub tex_layer: u32,
@@ -222,7 +223,7 @@ pub struct Billboard {
 
 impl Particle {
     #[allow(clippy::too_many_arguments)]
-    fn from_two_colors(
+    pub(crate) fn from_two_colors(
         pos: [f32; 3],
         vel: [f32; 3],
         gravity: f32,
@@ -478,6 +479,11 @@ impl VfxSystem {
         self.budget_scale = if s.is_finite() { s.clamp(0.05, 1.0) } else { 1.0 };
     }
 
+    /// Phase 207: the burst class budget in use (the nuke stages size themselves to it).
+    pub fn burst_budget(&self) -> u32 {
+        self.soft_budget(FxClass::Burst as usize)
+    }
+
     /// Class budget in use (see [`Self::set_budget_scale`]).
     fn soft_budget(&self, c: usize) -> u32 {
         let b = self.classes[c].budget;
@@ -706,6 +712,24 @@ impl VfxSystem {
         tint: Option<[f32; 3]>,
         class: FxClass,
     ) {
+        self.spawn_emitter_capped(em, pos, dir, scale, tint, class, usize::MAX, f32::INFINITY);
+    }
+
+    /// [`Self::spawn_emitter`] with at most `cap` particles no larger than `max_size` (Phase 179:
+    /// a structure's attached idle emitter re-fires often, a couple of particles at a time, and
+    /// stays within the structure's size).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_emitter_capped(
+        &mut self,
+        em: &CompiledEmitter,
+        pos: [f32; 3],
+        dir: [f32; 3],
+        scale: f32,
+        tint: Option<[f32; 3]>,
+        class: FxClass,
+        cap: usize,
+        max_size: f32,
+    ) {
         self.class = class;
         let high_priority = class == FxClass::Burst;
         let bp = &em.bp;
@@ -730,7 +754,8 @@ impl VfxSystem {
         let count = match class {
             FxClass::Burst => em.burst_count.clamp(1, 14),
             _ => em.burst_count.clamp(1, 5),
-        };
+        }
+        .min(cap.max(1));
         let x_span = bp.repeat_time.max(bp.lifetime.max(0.1));
         let strips = bp.texture_strip_count.max(1);
         let frames = bp.texture_frame_count.max(1);
@@ -814,8 +839,8 @@ impl VfxSystem {
             // Phase 144: burst effects (FA nuke rings end at 76–90) keep a 96-unit ceiling
             // instead of being clamped to a third of FA's size.
             let (cap0, cap1) = if class == FxClass::Burst { (48.0, 96.0) } else { (24.0, 38.0) };
-            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, cap0);
-            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, cap1);
+            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, cap0).min(max_size);
+            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, cap1).min(max_size);
 
             let init_rot = bp.init_rot.sample(sample_x, self.rand_signed()).to_radians();
             let rot_rate = (bp.rot_rate.sample(sample_x, self.rand_signed()) * MOHO_TICK_HZ * 0.25).to_radians();
@@ -1196,6 +1221,115 @@ impl VfxSystem {
         }
     }
 
+    /// Phase 207: one particle of a staged strategic-nuke effect ([`crate::nuke_fx`]): burst
+    /// class, high priority (evicts the oldest burst particle when the class is full).
+    pub fn push_nuke(&mut self, p: Particle) {
+        self.class = FxClass::Burst;
+        self.push_particle(p, true);
+    }
+
+    /// Phase 207: `n` particles of FA emitter `em` at emitter tick `x`, in FA's own units:
+    /// `StartSize` / `EndSize` are the half width of FA's `-1..1` particle quad
+    /// (`particle.fx` `ParticleVS`), so the drawn width is twice the curve value times `scale`
+    /// (`ScaleEmitter`); `LifetimeCurve` is in ticks (10 per second), velocity and acceleration
+    /// per tick. No size / life clamps of [`Self::spawn_emitter`] apart from a 400 m width and
+    /// a 60 s life. `carrier_vel` is added (emitters riding FA effect projectiles).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_emitter_fa_metric(
+        &mut self,
+        em: &CompiledEmitter,
+        pos: [f32; 3],
+        carrier_vel: [f32; 3],
+        x: f32,
+        scale: f32,
+        n: usize,
+        tint: Option<[f32; 4]>,
+        edge: crate::effects::SpriteEdge,
+    ) {
+        use crate::effects::SpriteEdge;
+        self.class = FxClass::Burst;
+        let bp = &em.bp;
+        let s = scale.clamp(0.05, 20.0);
+        let strips = bp.texture_strip_count.max(1);
+        let frames = bp.texture_frame_count.max(1);
+        // Mode 10: additive masked by the texture's alpha (FA `SrcAlpha, One`), for sprites
+        // whose shape lives in alpha; mode 5 lifts by the brightest channel (alpha-less art).
+        // An alpha-blended sprite on an opaque black border would draw a black square: it
+        // draws additively (its black adds nothing).
+        let mode = if em.has_texture {
+            match (bp.blend_mode.is_additive(), edge) {
+                (true, SpriteEdge::AlphaShape) => 10.0,
+                (true, _) | (false, SpriteEdge::BlackOpaque) => 5.0,
+                (false, _) => 4.0,
+            }
+        } else if bp.blend_mode.is_additive() {
+            0.0
+        } else {
+            1.0
+        };
+        let tps = MOHO_TICK_HZ;
+        for _ in 0..n {
+            let mut r = || self.rand_signed();
+            let life_ticks = bp.lifetime_curve.sample(x, r()).abs();
+            let lifetime = (life_ticks / tps).clamp(0.1, 60.0);
+            let speed = bp.velocity.sample(x, r()) * tps * s;
+            let d = [bp.x_dir.sample(x, r()), bp.y_dir.sample(x, r()), bp.z_dir.sample(x, r())];
+            let vel = [d[0] * speed + carrier_vel[0], d[1] * speed + carrier_vel[1], d[2] * speed + carrier_vel[2]];
+            let off = [bp.x_pos.sample(x, r()) * s, bp.y_pos.sample(x, r()) * s, bp.z_pos.sample(x, r()) * s];
+            let mut accel =
+                [bp.x_accel.sample(x, r()) * tps, bp.y_accel.sample(x, r()) * tps, bp.z_accel.sample(x, r()) * tps];
+            if bp.gravity {
+                accel[1] -= 9.8;
+            }
+            let (a0, a1, a2) =
+                (bp.start_size.sample(x, r()).abs(), bp.end_size.sample(x, r()).abs(), bp.size.sample(x, r()).abs());
+            let (h0, h1) = if a0 > 1e-4 || a1 > 1e-4 { (a0, a1) } else { (a2, a2) };
+            let size_start = (2.0 * h0 * s).clamp(0.05, 400.0);
+            let size_end = (2.0 * h1 * s).clamp(0.0, 400.0);
+            let rotation = bp.init_rot.sample(x, r()).to_radians();
+            let rot_rate = (bp.rot_rate.sample(x, r()) * tps * 0.25).to_radians();
+            let uv_rect = if strips > 1 || frames > 1 {
+                let sel = bp.tex_select.sample(x, r()).abs().floor() as u32;
+                let (si, fi) = (sel % strips, (sel / strips) % frames);
+                let (du, dv) = (1.0 / frames as f32, 1.0 / strips as f32);
+                [fi as f32 * du, si as f32 * dv, (fi + 1) as f32 * du, (si + 1) as f32 * dv]
+            } else {
+                [0.0, 0.0, 1.0, 1.0]
+            };
+            let mut ramp = em.ramp;
+            if let Some(t) = tint {
+                for stop in &mut ramp.stops {
+                    for c in 0..4 {
+                        stop[c] = (stop[c] * t[c]).clamp(0.0, 1.5);
+                    }
+                }
+            }
+            if bp.blend_mode == crate::effects::BlendMode::Refract {
+                for stop in &mut ramp.stops {
+                    stop[3] *= 0.45;
+                }
+            }
+            let p = Particle {
+                pos: [pos[0] + off[0], pos[1] + off[1] + if bp.flat { 0.2 } else { 0.0 }, pos[2] + off[2]],
+                vel,
+                accel: accel.map(|a| a.clamp(-60.0, 60.0)),
+                drag: 0.0,
+                size_start,
+                size_end,
+                ramp,
+                age: 0.0,
+                lifetime,
+                rotation,
+                rot_rate,
+                mode,
+                tex_layer: if em.has_texture { em.tex_layer } else { 0 },
+                uv_rect,
+                flat: bp.flat,
+            };
+            self.push_particle(p, true);
+        }
+    }
+
     /// Emits engineering build / repair welding sparks tinted slightly toward team color.
     pub fn spawn_build_spark(&mut self, pos: [f32; 3], team_rgb: [f32; 3]) {
         self.class = FxClass::Ambient;
@@ -1218,6 +1352,24 @@ impl VfxSystem {
                 false,
             );
         }
+    }
+
+    /// Phase 191: one particle of a content faction's builder effect (sap mote, weld spark,
+    /// facet glint; `crate::construction_style::builder_motes`).
+    pub fn spawn_mote(
+        &mut self,
+        pos: [f32; 3],
+        vel: [f32; 3],
+        gravity: f32,
+        size: [f32; 2],
+        rgba: [[f32; 4]; 2],
+        life: f32,
+    ) {
+        self.class = FxClass::Ambient;
+        self.push_particle(
+            Particle::from_two_colors(pos, vel, gravity, size[0], size[1], rgba[0], rgba[1], life, 0.0),
+            false,
+        );
     }
 
     /// Phase 153: one tick of a burning tree: a flame lick (additive) and a smoke puff,
@@ -1345,6 +1497,79 @@ impl VfxSystem {
             ),
             false,
         );
+    }
+
+    /// Phase 179: one procedural structure idle particle (`Display.IdleLife` effects of
+    /// content units, and the fallback of FA emitters without effect data). `rgb` tints it;
+    /// `scale` is in world units.
+    pub fn spawn_idle_proc(&mut self, kind: crate::structure_idle::ProcKind, pos: [f32; 3], rgb: [f32; 3], scale: f32) {
+        use crate::structure_idle::ProcKind;
+        self.class = FxClass::Ambient;
+        let s = scale.clamp(0.1, 6.0);
+        let (jx, jz) = (self.rand_signed(), self.rand_signed());
+        let r = self.rand01();
+        let c = |a: f32| [rgb[0], rgb[1], rgb[2], a];
+        let p = match kind {
+            ProcKind::Glow => Particle::from_two_colors(
+                pos,
+                [0.0, 0.0, 0.0],
+                0.0,
+                0.9 * s,
+                1.05 * s,
+                c(0.55),
+                c(0.0),
+                0.55 + 0.2 * r,
+                0.0,
+            ),
+            ProcKind::Motes => Particle::from_two_colors(
+                [pos[0] + jx * 0.35 * s, pos[1], pos[2] + jz * 0.35 * s],
+                [jx * 0.15 * s, (0.45 + 0.35 * r) * s, jz * 0.15 * s],
+                0.0,
+                0.22 * s,
+                0.08 * s,
+                c(0.9),
+                c(0.0),
+                1.6 + 0.8 * r,
+                0.0,
+            ),
+            ProcKind::Smoke => Particle::from_two_colors(
+                [pos[0] + jx * 0.1 * s, pos[1], pos[2] + jz * 0.1 * s],
+                [jx * 0.25 * s, (1.0 + 0.5 * r) * s, jz * 0.25 * s],
+                -0.15,
+                0.6 * s,
+                2.4 * s,
+                [rgb[0] * 0.8, rgb[1] * 0.8, rgb[2] * 0.8, 0.7],
+                [rgb[0], rgb[1], rgb[2], 0.0],
+                2.4 + 0.6 * r,
+                1.0,
+            ),
+            ProcKind::Steam => Particle::from_two_colors(
+                [pos[0] + jx * 0.1 * s, pos[1], pos[2] + jz * 0.1 * s],
+                [jx * 0.25 * s, (1.1 + 0.4 * r) * s, jz * 0.25 * s],
+                -0.2,
+                0.3 * s,
+                1.2 * s,
+                c(0.4),
+                c(0.0),
+                1.2 + 0.4 * r,
+                1.0,
+            ),
+            ProcKind::Sparks => Particle::from_two_colors(
+                [pos[0] + jx * 0.2 * s, pos[1], pos[2] + jz * 0.2 * s],
+                [jx * 0.8 * s, (0.6 + r) * s, jz * 0.8 * s],
+                -4.0,
+                0.12 * s,
+                0.04 * s,
+                c(1.0),
+                [rgb[0], rgb[1] * 0.6, rgb[2] * 0.3, 0.0],
+                0.45 + 0.3 * r,
+                0.0,
+            ),
+            ProcKind::Ripple => {
+                Particle::from_two_colors(pos, [0.0, 0.0, 0.0], 0.0, 0.4 * s, 2.2 * s, c(0.45), c(0.0), 1.8, 3.0)
+            }
+        };
+        self.push_particle(p, false);
     }
 
     /// Emits a few rising bubbles/spray puffs above a sinking wreck.
@@ -1520,6 +1745,7 @@ pub fn append_glow(
 
 /// Appends a view-aligned glowing streak quad from `a` to `b` (`width` across), e.g. a shell
 /// tracer. The radial glow mask in UV space stretches into an elongated ellipse along the quad.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn append_streak(
     verts: &mut Vec<VfxVertex>,
     indices: &mut Vec<u32>,
@@ -1553,6 +1779,7 @@ pub fn append_streak(
 }
 
 /// Appends a view-aligned FA `BeamBlueprint` textured ribbon from `a` to `b`, scrolling UVs with `time_sec`.
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn append_fa_beam(
     verts: &mut Vec<VfxVertex>,
@@ -1565,9 +1792,52 @@ pub fn append_fa_beam(
     eye: [f32; 3],
     tint: Option<[f32; 3]>,
 ) {
+    append_fa_beam_ex(verts, indices, a, b, beam, width_scale, 0.0, false, time_sec, eye, tint);
+}
+
+/// Phase 181: FA `BeamBlueprint` ribbon with Phase 140 pixel-floor width (`min_width_m`) and
+/// optional tail fade (`fade_end`, used for attached projectile bolts & missile exhaust flames).
+#[allow(clippy::too_many_arguments)]
+pub fn append_fa_beam_ex(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    beam: &CompiledBeam,
+    width_scale: f32,
+    min_width_m: f32,
+    fade_end: bool,
+    time_sec: f32,
+    eye: [f32; 3],
+    tint: Option<[f32; 3]>,
+) {
+    let width = (beam.bp.thickness * 4.8 * width_scale).max(min_width_m).clamp(0.10, 4.0);
+    append_fa_beam_w(verts, indices, a, b, beam, width, fade_end, time_sec, eye, tint);
+}
+
+/// Phase 208: full width (m) FA draws a `BeamBlueprint` of `Thickness` 1 at: `particle.fx`
+/// `BeamVS` moves each vertex `normalize(offset) * Size.w` (the thickness) to one side or the
+/// other of the beam axis, so the quad spans twice the thickness.
+pub const FA_BEAM_WIDTH_PER_THICKNESS: f32 = 2.0;
+
+/// Phase 208: FA `BeamBlueprint` ribbon `width_m` wide (full width; callers apply FA's
+/// [`FA_BEAM_WIDTH_PER_THICKNESS`] and any screen-pixel floor), else as [`append_fa_beam_ex`].
+#[allow(clippy::too_many_arguments)]
+pub fn append_fa_beam_w(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    beam: &CompiledBeam,
+    width_m: f32,
+    fade_end: bool,
+    time_sec: f32,
+    eye: [f32; 3],
+    tint: Option<[f32; 3]>,
+) {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let seg_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if seg_len < 1e-4 {
+    if seg_len < 1e-4 || !width_m.is_finite() || width_m <= 0.0 {
         return;
     }
     let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
@@ -1577,9 +1847,10 @@ pub fn append_fa_beam(
     if sl < 1e-6 {
         return;
     }
-    let width = (beam.bp.thickness * 6.0 * width_scale).clamp(0.18, 3.0);
+    let width = width_m;
     let hw = width * 0.5 / sl;
     s = [s[0] * hw, s[1] * hw, s[2] * hw];
+    let s_end = if fade_end { [s[0] * 0.35, s[1] * 0.35, s[2] * 0.35] } else { s };
 
     let apply_tint = |c: [f32; 4]| -> [f32; 4] {
         let mut out = [c[0], c[1], c[2], c[3].max(0.55)];
@@ -1594,38 +1865,49 @@ pub fn append_fa_beam(
     // Phase 159: an alpha-blended beam whose `EndColor` is all zero fades out towards its end
     // (FA: alpha 0 = transparent). The alpha floor above used to turn that end opaque black, so
     // Aeon's material strands went dark before reaching the build.
-    let c1 = if !beam.bp.blend_mode.is_additive() && beam.bp.end_color == [0.0; 4] {
+    let mut c1 = if !beam.bp.blend_mode.is_additive() && beam.bp.end_color == [0.0; 4] {
         [c0[0], c0[1], c0[2], c0[3] * 0.25]
     } else {
         apply_tint(beam.bp.end_color)
     };
+    if fade_end {
+        c1[3] = 0.0;
+    }
 
     let v_rep = (seg_len * beam.bp.repeat_rate * 0.25).clamp(1.0, 16.0);
     let u_off = beam.bp.u_shift * time_sec * 4.0;
     let v_off = beam.bp.v_shift * time_sec * 4.0;
-    let mode = if beam.has_texture { if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
+    let mode = if beam.has_texture {
+        if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 }
+    } else if beam.bp.blend_mode.is_additive() {
+        8.0
+    } else {
+        9.0
+    };
     let tex_layer = if beam.has_texture { beam.tex_layer } else { 0 };
+    let v0 = if beam.has_texture { v_off } else { 0.85 };
+    let v1 = if beam.has_texture { v_rep + v_off } else { if fade_end { 0.0 } else { 0.85 } };
 
     let base = verts.len() as u32;
     verts.extend_from_slice(&[
-        VfxVertex { position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]], uv: [u_off, v_off], color: c0, mode, tex_layer },
+        VfxVertex { position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]], uv: [u_off, v0], color: c0, mode, tex_layer },
         VfxVertex {
             position: [a[0] + s[0], a[1] + s[1], a[2] + s[2]],
-            uv: [1.0 + u_off, v_off],
+            uv: [1.0 + u_off, v0],
             color: c0,
             mode,
             tex_layer,
         },
         VfxVertex {
-            position: [b[0] + s[0], b[1] + s[1], b[2] + s[2]],
-            uv: [1.0 + u_off, v_rep + v_off],
+            position: [b[0] + s_end[0], b[1] + s_end[1], b[2] + s_end[2]],
+            uv: [1.0 + u_off, v1],
             color: c1,
             mode,
             tex_layer,
         },
         VfxVertex {
-            position: [b[0] - s[0], b[1] - s[1], b[2] - s[2]],
-            uv: [u_off, v_rep + v_off],
+            position: [b[0] - s_end[0], b[1] - s_end[1], b[2] - s_end[2]],
+            uv: [u_off, v1],
             color: c1,
             mode,
             tex_layer,
@@ -1634,7 +1916,204 @@ pub fn append_fa_beam(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+/// Phase 181: builds a camera-aligned multi-station ribbon along `pts` (`pts[0]` = head at the
+/// projectile, `pts[n-1]` = tail behind it) using an FA `TrailEmitterBlueprint`'s width,
+/// 4-stop color ramp, scrolling UV texture, and smooth zero-alpha tail taper.
+#[allow(clippy::too_many_arguments)]
+pub fn append_fa_trail_ribbon(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    pts: &[[f32; 3]],
+    trail: &CompiledTrail,
+    min_width_m: f32,
+    max_width_m: f32,
+    time_sec: f32,
+    eye: [f32; 3],
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let n = pts.len();
+    let mut cum_len = [0.0f32; 8];
+    let n = n.min(cum_len.len());
+    let mut total_len = 0.0f32;
+    for i in 1..n {
+        let d = [pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]];
+        total_len += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        cum_len[i] = total_len;
+    }
+    if total_len < 1e-4 {
+        return;
+    }
+    // FA trail textures concentrate brightness inside the middle ~35% of U, so the quad width
+    // scales gently from `trail.bp.size` and holds the Phase 140 screen-pixel floor.
+    let base_w = (trail.bp.size * 2.8).max(min_width_m).clamp(0.08, max_width_m.max(0.08));
+    let v_rep = (total_len * trail.bp.texture_repeat_rate * 0.25).clamp(0.5, 12.0);
+    let u_off = trail.bp.u_shift * time_sec * 3.0;
+    let v_off = trail.bp.v_shift * time_sec * 3.0;
+    let additive = trail.bp.blend_mode.is_additive();
+    let mode = if trail.has_texture {
+        if additive { 7.0 } else { 6.0 }
+    } else if additive {
+        8.0
+    } else {
+        9.0
+    };
+    let tex_layer = if trail.has_texture { trail.tex_layer } else { 0 };
+
+    let mut side_vecs = [[0.0f32; 3]; 8];
+    let mut valid = false;
+    for i in 0..n {
+        let p = pts[i];
+        let dir = if i == 0 {
+            [pts[0][0] - pts[1][0], pts[0][1] - pts[1][1], pts[0][2] - pts[1][2]]
+        } else if i + 1 == n {
+            [pts[i - 1][0] - pts[i][0], pts[i - 1][1] - pts[i][1], pts[i - 1][2] - pts[i][2]]
+        } else {
+            [pts[i - 1][0] - pts[i + 1][0], pts[i - 1][1] - pts[i + 1][1], pts[i - 1][2] - pts[i + 1][2]]
+        };
+        let v = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+        let s = [dir[1] * v[2] - dir[2] * v[1], dir[2] * v[0] - dir[0] * v[2], dir[0] * v[1] - dir[1] * v[0]];
+        let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        if sl > 1e-6 {
+            let t = cum_len[i] / total_len;
+            let hw = base_w * (1.0 - 0.62 * t) * 0.5 / sl;
+            side_vecs[i] = [s[0] * hw, s[1] * hw, s[2] * hw];
+            valid = true;
+        }
+    }
+    if !valid {
+        return;
+    }
+
+    let base = verts.len() as u32;
+    for i in 0..n {
+        let p = pts[i];
+        let s = side_vecs[i];
+        let t = cum_len[i] / total_len; // 0 = head, 1 = tail
+        let mut col = trail.ramp.sample(t);
+        // Smooth lengthwise fade to zero at the tail (no hard rectangular end).
+        let fade = (1.0 - t).powf(0.85);
+        col[3] *= fade;
+        if additive {
+            col[0] *= 0.25 + 0.75 * fade;
+            col[1] *= 0.25 + 0.75 * fade;
+            col[2] *= 0.25 + 0.75 * fade;
+        }
+        let v_coord = if trail.has_texture { v_off + (1.0 - t) * v_rep } else { 1.0 - t };
+        verts.push(VfxVertex {
+            position: [p[0] - s[0], p[1] - s[1], p[2] - s[2]],
+            uv: [u_off, v_coord],
+            color: col,
+            mode,
+            tex_layer,
+        });
+        verts.push(VfxVertex {
+            position: [p[0] + s[0], p[1] + s[1], p[2] + s[2]],
+            uv: [1.0 + u_off, v_coord],
+            color: col,
+            mode,
+            tex_layer,
+        });
+    }
+    for i in 0..(n - 1) as u32 {
+        let a = base + i * 2;
+        let b = a + 2;
+        indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+    }
+}
+
+/// Phase 181: procedural soft-core tapered ribbon along `pts` (`pts[0]` = head, `pts[n-1]` = tail),
+/// used for content-faction projectiles, `FA_PATH=/nonexistent` tracers, laser bolts, and weapon
+/// beams without a loaded DDS texture. Never produces a hard uniform line.
+#[allow(clippy::too_many_arguments)]
+pub fn append_tapered_ribbon(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    pts: &[[f32; 3]],
+    width: f32,
+    head_color: [f32; 4],
+    tail_color: [f32; 4],
+    additive: bool,
+    taper_tail: bool,
+    eye: [f32; 3],
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let n = pts.len().min(8);
+    let mut cum_len = [0.0f32; 8];
+    let mut total_len = 0.0f32;
+    for i in 1..n {
+        let d = [pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]];
+        total_len += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        cum_len[i] = total_len;
+    }
+    if total_len < 1e-4 {
+        return;
+    }
+    let mode = if additive { 8.0 } else { 9.0 };
+    let mut side_vecs = [[0.0f32; 3]; 8];
+    let mut valid = false;
+    for i in 0..n {
+        let p = pts[i];
+        let dir = if i == 0 {
+            [pts[0][0] - pts[1][0], pts[0][1] - pts[1][1], pts[0][2] - pts[1][2]]
+        } else if i + 1 == n {
+            [pts[i - 1][0] - pts[i][0], pts[i - 1][1] - pts[i][1], pts[i - 1][2] - pts[i][2]]
+        } else {
+            [pts[i - 1][0] - pts[i + 1][0], pts[i - 1][1] - pts[i + 1][1], pts[i - 1][2] - pts[i + 1][2]]
+        };
+        let v = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+        let s = [dir[1] * v[2] - dir[2] * v[1], dir[2] * v[0] - dir[0] * v[2], dir[0] * v[1] - dir[1] * v[0]];
+        let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        if sl > 1e-6 {
+            let t = cum_len[i] / total_len;
+            let w_fac = if taper_tail { 1.0 - 0.72 * t } else { 1.0 };
+            let hw = width * w_fac * 0.5 / sl;
+            side_vecs[i] = [s[0] * hw, s[1] * hw, s[2] * hw];
+            valid = true;
+        }
+    }
+    if !valid {
+        return;
+    }
+    let base = verts.len() as u32;
+    for i in 0..n {
+        let p = pts[i];
+        let s = side_vecs[i];
+        let t = cum_len[i] / total_len;
+        let col = [
+            head_color[0] + (tail_color[0] - head_color[0]) * t,
+            head_color[1] + (tail_color[1] - head_color[1]) * t,
+            head_color[2] + (tail_color[2] - head_color[2]) * t,
+            (head_color[3] + (tail_color[3] - head_color[3]) * t) * if taper_tail { 1.0 - t } else { 1.0 },
+        ];
+        let v_coord = if taper_tail { 1.0 - t } else { 0.5 };
+        verts.push(VfxVertex {
+            position: [p[0] - s[0], p[1] - s[1], p[2] - s[2]],
+            uv: [0.0, v_coord],
+            color: col,
+            mode,
+            tex_layer: 0,
+        });
+        verts.push(VfxVertex {
+            position: [p[0] + s[0], p[1] + s[1], p[2] + s[2]],
+            uv: [1.0, v_coord],
+            color: col,
+            mode,
+            tex_layer: 0,
+        });
+    }
+    for i in 0..(n - 1) as u32 {
+        let a = base + i * 2;
+        let b = a + 2;
+        indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+    }
+}
+
 /// Appends a view-aligned FA `TrailEmitterBlueprint` ribbon from `tail` to `head`.
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub fn append_fa_trail(
     verts: &mut Vec<VfxVertex>,
@@ -1646,62 +2125,8 @@ pub fn append_fa_trail(
     time_sec: f32,
     eye: [f32; 3],
 ) {
-    let d = [head[0] - tail[0], head[1] - tail[1], head[2] - tail[2]];
-    let seg_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if seg_len < 1e-4 {
-        return;
-    }
-    let mid = [(tail[0] + head[0]) * 0.5, (tail[1] + head[1]) * 0.5, (tail[2] + head[2]) * 0.5];
-    let v = [eye[0] - mid[0], eye[1] - mid[1], eye[2] - mid[2]];
-    let mut s = [d[1] * v[2] - d[2] * v[1], d[2] * v[0] - d[0] * v[2], d[0] * v[1] - d[1] * v[0]];
-    let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
-    if sl < 1e-6 {
-        return;
-    }
-    let width = (trail.bp.size * 2.5 * width_scale).clamp(0.16, 2.5);
-    let hw = width * 0.5 / sl;
-    s = [s[0] * hw, s[1] * hw, s[2] * hw];
-
-    let c_head = trail.ramp.sample(0.15);
-    let c_tail = trail.ramp.sample(0.95);
-    let v_rep = (seg_len * trail.bp.texture_repeat_rate * 0.25).clamp(1.0, 12.0);
-    let u_off = trail.bp.u_shift * time_sec * 3.0;
-    let v_off = trail.bp.v_shift * time_sec * 3.0;
-    let mode = if trail.has_texture { if trail.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
-    let tex_layer = if trail.has_texture { trail.tex_layer } else { 0 };
-
-    let base = verts.len() as u32;
-    verts.extend_from_slice(&[
-        VfxVertex {
-            position: [tail[0] - s[0], tail[1] - s[1], tail[2] - s[2]],
-            uv: [u_off, v_off],
-            color: c_tail,
-            mode,
-            tex_layer,
-        },
-        VfxVertex {
-            position: [tail[0] + s[0], tail[1] + s[1], tail[2] + s[2]],
-            uv: [1.0 + u_off, v_off],
-            color: c_tail,
-            mode,
-            tex_layer,
-        },
-        VfxVertex {
-            position: [head[0] + s[0], head[1] + s[1], head[2] + s[2]],
-            uv: [1.0 + u_off, v_rep + v_off],
-            color: c_head,
-            mode,
-            tex_layer,
-        },
-        VfxVertex {
-            position: [head[0] - s[0], head[1] - s[1], head[2] - s[2]],
-            uv: [u_off, v_rep + v_off],
-            color: c_head,
-            mode,
-            tex_layer,
-        },
-    ]);
-    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    let min_w = (0.16 * width_scale).clamp(0.10, 1.2);
+    append_fa_trail_ribbon(verts, indices, &[head, tail], trail, min_w, 2.5, time_sec, eye);
 }
 
 #[cfg(test)]

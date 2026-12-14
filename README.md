@@ -9,9 +9,9 @@ sounds and scripts from an installed Forged Alliance and runs them on a new dete
 simulation, renderer (wgpu), UI, AI and lockstep netcode. No game file is in this
 repository or in a Frontier Rift download — you need a legal install of Forged Alliance.
 
-Frontier Rift is the game players see; `farust` stays the name of the engine, this
-repository, the crate, the binary and its command line (much as Recoil is the engine
-behind Beyond All Reason). Every command below therefore still starts with `farust`.
+Frontier Rift is the name players see. `farust` is the name of the engine underneath it,
+and also of this repository, the crate, the binary and its command line, so every command
+below starts with `farust`.
 
 On top of the four FA factions, Frontier Rift ships three **original content factions**
 (Verdant Bloom, Rustborn Salvage Fleets, The Lattice) with their own mechanics and our own
@@ -21,7 +21,7 @@ it with `--mod content/farust-content` or install its bundle).
 Frontier Rift and farust are free software under the **GNU GPL v3.0 or later**. They are
 not affiliated with or endorsed by the owners of Supreme Commander.
 
-![A UEF base early in a skirmish: HUD, command card, unit view and minimap](docs/phase142/after2_human_uef_1280x720.png)
+![A UEF base early in a skirmish: HUD, command card, unit view and minimap](docs/readme/hero_human_uef_1280x720.png)
 
 ![Three content factions on Seton's Clutch, with the live score graph](docs/phase141/setons_clutch_bloom_lattice_rustborn_zoom0260.png)
 
@@ -29,7 +29,8 @@ not affiliated with or endorsed by the owners of Supreme Commander.
 
 - **Skirmish** against AI on every stock and user map, all four FA factions plus the three
   content factions; AI levels from `easy` to a self-play tuned `hard`, an `adaptive` level
-  that follows your strength, and a portfolio of 32 strategies.
+  that follows your strength, a **Fortress** level that turtles behind layered defences
+  and then pushes hard, and a portfolio of 32 strategies.
 - **Campaign**: the six Forged Alliance operations (X1CA_001–006) with briefings,
   objectives, voice lines and debriefs, plus **Convergence**, an original three-operation
   mini-campaign for the content factions; two- to four-player **co-op**.
@@ -138,8 +139,9 @@ Left-click / drag selects, right-click orders (Shift queues), right-drag draws a
 line, mouse wheel zooms out to the strategic view. `F` selects the commander, `H` the
 factories, `.` an idle engineer, `Ctrl+1..9` / `1..9` control groups, `Space` pauses,
 `+` / `-` change speed, `Esc` opens the pause menu (save, load, options), `Shift+Tab` the
-score screen, `Enter` chat, `F9` files a playtest report. Every key can be remapped in
-Options → Keys.
+score screen, `Ctrl+Shift+T` the team-share panel (how much of your mass and energy income
+goes to each ally; also the SHARE badge on the economy bar), `Enter` chat, `F9` files a
+playtest report. Every key can be remapped in Options → Keys.
 
 ## Features by area
 

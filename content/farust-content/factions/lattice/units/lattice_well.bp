@@ -44,10 +44,10 @@ UnitBlueprint {
         ambient = 'factions/lattice/audio/ambience/lattice_well_ambient.wav',
         select = 'factions/lattice/audio/voice/lattice_well_select.wav',
     },
-    SizeX = 1.24, SizeY = 1.525, SizeZ = 1.199,
+    SizeX = 1.127, SizeY = 1.52, SizeZ = 1.2,
     Import = {
         Source = 'lattice_well.glb',
-        SourceSha256 = '2074bee744e82961f07bd9728f108da7f8838b32bbd024e771c304fb454c55cb',
+        SourceSha256 = '79fa2c55d6fece6febc5b521af20c92033220cc034a21f9b649afaf0986c83fa',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

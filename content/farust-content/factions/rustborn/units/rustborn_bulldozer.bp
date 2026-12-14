@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/rustborn/anims/rustborn_bulldozer_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/rustborn/anims/rustborn_bulldozer_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/rustborn/anims/rustborn_bulldozer_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/rustborn/anims/rustborn_bulldozer_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/rustborn/anims/rustborn_bulldozer_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_bulldozer_select.wav',
     },
-    SizeX = 1.5, SizeY = 1.43, SizeZ = 2.265,
+    SizeX = 1.7, SizeY = 1.499, SizeZ = 2.32,
     Import = {
         Source = 'rustborn_bulldozer.glb',
-        SourceSha256 = '4d87d01793a91f5823572bb46483f30986cabbde1ba463596a934ba20bf19ba2',
+        SourceSha256 = '891e5c173a0b85049393e5a55a4a496aa3919496a5665bfd34cac2415f130529',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

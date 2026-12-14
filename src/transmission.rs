@@ -312,7 +312,8 @@ impl Transmission {
         };
         Self {
             speaker: speaker.unwrap_or_default(),
-            text: words,
+            // Phase 174: mission text names the player's own keys (`{key:jump_last_alert}`).
+            text: crate::help::expand_key_placeholders(&words),
             cue: cue.map(str::to_string),
             faction: faction.into(),
             from_fa: false,

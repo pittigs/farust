@@ -236,7 +236,7 @@ pub fn cmd_block(args: &[String]) -> Result<(), String> {
 
 /// `farust rendezvous admin ...`
 pub fn cmd_admin(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]";
+    let usage = "usage: farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --data-dir DIR | --token-file FILE]";
     let sub = args.get(3).filter(|a| !a.starts_with("--")).map(String::as_str).ok_or(usage)?;
     let arg = || args.get(4).filter(|a| !a.starts_with("--")).cloned().ok_or(usage);
     let cmd = match sub {
@@ -257,11 +257,20 @@ pub fn cmd_admin(args: &[String]) -> Result<(), String> {
         "audit" => AdminCmd::Audit { limit: crate::flag_usize(args, "--last").unwrap_or(50) as u32 },
         _ => return Err(usage.into()),
     };
-    let token = match crate::flag_str(args, "--token-file") {
-        Some(f) => std::fs::read_to_string(f).map_err(|e| format!("cannot read {f}: {e}"))?.trim().to_string(),
+    // Phase 113: a token the operator supplied (`--token-file`, `FARUST_ADMIN_TOKEN_FILE` /
+    // `FARUST_ADMIN_TOKEN`, e.g. a container secret) before the one the server created.
+    let supplied = crate::rendezvous::load_secret(
+        crate::flag_str(args, "--token-file"),
+        crate::selfhost::ENV_ADMIN_TOKEN_FILE,
+        crate::selfhost::ENV_ADMIN_TOKEN,
+        "admin token",
+    )?;
+    let token = match supplied {
+        Some((t, _)) => t,
         None => {
             let dir = crate::flag_str(args, "--ratings-dir")
                 .map(PathBuf::from)
+                .or_else(|| crate::flag_str(args, "--data-dir").map(|d| PathBuf::from(d).join("ratings")))
                 .unwrap_or_else(crate::rendezvous::default_ratings_dir);
             crate::rendezvous::read_admin_token(&dir)?
         }

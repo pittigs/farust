@@ -16,19 +16,30 @@
 
 mod achievements;
 mod adjacency_view;
+mod aeon_pool;
+#[cfg(test)]
+mod ai_bands;
 mod ai_build;
 mod ai_legacy;
+mod ai_matrix;
 mod ai_report;
 mod ai_threat;
 mod ai_tune;
+mod art_audit;
+mod artillery_parity;
 mod asset_import;
 mod asset_view;
 mod atmosphere;
+mod audio_bp;
+mod audio_coverage;
 mod audio_play;
 mod balance_parity;
+mod balance_patch;
 mod base_manager;
+mod bc_encode;
 mod blueprint;
 mod branding;
+mod build_looks;
 mod camera;
 mod campaign;
 mod caster;
@@ -38,18 +49,25 @@ mod chat;
 mod chat_filter;
 mod choke_bench;
 mod clip;
+mod clip_moments;
 mod coach;
 mod colorblind;
 mod combat;
 mod command_card;
+mod community_servers;
+mod construction_style;
 mod contact_shadows;
+mod content_look;
 mod content_pack;
 mod controls;
 mod crash;
 mod dds;
 mod dds_decode;
+mod death_fx;
 mod decals;
 mod desync_bisect;
+mod det_math;
+mod display;
 mod economy;
 mod effects;
 mod env_vars;
@@ -60,6 +78,7 @@ mod faction_ttk;
 mod first_run;
 mod flowfield;
 mod formation;
+mod fortress_report;
 mod fuzz;
 mod fuzz_files;
 mod fuzz_net;
@@ -74,10 +93,13 @@ mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
 mod ground_audit;
+mod help;
+mod hints;
 mod hpath;
 mod http_fetch;
 mod hud;
 mod hud_alerts;
+mod hud_motion;
 mod hud_parity;
 mod icon_audit;
 mod install_check;
@@ -98,6 +120,7 @@ mod map_script_check;
 mod mapgen;
 mod mapgen_check;
 mod menu;
+mod menu_motion;
 mod mesh_lod;
 mod mesh_simplify;
 mod mission;
@@ -110,13 +133,18 @@ mod motion_audit;
 mod nemesis;
 mod net;
 mod net_lobby;
+mod nuke_fx;
 mod pack_lint;
+mod pad_input;
+mod pad_match;
 mod pathfinding;
 mod pending_orders;
+mod perf_budget;
 mod perf_cmds;
 #[cfg(test)]
 mod pick_tests;
 mod platform;
+mod platform_proof;
 mod play;
 mod playtest;
 mod presentation_audit;
@@ -127,6 +155,7 @@ mod rating;
 mod readability;
 mod real_play;
 mod reference;
+mod relay_bench;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -138,16 +167,25 @@ mod scenario;
 mod scene;
 mod scm;
 mod scmap;
+#[cfg(test)]
+mod seabed209_tests;
+mod selfhost;
 mod settings;
 mod settings_migrate;
 mod sha256;
+#[cfg(test)]
+mod shader_compat;
 mod shadows;
+mod shield_fx;
+mod shield_fx_bench;
 mod shore_waves;
+mod signoff;
 mod sim;
 mod sim_data;
 mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
+mod skirmish_setup;
 mod soak;
 mod social;
 mod spatial;
@@ -156,9 +194,17 @@ mod stats;
 mod steam_client;
 mod steam_net;
 mod strategic_icons;
+mod structure_idle;
+mod tarmacs;
+mod team_share_bench;
+mod team_share_ui;
+mod telemetry;
+mod telemetry_server;
 mod templates;
 mod terrain;
 mod terrain_audit;
+#[cfg(test)]
+mod test_support;
 mod tournament;
 mod tournament_cmd;
 mod transmission;
@@ -168,11 +214,14 @@ mod udp_transport;
 mod ui_audit;
 mod ui_kit;
 mod ui_parity;
+mod ui_snapshots;
 mod update_check;
+mod upgrades;
 mod vault;
 mod vfx;
 mod viewer;
 mod water;
+mod weapon_fire;
 mod xact;
 
 use std::collections::BTreeMap;
@@ -190,7 +239,7 @@ pub const USAGE: &[&str] = &[
     "",
     "usage:",
     "  farust [GAME_DIR]                              (launch graphical front-end menu)",
-    "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--replay FILE] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png [--type TEXT] [--preedit TEXT]]",
+    "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--replay FILE] [--map MAP] [--seed S] [--size WxH] [--hub play|online|library|commander] [--snapshot OUT.png [--type TEXT] [--preedit TEXT]]",
     "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]",
     "                                                 (drive CAMPAIGN -> briefing -> play -> debrief headless)",
     "  farust mission FILE [GAME_DIR] [--seed S] [--human-ai DIFF] [--difficulty D] [--trace MIN] [--record OUT]",
@@ -214,13 +263,17 @@ pub const USAGE: &[&str] = &[
     "  farust ui-audit [GAME_DIR] [--screens all|ID,..] [--lang all|us,de,..] [--size WxH,..] [--out DIR] [--no-png] [--png-limit N] [--no-pseudo] [--baseline FILE] [--write-baseline FILE] [--json]",
     "                                                      (Phase 168: rendered-text audit of every menu state: untranslated, clipped, overlap, contrast, small targets, pseudo overflow, keyboard reachability)",
     "  farust snapshot-archive IN.png|DIR.. --out DIR      (Phase 168: 216-colour archive copies; review snapshots stay lossless)",
+    "  farust ui-snapshots --check|--write-approved [--dir DIR] [--out DIR] [--screens ID,..] [--lang us,de] [--size WxH,..] [--width PX]",
+    "                                                      (Phase 176: menu + HUD snapshot regression suite vs docs/ui-snapshots, Phase 147 tolerance, no FA data)",
     "  farust loc-export [--template] [--lang CODE]        (Phase 115: translation template / missing keys)",
     "  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)",
     "  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)",
     "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey] [--symbols] [--battlefield-symbols]   (Phase 140/149: unit vs terrain / army A vs B contrast; --symbols = CPU symbol-tile audit)",
+    "  farust art-audit [GAME_DIR] [--pkg DIR] [--units ID,..|--pilots] [--faction F] [--no-fa] [--fa-rows] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]   (Phase 184: mesh / texture / animation detail vs FA-derived bars per role)",
     "  farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]   (Phase 146: lit terrain vs FA terrain.fx formula, per stock map)",
     "  farust version                                    (build, rules & protocol versions)",
     "  farust platform                                   (OS dirs + Forged Alliance install discovery)",
+    "  farust platform-proof <run|record-match|verify-match|compare|display-probe>  (cross-platform determinism & display proof)",
     "  farust install-check [DIR...] [--json] [--headless] (diagnose game folders: what is missing / wrong; --headless: server data set)",
     "  farust data-fingerprint [GAME_DIR]                (hash of each FA archive the sim reads; compare across machines)",
     "  farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]  (drive the first-run wizard headless to a skirmish)",
@@ -242,7 +295,7 @@ pub const USAGE: &[&str] = &[
     "  farust textures [FILE.scd] [--limit N] [--check]",
     "  farust dds <PATH> [FILE.scd] [--png OUT.png]",
     "  farust effects [GAME_DIR] [--check] [--coverage] | effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png]  (FA blueprints, coverage, Phase 144 frame strips)",
-    "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
+    "  farust anim <list|UNIT_ID|--coverage [--idle] [--keys [--all]] [--check]|--clip-strips DIR|--idle-dump ID,..|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
     "  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)",
     "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)",
     "  farust presentation --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--json]   (Phase 128 voice / icon / tooltip / tutorial coverage per faction)",
@@ -252,7 +305,7 @@ pub const USAGE: &[&str] = &[
     "  farust asset install DIR|FILE.farc [--sha256 HEX] [--mods-dir DIR] [--enable]   (hash-verified install)",
     "  farust asset view DIR UNIT_ID [--distance D] [--anim CLIP] [--anim-time T] [--armies '#RRGGBB,..'] [--telephoto] --snapshot OUT.png",
     "  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]",
-    "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--out WAV]",
+    "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP [--battle UNITS]> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--battle UNITS] [--out WAV] | audio coverage --keys [--faction F] [--items] [--check]",
     "  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]",
     "  farust view-map <NAME> [GAME_DIR] [--size WxH] [--snapshot OUT.png]",
     "  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]",
@@ -263,30 +316,49 @@ pub const USAGE: &[&str] = &[
     "  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]",
     "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]",
     "  farust sim-profile [--units N] [--ticks T] [--runs R] [--seed S] [--json] [--out FILE] [--inject-slowdown SPAN=PCT]",
+    "  farust hud-profile [--units N] [--frames F] [--size WxH] [--theme modern|classic] [--profile min|stock] [--emulate igpu|680m] [--fonts GAME_DIR] [--sim-every N] [--econ-overlay] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]",
+    "  farust menu-profile [--frames F] [--size WxH] [--profile min|stock] [--emulate igpu|680m] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]",
     "  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]",
+    "  farust perf-budget [--scenes all|S,..] [--rounds N] [--json] [--out FILE] [--check FILE [--timing absolute|ceiling|off]] [--write-baseline FILE [--dry-run]] [--compare --base A.json.. --head B.json..] [--max-frame-regression 10] [--max-memory-regression 15] [--inject-slowdown SPAN=PCT] [--inject-memory-kib [SCENE=]KIB]",
+    "  farust cold-start [GAME_DIR] [--window|--headless] [--runs N] [--max-ms 5000] [--json] [--out FILE]",
     "  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo",
-    "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]",
+    "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R] [--construction FACTION[:N]] [--structures FACTION[:N]]",
     "  farust env-vars   (every FARUST_* variable: class, settings key, description)",
     "  farust detect-preset [GAME_DIR] [--size WxH] [--seconds S]   (Options \"Detect best settings\" benchmark)",
     "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]",
     "  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]",
     "  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]",
     "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]",
-    "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
-    "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]",
-    "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]",
+    "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
+    "  farust team-share-bench [GAME_DIR] --teams 1-4 --share off|on|team0 [--maps M1,M2] [--seeds 1-100] [--max-ticks N] [--threads K] [--out FILE.json]  (Phase 195)",
+    "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--eco-ranks on|off] [--eco-curve FILE] [--threads K] [--json [FILE]]",
+    "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick] [--gameplay] [--artillery]   (Phase 193: --artillery = shell flight, spread, lead, MinRadius, unpack table)",
     "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
+    "  farust balance-patch run PATCH_DIR [GAME_DIR] [--synthetic] [--out DIR] [--threads N] [--seeds S] [--ai-seeds S] [--maps M]   (Phase 118: validate -> parity harness -> self-play tuner check -> release notes)",
+    "  farust balance-patch validate PATCH_DIR [GAME_DIR] [--synthetic] | new ID [--dir DIR] | season SEASON.toml [RESULTS ..] [--arm-of MATCH_ID]",
     "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
-    "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
-    "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
+    "  farust aeon-pool snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M] [--tag NAME]   (Phase 159: Aeon build mercury pool before / after shots; FARUST_AEON_POOL=0 = before)",
+    "  farust shield-fx parity [GAME_DIR] [--check] | snapshot [GAME_DIR] [--out DIR] | bench [GAME_DIR] [--frames N]   (Phase 220: FA shields by FA data; FARUST_SHIELD_FX=0 = before)",
+    "  farust nuke-fx snapshot [GAME_DIR] [--faction F] [--two] [--distances 80,700] [--out DIR]   (Phase 207: staged FA nukes, frames at 0/1/3/6/12 s with pixel coverage; FARUST_NUKE_FX=0 = before)",
+    "  farust death-fx parity|budget|snapshot [GAME_DIR] [--faction F,..] [--units A,B] [--out FILE|DIR] [--check] [--times 0.3,1,2,4,8] [--water]   (Phase 217: unit deaths and wrecks against FA; FARUST_DEATH_FX=0 = before)",
+    "  farust weapon-fire parity|snapshot [GAME_DIR] [--faction F] [--units A,B] [--out FILE|DIR] [--check] [--water]   (Phase 208 / 214: per-weapon fire looks against FA; FARUST_PER_WEAPON_FX=0 = before)",
+    "  farust build-looks snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--scenes pgen,landfactory,factory_tank] [--progress 10,50,90] [--zoom 8,play] [--tag NAME] [--content]   (Phase 202: FA Seraphim / Aeon build looks before / after; FARUST_BUILD_LOOKS=0 = before)",
+    "  farust construction snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--progress 10,40,70,100] [--map M] [--size WxH] [--distance M] [--structure factory|generator|radar] [--content DIR] [--crop F] [--frames]   (Phase 191: per-faction construction look, the commander building one structure, frames side by side)",
+    "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D|mirrors] [--spread] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
+    "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..|mirrors] [--spread] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
     "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
+    "  farust ai-tune air [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--ai LEVEL|FILE|pre205:LEVEL] [--vs CONTESTANT] [--max-ticks N] [--threads K] [--rows]  (Phase 205: air war probe)",
+    "  farust ai-tune power [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--armies N] [--ai hard|FILE] [--max-ticks N] [--threads K]  (Phase 196: energy tech-up probe)",
+    "  farust ai-tune matrix [GAME_DIR] [--levels easy,normal,hard,fortress,nemesis] [--factions uef,cybran,aeon,seraphim] [--maps SCMP_016] [--seeds 1-3] [--max-ticks N] [--synthetic] [--threads K] [--out FILE] [--save] [--diff OLD [--against NEW]]  (Phase 228: every level's win-rate matrix; --save writes tests/ai-matrix/rules-<N>.txt)",
     "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)",
+    "  farust fortress-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--subjects fortress,hard] [--opponents hard,normal,nemesis] [--factions uef,cybran,..] [--max-ticks N] [--threads K] [--team] [--synthetic] [--base-report] [--json FILE]  (Phase 199: Fortress AI character and win-rate report)",
     "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
     "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)",
-    "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
+    "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--camera-army N] [--camera-pitch RAD] [--ai-pre204] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
     "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]",
     "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)",
     "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)",
+    "  farust telemetry <status | show [--compact] | clear | flush [--url URL] | schema | sample-session [--seconds S] | serve [--bind ADDR] [--store DIR] [--retention-days N] | dashboard --store DIR --out FILE.html>  (Phase 117: opt-in anonymous perf/crash telemetry & self-hostable dashboard)",
     "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]",
     "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)",
     "  farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE] [--farust FILE] [--out FILE.png] [--report FILE] [--size WxH] [--json] [--no-render]   (Phase 148: FA reference shots vs farust, docs/REFERENCE-SHOTS.md)",
@@ -295,11 +367,15 @@ pub const USAGE: &[&str] = &[
     "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)",
     "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
-    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
-    "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS]",
+    "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N]",
+    "  farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]   (Phase 113: relay node; docs/SELF-HOSTING.md)",
+    "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
+    "  farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30] [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]   (Phase 200: loopback round trips vs the turn time of the status line)",
+    "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process | --rendezvous ADDR --relay-metrics ADDR] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
     "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
@@ -311,7 +387,7 @@ pub const USAGE: &[&str] = &[
     "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]",
     "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]",
     "  farust block|unblock NAME --name ME [--rendezvous ADDR]   farust blocks --name ME",
-    "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]",
+    "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --data-dir DIR | --token-file FILE]",
     "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]",
     "  farust tournament <create|join|checkin|status|list|open-checkin|start|run-headless> --name NAME [--tournament ID|NAME] [--rendezvous ADDR]",
     "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]",
@@ -340,7 +416,14 @@ fn print_usage() {
     }
 }
 
+static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn process_start() -> Instant {
+    *PROCESS_START.get_or_init(Instant::now)
+}
+
 fn main() {
+    let _ = PROCESS_START.set(Instant::now());
     // Phase 57: crash reports (with the newest desync dump) under <data>/crashes/.
     crash::install();
     let raw: Vec<String> = std::env::args().collect();
@@ -401,11 +484,26 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         }
         "menu" => cmd_menu(args, connect_lobby),
         "rendezvous" => cmd_rendezvous(args),
+        "relay" => selfhost::cmd_relay(args),
+        "healthcheck" => selfhost::cmd_healthcheck(args),
+        "server-info" => selfhost::cmd_server_info(args),
+        "relay-bench" => relay_bench::cmd_relay_bench(args),
+        "net-ping-check" => net::cmd_net_ping_check(args),
         "ai-arena" => cmd_ai_arena(args),
+        "team-share-bench" => team_share_bench::cmd(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
+        "balance-patch" => balance_patch::cmd(args, parse_game_options(args)?),
         "adjacency" => adjacency_view::cmd(args),
+        "aeon-pool" => aeon_pool::cmd(args),
+        "weapon-fire" => weapon_fire::cmd(args),
+        "build-looks" => build_looks::cmd(args),
+        "nuke-fx" => nuke_fx::cmd(args),
+        "shield-fx" => shield_fx::cmd(args),
+        "death-fx" => death_fx::parity::cmd(args),
+        "construction" => construction_style::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "ai-report" => ai_report::cmd(args, parse_game_options(args)?),
+        "fortress-report" => fortress_report::cmd(args, parse_game_options(args)?),
         "ai-plans" => ai_report::cmd_plans(args, parse_game_options(args)?),
         "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {
@@ -532,10 +630,12 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "loc-lint" => loc::cmd_loc_lint(args),
         "ui-audit" => ui_audit::cmd_ui_audit(args),
         "snapshot-archive" => ui_audit::cmd_snapshot_archive(args),
+        "ui-snapshots" => ui_snapshots::cmd_ui_snapshots(args),
         "loc-export" => loc::cmd_loc_export(args),
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
         "readability-audit" => readability::cmd_readability_audit(args),
+        "art-audit" => art_audit::cmd_art_audit(args),
         "terrain-audit" => terrain_audit::cmd_terrain_audit(args),
         "ground-audit" => ground_audit::cmd_ground_audit(args),
         "motion-audit" => motion_audit::cmd_motion_audit(args),
@@ -543,6 +643,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "mod" => mod_index::cmd_mod(args),
         "modding-ref" => modding_ref::cmd_modding_ref(args),
         "platform" => platform::cmd_platform(),
+        "platform-proof" => platform_proof::cmd_platform_proof(args),
         "version" | "--version" | "-V" => {
             println!("{}", crash::version_line());
             Ok(())
@@ -596,16 +697,22 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "play-soak" => real_play::cmd_play_soak(args),
         "fuzz-net" => fuzz_net::cmd_fuzz_net(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
+        "hud-profile" => perf_cmds::cmd_hud_profile(args),
+        "menu-profile" => perf_cmds::cmd_menu_profile(args),
         "choke-bench" => choke_bench::cmd_choke_bench(args),
         "move-soak" => choke_bench::cmd_move_soak(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),
+        "perf-budget" => perf_budget::cmd_perf_budget(args),
+        "cold-start" => perf_budget::cmd_cold_start(args),
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
         "legacy" => legacy::cmd_legacy(args),
         "update-check" => update_check::cmd_update_check(args),
+        "telemetry" => telemetry::cmd_telemetry(args),
         "steam-status" | "steam-smoke" => steam_net::cmd_steam(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "playtest" => playtest::cmd_playtest(args),
+        "signoff" => signoff::cmd_signoff(args),
         "playthrough" => menu::cmd_playthrough(args),
         "side-by-side" => reference::cmd_side_by_side(args),
         "replay" => cmd_replay(args),
@@ -967,6 +1074,88 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
     if has_flag(args, "--coverage") || args.get(2).is_some_and(|a| a.eq_ignore_ascii_case("coverage")) {
         return render_prep::cmd_anim_coverage(args);
     }
+    // Phase 212: every content unit's runtime procedural motion (diff it with
+    // `FARUST_CONTENT_NAME_RULES=0` to see what still depends on bone names).
+    if has_flag(args, "--content-motions") {
+        let mods = faction::mods_with_content(None);
+        for line in render_prep::content_motion_lines(&render_prep::content_only_catalog(&mods)) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    // Phase 210: what the script extractor reads for some FA units (`--idle-dump A,B`).
+    if let Some(ids) = flag_str(args, "--idle-dump") {
+        let ids: Vec<String> =
+            ids.split(',').map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()).collect();
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--") && args.get(i.saturating_sub(1)).map(String::as_str) != Some("--idle-dump")
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        for (id, ex) in structure_idle::extract_fa(&game_dir, &ids) {
+            println!("-- {id} ({})", ex.chain.join(" < "));
+            print!("{}", structure_idle::to_lua(&ex.life));
+            for r in &ex.life.rotators {
+                println!("   rotator {} from {}", r.bone, r.source);
+            }
+            for s in &ex.life.sliders {
+                println!("   slider {} from {}", s.bone, s.source);
+            }
+            for (b, src) in &ex.thrust {
+                println!("   thrust {b} from {src}");
+            }
+            for n in &ex.notes {
+                println!("   {}: {}", n.kind.name(), n.text);
+            }
+        }
+        return Ok(());
+    }
+    // Phase 218: frame strips of upgrades, unpacking weapons and opening hatches.
+    if let Some(out_dir) = flag_str(args, "--clip-strips") {
+        let size = parse_size_flag(args).unwrap_or((960, 540));
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--")
+                    && !matches!(
+                        args.get(i.saturating_sub(1)).map(String::as_str),
+                        Some("--clip-strips" | "--size" | "--map")
+                    )
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        let map_name = flag_str(args, "--map").unwrap_or("SCMP_001");
+        return clip_moments::cmd_clip_strips(&game_dir, map_name, Path::new(out_dir), size);
+    }
+    // Phase 179: structure idle life snapshots / timing.
+    if flag_str(args, "--idle-snapshots").is_some() || has_flag(args, "--idle-bench") {
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--")
+                    && !matches!(
+                        args.get(i.saturating_sub(1)).map(String::as_str),
+                        Some("--idle-snapshots" | "--size" | "--map" | "--frames")
+                    )
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        if let Some(out_dir) = flag_str(args, "--idle-snapshots") {
+            let (width, height) = parse_size_flag(args).unwrap_or((1280, 720));
+            let map_name = flag_str(args, "--map").unwrap_or("SCMP_001");
+            return render_prep::cmd_idle_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
+        }
+        let frames = flag_usize(args, "--frames").unwrap_or(600).clamp(10, 100_000);
+        return render_prep::cmd_idle_bench(&game_dir, frames);
+    }
     if let Some(out_dir) = flag_str(args, "--snapshots") {
         let (width, height) = parse_size_flag(args).unwrap_or((1280, 720));
         let game_dir = args
@@ -986,7 +1175,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
         return render_prep::cmd_anim_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
     }
     if args.len() < 3 {
-        return Err("usage: farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
+        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle] [--keys [--all]] [--check]|--clip-strips DIR|--idle-dump ID,..|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
     }
     let target = args[2].as_str();
     let check = has_flag(args, "--check");
@@ -1202,9 +1391,24 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
 /// Phase 14 audio tooling: decode coverage, cue mapping, headless skirmish mixdown.
 fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
     match args[2].as_str() {
+        // Phase 221: `--keys` (implied by `--faction` / `--check` / `--items`) measures the
+        // blueprint `Audio` keys per faction; plain `coverage` is the Phase 14 decode check.
         "coverage" => {
-            let game_dir = positional_after(args, 3).unwrap_or_else(scd::default_game_dir);
-            audio_play::print_decode_coverage(&game_dir.join("sounds"))
+            let pos: Vec<String> = args
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| *a != "--faction" && (*i == 0 || args[i - 1] != "--faction"))
+                .map(|(_, a)| a.clone())
+                .collect();
+            let game_dir = positional_after(&pos, 3).unwrap_or_else(scd::default_game_dir);
+            let faction = flag_str(args, "--faction");
+            let keys =
+                has_flag(args, "--keys") || has_flag(args, "--check") || has_flag(args, "--items") || faction.is_some();
+            if keys {
+                audio_coverage::run(&game_dir, faction, has_flag(args, "--items"), has_flag(args, "--check"))
+            } else {
+                audio_play::print_decode_coverage(&game_dir.join("sounds"))
+            }
         }
         "play-cue" => {
             let cue =
@@ -1236,8 +1440,14 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
             } else if let Some(map_name) = flag_str(args, "--skirmish") {
                 let catalog = skirmish::Catalog::load(&game_dir)?;
                 let map = skirmish::MapContext::load(&game_dir, map_name)?;
-                let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
-                let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?;
+                // Phase 221: `--battle N` traces an N-unit 2v2 fight (as `mix-check --battle`).
+                let world = match flag_usize(args, "--battle") {
+                    Some(n) => perf_cmds::spawn_team_battle(&catalog, &map, n, None)?,
+                    None => {
+                        let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
+                        skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?
+                    }
+                };
                 let scmap = map.scmap.clone();
                 (play::PlaySession::new(world, 0, true, 1), scmap)
             } else {
@@ -1266,8 +1476,15 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
             let game_dir = positional_after(args, 4).unwrap_or_else(scd::default_game_dir);
             let catalog = skirmish::Catalog::load(&game_dir)?;
             let map = skirmish::MapContext::load(&game_dir, map_name)?;
-            let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
-            let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?;
+            // Phase 221: `--battle N` mixes an N-unit 2v2 fight of the four FA factions
+            // (the `bench-render --teams 2v2` layout) instead of an AI match.
+            let world = match flag_usize(args, "--battle") {
+                Some(n) => perf_cmds::spawn_team_battle(&catalog, &map, n, None)?,
+                None => {
+                    let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
+                    skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?
+                }
+            };
             let session = play::PlaySession::new(world, 0, true, 1);
             match audio_play::mix_check(&game_dir, session, &map.scmap, ticks, out_wav.as_deref()) {
                 Ok(report) => {
@@ -1638,6 +1855,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--victory"
             || a == "--mode"
             || a == "--share"
+            || a == "--eco-ranks"
             || a == "--unit-cap"
             || a == "--max-ticks"
             || a == "--speed"
@@ -1650,17 +1868,21 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--tab"
             || a == "--type"
             || a == "--preedit"
+            || a == "--hub"
             || a == "--replay"
             || a == "--map"
             || a == "--maps"
             || a == "--matchups"
             || a == "--units"
+            || a == "--battle"
             || a == "--headless-ticks"
             || a == "--players"
             || a == "--observers"
             || a == "--rejoin-grace"
             || a == "--rejoin"
             || a == "--camera-dist"
+            || a == "--camera-army"
+            || a == "--camera-pitch"
             || a == "--out"
             || a == "--png"
             || a == "--preview-png"
@@ -1791,6 +2013,15 @@ fn parse_game_options(args: &[String]) -> Result<skirmish::GameOptions, String> 
     if let Some(cap_s) = flag_str(args, "--unit-cap") {
         opts.unit_cap = cap_s.parse::<u32>().map_err(|_| format!("invalid --unit-cap '{cap_s}'"))?;
     }
+    // Phase 197: headless tools default to ranks off (original rules); `--eco-ranks on`
+    // opts in. The graphical lobby defaults on instead.
+    if let Some(s) = flag_str(args, "--eco-ranks") {
+        opts.eco_ranks = match s.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" => true,
+            "off" | "false" | "0" => false,
+            _ => return Err(format!("unknown --eco-ranks '{s}' (on, off)")),
+        };
+    }
     Ok(opts)
 }
 
@@ -1832,45 +2063,14 @@ fn parse_nemesis_model(args: &[String]) -> Result<Option<nemesis::PlayerModel>, 
     }
 }
 
-/// Phase 134: one army's Nemesis setup: `(army, model, plan, pick seed, context)`.
-type NemesisSetup = (skirmish::ArmyId, nemesis::PlayerModel, String, u64, String);
-
 /// Phase 134: per-army Nemesis setups for `--nemesis PROFILE`: the bandit
 /// (state next to the player model, read-only here — it only learns between
 /// matches) picks each AI army's strategy template under the model's context.
-/// Returns `(army, model, plan, pick seed, context)` per AI army.
-fn nemesis_setups(args: &[String], world: &skirmish::Skirmish) -> Result<Option<Vec<NemesisSetup>>, String> {
+fn nemesis_setups(args: &[String], world: &skirmish::Skirmish) -> Result<Option<Vec<nemesis::session::Setup>>, String> {
     let Some(model) = parse_nemesis_model(args)? else { return Ok(None) };
-    let dir = nemesis::nemesis_dir();
-    let state = nemesis::bandit::load_bandit_in(&dir, &model.profile)?;
-    let context = nemesis::bandit::context_key(&model);
-    let plans: Vec<String> = skirmish_ai::strategy_names().iter().map(|s| s.to_string()).collect();
-    let mut out = Vec::new();
-    for a in world.armies() {
-        let seed = state.pick_seed(&context, world.seed() ^ (a.id as u64).wrapping_mul(0x9E37_79B9));
-        let (plan, _) =
-            state.pick(&context, &plans, seed).ok_or_else(|| "nemesis bandit has no plans to pick from".to_string())?;
-        // Phase 134: no counter-plan commitment on a < 3-game model (the
-        // same evidence gate as the in-match hard counters); empty plan in
-        // the setup means the AI plays its difficulty profile, predictor on.
-        let plan = if model.games >= 3 { plan } else { String::new() };
-        out.push((a.id, model.clone(), plan, seed, context.clone()));
-    }
-    Ok(Some(out))
-}
-
-/// Phase 134: replay-header entries for Nemesis setups (see [`nemesis_setups`]).
-fn nemesis_entries(setups: &[NemesisSetup]) -> Vec<replay::NemesisEntry> {
-    setups
-        .iter()
-        .map(|(army, model, plan, seed, context)| replay::NemesisEntry {
-            army: *army,
-            plan: plan.clone(),
-            seed: *seed,
-            context: context.clone(),
-            model: model.to_bytes(),
-        })
-        .collect()
+    let state = nemesis::bandit::load_bandit_in(&nemesis::nemesis_dir(), &model.profile)?;
+    let armies: Vec<skirmish::ArmyId> = world.armies().iter().map(|a| a.id).collect();
+    nemesis::session::pick_setups(&model, &state, &armies, world.seed()).map(Some)
 }
 
 fn parse_ai_diffs(args: &[String], armies: usize) -> Result<Vec<skirmish_ai::Difficulty>, String> {
@@ -1916,16 +2116,29 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(setups) = nemesis_setups(args, &world)? {
+        // Phase 136: the learned engagement policy for this profile, if any.
+        let micro =
+            setups.first().and_then(|s| nemesis::micro::stored_policy(&nemesis::nemesis_dir(), &s.model.profile));
         if let Some(ref mut rec) = recorder {
-            rec.set_nemesis(nemesis_entries(&setups));
+            let mut entries = nemesis::session::entries(&setups);
+            if let Some(row) = &micro {
+                nemesis::micro::attach_to_entries(&mut entries, row);
+            }
+            rec.set_nemesis(entries);
         }
-        for (army, model, plan, seed, context) in &setups {
+        if let (Some(row), false) = (&micro, quiet) {
+            println!("nemesis:  micro policy {} ({})", row.class, row.params.to_text());
+        }
+        for nemesis::session::Setup { army, model, plan, seed, context } in &setups {
             if let Some(ai) = ais.iter_mut().find(|a| a.army == *army) {
                 *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_nemesis(
                     model.clone(),
                     if plan.is_empty() { None } else { Some(plan.clone()) },
                     *seed,
                 )?;
+                if let Some(row) = &micro {
+                    *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_micro(row.params);
+                }
             }
             if !quiet {
                 println!(
@@ -2261,16 +2474,25 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             }
         }
         if let Some(setups) = nemesis_setups(args, &sess.world)? {
+            // Phase 136: the learned engagement policy for this profile, if any.
+            let micro =
+                setups.first().and_then(|s| nemesis::micro::stored_policy(&nemesis::nemesis_dir(), &s.model.profile));
             if let Some(rec) = sess.recorder.as_mut() {
-                rec.nemesis = nemesis_entries(&setups);
+                rec.nemesis = nemesis::session::entries(&setups);
+                if let Some(row) = &micro {
+                    nemesis::micro::attach_to_entries(&mut rec.nemesis, row);
+                }
             }
-            for (army, model, plan, seed, _) in &setups {
+            for nemesis::session::Setup { army, model, plan, seed, .. } in &setups {
                 if let Some(ai) = sess.ais.iter_mut().find(|a| a.army == *army) {
                     *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_nemesis(
                         model.clone(),
                         if plan.is_empty() { None } else { Some(plan.clone()) },
                         *seed,
                     )?;
+                    if let Some(row) = &micro {
+                        *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_micro(row.params);
+                    }
                 }
             }
         }
@@ -2310,6 +2532,12 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                     .unwrap_or_default();
                 session.ais.insert(0, skirmish_ai::ScriptedAi::with_difficulty(session.human_army, d));
             }
+            // Phase 204: the AIs as they were before that phase (before / after stills).
+            if has_flag(args, "--ai-pre204") {
+                for ai in &mut session.ais {
+                    *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).before_phase204();
+                }
+            }
             for _ in 0..snapshot_ticks {
                 if session.world.result().is_some() {
                     break;
@@ -2345,6 +2573,18 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         let mut cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
         if let Some(d) = flag_str(args, "--camera-dist").and_then(|s| s.parse::<f32>().ok()).filter(|v| *v > 5.0) {
             cam.distance = d;
+        }
+        // Phase 204: frame an army's base (its start) at a given pitch, for top-down stills.
+        if let Some(a) = flag_usize(args, "--camera-army")
+            && let Some(start) = session.world.army(a as u8).map(|x| x.start)
+        {
+            let (x, z) = (start.0 as f32 / sim::SCALE as f32, start.1 as f32 / sim::SCALE as f32);
+            cam.target = [x, play::sample_terrain_y(&map.scmap, x, z), z];
+            cam.yaw = 0.0;
+        }
+        if let Some(p) = flag_str(args, "--camera-pitch").and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite())
+        {
+            cam.pitch = p.clamp(0.1, 1.55);
         }
         let adapter = play::render_skirmish_snapshot(
             Some(&game_dir),
@@ -2718,6 +2958,11 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(d) = flag_str(args, "--replay-dir") {
         cfg.dir = PathBuf::from(d);
     }
+    // Phase 113: `--data-dir DIR` = replays/, ratings/ and mods/ under one folder (the
+    // container's /data volume) unless a store's own flag is given.
+    if let Some(d) = selfhost::data_subdir(args, "--replay-dir", "replays") {
+        cfg.dir = d;
+    }
     if let Some(mb) = flag_usize(args, "--max-replay-mb") {
         cfg.max_replay_bytes = (mb.clamp(1, 8)) * 1024 * 1024;
     }
@@ -2728,6 +2973,9 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     let mut mm = rendezvous::MatchmakingConfig::default();
     if let Some(d) = flag_str(args, "--ratings-dir") {
         mm.ratings_dir = PathBuf::from(d);
+    }
+    if let Some(d) = selfhost::data_subdir(args, "--ratings-dir", "ratings") {
+        mm.ratings_dir = d;
     }
     if let Some(t) = flag_usize(args, "--match-ticks") {
         mm.match_ticks = t.max(30) as u64;
@@ -2744,12 +2992,19 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(d) = flag_str(args, "--mods-dir") {
         mods_cfg.dir = PathBuf::from(d);
     }
+    if let Some(d) = selfhost::data_subdir(args, "--mods-dir", "mods") {
+        mods_cfg.dir = d;
+    }
     if let Some(mb) = flag_usize(args, "--max-mods-mb") {
         mods_cfg.max_total_bytes = (mb.max(1) as u64) * 1024 * 1024;
     }
     let ratings_dir = mm.ratings_dir.clone();
     let mods_dir = mods_cfg.dir.clone();
-    let srv = rendezvous::RendezvousServer::bind_full(bind_addr, cfg, mm, mods_cfg)?;
+    // Phase 113: operator options (server name / MOTD, admin token and relay key from files or
+    // the environment, lobby rate limit); the summary names sources, never secret values.
+    let (opts, notes) = selfhost::server_options(args)?;
+    let token_from_env = opts.admin_token.is_some();
+    let srv = rendezvous::RendezvousServer::bind_with_options(bind_addr, cfg, mm, mods_cfg, opts)?;
     // Phase 107: server-wide minimum broadcast delay and handoff window.
     let mut bcfg = rendezvous::BroadcastConfig::default();
     if let Some(d) = secs_flag(args, "--min-broadcast-delay")? {
@@ -2766,7 +3021,20 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
         ratings_dir.display(),
         mods_dir.display()
     );
-    println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
+    if !token_from_env {
+        println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
+    }
+    for n in notes {
+        println!("{n}");
+    }
+    let _metrics = match selfhost::metrics_addr(args) {
+        Some(addr) => {
+            let m = srv.start_metrics(&addr)?;
+            println!("metrics: http://{}/metrics  health: http://{}/healthz", m.local_addr(), m.local_addr());
+            Some(m)
+        }
+        None => None,
+    };
     srv.run_forever();
     Ok(())
 }
@@ -3469,6 +3737,16 @@ fn run_headless_peer(
         core.exec_turn(),
         t0.elapsed().as_secs_f64() * 1000.0
     );
+    // Phase 200: the measured network round trips (what the status line shows as PING).
+    if let Some(board) = transport.ping_board() {
+        let per = board.player_pings(hs.assigned_army, hs.player_count);
+        let list: Vec<String> = per.iter().map(|(a, r)| format!("army {a} {:.2} ms", r.srtt_ms)).collect();
+        println!(
+            "lockstep {role} ping: worst {} ({})",
+            net::format_ms(board.worst(hs.assigned_army, hs.player_count)),
+            if list.is_empty() { "no measurement yet".to_string() } else { list.join(", ") }
+        );
+    }
     // Phase 70: co-op operations report the script's outcome and objectives.
     if let Some(rt) = world.mission() {
         let report = campaign::MatchReport::from_world(&world, hs.assigned_army, &[]);
@@ -3680,9 +3958,18 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         replay: flag_str(args, "--replay").map(PathBuf::from),
         type_text: flag_str(args, "--type").map(str::to_string),
         preedit: flag_str(args, "--preedit").map(str::to_string),
+        hub: flag_str(args, "--hub").map(menu::parse_hub).transpose()?,
+        startup_probe: if has_flag(args, "--probe-startup-headless") {
+            Some(menu::StartupProbe::Headless)
+        } else if has_flag(args, "--probe-startup") {
+            Some(menu::StartupProbe::Window)
+        } else {
+            None
+        },
+        hermetic: false,
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
-    if opts.snapshot.is_none() {
+    if opts.snapshot.is_none() && opts.startup_probe != Some(menu::StartupProbe::Headless) {
         steam_net::init_for_menu();
     }
     let result = menu::run(&game_dir, opts);
@@ -3702,6 +3989,7 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
     let mut threads: usize = jobs::default_thread_count().max(1);
     let mut json_stdout = false;
     let mut json_file: Option<PathBuf> = None;
+    let mut eco_curve_file: Option<PathBuf> = None;
 
     let mut i = 2usize;
     while i < args.len() {
@@ -3732,12 +4020,16 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                 let v = args.get(i).ok_or("--threads needs value")?;
                 threads = v.parse::<usize>().map_err(|_| format!("invalid --threads '{v}'"))?.max(1);
             }
-            "--victory" | "--unit-cap" | "--share" | "--mode" => {
+            "--victory" | "--unit-cap" | "--share" | "--mode" | "--eco-ranks" => {
                 i += 1;
             }
             "--out" => {
                 i += 1;
                 json_file = Some(PathBuf::from(args.get(i).ok_or("--out needs path")?));
+            }
+            "--eco-curve" => {
+                i += 1;
+                eco_curve_file = Some(PathBuf::from(args.get(i).ok_or("--eco-curve needs path")?));
             }
             "--json" => {
                 if let Some(next) = args.get(i + 1)
@@ -3831,6 +4123,11 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
         hash: String,
         kills0: u32,
         kills1: u32,
+        /// Phase 197: cumulative rank-bonus gains per army `[m0, e0, m1, e1]` (milli).
+        rank_gains: [i64; 4],
+        /// Phase 197: `--eco-curve` samples `(tick, army, income m/tick, income e/tick,
+        /// gain mass, gain energy)` every 600 ticks.
+        curve: Vec<(u64, usize, i64, i64, i64, i64)>,
     }
 
     let mut jobs = Vec::new();
@@ -3859,10 +4156,23 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                             .with_options(options);
                         let mut ai0 = skirmish_ai::ScriptedAi::with_difficulty(0, job.d0);
                         let mut ai1 = skirmish_ai::ScriptedAi::with_difficulty(1, job.d1);
+                        let mut curve = Vec::new();
                         while w.tick() < max_ticks && w.result().is_none() {
                             ai0.think(&mut w);
                             ai1.think(&mut w);
                             w.step();
+                            if eco_curve_file.is_some() && w.tick().is_multiple_of(600) {
+                                for (ai, a) in w.armies().iter().enumerate() {
+                                    curve.push((
+                                        w.tick(),
+                                        ai,
+                                        a.income_mass,
+                                        a.income_energy,
+                                        a.eco_rank_gain_mass,
+                                        a.eco_rank_gain_energy,
+                                    ));
+                                }
+                            }
                         }
                         let winner = match w.result() {
                             Some(skirmish::GameResult::Victory(a)) => Some(a),
@@ -3879,6 +4189,13 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                             hash: w.hash_hex(),
                             kills0: w.armies()[0].kills,
                             kills1: w.armies()[1].kills,
+                            rank_gains: [
+                                w.armies()[0].eco_rank_gain_mass,
+                                w.armies()[0].eco_rank_gain_energy,
+                                w.armies()[1].eco_rank_gain_mass,
+                                w.armies()[1].eco_rank_gain_energy,
+                            ],
+                            curve,
                         })
                     })();
                     results.lock().unwrap().push(res);
@@ -3922,8 +4239,19 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
                 None => "null".to_string(),
             };
             format!(
-                "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{w_str},\"ticks\":{},\"kills\":[{},{}],\"hash\":\"{}\"}}",
-                o.map, o.seed, o.d0.name(), o.d1.name(), o.ticks, o.kills0, o.kills1, o.hash
+                "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{w_str},\"ticks\":{},\"kills\":[{},{}],\"hash\":\"{}\",\"rank_gain\":[[{},{}],[{},{}]]}}",
+                o.map,
+                o.seed,
+                o.d0.name(),
+                o.d1.name(),
+                o.ticks,
+                o.kills0,
+                o.kills1,
+                o.hash,
+                o.rank_gains[0] / 1000,
+                o.rank_gains[1] / 1000,
+                o.rank_gains[2] / 1000,
+                o.rank_gains[3] / 1000
             )
         })
         .collect();
@@ -3940,6 +4268,31 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
             std::fs::create_dir_all(p).map_err(|e| format!("create dir {}: {e}", p.display()))?;
         }
         std::fs::write(path, &json_body).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    // Phase 197: per-minute economy samples (`game,tick,army,mass/s,energy/s,gain m,gain e`).
+    if let Some(ref path) = eco_curve_file {
+        let mut body = String::from("game,seed,tick,army,income_mass_s,income_energy_s,gain_mass,gain_energy\n");
+        for o in &outcomes {
+            for &(tick, army, im, ie, gm, ge) in &o.curve {
+                body.push_str(&format!(
+                    "{},{},{},{},{:.2},{:.2},{},{}\n",
+                    o.idx,
+                    o.seed,
+                    tick,
+                    army,
+                    im as f64 * 10.0 / 1000.0,
+                    ie as f64 * 10.0 / 1000.0,
+                    gm / 1000,
+                    ge / 1000
+                ));
+            }
+        }
+        if let Some(p) = path.parent()
+            && !p.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(p).map_err(|e| format!("create dir {}: {e}", p.display()))?;
+        }
+        std::fs::write(path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     if json_stdout {
         print!("{json_body}");

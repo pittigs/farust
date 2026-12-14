@@ -432,9 +432,22 @@ def author(uid):
     return cls
 
 
+def rebuilt_185():
+    """Units rebuilt on the Phase 184 standard in Phase 185 (kit/author_bloom185.py): skipped
+    here so a kit run cannot overwrite them with the Phase 124 art."""
+    sys.path.insert(0, HERE)
+    import author_bloom185  # noqa: E402
+
+    return set(author_bloom185.UNITS)
+
+
 def main():
     ids = sys.argv[1:] or sorted(UNITS)
+    skip = rebuilt_185()
     for uid in ids:
+        if uid in skip:
+            print("%s: rebuilt in Phase 185, run src/bloom/kit/author_bloom185.py %s" % (uid, uid))
+            continue
         author(uid)
 
 

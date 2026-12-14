@@ -29,10 +29,11 @@ use crate::dds_decode::RgbaImage;
 use crate::ui_kit::{Batch, CLEAR, Fonts, ImageStore, Rect, Tex, contrast_ratio, linear_to_srgb, srgb_to_linear};
 
 /// Finding kinds, in report order.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 12] = [
     "untranslated",
     "untranslated_content",
     "clipped",
+    "clipped_content",
     "overlap",
     "contrast",
     "small_target",
@@ -40,11 +41,14 @@ pub const KINDS: [&str; 10] = [
     "unreachable",
     "missing_glyph",
     "cycler_over_3",
+    "no_tooltip",
 ];
 
 /// Kinds the baseline gate ignores: English content text (changelog, briefings, challenge and
 /// faction lore) grows with every content phase; it is reported and tracked in UI-ISSUES.
-pub const NOT_GATED: [&str; 1] = ["untranslated_content"];
+/// Phase 176: `clipped_content` is a long user name (a map called "Long Valley Crossing With
+/// A Very Long Name") shortened with "..." on purpose; it is reported, not gated.
+pub const NOT_GATED: [&str; 2] = ["untranslated_content", "clipped_content"];
 
 /// States whose body is content text rather than UI copy.
 const CONTENT_STATES: [&str; 9] = [
@@ -65,11 +69,34 @@ fn catalogue_values() -> &'static HashSet<String> {
     V.get_or_init(|| crate::loc::farust_table("us").map(|t| t.entries.values().cloned().collect()).unwrap_or_default())
 }
 
+/// Phase 176: challenge titles (content that may equal a UI word, like `Overcharge`).
+fn content_titles() -> &'static HashSet<String> {
+    static V: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    V.get_or_init(|| crate::challenge::builtin().iter().map(|c| c.title().to_string()).collect())
+}
+
 /// Smallest side of a clickable target, logical px.
 pub const MIN_TARGET: f32 = 24.0;
 
 /// Default sizes (physical px; the UI scale follows the settings like the window).
-pub const DEFAULT_SIZES: [(u32, u32); 2] = [(1280, 720), (1920, 1080)];
+/// Phase 176: 1280×800 (Steam Deck) joined once its sub screens stopped clipping.
+pub const DEFAULT_SIZES: [(u32, u32); 3] = [(1280, 720), (1920, 1080), (1280, 800)];
+
+/// Phase 111: the handheld gate (`--handheld`) — the main menu, its hubs, the match HUD and
+/// the pad states at Steam Deck size must have no clipped or overlapping text (including
+/// the pad states, which the default run leaves out). Phase 176 added 1280×800 to
+/// [`DEFAULT_SIZES`], so the baseline covers every other screen at this size too.
+pub const HANDHELD_SIZE: (u32, u32) = (1280, 800);
+/// State ids (exact, or prefixes ending in `/`) the handheld gate covers.
+pub const HANDHELD_STATES: [&str; 7] =
+    ["Main", "Main/Play", "Main/Online", "Main/Library", "Main/Commander", "HUD/", "Pad/"];
+/// Finding kinds the handheld gate allows none of.
+pub const HANDHELD_KINDS: [&str; 2] = ["clipped", "overlap"];
+
+/// Whether `state` is covered by the handheld gate.
+pub fn handheld_state(state: &str) -> bool {
+    HANDHELD_STATES.iter().any(|h| if h.ends_with('/') { state.starts_with(h) } else { state == *h })
+}
 
 /// Words that stay as they are in every language (names, units, key names, formats).
 const ALLOW_WORDS: &[&str] = &[
@@ -77,7 +104,7 @@ const ALLOW_WORDS: &[&str] = &[
     "km", "px", "fps", "ms", "hz", "kb", "mb", "gb", "msaa", "fxaa", "vsync", "ai", "id", "ok", "rgb", "srgb", "ctrl",
     "shift", "alt", "esc", "tab", "enter", "space", "del", "ins", "home", "end", "pgup", "pgdn", "lmb", "rmb", "mmb",
     "wheel", "num", "lua", "json", "png", "github", "www", "http", "https", "eu", "acu", "scu", "koth", "lan", "udp",
-    "tcp", "ip", "pc", "dps", "hp", "xxxx",
+    "tcp", "ip", "pc", "dps", "hp", "xxxx", "maps", "gamedata", "bin", "hash", "uid",
 ];
 
 /// One problem found in one drawn state.
@@ -268,6 +295,10 @@ fn content_letters(s: &str) -> usize {
                 && w.chars().next().is_some_and(|c| c == 'F' || c == 'T')
                 && w[1..].chars().all(|c| c.is_ascii_digit()))
         })
+        // Phase 176: hex ids and hashes (`8539fb9b0b6bcaae`) are data, not words.
+        .filter(|w| {
+            !(w.len() >= 8 && w.chars().all(|c| c.is_ascii_hexdigit()) && w.chars().any(|c| c.is_ascii_digit()))
+        })
         .map(|w| w.chars().filter(|c| c.is_alphabetic()).count())
         .sum()
 }
@@ -307,6 +338,10 @@ fn kept_on_purpose(text: &str, same: &HashSet<String>) -> bool {
     }
     let core = text.trim_start_matches(|c: char| c.is_ascii_digit() || c.is_whitespace() || ".-·•".contains(c)).trim();
     if same.contains(text) || same.contains(core) {
+        return true;
+    }
+    // Phase 174: a list of kept words (`Minus, Num -`: two key names).
+    if text.contains(", ") && text.split(", ").all(|part| content_letters(part) < 3 || kept_on_purpose(part, same)) {
         return true;
     }
     same.iter().filter(|p| p.contains('{')).any(|p| glob_match(p, text))
@@ -353,6 +388,7 @@ fn contains(o: Rect, i: Rect) -> bool {
 }
 
 /// Clipped / overflowing text of one drawn state.
+#[allow(clippy::too_many_arguments)]
 fn clip_findings(
     id: &str,
     lang: &str,
@@ -361,13 +397,21 @@ fn clip_findings(
     log: &crate::ui_kit::DrawLog,
     kind: &'static str,
     only_localized: bool,
+    data: &[String],
 ) -> Vec<Finding> {
     let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
+    // A long fixture name (map, mod, player) shortened with "..." is user content.
+    let user_name = |s: &str| data.iter().any(|d| d.chars().count() >= 24 && s.starts_with(d.as_str()));
     let mut out = Vec::new();
     for t in &log.texts {
         if only_localized && !t.text.contains('~') && t.truncated_from.as_deref().is_none_or(|f| !f.contains('~')) {
             continue;
         }
+        let kind = if kind == "clipped" && t.truncated_from.as_deref().is_some_and(user_name) {
+            "clipped_content"
+        } else {
+            kind
+        };
         let mk = |detail: String, rect: Rect| Finding {
             kind,
             state: id.to_string(),
@@ -392,20 +436,34 @@ fn clip_findings(
 }
 
 /// Shared draw input for menu states (`AuditState`) and in-match HUD states.
-struct DrawSnapshot<'a> {
-    id: String,
-    lang: String,
-    size: (u32, u32),
+pub(crate) struct DrawSnapshot<'a> {
+    pub(crate) id: String,
+    pub(crate) lang: String,
+    pub(crate) size: (u32, u32),
     scale: f32,
     log: crate::ui_kit::DrawLog,
-    batches: Vec<Batch>,
+    pub(crate) batches: Vec<Batch>,
     widgets: Vec<(String, Rect)>,
     check_layout: bool,
     unreachable: Vec<(String, Rect)>,
+    /// Phase 174: interactive widgets without a tooltip.
+    no_tooltip: Vec<(String, Rect)>,
     hidden: Vec<String>,
-    fonts: &'a Fonts,
-    images: &'a ImageStore,
+    pub(crate) fonts: &'a Fonts,
+    /// U-35: HUD states: `(text, characters)` the HUD's own text paths drew as `?` (the HUD
+    /// draws with its own fonts, not the menu chain `fonts` checks); `None` for menu states.
+    hud_missing: Option<Vec<(String, Vec<char>)>>,
+    pub(crate) images: &'a ImageStore,
     data: &'a [String],
+}
+
+/// U-35: where the `missing_glyph` check gets its answer from.
+#[derive(Clone, Copy)]
+enum GlyphCheck<'a> {
+    /// Menu states: the font chain the canvas draws with.
+    Fonts(&'a Fonts),
+    /// HUD states: what the HUD text paths reported while drawing.
+    Recorded(&'a [(String, Vec<char>)]),
 }
 
 /// Runs every check on one drawn state. `english`: the texts the same state and size shows
@@ -421,16 +479,18 @@ pub fn check_state(
         Some(w) => (true, w.unreachable.as_slice(), w.hidden.as_slice()),
         None => (false, &[][..], &[][..]),
     };
+    let no_tooltip = if check_layout { st.no_tooltip.as_slice() } else { &[][..] };
     check_draw(
         &st.id,
         &st.lang,
         st.size,
         st.scale,
         &st.log,
-        st.fonts,
+        GlyphCheck::Fonts(st.fonts),
         &st.widgets,
         check_layout,
         unreachable,
+        no_tooltip,
         hidden,
         st.data,
         english,
@@ -446,10 +506,11 @@ fn check_draw(
     size: (u32, u32),
     scale: f32,
     log: &crate::ui_kit::DrawLog,
-    fonts: &Fonts,
+    glyphs: GlyphCheck<'_>,
     widgets: &[(String, Rect)],
     check_layout: bool,
     unreachable: &[(String, Rect)],
+    no_tooltip: &[(String, Rect)],
     hidden: &[String],
     data: &[String],
     english: &HashSet<String>,
@@ -469,7 +530,7 @@ fn check_draw(
         png: None,
     };
     if lang == "pseudo" {
-        out.extend(clip_findings(id, raw_lang, size, scale, log, "pseudo_overflow", true));
+        out.extend(clip_findings(id, raw_lang, size, scale, log, "pseudo_overflow", true, data));
         return out;
     }
     // Untranslated.
@@ -492,8 +553,8 @@ fn check_draw(
             {
                 continue;
             }
-            let content =
-                CONTENT_STATES.iter().any(|c| id.split('/').next() == Some(*c)) && !catalogue_values().contains(txt);
+            let content = CONTENT_STATES.iter().any(|c| id.split('/').next() == Some(*c))
+                && (!catalogue_values().contains(txt) || content_titles().contains(txt));
             if content {
                 out.push(f("untranslated_content", txt, t.rect, "content text in English".to_string()));
             } else {
@@ -503,15 +564,33 @@ fn check_draw(
     }
     // Phase 170: characters no font draws (they would show as `?`).
     let mut seen = HashSet::new();
-    for t in &log.texts {
-        let sty = if t.bold { crate::ui_kit::bold(t.px) } else { crate::ui_kit::body(t.px) };
-        let miss = fonts.missing_glyphs(sty, &t.text);
-        if !miss.is_empty() && seen.insert(t.text.as_str()) {
-            let cps: Vec<String> = miss.iter().map(|c| format!("U+{:04X}", u32::from(*c))).collect();
-            out.push(f("missing_glyph", &t.text, t.rect, format!("no glyph for {}", cps.join(" "))));
+    let cps = |miss: &[char]| miss.iter().map(|c| format!("U+{:04X}", u32::from(*c))).collect::<Vec<_>>().join(" ");
+    match glyphs {
+        GlyphCheck::Fonts(fonts) => {
+            for t in &log.texts {
+                let sty = if t.bold { crate::ui_kit::bold(t.px) } else { crate::ui_kit::body(t.px) };
+                let miss = fonts.missing_glyphs(sty, &t.text);
+                if !miss.is_empty() && seen.insert(t.text.as_str()) {
+                    out.push(f("missing_glyph", &t.text, t.rect, format!("no glyph for {}", cps(&miss))));
+                }
+            }
+        }
+        // U-35: the HUD's own report (TrueType faces + fallback chain, or 3x5 + fallback).
+        GlyphCheck::Recorded(missing) => {
+            for (text, miss) in missing {
+                if seen.insert(text.as_str()) {
+                    let upper = text.to_uppercase();
+                    let rect = log
+                        .texts
+                        .iter()
+                        .find(|t| t.text == *text || t.text.to_uppercase() == upper)
+                        .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |t| t.rect);
+                    out.push(f("missing_glyph", text, rect, format!("no glyph for {}", cps(miss))));
+                }
+            }
         }
     }
-    out.extend(clip_findings(id, raw_lang, size, scale, log, "clipped", false));
+    out.extend(clip_findings(id, raw_lang, size, scale, log, "clipped", false, data));
     // Overlapping text runs (a drop shadow - same text a pixel or two away - is not one;
     // text under a modal dim layer does not collide with the modal's text).
     let texts = &log.texts;
@@ -563,8 +642,11 @@ fn check_draw(
         for h in hidden {
             out.push(f("unreachable", h, Rect::default(), "keyboard cannot scroll the list".to_string()));
         }
+        for (name, r) in no_tooltip {
+            out.push(f("no_tooltip", name, *r, "interactive widget without a tooltip".to_string()));
+        }
         for t in texts {
-            if t.color[3] < 0.1 {
+            if t.color[3] < 0.1 || t.inactive {
                 continue;
             }
             let large = t.px >= 24.0 || t.bold && t.px >= 18.6;
@@ -694,7 +776,7 @@ pub fn finding_crop(img: &RgbaImage, r: Rect, pad: f32) -> RgbaImage {
 // Driver
 // ---------------------------------------------------------------------------
 
-fn file_safe(s: &str) -> String {
+pub(crate) fn file_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
 }
 
@@ -754,10 +836,11 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             st.size,
             st.scale,
             &st.log,
-            st.fonts,
+            st.hud_missing.as_deref().map_or(GlyphCheck::Fonts(st.fonts), GlyphCheck::Recorded),
             &st.widgets,
             st.check_layout,
             &st.unreachable,
+            &st.no_tooltip,
             &st.hidden,
             st.data,
             english.get(&key).unwrap_or(&empty),
@@ -767,7 +850,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
         if !reported {
             // English only drawn as the reference: keep its layout checks.
             found.retain(|f| {
-                matches!(f.kind, "small_target" | "unreachable" | "contrast")
+                matches!(f.kind, "small_target" | "unreachable" | "contrast" | "no_tooltip")
                     || f.text.contains(" | ") && f.detail.starts_with("interactive")
             });
         }
@@ -821,8 +904,10 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             widgets: st.widgets,
             check_layout,
             unreachable,
+            no_tooltip: st.no_tooltip,
             hidden,
             fonts: st.fonts,
+            hud_missing: None,
             images: st.images,
             data: st.data,
         });
@@ -860,6 +945,8 @@ fn hud_fixture_data() -> Vec<String> {
         "XenoRig",
         "OpticPod",
         "PulseCore",
+        "XenoRigT3",
+        "SensorMast",
         "20261210-120000-1",
     ]
     .map(str::to_string)
@@ -888,8 +975,26 @@ fn hud_base_fixture() -> (crate::skirmish::MapContext, crate::play::PlaySession,
             build_work: 600,
             ..Default::default()
         };
-        rc.ext.enhancements =
-            vec![mk_enh("XenoRig", "LCH", None), mk_enh("OpticPod", "Back", None), mk_enh("PulseCore", "RCH", None)];
+        // Phase 198: each fixture enhancement has an effect, so the panel shows its summary line.
+        let mut xeno = mk_enh("XenoRig", "LCH", None);
+        xeno.engineering_tier = 2;
+        let mut optic = mk_enh("OpticPod", "Back", None);
+        optic.buffs = vec![crate::skirmish::BuffRef::Inline(std::sync::Arc::new(crate::skirmish::BuffDef {
+            name: "RC.OpticPod".into(),
+            buff_type: "RC.OpticPod".into(),
+            stacks: crate::skirmish::BuffStacks::Replace,
+            duration_ticks: 0,
+            mods: vec![crate::skirmish::BuffMod::add(crate::skirmish::BuffAffect::VisionRadius, 20 * SCALE)],
+        }))];
+        let mut pulse = mk_enh("PulseCore", "RCH", None);
+        pulse.teleport = true;
+        let mut xeno3 = mk_enh("XenoRigT3", "LCH", Some("XenoRig"));
+        xeno3.engineering_tier = 3;
+        let mut xeno_rm = mk_enh("XenoRigRemove", "LCH", Some("XenoRig"));
+        xeno_rm.removes = vec!["XenoRig".into()];
+        let mut mast = mk_enh("SensorMast", "Back", None);
+        mast.jammer_radius = 30 * SCALE;
+        rc.ext.enhancements = vec![xeno, xeno3, xeno_rm, optic, mast, pulse];
     }
     let map = crate::coach::suite::synthetic_map("SYN_VALLEY");
     let setups = [
@@ -933,10 +1038,33 @@ enum HudScenario {
     TransmissionLog,
     Pause,
     Score,
+    /// Phase 174: the F1 hotkey overlay over the match.
+    HotkeyOverlay,
+    /// Phase 174: a first-time hint card.
+    Hint,
+    /// Phase 176: the F1 overlay while watching (observer panel, live graphs, PiP open).
+    ObserverHotkeys,
+    /// Phase 198: the upgrades panel with an installed (removable), a running, a chosen and a
+    /// locked enhancement, the pointer on a row (tooltip).
+    Upgrades,
+    /// Phase 195: the team-share panel of a player with an ally (shares both ways).
+    TeamShare,
+    /// Phase 195: the same shares in an observer's read-only panel.
+    TeamShareObserver,
+    /// Phase 195: panel closed, the cursor on the economy bar's share badge (OUT / IN tooltip).
+    TeamShareBadge,
+    /// Phase 197: a ranked economy building selected (rank pips + progress line).
+    EcoRank,
+    /// Phase 248: the owner's sign-off panel (a decision row of `farust signoff play`).
+    Signoff,
+    /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
+    PadRadial,
+    /// Phase 111: the gamepad controls overlay (opt-in).
+    PadOverlay,
 }
 
 impl HudScenario {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 18] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -946,19 +1074,42 @@ impl HudScenario {
         Self::TransmissionLog,
         Self::Pause,
         Self::Score,
+        Self::HotkeyOverlay,
+        Self::Hint,
+        Self::ObserverHotkeys,
+        Self::Upgrades,
+        Self::TeamShare,
+        Self::TeamShareObserver,
+        Self::TeamShareBadge,
+        Self::EcoRank,
+        Self::Signoff,
     ];
+
+    /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
+    const PAD: [Self; 2] = [Self::PadRadial, Self::PadOverlay];
 
     fn name(self) -> &'static str {
         match self {
+            Self::PadRadial => "Pad radial",
+            Self::PadOverlay => "Pad overlay",
             Self::Match => "Match",
             Self::StallAlerts => "StallAlerts",
             Self::MultiSelect => "MultiSelect",
             Self::FactoryTooltip => "FactoryTooltip",
             Self::Enhancements => "Enhancements",
+            Self::Upgrades => "Upgrades",
             Self::Overlays => "Overlays",
             Self::TransmissionLog => "TransmissionLog",
             Self::Pause => "Pause",
             Self::Score => "Score",
+            Self::HotkeyOverlay => "HotkeyOverlay",
+            Self::Hint => "Hint",
+            Self::ObserverHotkeys => "ObserverHotkeys",
+            Self::TeamShare => "TeamShare",
+            Self::TeamShareObserver => "TeamShareObserver",
+            Self::TeamShareBadge => "TeamShareBadge",
+            Self::EcoRank => "EcoRank",
+            Self::Signoff => "Signoff",
         }
     }
 }
@@ -1037,6 +1188,35 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
                 s.queue_enhancement(acu_id, "OpticPod");
             }
         }
+        HudScenario::Upgrades => {
+            if let Some(acu_id) = s.world.commander_of(0).map(|u| u.id) {
+                s.selected = vec![acu_id];
+                s.ui.enh_open = true;
+                s.world.script_apply_enhancement(acu_id, "XenoRig");
+                s.world.script_apply_enhancement(acu_id, "OpticPod");
+                s.queue_enhancement(acu_id, "PulseCore");
+                for _ in 0..30 {
+                    s.step_sim();
+                }
+                s.ui.enh_focus =
+                    s.enhancement_panel().and_then(|(_, rows)| rows.iter().position(|r| r.name == "XenoRigT3"));
+            }
+        }
+        HudScenario::EcoRank => {
+            // Phase 197: rank option on, a rank-2 generator half-way to rank 3 selected.
+            s.world.set_options(crate::skirmish::GameOptions { eco_ranks: true, ..s.world.options() });
+            let base_pos = s.world.commander_of(0).map(|u| (u.pos.x, u.pos.y)).unwrap_or((50 * SCALE, 50 * SCALE));
+            if let Some(g) = s.world.spawn_unit(0, "RP", (base_pos.0 + 14 * SCALE, base_pos.1)) {
+                if let Some(u) = s.world.bench_unit_mut(g) {
+                    u.eco_rank = 2;
+                    u.eco_progress = 3_600_000;
+                }
+                s.selected = vec![g];
+            }
+        }
+        HudScenario::Signoff => {
+            s.signoff = Some(crate::signoff::audit_fixture());
+        }
         HudScenario::Overlays => {
             s.ui.transmissions.push(crate::transmission::Transmission::from_say(
                 "[Alpha]: SYN_VALLEY sector clear.",
@@ -1090,6 +1270,51 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
             s.playtest.match_reports.push("20261210-120000-1".into());
             s.menu = MatchMenu::Score { series: Series::MassIncome };
         }
+        HudScenario::HotkeyOverlay => {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        HudScenario::ObserverHotkeys => {
+            s.spectate = true;
+            s.caster.panel = true;
+            s.caster.graphs = true;
+            s.caster.pip = true;
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        HudScenario::Hint => {
+            s.ui.hints.load(true, "");
+            s.ui.hints.current = Some((crate::hints::HintId::Adjacency, 0.0));
+        }
+        HudScenario::PadRadial => {
+            s.select_commander();
+            s.pad_open_radial(crate::pad_match::RadialKind::Build, Some(crate::gamepad::PadButton::West));
+            if let Some(r) = s.ui.pad.radial.as_mut() {
+                r.hover = Some(0);
+            }
+        }
+        HudScenario::PadOverlay => {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        HudScenario::TeamShare | HudScenario::TeamShareObserver | HudScenario::TeamShareBadge => {
+            // The fixture is 1v1: make Beta an ally (as a map script can), share both ways.
+            s.world.set_alliance(0, 1, crate::skirmish::ALLIANCE_ALLY);
+            s.world.issue(0, Command::SetShare { to: 1, resource: 0, pct: 25 });
+            s.world.issue(0, Command::SetShare { to: 1, resource: 1, pct: 10 });
+            s.world.issue(1, Command::SetShare { to: 0, resource: 1, pct: 50 });
+            // Half-full stores, so the receivers have room and the flows show.
+            for a in s.world.armies_mut() {
+                a.mass = a.mass_cap / 2;
+                a.energy = a.energy_cap / 2;
+            }
+            for _ in 0..3 {
+                s.step_sim();
+            }
+            if !matches!(scenario, HudScenario::TeamShareBadge) {
+                s.menu = MatchMenu::TeamShare(crate::team_share_ui::SharePanel { focus: 1, typed: None });
+            }
+            if matches!(scenario, HudScenario::TeamShareObserver) {
+                s.spectate = true;
+            }
+        }
     }
     s
 }
@@ -1120,6 +1345,18 @@ fn configure_hud_viewport(
                 sess.ui.cursor_px = Some(to_phys([btn.x, btn.y, btn.w, btn.h]));
             }
         }
+        HudScenario::Upgrades => {
+            if let Some((r, _, _)) =
+                layout.enh.as_ref().and_then(|e| e.rows.iter().find(|(_, r, _)| r.name == "XenoRigT3"))
+            {
+                sess.ui.cursor_px = Some(to_phys(*r));
+            }
+        }
+        HudScenario::TeamShareBadge => {
+            if let Some(r) = layout.share_badge {
+                sess.ui.cursor_px = Some(to_phys(r));
+            }
+        }
         HudScenario::Overlays => {
             sess.ui.ping_wheel = Some(crate::ui_parity::PingWheel {
                 center: (layout.width * 0.5, layout.height * 0.5),
@@ -1141,12 +1378,17 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
         for (r, idx) in &ml.load_rows {
             out.push((format!("LoadRow({idx})"), r4(*r)));
         }
+        for (k, c) in ml.share.iter().enumerate() {
+            out.push((format!("ShareSlider({k})"), r4(c.slider_hit())));
+            out.push((format!("ShareField({k})"), r4(c.field)));
+        }
         return out;
     }
     for b in &layout.buttons {
         out.push((format!("Order({:?})", b.action), Rect::new(b.x, b.y, b.w, b.h)));
     }
-    for (r, t) in &layout.card.tabs {
+    // Empty tech tabs are disabled (no hit, no tooltip).
+    for (r, t) in layout.card.tabs.iter().filter(|(_, t)| layout.card.model.tab_counts[(*t - 1) as usize] > 0) {
         out.push((format!("CardTab({t})"), r4(*r)));
     }
     for (r, g) in &layout.card.groups {
@@ -1169,7 +1411,16 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
             out.push(("QueueUpgrade".into(), r4(*r)));
         }
     }
+    if let Some(r) = layout.card.upgrades {
+        out.push(("UpgradesTab".into(), r4(r)));
+    }
     if let Some(e) = &layout.enh {
+        for (r, i) in &e.remove {
+            out.push((format!("EnhRemove({i})"), r4(*r)));
+        }
+        for (r, i) in &e.cancel {
+            out.push((format!("EnhCancel({i})"), r4(*r)));
+        }
         for (r, _, i) in &e.rows {
             out.push((format!("EnhRow({i})"), r4(*r)));
         }
@@ -1193,10 +1444,17 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
     if let Some(r) = layout.idle_fac {
         out.push(("IdleFac".into(), r4(r)));
     }
+    if let Some(r) = layout.share_badge {
+        out.push(("ShareBadge".into(), r4(r)));
+    }
     for (r, i) in &layout.alerts {
         out.push((format!("Alert({i})"), r4(*r)));
     }
     out.push(("Minimap".into(), r4(layout.minimap)));
+    if let Some((_, ok, off)) = layout.hint {
+        out.push(("HintOk".into(), r4(ok)));
+        out.push(("HintsOff".into(), r4(off)));
+    }
     if let Some(tl) = &layout.timeline {
         out.push(("TimelinePause".into(), r4(tl.pause)));
         out.push(("TimelineSlower".into(), r4(tl.slower)));
@@ -1216,6 +1474,11 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
         if let Some(r) = c.pip {
             out.push(("CasterPip".into(), r4(r)));
         }
+    }
+    // Phase 174: the hotkey overlay covers (and disables) the widgets under it.
+    if let Some(o) = layout.hotkey_overlay {
+        let o = r4(o);
+        out.retain(|(_, r)| !o.contains(r.x + r.w * 0.5, r.y + r.h * 0.5));
     }
     out
 }
@@ -1249,10 +1512,14 @@ fn hud_geometry_to_batches(geo: crate::hud::HudGeometry, white_uv: [f32; 2]) -> 
     if !geo.ttf_i.is_empty() {
         batches.push(Batch { tex: Tex::Atlas, verts: geo.ttf_v, idx: geo.ttf_i });
     }
+    // U-35: fallback-font glyphs sample the glyph cache of the fonts the HUD was given.
+    if !geo.gl_i.is_empty() {
+        batches.push(Batch { tex: Tex::Glyphs, verts: geo.gl_v, idx: geo.gl_i });
+    }
     batches
 }
 
-fn hud_audit_states(
+pub(crate) fn hud_audit_states(
     game_dir: &Path,
     only: &[String],
     langs: &[String],
@@ -1268,10 +1535,14 @@ fn hud_audit_states(
     };
     let themes = [("Modern", UiTheme::Modern), ("Classic", UiTheme::Classic)];
     let mut plan: Vec<(String, UiTheme, HudScenario)> = Vec::new();
+    let pad = crate::menu::pad_states_wanted(only);
+    let scenarios_wanted: Vec<HudScenario> =
+        HudScenario::ALL.into_iter().chain(HudScenario::PAD.into_iter().filter(|_| pad)).collect();
     for (tname, theme) in themes {
-        for scenario in HudScenario::ALL {
+        for scenario in scenarios_wanted.iter().copied() {
             let id = format!("HUD/{tname}/{}", scenario.name());
-            if wanted(&id) {
+            let pad_scene = matches!(scenario, HudScenario::PadRadial | HudScenario::PadOverlay);
+            if wanted(&id) || pad_scene {
                 plan.push((id, theme, scenario));
             }
         }
@@ -1280,7 +1551,9 @@ fn hud_audit_states(
         return Ok(0);
     }
     let fonts = std::sync::Arc::new(Fonts::load(game_dir));
-    let hud_fonts = fonts.has_faces().then(|| std::sync::Arc::clone(&fonts));
+    // U-35: the HUD draws its TrueType text with these when they have faces, and every
+    // character its primary font (or the 3x5 font) lacks from their fallback chain.
+    let hud_fonts = Some(std::sync::Arc::clone(&fonts));
     let images = ImageStore::default();
     let data = hud_fixture_data();
     let (map, base, cam) = hud_base_fixture();
@@ -1297,11 +1570,26 @@ fn hud_audit_states(
         for &(pw, ph) in sizes {
             let mut sess = sess_template.clone();
             configure_hud_viewport(&mut sess, scenario, pw, ph, theme);
+            let pad_scene = matches!(scenario, HudScenario::PadRadial | HudScenario::PadOverlay);
+            crate::pad_input::force_on_thread(pad_scene.then_some(crate::pad_input::GlyphStyle::Letters));
             for (li, lang) in langs.iter().enumerate() {
                 crate::loc::set_thread_language(Some(lang));
-                let (geo, layout, match_menu, log) =
+                let (mut geo, layout, match_menu, log) =
                     crate::hud::build_hud_geometry_audited(&sess, &map, &cam, pw, ph, theme, hud_fonts.clone());
+                let hud_missing = std::mem::take(&mut geo.missing_glyphs);
                 let widgets = hud_widgets(&layout, match_menu.as_ref());
+                let no_tooltip = if li == 0 {
+                    widgets
+                        .iter()
+                        .filter(|(_, r)| {
+                            let c = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                            crate::hud::tooltip_at(&sess, &layout, match_menu.as_ref(), c).is_empty()
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let batches = hud_geometry_to_batches(geo, fonts.white_uv());
                 each(DrawSnapshot {
                     id: id.clone(),
@@ -1313,8 +1601,10 @@ fn hud_audit_states(
                     widgets,
                     check_layout: li == 0,
                     unreachable: Vec::new(),
+                    no_tooltip,
                     hidden: Vec::new(),
                     fonts: &fonts,
+                    hud_missing: Some(hud_missing),
                     images: &images,
                     data: &data,
                 });
@@ -1322,6 +1612,7 @@ fn hud_audit_states(
             }
         }
     }
+    crate::pad_input::force_on_thread(None);
     crate::loc::set_thread_language(prev_lang.as_deref());
     if !cfg!(test) {
         crate::settings::set_active(None);
@@ -1338,7 +1629,7 @@ const VALUE_FLAGS: [&str; 7] =
 
 /// `farust ui-audit [GAME_DIR] [--screens all|ID,..] [--lang all|us,de,..] [--size WxH,..]
 /// [--out DIR] [--no-png] [--png-limit N] [--no-pseudo] [--baseline FILE]
-/// [--write-baseline FILE] [--json]`.
+/// [--write-baseline FILE] [--json] [--handheld]`.
 pub fn cmd_ui_audit(args: &[String]) -> Result<(), String> {
     // Screens show per-user folders (default mods folder, ...). A fixed home keeps the counts
     // the same on CI and on every developer machine; nothing is written there.
@@ -1348,6 +1639,11 @@ pub fn cmd_ui_audit(args: &[String]) -> Result<(), String> {
         std::env::set_var("XDG_CONFIG_HOME", "/home/player/.config");
     }
     let mut opts = AuditOptions::default();
+    let handheld = args.iter().any(|a| a == "--handheld");
+    if handheld {
+        opts.screens = vec!["Main".into(), "HUD".into(), "Pad".into()];
+        opts.sizes = vec![HANDHELD_SIZE];
+    }
     if let Some(s) = flag(args, "--screens") {
         opts.screens = s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     }
@@ -1417,6 +1713,23 @@ pub fn cmd_ui_audit(args: &[String]) -> Result<(), String> {
         println!("  untranslated by language: {}", v.join(", "));
     }
     println!("report: {}  (PNGs: {})", report_path.display(), out.join("png").display());
+    if handheld {
+        let bad: Vec<&Finding> =
+            report.findings.iter().filter(|f| HANDHELD_KINDS.contains(&f.kind) && handheld_state(&f.state)).collect();
+        if !bad.is_empty() {
+            let v: Vec<String> =
+                bad.iter().take(20).map(|f| format!("{} {} [{}] '{}'", f.kind, f.state, f.lang, f.text)).collect();
+            return Err(format!(
+                "ui-audit --handheld: {} clipped / overlap finding(s):\n  {}",
+                bad.len(),
+                v.join("\n  ")
+            ));
+        }
+        println!(
+            "handheld {}x{}: no clipped or overlapping text in the menu hubs, the HUD and the pad states",
+            HANDHELD_SIZE.0, HANDHELD_SIZE.1
+        );
+    }
     if let Some(path) = flag(args, "--write-baseline") {
         std::fs::write(path, report.baseline_json()).map_err(|e| format!("cannot write {path}: {e}"))?;
         println!("baseline written: {path}");
@@ -1520,6 +1833,7 @@ mod tests {
             color,
             background: bg,
             truncated_from: None,
+            inactive: false,
         }
     }
 
@@ -1559,6 +1873,7 @@ mod tests {
                 ("Tiny".into(), Rect::new(10.0, 150.0, 18.0, 18.0)),
                 ("Ok".into(), Rect::new(40.0, 150.0, 80.0, 30.0)),
             ],
+            no_tooltip: vec![("Tiny".into(), Rect::new(10.0, 150.0, 18.0, 18.0))],
             walk: Some(crate::menu::FocusWalk {
                 widgets: 2,
                 reached: 1,
@@ -1579,6 +1894,7 @@ mod tests {
         assert_eq!(of("contrast"), vec!["dark"]);
         assert_eq!(of("small_target"), vec!["Tiny"]);
         assert_eq!(of("unreachable").len(), 2);
+        assert_eq!(of("no_tooltip"), vec!["Tiny"]);
         // The same English text in a Latin language whose table keeps it on purpose is fine.
         let same: HashSet<String> = ["START GAME".to_string()].into();
         let found = check_state(&st, &english, &same, &HashSet::new());
@@ -1591,6 +1907,7 @@ mod tests {
         assert!(kept_on_purpose("Team 3", &same));
         assert!(kept_on_purpose("4  START", &same));
         assert!(!kept_on_purpose("Teams 3x", &same));
+        assert!(kept_on_purpose("START, Team 2", &same) && !kept_on_purpose("START, Teams 3x", &same));
         assert!(glob_match("{a} of {b} left", "3 of 9 left") && !glob_match("{a} of {b} left", "3 or 9 left"));
         assert_eq!(content_letters("Ctrl+Shift+T1 km XXXX-XXXX"), 0);
     }
@@ -1681,7 +1998,8 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "fallback");
-        assert_eq!(rep1.states.len(), 18, "9 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 36, "18 scenarios x 2 themes: {:?}", rep1.states);
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Upgrades"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/StallAlerts"));
@@ -1692,7 +2010,12 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
-        assert_eq!(rep1.drawn, 18 * 2 * 4, "18 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShare"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/TeamShareObserver"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShareBadge"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Signoff"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Signoff"));
+        assert_eq!(rep1.drawn, 36 * 2 * 4, "36 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);
@@ -1706,6 +2029,89 @@ mod tests {
         assert!(pngs.len() <= 4);
         for p in &pngs {
             assert!(png_is_lossless(&out.0.join(p)).unwrap(), "{p}");
+        }
+    }
+
+    /// U-35: in-match HUD text is drawn through the Phase 170 fallback chain (CJK, Hangul and
+    /// Cyrillic were `?` / blank), and `missing_glyph` checks what the HUD itself drew: before,
+    /// HUD texts were checked against the menu chain, which passed text the HUD showed as `?`.
+    #[test]
+    fn hud_text_uses_the_fallback_chain_and_the_audit_checks_the_hud_fonts() {
+        use crate::settings::UiTheme;
+        let (map, base, cam) = hud_base_fixture();
+        let mut font_sets = vec![std::sync::Arc::new(Fonts::fallback())];
+        let ttf = std::sync::Arc::new(Fonts::load(&crate::scd::default_game_dir()));
+        if ttf.has_faces() {
+            font_sets.push(ttf);
+        }
+        for fonts in &font_sets {
+            for lang in ["cn", "kr", "ru"] {
+                crate::loc::set_thread_language(Some(lang));
+                for theme in [UiTheme::Modern, UiTheme::Classic] {
+                    let mut s = build_hud_scenario(&base, HudScenario::Match);
+                    configure_hud_viewport(&mut s, HudScenario::Match, 1920, 1080, theme);
+                    let (geo, _, _, log) =
+                        crate::hud::build_hud_geometry_audited(&s, &map, &cam, 1920, 1080, theme, Some(fonts.clone()));
+                    let native: Vec<char> = log
+                        .texts
+                        .iter()
+                        .flat_map(|t| t.text.chars())
+                        .filter(|c| !c.is_ascii() && !c.is_whitespace())
+                        .collect();
+                    assert!(native.len() > 20, "{lang}: the HUD shows localized text ({} characters)", native.len());
+                    // Characters the primary font (FA atlas or 3x5) lacks.
+                    let primary = |c: char| {
+                        if fonts.has_faces() { crate::ttf::atlas_has_char(c) } else { crate::hud::has_3x5_glyph(c) }
+                    };
+                    let native = native.into_iter().filter(|c| !primary(*c)).count();
+                    assert!(
+                        geo.gl_i.len() / 6 >= native / 2,
+                        "{lang} {theme:?} truetype={}: {} fallback glyphs for {native} characters",
+                        fonts.has_faces(),
+                        geo.gl_i.len() / 6
+                    );
+                    assert!(geo.missing_glyphs.is_empty(), "{lang}: drawn as ?: {:?}", geo.missing_glyphs);
+                    // The rasterised glyphs land in the texture the audit / renderer samples.
+                    let img = rasterize(
+                        &hud_geometry_to_batches(geo, fonts.white_uv()),
+                        fonts,
+                        &ImageStore::default(),
+                        1920,
+                        1080,
+                    );
+                    assert_eq!(img.width, 1920);
+                }
+            }
+            crate::loc::set_thread_language(None);
+            // A character no HUD font has is reported by the HUD's own text path.
+            let mut s = build_hud_scenario(&base, HudScenario::Overlays);
+            configure_hud_viewport(&mut s, HudScenario::Overlays, 1280, 720, UiTheme::Modern);
+            if let Some(inp) = s.chat.input.as_mut() {
+                inp.text = "\u{E000}\u{4E2D}\u{041F}".into();
+            }
+            let (geo, ..) =
+                crate::hud::build_hud_geometry_audited(&s, &map, &cam, 1280, 720, UiTheme::Modern, Some(fonts.clone()));
+            let missing: Vec<char> = geo.missing_glyphs.iter().flat_map(|(_, m)| m.iter().copied()).collect();
+            assert_eq!(missing, vec!['\u{E000}'], "{:?}", geo.missing_glyphs);
+            assert!(!missing.contains(&'\u{4E2D}') && !missing.contains(&'\u{041F}'), "{:?}", geo.missing_glyphs);
+            let found = check_draw(
+                "HUD/Modern/Overlays",
+                "us",
+                (1280, 720),
+                1.0,
+                &DrawLog::default(),
+                GlyphCheck::Recorded(&geo.missing_glyphs),
+                &[],
+                false,
+                &[],
+                &[],
+                &[],
+                &[],
+                &HashSet::new(),
+                &HashSet::new(),
+                &HashSet::new(),
+            );
+            assert!(found.iter().any(|f| f.kind == "missing_glyph"), "{found:?}");
         }
     }
 
@@ -1728,6 +2134,11 @@ mod tests {
             assert!(has_text(HudScenario::MultiSelect, crate::settings::UiTheme::Modern, "SELECTION"));
             assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Modern, "LMB: Queue"));
             assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Classic, "Click to toggle"));
+            // Phase 195: the share panel's ally row and the badge tooltip with who gets what.
+            assert!(has_text(HudScenario::TeamShare, crate::settings::UiTheme::Modern, "Beta (Cybran)"));
+            assert!(has_text(HudScenario::TeamShareObserver, crate::settings::UiTheme::Classic, "Alpha (UEF)"));
+            assert!(has_text(HudScenario::TeamShareBadge, crate::settings::UiTheme::Modern, "To Beta"));
+            assert!(has_text(HudScenario::TeamShareBadge, crate::settings::UiTheme::Classic, "From Beta"));
             assert!(has_text(HudScenario::Enhancements, crate::settings::UiTheme::Modern, "ENHANCEMENTS"));
             assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "REPORT>"));
             assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "ALERT"));

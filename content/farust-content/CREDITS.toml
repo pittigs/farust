@@ -19,7 +19,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §2.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/bloom/bloom_gnat/author_bloom_gnat.py, a script written by Claude (Anthropic) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_gnat/author_bloom_gnat.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written by Claude (Anthropic)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_gardener.bp",
@@ -34,7 +34,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_gardener/author_bloom_gardener.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_gardener/author_bloom_gardener.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_seedling.bp",
@@ -49,7 +49,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_seedling/author_bloom_seedling.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_seedling/author_bloom_seedling.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_land_nursery.bp",
@@ -64,7 +64,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_land_nursery/author_bloom_land_nursery.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/bloom/bloom_land_nursery/author_bloom_land_nursery.py, src/bloom/bloom_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (the earlier version and its icon / sound code were written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_tap_root.bp",
@@ -79,7 +79,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_tap_root/author_bloom_tap_root.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_tap_root/author_bloom_tap_root.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_sun_spire.bp",
@@ -94,7 +94,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_sun_spire/author_bloom_sun_spire.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_sun_spire/author_bloom_sun_spire.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_thornback.bp",
@@ -109,7 +109,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_thornback/author_bloom_thornback.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/bloom/bloom_thornback/author_bloom_thornback.py, src/bloom/bloom_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (the earlier version and its icon / sound code were written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_puffball.bp",
@@ -124,7 +124,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_puffball/author_bloom_puffball.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_puffball/author_bloom_puffball.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_wasp.bp",
@@ -139,7 +139,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_wasp/author_bloom_wasp.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/bloom/bloom_wasp/author_bloom_wasp.py, src/bloom/bloom_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (the earlier version and its icon / sound code were written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/bloom_faction.bp",
@@ -417,13 +417,13 @@ paths = ["factions/bloom/units/bloom_antibody_spire.bp",
          "factions/bloom/textures/bloom_wandering_grove_*.dds",
          "factions/bloom/icons/bloom_wandering_grove_*.png",
          "factions/bloom/audio/*/bloom_wandering_grove_*.wav"]
-title = "Verdant Bloom roster kit (Phase 124): 44 units — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
+title = "Verdant Bloom roster kit (Phase 124, meshes rebuilt in Phase 185): 44 units — meshes, rigs, idle/move/fire/build/death clips, 512² PBR textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §2.6 archetypes; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: every unit comes from src/bloom/kit/author_bloom_kit.py (walker / flyer / ship / structure / grove archetypes over src/bloom/bloom_common.py), written by Claude (Anthropic) for farust; simple placeholder-grade art by design (Phase 128 polishes presentation). No image, model or sound generator and no external asset was used."
+notes = "Procedural. Phase 185 rebuilt every mesh on the art standard: geometry, rigs, clips and PBR textures come from src/bloom/kit/author_bloom185.py (walker / structure / flyer / naval hull archetypes over the Phase 185 section of src/bloom/bloom_common.py and src/artkit.py); icons and select sounds still come from src/bloom/kit/author_bloom_kit.py (Phase 124). Both were written by Claude (Anthropic) for farust. FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["loc/us/bloom_units.lua"]
@@ -442,13 +442,13 @@ paths = ["factions/rustborn/units/rustborn_foreman.bp",
          "factions/rustborn/textures/rustborn_foreman_*.dds",
          "factions/rustborn/icons/rustborn_foreman_*.png",
          "factions/rustborn/audio/*/rustborn_foreman_*.wav"]
-title = "The Foreman (Rustborn ACU): mesh, rig, idle/move/fire/build/death clips, textures, icon, sounds"
+title = "The Foreman (Rustborn ACU) (Phase 186 rebuild): mesh, rig, idle/move/fire/build/death clips, textures, icon, sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_foreman/author_rustborn_foreman.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 186 on the art standard: geometry, rig, clips and PBR textures come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; src/rustborn/rustborn_foreman/author_rustborn_foreman.py now delegates to it and still writes the icon SVG and the synthesised sounds (that code was written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_picker.bp",
@@ -457,13 +457,13 @@ paths = ["factions/rustborn/units/rustborn_picker.bp",
          "factions/rustborn/textures/rustborn_picker_*.dds",
          "factions/rustborn/icons/rustborn_picker_*.png",
          "factions/rustborn/audio/*/rustborn_picker_*.wav"]
-title = "Picker (Rustborn T1 engineer/salvager): mesh, rig, idle/move/build/death clips, textures, icon, sounds"
+title = "Picker (Rustborn T1 engineer/salvager) (Phase 186 rebuild): mesh, rig, idle/move/build/death clips, textures, icon, sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_picker/author_rustborn_picker.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 186 on the art standard: geometry, rig, clips and PBR textures come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; src/rustborn/rustborn_picker/author_rustborn_picker.py now delegates to it and still writes the icon SVG and the synthesised sounds (that code was written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_land_crawler_t1.bp",
@@ -472,13 +472,13 @@ paths = ["factions/rustborn/units/rustborn_land_crawler_t1.bp",
          "factions/rustborn/textures/rustborn_land_crawler_t1_*.dds",
          "factions/rustborn/icons/rustborn_land_crawler_t1_*.png",
          "factions/rustborn/audio/*/rustborn_land_crawler_t1_*.wav"]
-title = "Land Crawler T1 (Rustborn mobile factory): mesh, rig, idle/move/build/deploy/swap_hardpoint/death clips, textures, icon, sounds"
+title = "Land Crawler T1 (Rustborn mobile factory) (Phase 186 rebuild): mesh, rig, idle/move/build/deploy/swap_hardpoint/death clips, textures, icon, sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_land_crawler_t1/author_rustborn_land_crawler_t1.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 186 on the art standard: geometry, rig, clips and PBR textures come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; src/rustborn/rustborn_land_crawler_t1/author_rustborn_land_crawler_t1.py now delegates to it and still writes the icon SVG and the synthesised sounds (that code was written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_hauler.bp",
@@ -487,13 +487,13 @@ paths = ["factions/rustborn/units/rustborn_hauler.bp",
          "factions/rustborn/textures/rustborn_hauler_*.dds",
          "factions/rustborn/icons/rustborn_hauler_*.png",
          "factions/rustborn/audio/*/rustborn_hauler_*.wav"]
-title = "Hauler (Rustborn T1 salvage logistics truck): mesh, rig, idle/move/death clips, textures, icon, sounds"
+title = "Hauler (Rustborn T1 salvage logistics truck) (Phase 186 rebuild): mesh, rig, idle/move/death clips, textures, icon, sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_hauler/author_rustborn_hauler.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 186 on the art standard: geometry, rig, clips and PBR textures come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; src/rustborn/rustborn_hauler/author_rustborn_hauler.py now delegates to it and still writes the icon SVG and the synthesised sounds (that code was written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_refinery_crawler.bp",
@@ -502,13 +502,13 @@ paths = ["factions/rustborn/units/rustborn_refinery_crawler.bp",
          "factions/rustborn/textures/rustborn_refinery_crawler_*.dds",
          "factions/rustborn/icons/rustborn_refinery_crawler_*.png",
          "factions/rustborn/audio/*/rustborn_refinery_crawler_*.wav"]
-title = "Refinery Crawler (Rustborn T2 mobile refinery): mesh, rig, idle/move/deploy/death clips, textures, icon, sounds"
+title = "Refinery Crawler (Rustborn T2 mobile refinery) (Phase 186 rebuild): mesh, rig, idle/move/deploy/death clips, textures, icon, sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_refinery_crawler/author_rustborn_refinery_crawler.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 186 on the art standard: geometry, rig, clips and PBR textures come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; src/rustborn/rustborn_refinery_crawler/author_rustborn_refinery_crawler.py now delegates to it and still writes the icon SVG and the synthesised sounds (that code was written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_generator.bp",
@@ -523,7 +523,22 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_generator/author_rustborn_generator.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_generator/author_rustborn_generator.py, src/rustborn/rustborn_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (the earlier version and its icon / sound code were written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_reactor_truck.bp",
+         "factions/rustborn/meshes/rustborn_reactor_truck_*.scm",
+         "factions/rustborn/anims/rustborn_reactor_truck_*.sca",
+         "factions/rustborn/textures/rustborn_reactor_truck_*.dds",
+         "factions/rustborn/icons/rustborn_reactor_truck_*.png",
+         "factions/rustborn/audio/*/rustborn_reactor_truck_*.wav"]
+title = "Reactor Truck (Rustborn T2/T3 mobile power, Phase 186): mesh, rig, idle/move/deploy/death clips, textures, icon, select sound"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
+ai_assisted = true
+notes = "Procedural, new in Phase 186 on the art standard: geometry, rig, clips, PBR textures, icon SVG and the synthesised select sound come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_clanker.bp",
@@ -538,7 +553,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_clanker/author_rustborn_clanker.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_clanker/author_rustborn_clanker.py, src/rustborn/rustborn_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (the earlier version and its icon / sound code were written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_hopper.bp",
@@ -547,13 +562,13 @@ paths = ["factions/rustborn/units/rustborn_hopper.bp",
          "factions/rustborn/textures/rustborn_hopper_*.dds",
          "factions/rustborn/icons/rustborn_hopper_*.png",
          "factions/rustborn/audio/*/rustborn_hopper_*.wav"]
-title = "Hopper (Rustborn T1 hover/jump-jet raider): mesh, rig, idle/move/fire/death clips, textures, icon, sounds"
+title = "Hopper (Rustborn T1 hover/jump-jet raider) (Phase 186 rebuild): mesh, rig, idle/move/fire/death clips, textures, icon, sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_hopper/author_rustborn_hopper.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 186 on the art standard: geometry, rig, clips and PBR textures come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; src/rustborn/rustborn_hopper/author_rustborn_hopper.py now delegates to it and still writes the icon SVG and the synthesised sounds (that code was written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/units/rustborn_tripod.bp",
@@ -562,13 +577,13 @@ paths = ["factions/rustborn/units/rustborn_tripod.bp",
          "factions/rustborn/textures/rustborn_tripod_*.dds",
          "factions/rustborn/icons/rustborn_tripod_*.png",
          "factions/rustborn/audio/*/rustborn_tripod_*.wav"]
-title = "Tripod (Rustborn T1 deployable PD turret): mesh, rig, idle/move/deploy/fire/death clips, textures, icon, sounds"
+title = "Tripod (Rustborn T1 deployable PD turret) (Phase 186 rebuild): mesh, rig, idle/move/deploy/fire/death clips, textures, icon, sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_tripod/author_rustborn_tripod.py and src/rustborn/rustborn_common.py, scripts written with Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 186 on the art standard: geometry, rig, clips and PBR textures come from src/rustborn/kit/author_rustborn_roster186.py, src/rustborn/rustborn_common.py (Phase 184 and 186 sections) and src/artkit.py, written by Claude (Anthropic) for farust; src/rustborn/rustborn_tripod/author_rustborn_tripod.py now delegates to it and still writes the icon SVG and the synthesised sounds (that code was written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/rustborn/rustborn_faction.bp",
@@ -604,12 +619,6 @@ paths = ["factions/rustborn/units/rustborn_brawler.bp",
          "factions/rustborn/textures/rustborn_bulldozer_*.dds",
          "factions/rustborn/icons/rustborn_bulldozer_*.png",
          "factions/rustborn/audio/*/rustborn_bulldozer_*.wav",
-         "factions/rustborn/units/rustborn_buzzard.bp",
-         "factions/rustborn/meshes/rustborn_buzzard_*.scm",
-         "factions/rustborn/anims/rustborn_buzzard_*.sca",
-         "factions/rustborn/textures/rustborn_buzzard_*.dds",
-         "factions/rustborn/icons/rustborn_buzzard_*.png",
-         "factions/rustborn/audio/*/rustborn_buzzard_*.wav",
          "factions/rustborn/units/rustborn_dirty_bomb_silo.bp",
          "factions/rustborn/meshes/rustborn_dirty_bomb_silo_*.scm",
          "factions/rustborn/anims/rustborn_dirty_bomb_silo_*.sca",
@@ -784,13 +793,13 @@ paths = ["factions/rustborn/units/rustborn_brawler.bp",
          "factions/rustborn/textures/rustborn_wreck_cannon_*.dds",
          "factions/rustborn/icons/rustborn_wreck_cannon_*.png",
          "factions/rustborn/audio/*/rustborn_wreck_cannon_*.wav"]
-title = "Rustborn Salvage Fleets roster kit (Phase 125): 32 units — meshes, rigs, idle/move/deploy/death clips, 128² textures, icons, select sounds"
+title = "Rustborn Salvage Fleets roster kit (Phase 125): 31 units (Buzzard rebuilt in Phase 184) — meshes, rigs, idle/move/deploy/death clips, 128² textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3 archetypes; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: every unit comes from src/rustborn/kit/author_rustborn_kit.py (vehicle / walker / tripod / flyer / ship / structure / leviathan archetypes over src/rustborn/rustborn_common.py), written by Claude (Anthropic) for farust; simple placeholder-grade art by design (Phase 128 polishes presentation). No image, model or sound generator and no external asset was used."
+notes = "Procedural: every unit comes from src/rustborn/kit/author_rustborn_kit.py (vehicle / walker / tripod / flyer / ship / structure / leviathan archetypes over src/rustborn/rustborn_common.py), written by Claude (Anthropic) for farust; simple placeholder-grade art by design (Phase 128 polishes presentation). No image, model or sound generator and no external asset was used. Phase 186 rebuilt these on the art standard from src/rustborn/kit/author_rustborn_roster186.py (geometry, rig, clips, PBR textures; icons and select sounds still from the kit; FA units served only as a numeric detail bar, nothing traced or derived): rustborn_brawler, rustborn_bulldozer, rustborn_dirty_bomb_silo, rustborn_diver, rustborn_dreadnought_scrap, rustborn_field_depot, rustborn_fuel_tank, rustborn_interceptor_battery, rustborn_ironclad, rustborn_junk_bomber, rustborn_junk_golem, rustborn_junk_yard, rustborn_kite, rustborn_launch_rack, rustborn_magnet_truck, rustborn_radar_mast, rustborn_raft, rustborn_rail_tripod, rustborn_ram_ship, rustborn_rig_engineer, rustborn_rotor, rustborn_salvage_carrier, rustborn_scrap_buggy, rustborn_scrap_leviathan, rustborn_scrap_wall, rustborn_skyhook_lifter, rustborn_slag_mortar, rustborn_smoke_truck, rustborn_tapper, rustborn_vulture, rustborn_wreck_cannon."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_kernel.bp",
@@ -805,7 +814,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_kernel/author_lattice_kernel.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_kernel/author_lattice_kernel.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_walker_node.bp",
@@ -820,7 +829,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_walker_node/author_lattice_walker_node.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_walker_node/author_lattice_walker_node.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_node_pylon.bp",
@@ -835,7 +844,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_node_pylon/author_lattice_node_pylon.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_node_pylon/author_lattice_node_pylon.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_builder_swarm.bp",
@@ -850,7 +859,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_builder_swarm/author_lattice_builder_swarm.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_builder_swarm/author_lattice_builder_swarm.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_prism_drone.bp",
@@ -865,7 +874,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_prism_drone/author_lattice_prism_drone.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/lattice/lattice_prism_drone/author_lattice_prism_drone.py, src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (the earlier version and its icon / sound code were written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_needle.bp",
@@ -880,7 +889,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_needle/author_lattice_needle.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/lattice/lattice_needle/author_lattice_needle.py, src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (the earlier version and its icon / sound code were written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_phase_gate.bp",
@@ -895,7 +904,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_phase_gate/author_lattice_phase_gate.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_phase_gate/author_lattice_phase_gate.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_well.bp",
@@ -910,7 +919,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_well/author_lattice_well.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_well/author_lattice_well.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_core.bp",
@@ -925,292 +934,11 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_core/author_lattice_core.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_core/author_lattice_core.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
-paths = ["factions/lattice/units/lattice_air_matrix.bp",
-         "factions/lattice/meshes/lattice_air_matrix_*.scm",
-         "factions/lattice/anims/lattice_air_matrix_*.sca",
-         "factions/lattice/textures/lattice_air_matrix_*.dds",
-         "factions/lattice/icons/lattice_air_matrix_*.png",
-         "factions/lattice/audio/*/lattice_air_matrix_*.wav",
-         "factions/lattice/units/lattice_arc_drone.bp",
-         "factions/lattice/meshes/lattice_arc_drone_*.scm",
-         "factions/lattice/anims/lattice_arc_drone_*.sca",
-         "factions/lattice/textures/lattice_arc_drone_*.dds",
-         "factions/lattice/icons/lattice_arc_drone_*.png",
-         "factions/lattice/audio/*/lattice_arc_drone_*.wav",
-         "factions/lattice/units/lattice_architect.bp",
-         "factions/lattice/meshes/lattice_architect_*.scm",
-         "factions/lattice/anims/lattice_architect_*.sca",
-         "factions/lattice/textures/lattice_architect_*.dds",
-         "factions/lattice/icons/lattice_architect_*.png",
-         "factions/lattice/audio/*/lattice_architect_*.wav",
-         "factions/lattice/units/lattice_assembler.bp",
-         "factions/lattice/meshes/lattice_assembler_*.scm",
-         "factions/lattice/anims/lattice_assembler_*.sca",
-         "factions/lattice/textures/lattice_assembler_*.dds",
-         "factions/lattice/icons/lattice_assembler_*.png",
-         "factions/lattice/audio/*/lattice_assembler_*.wav",
-         "factions/lattice/units/lattice_bastion_drone.bp",
-         "factions/lattice/meshes/lattice_bastion_drone_*.scm",
-         "factions/lattice/anims/lattice_bastion_drone_*.sca",
-         "factions/lattice/textures/lattice_bastion_drone_*.dds",
-         "factions/lattice/icons/lattice_bastion_drone_*.png",
-         "factions/lattice/audio/*/lattice_bastion_drone_*.wav",
-         "factions/lattice/units/lattice_bastion_hull.bp",
-         "factions/lattice/meshes/lattice_bastion_hull_*.scm",
-         "factions/lattice/anims/lattice_bastion_hull_*.sca",
-         "factions/lattice/textures/lattice_bastion_hull_*.dds",
-         "factions/lattice/icons/lattice_bastion_hull_*.png",
-         "factions/lattice/audio/*/lattice_bastion_hull_*.wav",
-         "factions/lattice/units/lattice_capacitor.bp",
-         "factions/lattice/meshes/lattice_capacitor_*.scm",
-         "factions/lattice/anims/lattice_capacitor_*.sca",
-         "factions/lattice/textures/lattice_capacitor_*.dds",
-         "factions/lattice/icons/lattice_capacitor_*.png",
-         "factions/lattice/audio/*/lattice_capacitor_*.wav",
-         "factions/lattice/units/lattice_cascade_silo.bp",
-         "factions/lattice/meshes/lattice_cascade_silo_*.scm",
-         "factions/lattice/anims/lattice_cascade_silo_*.sca",
-         "factions/lattice/textures/lattice_cascade_silo_*.dds",
-         "factions/lattice/icons/lattice_cascade_silo_*.png",
-         "factions/lattice/audio/*/lattice_cascade_silo_*.wav",
-         "factions/lattice/units/lattice_choir.bp",
-         "factions/lattice/meshes/lattice_choir_*.scm",
-         "factions/lattice/anims/lattice_choir_*.sca",
-         "factions/lattice/textures/lattice_choir_*.dds",
-         "factions/lattice/icons/lattice_choir_*.png",
-         "factions/lattice/audio/*/lattice_choir_*.wav",
-         "factions/lattice/units/lattice_conduit.bp",
-         "factions/lattice/meshes/lattice_conduit_*.scm",
-         "factions/lattice/anims/lattice_conduit_*.sca",
-         "factions/lattice/textures/lattice_conduit_*.dds",
-         "factions/lattice/icons/lattice_conduit_*.png",
-         "factions/lattice/audio/*/lattice_conduit_*.wav",
-         "factions/lattice/units/lattice_corona.bp",
-         "factions/lattice/meshes/lattice_corona_*.scm",
-         "factions/lattice/anims/lattice_corona_*.sca",
-         "factions/lattice/textures/lattice_corona_*.dds",
-         "factions/lattice/icons/lattice_corona_*.png",
-         "factions/lattice/audio/*/lattice_corona_*.wav",
-         "factions/lattice/units/lattice_eclipse_bomber.bp",
-         "factions/lattice/meshes/lattice_eclipse_bomber_*.scm",
-         "factions/lattice/anims/lattice_eclipse_bomber_*.sca",
-         "factions/lattice/textures/lattice_eclipse_bomber_*.dds",
-         "factions/lattice/icons/lattice_eclipse_bomber_*.png",
-         "factions/lattice/audio/*/lattice_eclipse_bomber_*.wav",
-         "factions/lattice/units/lattice_firewall_pylon.bp",
-         "factions/lattice/meshes/lattice_firewall_pylon_*.scm",
-         "factions/lattice/anims/lattice_firewall_pylon_*.sca",
-         "factions/lattice/textures/lattice_firewall_pylon_*.dds",
-         "factions/lattice/icons/lattice_firewall_pylon_*.png",
-         "factions/lattice/audio/*/lattice_firewall_pylon_*.wav",
-         "factions/lattice/units/lattice_flak_drone.bp",
-         "factions/lattice/meshes/lattice_flak_drone_*.scm",
-         "factions/lattice/anims/lattice_flak_drone_*.sca",
-         "factions/lattice/textures/lattice_flak_drone_*.dds",
-         "factions/lattice/icons/lattice_flak_drone_*.png",
-         "factions/lattice/audio/*/lattice_flak_drone_*.wav",
-         "factions/lattice/units/lattice_flak_spire.bp",
-         "factions/lattice/meshes/lattice_flak_spire_*.scm",
-         "factions/lattice/anims/lattice_flak_spire_*.sca",
-         "factions/lattice/textures/lattice_flak_spire_*.dds",
-         "factions/lattice/icons/lattice_flak_spire_*.png",
-         "factions/lattice/audio/*/lattice_flak_spire_*.wav",
-         "factions/lattice/units/lattice_focus_drone.bp",
-         "factions/lattice/meshes/lattice_focus_drone_*.scm",
-         "factions/lattice/anims/lattice_focus_drone_*.sca",
-         "factions/lattice/textures/lattice_focus_drone_*.dds",
-         "factions/lattice/icons/lattice_focus_drone_*.png",
-         "factions/lattice/audio/*/lattice_focus_drone_*.wav",
-         "factions/lattice/units/lattice_glint.bp",
-         "factions/lattice/meshes/lattice_glint_*.scm",
-         "factions/lattice/anims/lattice_glint_*.sca",
-         "factions/lattice/textures/lattice_glint_*.dds",
-         "factions/lattice/icons/lattice_glint_*.png",
-         "factions/lattice/audio/*/lattice_glint_*.wav",
-         "factions/lattice/units/lattice_halo.bp",
-         "factions/lattice/meshes/lattice_halo_*.scm",
-         "factions/lattice/anims/lattice_halo_*.sca",
-         "factions/lattice/textures/lattice_halo_*.dds",
-         "factions/lattice/icons/lattice_halo_*.png",
-         "factions/lattice/audio/*/lattice_halo_*.wav",
-         "factions/lattice/units/lattice_hub_crawler.bp",
-         "factions/lattice/meshes/lattice_hub_crawler_*.scm",
-         "factions/lattice/anims/lattice_hub_crawler_*.sca",
-         "factions/lattice/textures/lattice_hub_crawler_*.dds",
-         "factions/lattice/icons/lattice_hub_crawler_*.png",
-         "factions/lattice/audio/*/lattice_hub_crawler_*.wav",
-         "factions/lattice/units/lattice_injector.bp",
-         "factions/lattice/meshes/lattice_injector_*.scm",
-         "factions/lattice/anims/lattice_injector_*.sca",
-         "factions/lattice/textures/lattice_injector_*.dds",
-         "factions/lattice/icons/lattice_injector_*.png",
-         "factions/lattice/audio/*/lattice_injector_*.wav",
-         "factions/lattice/units/lattice_lancet.bp",
-         "factions/lattice/meshes/lattice_lancet_*.scm",
-         "factions/lattice/anims/lattice_lancet_*.sca",
-         "factions/lattice/textures/lattice_lancet_*.dds",
-         "factions/lattice/icons/lattice_lancet_*.png",
-         "factions/lattice/audio/*/lattice_lancet_*.wav",
-         "factions/lattice/units/lattice_land_matrix.bp",
-         "factions/lattice/meshes/lattice_land_matrix_*.scm",
-         "factions/lattice/anims/lattice_land_matrix_*.sca",
-         "factions/lattice/textures/lattice_land_matrix_*.dds",
-         "factions/lattice/icons/lattice_land_matrix_*.png",
-         "factions/lattice/audio/*/lattice_land_matrix_*.wav",
-         "factions/lattice/units/lattice_lift_drone.bp",
-         "factions/lattice/meshes/lattice_lift_drone_*.scm",
-         "factions/lattice/anims/lattice_lift_drone_*.sca",
-         "factions/lattice/textures/lattice_lift_drone_*.dds",
-         "factions/lattice/icons/lattice_lift_drone_*.png",
-         "factions/lattice/audio/*/lattice_lift_drone_*.wav",
-         "factions/lattice/units/lattice_listening_array.bp",
-         "factions/lattice/meshes/lattice_listening_array_*.scm",
-         "factions/lattice/anims/lattice_listening_array_*.sca",
-         "factions/lattice/textures/lattice_listening_array_*.dds",
-         "factions/lattice/icons/lattice_listening_array_*.png",
-         "factions/lattice/audio/*/lattice_listening_array_*.wav",
-         "factions/lattice/units/lattice_mass_vault.bp",
-         "factions/lattice/meshes/lattice_mass_vault_*.scm",
-         "factions/lattice/anims/lattice_mass_vault_*.sca",
-         "factions/lattice/textures/lattice_mass_vault_*.dds",
-         "factions/lattice/icons/lattice_mass_vault_*.png",
-         "factions/lattice/audio/*/lattice_mass_vault_*.wav",
-         "factions/lattice/units/lattice_mirror_drone.bp",
-         "factions/lattice/meshes/lattice_mirror_drone_*.scm",
-         "factions/lattice/anims/lattice_mirror_drone_*.sca",
-         "factions/lattice/textures/lattice_mirror_drone_*.dds",
-         "factions/lattice/icons/lattice_mirror_drone_*.png",
-         "factions/lattice/audio/*/lattice_mirror_drone_*.wav",
-         "factions/lattice/units/lattice_monolith_drone.bp",
-         "factions/lattice/meshes/lattice_monolith_drone_*.scm",
-         "factions/lattice/anims/lattice_monolith_drone_*.sca",
-         "factions/lattice/textures/lattice_monolith_drone_*.dds",
-         "factions/lattice/icons/lattice_monolith_drone_*.png",
-         "factions/lattice/audio/*/lattice_monolith_drone_*.wav",
-         "factions/lattice/units/lattice_naval_matrix.bp",
-         "factions/lattice/meshes/lattice_naval_matrix_*.scm",
-         "factions/lattice/anims/lattice_naval_matrix_*.sca",
-         "factions/lattice/textures/lattice_naval_matrix_*.dds",
-         "factions/lattice/icons/lattice_naval_matrix_*.png",
-         "factions/lattice/audio/*/lattice_naval_matrix_*.wav",
-         "factions/lattice/units/lattice_nexus_walker.bp",
-         "factions/lattice/meshes/lattice_nexus_walker_*.scm",
-         "factions/lattice/anims/lattice_nexus_walker_*.sca",
-         "factions/lattice/textures/lattice_nexus_walker_*.dds",
-         "factions/lattice/icons/lattice_nexus_walker_*.png",
-         "factions/lattice/audio/*/lattice_nexus_walker_*.wav",
-         "factions/lattice/units/lattice_node_hub.bp",
-         "factions/lattice/meshes/lattice_node_hub_*.scm",
-         "factions/lattice/anims/lattice_node_hub_*.sca",
-         "factions/lattice/textures/lattice_node_hub_*.dds",
-         "factions/lattice/icons/lattice_node_hub_*.png",
-         "factions/lattice/audio/*/lattice_node_hub_*.wav",
-         "factions/lattice/units/lattice_node_nexus.bp",
-         "factions/lattice/meshes/lattice_node_nexus_*.scm",
-         "factions/lattice/anims/lattice_node_nexus_*.sca",
-         "factions/lattice/textures/lattice_node_nexus_*.dds",
-         "factions/lattice/icons/lattice_node_nexus_*.png",
-         "factions/lattice/audio/*/lattice_node_nexus_*.wav",
-         "factions/lattice/units/lattice_null_spire.bp",
-         "factions/lattice/meshes/lattice_null_spire_*.scm",
-         "factions/lattice/anims/lattice_null_spire_*.sca",
-         "factions/lattice/textures/lattice_null_spire_*.dds",
-         "factions/lattice/icons/lattice_null_spire_*.png",
-         "factions/lattice/audio/*/lattice_null_spire_*.wav",
-         "factions/lattice/units/lattice_overwatch.bp",
-         "factions/lattice/meshes/lattice_overwatch_*.scm",
-         "factions/lattice/anims/lattice_overwatch_*.sca",
-         "factions/lattice/textures/lattice_overwatch_*.dds",
-         "factions/lattice/icons/lattice_overwatch_*.png",
-         "factions/lattice/audio/*/lattice_overwatch_*.wav",
-         "factions/lattice/units/lattice_ping.bp",
-         "factions/lattice/meshes/lattice_ping_*.scm",
-         "factions/lattice/anims/lattice_ping_*.sca",
-         "factions/lattice/textures/lattice_ping_*.dds",
-         "factions/lattice/icons/lattice_ping_*.png",
-         "factions/lattice/audio/*/lattice_ping_*.wav",
-         "factions/lattice/units/lattice_pulse_bomber.bp",
-         "factions/lattice/meshes/lattice_pulse_bomber_*.scm",
-         "factions/lattice/anims/lattice_pulse_bomber_*.sca",
-         "factions/lattice/textures/lattice_pulse_bomber_*.dds",
-         "factions/lattice/icons/lattice_pulse_bomber_*.png",
-         "factions/lattice/audio/*/lattice_pulse_bomber_*.wav",
-         "factions/lattice/units/lattice_pylon_lance.bp",
-         "factions/lattice/meshes/lattice_pylon_lance_*.scm",
-         "factions/lattice/anims/lattice_pylon_lance_*.sca",
-         "factions/lattice/textures/lattice_pylon_lance_*.dds",
-         "factions/lattice/icons/lattice_pylon_lance_*.png",
-         "factions/lattice/audio/*/lattice_pylon_lance_*.wav",
-         "factions/lattice/units/lattice_relay_drone.bp",
-         "factions/lattice/meshes/lattice_relay_drone_*.scm",
-         "factions/lattice/anims/lattice_relay_drone_*.sca",
-         "factions/lattice/textures/lattice_relay_drone_*.dds",
-         "factions/lattice/icons/lattice_relay_drone_*.png",
-         "factions/lattice/audio/*/lattice_relay_drone_*.wav",
-         "factions/lattice/units/lattice_seed.bp",
-         "factions/lattice/meshes/lattice_seed_*.scm",
-         "factions/lattice/anims/lattice_seed_*.sca",
-         "factions/lattice/textures/lattice_seed_*.dds",
-         "factions/lattice/icons/lattice_seed_*.png",
-         "factions/lattice/audio/*/lattice_seed_*.wav",
-         "factions/lattice/units/lattice_shard.bp",
-         "factions/lattice/meshes/lattice_shard_*.scm",
-         "factions/lattice/anims/lattice_shard_*.sca",
-         "factions/lattice/textures/lattice_shard_*.dds",
-         "factions/lattice/icons/lattice_shard_*.png",
-         "factions/lattice/audio/*/lattice_shard_*.wav",
-         "factions/lattice/units/lattice_siphon.bp",
-         "factions/lattice/meshes/lattice_siphon_*.scm",
-         "factions/lattice/anims/lattice_siphon_*.sca",
-         "factions/lattice/textures/lattice_siphon_*.dds",
-         "factions/lattice/icons/lattice_siphon_*.png",
-         "factions/lattice/audio/*/lattice_siphon_*.wav",
-         "factions/lattice/units/lattice_skimmer.bp",
-         "factions/lattice/meshes/lattice_skimmer_*.scm",
-         "factions/lattice/anims/lattice_skimmer_*.sca",
-         "factions/lattice/textures/lattice_skimmer_*.dds",
-         "factions/lattice/icons/lattice_skimmer_*.png",
-         "factions/lattice/audio/*/lattice_skimmer_*.wav",
-         "factions/lattice/units/lattice_sky_node.bp",
-         "factions/lattice/meshes/lattice_sky_node_*.scm",
-         "factions/lattice/anims/lattice_sky_node_*.sca",
-         "factions/lattice/textures/lattice_sky_node_*.dds",
-         "factions/lattice/icons/lattice_sky_node_*.png",
-         "factions/lattice/audio/*/lattice_sky_node_*.wav",
-         "factions/lattice/units/lattice_sonar_drone.bp",
-         "factions/lattice/meshes/lattice_sonar_drone_*.scm",
-         "factions/lattice/anims/lattice_sonar_drone_*.sca",
-         "factions/lattice/textures/lattice_sonar_drone_*.dds",
-         "factions/lattice/icons/lattice_sonar_drone_*.png",
-         "factions/lattice/audio/*/lattice_sonar_drone_*.wav",
-         "factions/lattice/units/lattice_spark.bp",
-         "factions/lattice/meshes/lattice_spark_*.scm",
-         "factions/lattice/anims/lattice_spark_*.sca",
-         "factions/lattice/textures/lattice_spark_*.dds",
-         "factions/lattice/icons/lattice_spark_*.png",
-         "factions/lattice/audio/*/lattice_spark_*.wav",
-         "factions/lattice/units/lattice_spike_tower.bp",
-         "factions/lattice/meshes/lattice_spike_tower_*.scm",
-         "factions/lattice/anims/lattice_spike_tower_*.sca",
-         "factions/lattice/textures/lattice_spike_tower_*.dds",
-         "factions/lattice/icons/lattice_spike_tower_*.png",
-         "factions/lattice/audio/*/lattice_spike_tower_*.wav",
-         "factions/lattice/units/lattice_swarm_mother.bp",
-         "factions/lattice/meshes/lattice_swarm_mother_*.scm",
-         "factions/lattice/anims/lattice_swarm_mother_*.sca",
-         "factions/lattice/textures/lattice_swarm_mother_*.dds",
-         "factions/lattice/icons/lattice_swarm_mother_*.png",
-         "factions/lattice/audio/*/lattice_swarm_mother_*.wav",
-         "factions/lattice/units/lattice_tide_node.bp",
-         "factions/lattice/meshes/lattice_tide_node_*.scm",
-         "factions/lattice/anims/lattice_tide_node_*.sca",
-         "factions/lattice/textures/lattice_tide_node_*.dds",
-         "factions/lattice/icons/lattice_tide_node_*.png",
-         "factions/lattice/audio/*/lattice_tide_node_*.wav"]
-title = "The Lattice roster kit (Phase 126): 47 units — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
+paths = []
+title = "The Lattice roster kit (Phase 126): 0 units still from the kit (Land Matrix rebuilt in Phase 184, 46 more in Phase 187) — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
@@ -1295,3 +1023,319 @@ year = 2026
 original = true
 ai_assisted = true
 notes = "Procedural 48 kHz 16-bit PCM synthesis (layered choral formant telemetry, glass-harp harmonics, crystalline chimes, phase sweeps) generated by src/audio/author_faction_audio.py (written with Gemini 4 Neon for farust). Zero third-party recordings, zero TTS models and zero FA audio reused."
+
+[[asset]]
+paths = ["factions/rustborn/units/rustborn_buzzard.bp",
+         "factions/rustborn/meshes/rustborn_buzzard_*.scm",
+         "factions/rustborn/anims/rustborn_buzzard_*.sca",
+         "factions/rustborn/textures/rustborn_buzzard_*.dds",
+         "factions/rustborn/icons/rustborn_buzzard_*.png",
+         "factions/rustborn/audio/*/rustborn_buzzard_*.wav"]
+title = "Buzzard (Rustborn T1 interceptor, Phase 184 rebuild): mesh, rig, idle/move/fire/death clips, textures, icon, select sound"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/rustborn/rustborn_buzzard/author_rustborn_buzzard.py, src/rustborn/rustborn_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and select sound still come from the kit, src/rustborn/kit/author_rustborn_kit.py); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
+
+[[asset]]
+paths = ["factions/lattice/units/lattice_land_matrix.bp",
+         "factions/lattice/meshes/lattice_land_matrix_*.scm",
+         "factions/lattice/anims/lattice_land_matrix_*.sca",
+         "factions/lattice/textures/lattice_land_matrix_*.dds",
+         "factions/lattice/icons/lattice_land_matrix_*.png",
+         "factions/lattice/audio/*/lattice_land_matrix_*.wav"]
+title = "Land Matrix (Lattice T1 land factory, Phase 184 rebuild): mesh, rig, idle/build/death clips, textures, icon, select sound"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural, rebuilt in Phase 184 on the art standard: geometry, rig, clips, PBR textures, icon SVG and synthesised sounds come from src/lattice/lattice_land_matrix/author_lattice_land_matrix.py, src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and select sound still come from the kit, src/lattice/kit/author_lattice_kit.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
+
+[[asset]]
+# phase187-kit
+paths = ["factions/lattice/units/lattice_spark.bp",
+         "factions/lattice/meshes/lattice_spark_*.scm",
+         "factions/lattice/anims/lattice_spark_*.sca",
+         "factions/lattice/textures/lattice_spark_*.dds",
+         "factions/lattice/icons/lattice_spark_*.png",
+         "factions/lattice/audio/*/lattice_spark_*.wav",
+         "factions/lattice/units/lattice_ping.bp",
+         "factions/lattice/meshes/lattice_ping_*.scm",
+         "factions/lattice/anims/lattice_ping_*.sca",
+         "factions/lattice/textures/lattice_ping_*.dds",
+         "factions/lattice/icons/lattice_ping_*.png",
+         "factions/lattice/audio/*/lattice_ping_*.wav",
+         "factions/lattice/units/lattice_flak_drone.bp",
+         "factions/lattice/meshes/lattice_flak_drone_*.scm",
+         "factions/lattice/anims/lattice_flak_drone_*.sca",
+         "factions/lattice/textures/lattice_flak_drone_*.dds",
+         "factions/lattice/icons/lattice_flak_drone_*.png",
+         "factions/lattice/audio/*/lattice_flak_drone_*.wav",
+         "factions/lattice/units/lattice_focus_drone.bp",
+         "factions/lattice/meshes/lattice_focus_drone_*.scm",
+         "factions/lattice/anims/lattice_focus_drone_*.sca",
+         "factions/lattice/textures/lattice_focus_drone_*.dds",
+         "factions/lattice/icons/lattice_focus_drone_*.png",
+         "factions/lattice/audio/*/lattice_focus_drone_*.wav",
+         "factions/lattice/units/lattice_lancet.bp",
+         "factions/lattice/meshes/lattice_lancet_*.scm",
+         "factions/lattice/anims/lattice_lancet_*.sca",
+         "factions/lattice/textures/lattice_lancet_*.dds",
+         "factions/lattice/icons/lattice_lancet_*.png",
+         "factions/lattice/audio/*/lattice_lancet_*.wav",
+         "factions/lattice/units/lattice_arc_drone.bp",
+         "factions/lattice/meshes/lattice_arc_drone_*.scm",
+         "factions/lattice/anims/lattice_arc_drone_*.sca",
+         "factions/lattice/textures/lattice_arc_drone_*.dds",
+         "factions/lattice/icons/lattice_arc_drone_*.png",
+         "factions/lattice/audio/*/lattice_arc_drone_*.wav",
+         "factions/lattice/units/lattice_bastion_drone.bp",
+         "factions/lattice/meshes/lattice_bastion_drone_*.scm",
+         "factions/lattice/anims/lattice_bastion_drone_*.sca",
+         "factions/lattice/textures/lattice_bastion_drone_*.dds",
+         "factions/lattice/icons/lattice_bastion_drone_*.png",
+         "factions/lattice/audio/*/lattice_bastion_drone_*.wav",
+         "factions/lattice/units/lattice_mirror_drone.bp",
+         "factions/lattice/meshes/lattice_mirror_drone_*.scm",
+         "factions/lattice/anims/lattice_mirror_drone_*.sca",
+         "factions/lattice/textures/lattice_mirror_drone_*.dds",
+         "factions/lattice/icons/lattice_mirror_drone_*.png",
+         "factions/lattice/audio/*/lattice_mirror_drone_*.wav",
+         "factions/lattice/units/lattice_relay_drone.bp",
+         "factions/lattice/meshes/lattice_relay_drone_*.scm",
+         "factions/lattice/anims/lattice_relay_drone_*.sca",
+         "factions/lattice/textures/lattice_relay_drone_*.dds",
+         "factions/lattice/icons/lattice_relay_drone_*.png",
+         "factions/lattice/audio/*/lattice_relay_drone_*.wav",
+         "factions/lattice/units/lattice_seed.bp",
+         "factions/lattice/meshes/lattice_seed_*.scm",
+         "factions/lattice/anims/lattice_seed_*.sca",
+         "factions/lattice/textures/lattice_seed_*.dds",
+         "factions/lattice/icons/lattice_seed_*.png",
+         "factions/lattice/audio/*/lattice_seed_*.wav",
+         "factions/lattice/units/lattice_assembler.bp",
+         "factions/lattice/meshes/lattice_assembler_*.scm",
+         "factions/lattice/anims/lattice_assembler_*.sca",
+         "factions/lattice/textures/lattice_assembler_*.dds",
+         "factions/lattice/icons/lattice_assembler_*.png",
+         "factions/lattice/audio/*/lattice_assembler_*.wav",
+         "factions/lattice/units/lattice_hub_crawler.bp",
+         "factions/lattice/meshes/lattice_hub_crawler_*.scm",
+         "factions/lattice/anims/lattice_hub_crawler_*.sca",
+         "factions/lattice/textures/lattice_hub_crawler_*.dds",
+         "factions/lattice/icons/lattice_hub_crawler_*.png",
+         "factions/lattice/audio/*/lattice_hub_crawler_*.wav",
+         "factions/lattice/units/lattice_air_matrix.bp",
+         "factions/lattice/meshes/lattice_air_matrix_*.scm",
+         "factions/lattice/anims/lattice_air_matrix_*.sca",
+         "factions/lattice/textures/lattice_air_matrix_*.dds",
+         "factions/lattice/icons/lattice_air_matrix_*.png",
+         "factions/lattice/audio/*/lattice_air_matrix_*.wav",
+         "factions/lattice/units/lattice_naval_matrix.bp",
+         "factions/lattice/meshes/lattice_naval_matrix_*.scm",
+         "factions/lattice/anims/lattice_naval_matrix_*.sca",
+         "factions/lattice/textures/lattice_naval_matrix_*.dds",
+         "factions/lattice/icons/lattice_naval_matrix_*.png",
+         "factions/lattice/audio/*/lattice_naval_matrix_*.wav",
+         "factions/lattice/units/lattice_siphon.bp",
+         "factions/lattice/meshes/lattice_siphon_*.scm",
+         "factions/lattice/anims/lattice_siphon_*.sca",
+         "factions/lattice/textures/lattice_siphon_*.dds",
+         "factions/lattice/icons/lattice_siphon_*.png",
+         "factions/lattice/audio/*/lattice_siphon_*.wav",
+         "factions/lattice/units/lattice_capacitor.bp",
+         "factions/lattice/meshes/lattice_capacitor_*.scm",
+         "factions/lattice/anims/lattice_capacitor_*.sca",
+         "factions/lattice/textures/lattice_capacitor_*.dds",
+         "factions/lattice/icons/lattice_capacitor_*.png",
+         "factions/lattice/audio/*/lattice_capacitor_*.wav",
+         "factions/lattice/units/lattice_mass_vault.bp",
+         "factions/lattice/meshes/lattice_mass_vault_*.scm",
+         "factions/lattice/anims/lattice_mass_vault_*.sca",
+         "factions/lattice/textures/lattice_mass_vault_*.dds",
+         "factions/lattice/icons/lattice_mass_vault_*.png",
+         "factions/lattice/audio/*/lattice_mass_vault_*.wav",
+         "factions/lattice/units/lattice_spike_tower.bp",
+         "factions/lattice/meshes/lattice_spike_tower_*.scm",
+         "factions/lattice/anims/lattice_spike_tower_*.sca",
+         "factions/lattice/textures/lattice_spike_tower_*.dds",
+         "factions/lattice/icons/lattice_spike_tower_*.png",
+         "factions/lattice/audio/*/lattice_spike_tower_*.wav",
+         "factions/lattice/units/lattice_flak_spire.bp",
+         "factions/lattice/meshes/lattice_flak_spire_*.scm",
+         "factions/lattice/anims/lattice_flak_spire_*.sca",
+         "factions/lattice/textures/lattice_flak_spire_*.dds",
+         "factions/lattice/icons/lattice_flak_spire_*.png",
+         "factions/lattice/audio/*/lattice_flak_spire_*.wav",
+         "factions/lattice/units/lattice_node_hub.bp",
+         "factions/lattice/meshes/lattice_node_hub_*.scm",
+         "factions/lattice/anims/lattice_node_hub_*.sca",
+         "factions/lattice/textures/lattice_node_hub_*.dds",
+         "factions/lattice/icons/lattice_node_hub_*.png",
+         "factions/lattice/audio/*/lattice_node_hub_*.wav",
+         "factions/lattice/units/lattice_node_nexus.bp",
+         "factions/lattice/meshes/lattice_node_nexus_*.scm",
+         "factions/lattice/anims/lattice_node_nexus_*.sca",
+         "factions/lattice/textures/lattice_node_nexus_*.dds",
+         "factions/lattice/icons/lattice_node_nexus_*.png",
+         "factions/lattice/audio/*/lattice_node_nexus_*.wav",
+         "factions/lattice/units/lattice_listening_array.bp",
+         "factions/lattice/meshes/lattice_listening_array_*.scm",
+         "factions/lattice/anims/lattice_listening_array_*.sca",
+         "factions/lattice/textures/lattice_listening_array_*.dds",
+         "factions/lattice/icons/lattice_listening_array_*.png",
+         "factions/lattice/audio/*/lattice_listening_array_*.wav",
+         "factions/lattice/units/lattice_firewall_pylon.bp",
+         "factions/lattice/meshes/lattice_firewall_pylon_*.scm",
+         "factions/lattice/anims/lattice_firewall_pylon_*.sca",
+         "factions/lattice/textures/lattice_firewall_pylon_*.dds",
+         "factions/lattice/icons/lattice_firewall_pylon_*.png",
+         "factions/lattice/audio/*/lattice_firewall_pylon_*.wav",
+         "factions/lattice/units/lattice_overwatch.bp",
+         "factions/lattice/meshes/lattice_overwatch_*.scm",
+         "factions/lattice/anims/lattice_overwatch_*.sca",
+         "factions/lattice/textures/lattice_overwatch_*.dds",
+         "factions/lattice/icons/lattice_overwatch_*.png",
+         "factions/lattice/audio/*/lattice_overwatch_*.wav",
+         "factions/lattice/units/lattice_injector.bp",
+         "factions/lattice/meshes/lattice_injector_*.scm",
+         "factions/lattice/anims/lattice_injector_*.sca",
+         "factions/lattice/textures/lattice_injector_*.dds",
+         "factions/lattice/icons/lattice_injector_*.png",
+         "factions/lattice/audio/*/lattice_injector_*.wav",
+         "factions/lattice/units/lattice_null_spire.bp",
+         "factions/lattice/meshes/lattice_null_spire_*.scm",
+         "factions/lattice/anims/lattice_null_spire_*.sca",
+         "factions/lattice/textures/lattice_null_spire_*.dds",
+         "factions/lattice/icons/lattice_null_spire_*.png",
+         "factions/lattice/audio/*/lattice_null_spire_*.wav",
+         "factions/lattice/units/lattice_cascade_silo.bp",
+         "factions/lattice/meshes/lattice_cascade_silo_*.scm",
+         "factions/lattice/anims/lattice_cascade_silo_*.sca",
+         "factions/lattice/textures/lattice_cascade_silo_*.dds",
+         "factions/lattice/icons/lattice_cascade_silo_*.png",
+         "factions/lattice/audio/*/lattice_cascade_silo_*.wav",
+         "factions/lattice/units/lattice_glint.bp",
+         "factions/lattice/meshes/lattice_glint_*.scm",
+         "factions/lattice/anims/lattice_glint_*.sca",
+         "factions/lattice/textures/lattice_glint_*.dds",
+         "factions/lattice/icons/lattice_glint_*.png",
+         "factions/lattice/audio/*/lattice_glint_*.wav",
+         "factions/lattice/units/lattice_pulse_bomber.bp",
+         "factions/lattice/meshes/lattice_pulse_bomber_*.scm",
+         "factions/lattice/anims/lattice_pulse_bomber_*.sca",
+         "factions/lattice/textures/lattice_pulse_bomber_*.dds",
+         "factions/lattice/icons/lattice_pulse_bomber_*.png",
+         "factions/lattice/audio/*/lattice_pulse_bomber_*.wav",
+         "factions/lattice/units/lattice_lift_drone.bp",
+         "factions/lattice/meshes/lattice_lift_drone_*.scm",
+         "factions/lattice/anims/lattice_lift_drone_*.sca",
+         "factions/lattice/textures/lattice_lift_drone_*.dds",
+         "factions/lattice/icons/lattice_lift_drone_*.png",
+         "factions/lattice/audio/*/lattice_lift_drone_*.wav",
+         "factions/lattice/units/lattice_halo.bp",
+         "factions/lattice/meshes/lattice_halo_*.scm",
+         "factions/lattice/anims/lattice_halo_*.sca",
+         "factions/lattice/textures/lattice_halo_*.dds",
+         "factions/lattice/icons/lattice_halo_*.png",
+         "factions/lattice/audio/*/lattice_halo_*.wav",
+         "factions/lattice/units/lattice_sky_node.bp",
+         "factions/lattice/meshes/lattice_sky_node_*.scm",
+         "factions/lattice/anims/lattice_sky_node_*.sca",
+         "factions/lattice/textures/lattice_sky_node_*.dds",
+         "factions/lattice/icons/lattice_sky_node_*.png",
+         "factions/lattice/audio/*/lattice_sky_node_*.wav",
+         "factions/lattice/units/lattice_corona.bp",
+         "factions/lattice/meshes/lattice_corona_*.scm",
+         "factions/lattice/anims/lattice_corona_*.sca",
+         "factions/lattice/textures/lattice_corona_*.dds",
+         "factions/lattice/icons/lattice_corona_*.png",
+         "factions/lattice/audio/*/lattice_corona_*.wav",
+         "factions/lattice/units/lattice_eclipse_bomber.bp",
+         "factions/lattice/meshes/lattice_eclipse_bomber_*.scm",
+         "factions/lattice/anims/lattice_eclipse_bomber_*.sca",
+         "factions/lattice/textures/lattice_eclipse_bomber_*.dds",
+         "factions/lattice/icons/lattice_eclipse_bomber_*.png",
+         "factions/lattice/audio/*/lattice_eclipse_bomber_*.wav",
+         "factions/lattice/units/lattice_choir.bp",
+         "factions/lattice/meshes/lattice_choir_*.scm",
+         "factions/lattice/anims/lattice_choir_*.sca",
+         "factions/lattice/textures/lattice_choir_*.dds",
+         "factions/lattice/icons/lattice_choir_*.png",
+         "factions/lattice/audio/*/lattice_choir_*.wav",
+         "factions/lattice/units/lattice_skimmer.bp",
+         "factions/lattice/meshes/lattice_skimmer_*.scm",
+         "factions/lattice/anims/lattice_skimmer_*.sca",
+         "factions/lattice/textures/lattice_skimmer_*.dds",
+         "factions/lattice/icons/lattice_skimmer_*.png",
+         "factions/lattice/audio/*/lattice_skimmer_*.wav",
+         "factions/lattice/units/lattice_shard.bp",
+         "factions/lattice/meshes/lattice_shard_*.scm",
+         "factions/lattice/anims/lattice_shard_*.sca",
+         "factions/lattice/textures/lattice_shard_*.dds",
+         "factions/lattice/icons/lattice_shard_*.png",
+         "factions/lattice/audio/*/lattice_shard_*.wav",
+         "factions/lattice/units/lattice_sonar_drone.bp",
+         "factions/lattice/meshes/lattice_sonar_drone_*.scm",
+         "factions/lattice/anims/lattice_sonar_drone_*.sca",
+         "factions/lattice/textures/lattice_sonar_drone_*.dds",
+         "factions/lattice/icons/lattice_sonar_drone_*.png",
+         "factions/lattice/audio/*/lattice_sonar_drone_*.wav",
+         "factions/lattice/units/lattice_tide_node.bp",
+         "factions/lattice/meshes/lattice_tide_node_*.scm",
+         "factions/lattice/anims/lattice_tide_node_*.sca",
+         "factions/lattice/textures/lattice_tide_node_*.dds",
+         "factions/lattice/icons/lattice_tide_node_*.png",
+         "factions/lattice/audio/*/lattice_tide_node_*.wav",
+         "factions/lattice/units/lattice_bastion_hull.bp",
+         "factions/lattice/meshes/lattice_bastion_hull_*.scm",
+         "factions/lattice/anims/lattice_bastion_hull_*.sca",
+         "factions/lattice/textures/lattice_bastion_hull_*.dds",
+         "factions/lattice/icons/lattice_bastion_hull_*.png",
+         "factions/lattice/audio/*/lattice_bastion_hull_*.wav",
+         "factions/lattice/units/lattice_architect.bp",
+         "factions/lattice/meshes/lattice_architect_*.scm",
+         "factions/lattice/anims/lattice_architect_*.sca",
+         "factions/lattice/textures/lattice_architect_*.dds",
+         "factions/lattice/icons/lattice_architect_*.png",
+         "factions/lattice/audio/*/lattice_architect_*.wav",
+         "factions/lattice/units/lattice_monolith_drone.bp",
+         "factions/lattice/meshes/lattice_monolith_drone_*.scm",
+         "factions/lattice/anims/lattice_monolith_drone_*.sca",
+         "factions/lattice/textures/lattice_monolith_drone_*.dds",
+         "factions/lattice/icons/lattice_monolith_drone_*.png",
+         "factions/lattice/audio/*/lattice_monolith_drone_*.wav",
+         "factions/lattice/units/lattice_pylon_lance.bp",
+         "factions/lattice/meshes/lattice_pylon_lance_*.scm",
+         "factions/lattice/anims/lattice_pylon_lance_*.sca",
+         "factions/lattice/textures/lattice_pylon_lance_*.dds",
+         "factions/lattice/icons/lattice_pylon_lance_*.png",
+         "factions/lattice/audio/*/lattice_pylon_lance_*.wav",
+         "factions/lattice/units/lattice_swarm_mother.bp",
+         "factions/lattice/meshes/lattice_swarm_mother_*.scm",
+         "factions/lattice/anims/lattice_swarm_mother_*.sca",
+         "factions/lattice/textures/lattice_swarm_mother_*.dds",
+         "factions/lattice/icons/lattice_swarm_mother_*.png",
+         "factions/lattice/audio/*/lattice_swarm_mother_*.wav",
+         "factions/lattice/units/lattice_nexus_walker.bp",
+         "factions/lattice/meshes/lattice_nexus_walker_*.scm",
+         "factions/lattice/anims/lattice_nexus_walker_*.sca",
+         "factions/lattice/textures/lattice_nexus_walker_*.dds",
+         "factions/lattice/icons/lattice_nexus_walker_*.png",
+         "factions/lattice/audio/*/lattice_nexus_walker_*.wav",
+         "factions/lattice/units/lattice_conduit.bp",
+         "factions/lattice/meshes/lattice_conduit_*.scm",
+         "factions/lattice/anims/lattice_conduit_*.sca",
+         "factions/lattice/textures/lattice_conduit_*.dds",
+         "factions/lattice/icons/lattice_conduit_*.png",
+         "factions/lattice/audio/*/lattice_conduit_*.wav"]
+title = "The Lattice roster, Phase 187 rebuild of 46 former kit units: meshes, rigs, idle/move/fire/build/death clips, textures, icons, select sounds"
+authors = ["farust-content contributors"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = true
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/<id>/author_<id>.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icons and select sounds are regenerated byte-identical by the kit helpers, src/lattice/kit/author_lattice_kit.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."

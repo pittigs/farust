@@ -18,6 +18,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", ".."))
+import idle_life  # noqa: E402  (Phase 179: Display.IdleLife table shared by the factions)
+import rig_bones  # noqa: E402  (Phase 212: the art rig's aim bones)
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Faction-wide balance multipliers (percent). Tuned by Phase 126 win-rate runs.
@@ -591,7 +594,10 @@ def build(u):
         if u.get("weapons") and "ANTIAIR" not in u["cats"] and "INDIRECTFIRE" not in u["cats"]:
             cats.append("DIRECTFIRE")
         spd = round(u["speed"] * (RAIDER_SPEED / 100.0 if uid == "lattice_spark" else 1.0), 3)
-        phys.update(MotionType=DRONE_MOTION if not is_node else "RULEUMT_Land",
+        # Hover drones ride FA's land-hover height (Phase 152 item 5: T1 / T2 0.25, T3 0.5);
+        # the renderer reads it (Phase 190), the sim does not.
+        hover = {} if is_node else {"Elevation": 0.25 if tier < 3 else 0.5}
+        phys.update(MotionType=DRONE_MOTION if not is_node else "RULEUMT_Land", **hover,
                     MaxSpeed=spd, MaxAcceleration=spd, TurnRate=110)
         s = {1: 0.7, 2: 1.0, 3: 1.5}[tier]
         bp.update(SizeX=s, SizeY=s * 0.8, SizeZ=s * 1.2, Transport={"TransportClass": tier})
@@ -686,7 +692,7 @@ def build(u):
         "Description": u["name"],
         "Categories": cats,
         "Defense": defense,
-        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0))},
+        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0)), **idle_life.display(u["art"])},
         "Economy": econ,
         "General": general,
         "Intel": intel,
@@ -717,7 +723,9 @@ def build(u):
                     w["Damage"] = round(w["Damage"] * T1_ALPHA / 100.0, 2)
                     w["RateOfFire"] = round(w["RateOfFire"] * 100.0 / T1_ALPHA, 4)
             ws.append(w)
-        out["Weapon"] = ws
+        # Phase 212: aim with the rig's own turret bones, not `body`.
+        plan = rig_bones.aim_plan(u["art"], ws)
+        out["Weapon"] = [rig_bones.aimed(w, plan) for w in ws]
     if u.get("enhancements"):
         out["Enhancements"] = u["enhancements"]
     if u.get("layers"):

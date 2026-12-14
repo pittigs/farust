@@ -1,0 +1,19 @@
+# Phase 113: build context of packaging/docker/Dockerfile (the rendezvous / relay server image).
+# Allow-list: only what `cargo build --release --bin farust` reads. The image itself holds
+# just the binary and the licence; no game data, no Forged Alliance files, no docs.
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!LICENSE
+!src/
+!data/
+!assets/
+!missions/
+!tests/
+# include_str!'d by the binary (privacy notice, operator data reference, patch notes, the
+# content-pack licence):
+!docs/PRIVACY.md
+!docs/RENDEZVOUS-DATA.md
+!docs/CHANGELOG.md
+!content/farust-content/LICENSE-CC-BY-SA-4.0.txt

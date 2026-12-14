@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/lattice/anims/lattice_assembler_idle.sca',
         AnimationWalk = 'factions/lattice/anims/lattice_assembler_move.sca',
         Clips = {
+            { Name = 'build', File = 'factions/lattice/anims/lattice_assembler_build.sca', Loop = true },
             { Name = 'death', File = 'factions/lattice/anims/lattice_assembler_death.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_assembler_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_assembler_move.sca', Loop = true },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_assembler_select.wav',
     },
-    SizeX = 0.862, SizeY = 0.274, SizeZ = 1.339,
+    SizeX = 0.76, SizeY = 0.396, SizeZ = 1.132,
     Import = {
         Source = 'lattice_assembler.glb',
-        SourceSha256 = '1f83eb66e34095745fef81337537031674187314c3b13335d40e33aa1433131d',
+        SourceSha256 = '178c6158a64e8c786a5b256a58bf315ec0eaf72a4ba727cc6913bd4264dbc4d1',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

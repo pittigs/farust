@@ -74,6 +74,16 @@ fn draw_medal_row(c: &mut Canvas, x: f32, y: f32, size: f32, pr: &campaign::OpPr
     x
 }
 
+/// Phase 176: a difficulty's name in the UI language.
+pub(super) fn diff_label(d: MissionDifficulty) -> String {
+    let key = match d {
+        MissionDifficulty::Easy => "ui.camp.diff.easy",
+        MissionDifficulty::Normal => "ui.camp.diff.normal",
+        MissionDifficulty::Hard => "ui.camp.diff.hard",
+    };
+    crate::loc::tr(key, d.label())
+}
+
 fn difficulty_color(d: MissionDifficulty) -> [f32; 4] {
     match d {
         MissionDifficulty::Easy => theme::good(),
@@ -173,7 +183,7 @@ impl MenuState {
                 self.campaign.cycle_difficulty();
                 self.set_status(
                     crate::loc::tr("ui.camp.difficulty_set", "Difficulty: {d}")
-                        .replace("{d}", self.campaign.difficulty().label()),
+                        .replace("{d}", &diff_label(self.campaign.difficulty())),
                     false,
                 );
             }
@@ -310,7 +320,7 @@ impl MenuState {
             } else if let Some(d) = pr.completed {
                 (
                     crate::loc::tr("ui.camp.completed_on", "Completed on {d} · best {t}")
-                        .replace("{d}", d.label())
+                        .replace("{d}", &diff_label(d))
                         .replace("{t}", &pr.best_ticks.map(campaign::fmt_ticks).unwrap_or_default()),
                     theme::good(),
                 )
@@ -364,24 +374,21 @@ impl MenuState {
             );
             for (r, act) in self.campaign_widgets(c.w, c.h) {
                 if act == Action::CampaignDifficulty {
-                    c.text_in(
-                        Rect::new(d.x + 14.0, r.y, 120.0, r.h),
-                        bold(13.0),
-                        &crate::loc::tr("ui.camp.difficulty", "DIFFICULTY"),
-                        theme::DIM,
-                        Align::Left,
-                    );
+                    let lr = Rect::new(d.x + 14.0, r.y, (r.x - d.x - 20.0).clamp(60.0, 120.0), r.h);
+                    let (ls, lt) =
+                        c.fonts.fit_shrink(bold(13.0), &crate::loc::tr("ui.camp.difficulty", "DIFFICULTY"), lr.w, 10.0);
+                    c.text_in(lr, ls, &lt, theme::DIM, Align::Left);
                     let st = WState { hover: c.is_hover(r), ..Default::default() };
-                    c.cycler(r, self.campaign.difficulty().label(), 3, st);
+                    c.cycler(r, &diff_label(self.campaign.difficulty()), 3, st);
                 }
             }
             let mut y = d.y + 176.0;
-            for (k, v) in [
+            let rows = [
                 (crate::loc::tr("ui.camp.attempts", "Attempts"), pr.attempts.to_string()),
                 (crate::loc::tr("ui.camp.victories", "Victories"), pr.victories.to_string()),
                 (
                     crate::loc::tr("ui.camp.completed", "Completed"),
-                    pr.completed.map(|d| d.label().to_string()).unwrap_or_else(|| "-".into()),
+                    pr.completed.map(diff_label).unwrap_or_else(|| "-".into()),
                 ),
                 (
                     crate::loc::tr("ui.camp.best_time", "Best time"),
@@ -391,9 +398,12 @@ impl MenuState {
                     crate::loc::tr("ui.camp.last_result", "Last result"),
                     pr.last_result.map(|r| r.key().to_string()).unwrap_or_else(|| "-".into()),
                 ),
-            ] {
+            ];
+            // Phase 176: the value column starts after the longest label (ru ran into it).
+            let lw = rows.iter().map(|(k, _)| c.measure(bold(14.0), k) + 12.0).fold(140.0f32, f32::max);
+            for (k, v) in rows {
                 c.text(inner.x, y, bold(14.0), &k, theme::DIM);
-                c.text(inner.x + 140.0, y, body(15.0), &v, theme::TEXT);
+                c.text(inner.x + lw, y, body(15.0), &v, theme::TEXT);
                 y += 26.0;
             }
             // Phase 101: medals with what earns them.
@@ -465,7 +475,7 @@ impl MenuState {
         c.chrome(
             &f,
             &crate::loc::tr("ui.camp.briefing", "BRIEFING"),
-            &format!("{} · {} · {}", op.title(), op.mission.map, diff.label()),
+            &format!("{} · {} · {}", op.title(), op.mission.map, diff_label(diff)),
         );
         let empty = BriefingView::default();
         let view = self.campaign_view.as_ref().filter(|(id, _)| id == &op.id).map(|(_, v)| v).unwrap_or(&empty);
@@ -519,6 +529,9 @@ impl MenuState {
             c.rect(r.inset(2.0), [0.35, 0.62, 1.0, 1.0]);
             c.text(r.right() + 4.0, r.y, bold(10.0), "LZ", [0.55, 0.75, 1.0, 1.0]);
         }
+        // Phase 169 (U-23): markers on (nearly) the same spot are fanned out side by side
+        // instead of drawn on top of each other.
+        let mut placed: Vec<Rect> = Vec::new();
         for m in &view.markers {
             let col = if m.primary { theme::GOLD } else { [0.78, 0.82, 0.86, 1.0] };
             if let Some([rx, ry, rw, rh]) = m.rect {
@@ -526,7 +539,17 @@ impl MenuState {
                 c.outline(Rect::new(x0, y0, rw * map.w, rh * map.h), 1.0, [col[0], col[1], col[2], 0.8]);
             }
             let (px, py) = to_px(m.pos.0, m.pos.1);
-            let r = Rect::new(px - 10.0, py - 10.0, 20.0, 20.0);
+            let mut r = Rect::new(px - 10.0, py - 10.0, 20.0, 20.0);
+            for step in 1u32..=12 {
+                if !placed.iter().any(|p| p.x < r.right() && r.x < p.right() && p.y < r.bottom() && r.y < p.bottom()) {
+                    break;
+                }
+                // Right, left, right further, ... kept inside the preview.
+                let dx = 22.0 * step.div_ceil(2) as f32 * if step % 2 == 1 { 1.0 } else { -1.0 };
+                let x = (px - 10.0 + dx).clamp(map.x, map.right() - 20.0);
+                r = Rect::new(x, py - 10.0, 20.0, 20.0);
+            }
+            placed.push(r);
             c.rect(r, [0.0, 0.0, 0.0, 0.85]);
             c.rect(r.inset(2.0), col);
             c.text_in(r, bold(12.0), &m.number.to_string(), [0.0, 0.0, 0.0, 1.0], Align::Center);
@@ -535,6 +558,12 @@ impl MenuState {
         // Objectives known at the start.
         let inner = c.titled_panel(obj, &crate::loc::tr("ui.camp.objectives", "OBJECTIVES"));
         let mut y = inner.y + 2.0;
+        // The objective text starts after the longest type label (U-23: long in ru).
+        let tag_w = [("ui.camp.primary", "PRIMARY"), ("ui.camp.secondary", "SECONDARY")]
+            .iter()
+            .map(|(k, fb)| c.measure(bold(12.0), &crate::loc::tr(k, fb)))
+            .fold(0.0f32, f32::max);
+        let text_x = (26.0 + tag_w + 10.0).max(112.0);
         for (n, text, primary, marked) in &view.objectives {
             if y + 22.0 > inner.bottom() {
                 break;
@@ -548,12 +577,30 @@ impl MenuState {
             let num = if *marked { format!("{n}.") } else { "-".to_string() };
             c.text(inner.x, y, bold(14.0), &num, col);
             c.text(inner.x + 26.0, y, bold(12.0), &tag, theme::DIM);
-            c.text(inner.x + 112.0, y, body(14.0), &c.fonts.fit(body(14.0), text, inner.w - 112.0), col);
+            // Phase 176: a long objective wraps onto a second line.
+            let lines = c.fonts.wrap(body(14.0), text, inner.w - text_x);
+            let two = lines.len() > 1 && y + 42.0 <= inner.bottom();
+            if two {
+                c.text(inner.x + text_x, y, body(14.0), &lines[0], col);
+                let rest = text
+                    .strip_prefix(lines[0].trim_end())
+                    .map_or_else(|| lines[1..].join(" "), |r| r.trim_start().to_string());
+                c.text(inner.x + text_x, y + 18.0, body(14.0), &c.fonts.fit(body(14.0), &rest, inner.w - text_x), col);
+                y += 18.0;
+            } else {
+                c.text(inner.x + text_x, y, body(14.0), &c.fonts.fit(body(14.0), text, inner.w - text_x), col);
+            }
             y += 24.0;
         }
         if view.objectives.is_empty() {
             for o in op.mission.objectives.iter().filter(|o| o.phase.is_none()).take(8) {
-                c.text(inner.x, y, body(14.0), &c.fonts.fit(body(14.0), &o.text, inner.w), theme::TEXT);
+                c.text(
+                    inner.x,
+                    y,
+                    body(14.0),
+                    &c.fonts.fit(body(14.0), &crate::help::expand_key_placeholders(&o.text), inner.w),
+                    theme::TEXT,
+                );
                 y += 24.0;
             }
         }
@@ -622,7 +669,14 @@ impl MenuState {
             };
             c.button(r, &label, st);
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
+        // Phase 176: between BACK and the two 230 px buttons (START, HOST CO-OP).
+        c.footer_status_between(
+            &f,
+            170.0,
+            490.0,
+            &self.status,
+            if self.status_err { theme::bad() } else { theme::DIM },
+        );
     }
 
     // ---- Debrief ---------------------------------------------------------------
@@ -663,7 +717,7 @@ impl MenuState {
         c.text_in(Rect::new(cnt.x, cnt.y, cnt.w, 50.0), title(40.0), rep.outcome.title(), col, Align::Center);
         let sub = crate::loc::tr("ui.camp.time_info", "Time {t} · Difficulty {d} · Phase reached: {p}")
             .replace("{t}", &rep.time_label())
-            .replace("{d}", rep.difficulty.label())
+            .replace("{d}", &diff_label(rep.difficulty))
             .replace("{p}", &rep.phase.clone().unwrap_or_else(|| "-".into()));
         c.text_in(
             Rect::new(cnt.x, cnt.y + 52.0, cnt.w, 24.0),
@@ -700,7 +754,13 @@ impl MenuState {
                 },
                 theme::DIM,
             );
-            c.text(inner.x + 88.0, y, body(14.0), &c.fonts.fit(body(14.0), &o.text, inner.w - 190.0), theme::TEXT);
+            c.text(
+                inner.x + 88.0,
+                y,
+                body(14.0),
+                &c.fonts.fit(body(14.0), &crate::help::expand_key_placeholders(&o.text), inner.w - 190.0),
+                theme::TEXT,
+            );
             c.text_in(Rect::new(inner.right() - 100.0, y, 100.0, 18.0), bold(13.0), &lbl, scol, Align::Right);
             y += 24.0;
         }

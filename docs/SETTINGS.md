@@ -18,7 +18,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 |---|---|---|---|---|
 | `FARUST_LANG` | `language` | Interface → Language | `fr` → `fr` | UI language code (us, de, fr, ...) |
 | `FARUST_UI_THEME` | `ui_theme` | Interface → UI Theme | `classic` → `classic` | modern or classic (FA console layout) |
-| `FARUST_HUD_FINISH` | `hud_finish` | Interface → HUD Finish | `solid` → `solid` | solid, liquid-glass or frosted-ice (Phase 179) |
+| `FARUST_HUD_FINISH` | `hud_finish` | Interface → HUD Finish | `solid` → `solid` | solid, liquid-glass or frosted-ice (Phase 250) |
 | `FARUST_UI_SCALE` | `ui_scale` | Accessibility → UI Scale | `150` → `150` | auto or 75..200 percent |
 | `FARUST_SHADOWS` | `shadow_quality` | Graphics → Shadows | `low` → `low` | off, low or high |
 | `FARUST_WATER` | `water_quality` | Graphics → Water | `off` → `off` | off, low or high |
@@ -41,9 +41,13 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_NO_RECORD` | `record_replays` | Interface → Record Replays | `1` → `false` | do not write the automatic match replay |
 | `FARUST_NO_CRASH_REPORT` | `crash_reports` | Interface → Crash Reports | `1` → `false` | do not write crash reports |
 | `FARUST_RENDER_SCALE` | `render_scale` | Graphics → Render Scale | `auto` → `auto` | 3D render scale: auto (dynamic) or 50..100 percent |
+| `FARUST_REDUCED_MOTION` | `reduced_motion` | Accessibility → Reduced Motion | `1` → `true` | no menu screen transitions or backdrop camera drift (Phase 169) |
+| `FARUST_MENU_BACKDROP` | `menu_backdrop` | Interface → Menu Backdrop | `emblems` → `emblems` | main-menu backdrop: horizon, emblems or battle (Phase 169) |
 | `FARUST_LOW_END` | `low_end` | Graphics → Low-End Mode | `1` → `true` | low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads |
 | `FARUST_BATTERY_CAP` | `battery_fps_cap` | Graphics → Battery Frame Cap | `45` → `45` | frame cap on battery power (0 = off) |
 | `FARUST_UPDATE_CHECK` | `update_check` | Interface → Check for Updates | `1` → `true` | check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent) |
+| `FARUST_TELEMETRY` | `telemetry` | Network → Anonymous Telemetry | `1` → `true` | opt-in anonymous perf & crash telemetry (off by default; Phase 117) |
+| `FARUST_TELEMETRY_URL` | `telemetry_url` | Network → Telemetry Server | `http://127.0.0.1:15080` → `http://127.0.0.1:15080` | telemetry receiver URL (empty by default; Phase 117) |
 | `FARUST_STEAM_APP_ID` | `steam_app_id` | Network → Steam App ID | `2000000` → `2000000` | Steam App ID of `steam` builds (default 480 = Valve's Spacewar test app; 0 = Steam off) |
 
 ### Developer / debugging (env-only)
@@ -58,7 +62,18 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_NO_SYSTEM_FONTS` | do not look for an installed CJK font; draw CJK text with the bundled subset only (Phase 170) |
 | `FARUST_CPU_PARTICLES` | slot budget of the CPU particle fallback |
 | `FARUST_CULL` | =cpu forces CPU frustum culling |
-| `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
+| `FARUST_IDLE_LIFE` | =0 turns off structure idle motion and ambient effects (Phase 179 before / after timings) |
+| `FARUST_CONTENT_NAME_RULES` | =1 moves content bones by their name again (wheels, rotors, doors; Phase 212 before / after) |
+| `FARUST_PER_WEAPON_FX` | =0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots) |
+| `FARUST_NUKE_FX` | =0 draws nukes as the Phase 144 burst (Phase 207 before / after shots) |
+| `FARUST_DEATH_FX` | =0 draws unit deaths as the Phase 144 burst and crater (Phase 217 before / after shots) |
+| `FARUST_AEON_POOL` | =0 turns off the Aeon build mercury pool (Phase 159 before / after shots) |
+| `FARUST_BUILD_LOOKS` | =0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots) |
+| `FARUST_TARMACS` | =0 turns off FA's tarmac pads under structures (Phase 219 before / after shots) |
+| `FARUST_SHIELD_FX` | =0 draws shields as the procedural dome again (Phase 220 before / after shots) |
+| `FARUST_CONSTRUCTION_STYLES` | =0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement) |
+| `FARUST_STRICT_PERF` | enforce the wall-clock budgets inside unit tests (latency probes, loopback pings; the nightly perf step sets it) |
+| `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
 | `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |
 | `FARUST_FORCE_TCP_FALLBACK` | =1 skips UDP hole punching (tests the TCP relay path) |
 | `FARUST_FUZZ_TRACE` | print every fuzz case |
@@ -90,10 +105,28 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_TAB` | snapshot hook: command card tech tab |
 | `FARUST_SNAPSHOT_HOVER` | snapshot hook: hover the first card entry |
 | `FARUST_SNAPSHOT_WHEEL` | snapshot hook: open the ping wheel and place a marker |
+| `FARUST_SNAPSHOT_HELP` | snapshot hook: `overlay` (F1 hotkeys) or `hint:<id>` (first-time hint card) |
+| `FARUST_SNAPSHOT_PAD` | snapshot hook: the pad as the last input — menu `hints`, `gamepad` (Keys > Gamepad), `osk` (on-screen keyboard); match `radial`, `orders`, `overlay`; add `,shapes` for shape glyphs |
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
+| `FARUST_ENH_AUDIT` | enhancement audit tests: append the Phase 198 table to this file |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
-| `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
+| `FARUST_SWEEP135` | Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated |
+| `FARUST_PROBE135` | Phase 135 learner probe (`robust135_probe`, ignored test): `switch`, `bait`, `mirror` or `fixed` |
+| `FARUST_PROBE135_STYLES` | Phase 135 probe: stand-in style names, comma-separated |
+| `FARUST_PROBE135_RUNS` | Phase 135 probe: cold-start learning runs per learner |
+| `FARUST_PROBE135_GAMES` | Phase 135 probe: games per learning run |
+| `FARUST_PROBE135_SEED` | Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds) |
+| `FARUST_HABIT228` | Phase 228 stand-in habit probe (`habit228_probe`, ignored test): style names, comma-separated |
+| `FARUST_HABIT228_TRAIN` | Phase 228 habit probe: games the model is built from (6) |
+| `FARUST_HABIT228_SEED` | Phase 228 habit probe: base match seed (41000 = the Phase 134 seeds) |
+| `FARUST_P138_FACTIONS` | Phase 138 probe (`faction138_probe`, ignored test): AI factions, comma-separated (default all seven) |
+| `FARUST_P138_RUNS` | Phase 138 probe: cold-start learning runs per faction (6) |
+| `FARUST_P138_GAMES` | Phase 138 probe: games per learning run (15) |
+| `FARUST_P138_SEED` | Phase 138 probe: base match seed (61000 = the calibration seeds; 41000 = the exit seeds) |
+| `FARUST_P138_HARD_ONLY` | Phase 138 probe: set to play only the plain hard learner |
+| `FARUST_P138_THREADS` | Phase 138 probe and exit test: worker threads (6) |
 | `FARUST_GOLDEN_OUT` | golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh) |
+| `FARUST_SHADER_TABLE` | `shader_compat` test prints the shader x backend translation table (SPIR-V / HLSL / MSL / GLSL) |
 
 ### Rendezvous server process (env-only)
 
@@ -102,6 +135,10 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_RENDEZVOUS_MODS_DIR` | server: hosted mod archives |
 | `FARUST_RENDEZVOUS_REPLAY_DIR` | server: shared replay store |
 | `FARUST_RENDEZVOUS_RATINGS_DIR` | server: ladder ratings store |
+| `FARUST_ADMIN_TOKEN_FILE` | server: file holding the admin token (e.g. a Docker secret); see `docs/SELF-HOSTING.md` |
+| `FARUST_ADMIN_TOKEN` | server: the admin token itself (prefer the `_FILE` form) |
+| `FARUST_RELAY_KEY_FILE` | server / relay node: file holding the shared relay key |
+| `FARUST_RELAY_KEY` | server / relay node: the shared relay key itself (prefer the `_FILE` form) |
 
 ### Build time
 
@@ -171,6 +208,11 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 13 | 96 | update_check | |
 | 14 | 86 | steam_app_id | |
 | 15 | 140 | unit_outline | |
+| 16 | 149 | panel_symbols, battlefield_symbols | |
+| 17 | 110 | chat_filter | |
+| 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay) |
+| 19 | 117 | telemetry, telemetry_url | |
+| 20 | 191 | — | `last_skirmish` and `skirmish_presets` entries `v1` (`kind:INDEX:…`) → `v2` (`kind:KEY:…`): factions by key, through the pre-191 lobby order |
 
 ## Steam App ID (Phase 86)
 
@@ -191,3 +233,16 @@ generic `User-Agent: farust-update-check` — no version, OS, player name or ins
 newer release shows a one-line notice on the main menu; its release notes appear on the
 PATCH NOTES screen. Offline or without `curl` (used for HTTPS) nothing is shown. The answer
 is cached in `<data>/updates/`. `farust update-check [--force]` runs one check by hand.
+
+## Opt-in telemetry (Phase 117)
+
+**Anonymous Telemetry** (`telemetry`, default **off**, Options → Network, `FARUST_TELEMETRY`)
+and **Telemetry Server** (`telemetry_url`, default **empty** — no hard-coded production server,
+Options → Network, `FARUST_TELEMETRY_URL`): while off, nothing is written to `<data>/telemetry/`
+and no network connection is opened. When turned on, each finished session queues one anonymous
+JSON summary strictly matching [`docs/telemetry-schema-v1.json`](telemetry-schema-v1.json)
+(frame-time percentiles, GPU model, graphics preset, OS/arch, build version, and anonymized
+crash signatures — no install ID, player name, IP, paths, replays or chat) and uploads it if a
+receiver URL is configured. **SHOW PAYLOAD** (`farust telemetry show`) inspects the exact JSON
+and **DELETE QUEUE** (`farust telemetry clear`) removes all locally queued items. See
+[`docs/PRIVACY.md`](PRIVACY.md) for the schema and 90-day retention policy.

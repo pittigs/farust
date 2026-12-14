@@ -43,6 +43,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/lattice/anims/lattice_bastion_hull_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_bastion_hull_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_bastion_hull_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_bastion_hull_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_bastion_hull_move.sca', Loop = true },
         },
@@ -51,10 +52,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_bastion_hull_select.wav',
     },
-    SizeX = 1.257, SizeY = 0.85, SizeZ = 2.35,
+    SizeX = 1.11, SizeY = 0.744, SizeZ = 2.512,
     Import = {
         Source = 'lattice_bastion_hull.glb',
-        SourceSha256 = '8b1195ae3f7d331c245e0463de9258ee6c29bc5a6bf927fb5b30b4db2429a3b7',
+        SourceSha256 = '08c245cca919f1051b9c2cdcf483dd2995760f4a3c49929aaab99d46cda21c9b',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

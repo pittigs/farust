@@ -676,7 +676,10 @@ fn hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it() {
     let mut ais = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Easy)];
     let (mut conduit, mut tethered, mut gates, mut transits, mut wells) = (None, false, 0usize, 0usize, 0usize);
     let mut transiting = std::collections::BTreeSet::new();
-    while w.tick() < 30_000 && w.result().is_none() {
+    // Phase 152 (rules 34, formation catch-up): this game's first fights go differently
+    // (the army loses most of its units around 08:00-10:00 and rebuilds), so the Conduit,
+    // gates and transits come at tick 33 610 instead of 22 580; the cap was 30 000.
+    while w.tick() < 40_000 && w.result().is_none() {
         for ai in &mut ais {
             ai.think(&mut w);
         }
@@ -989,7 +992,7 @@ fn phase126_ai_plays_lattice_on_fa_data() {
 /// Debug trace (not a test of record): a hard-AI Lattice game on FA data, printing the
 /// commander's and engineers' orders. `cargo test --release field_trace -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "probe: hard-AI Lattice game trace on FA data"]
 fn field_trace() {
     let game_dir = crate::scd::default_game_dir();
     let roots = Catalog::read_blueprints(&game_dir).unwrap();

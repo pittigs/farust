@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_glider_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_glider_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_glider_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_glider_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_glider_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_glider_select.wav',
     },
-    SizeX = 2.733, SizeY = 0.623, SizeZ = 2.522,
+    SizeX = 3.028, SizeY = 0.424, SizeZ = 1.293,
     Import = {
         Source = 'bloom_glider.glb',
-        SourceSha256 = '79eb77499dd934ae551a7b7542e801434c3723699fc19dfe6baf81c9b6c5f56a',
+        SourceSha256 = '83b346e1173a93fe23b8115d6e3e463a680102f235255b612d97b23750ee7697',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

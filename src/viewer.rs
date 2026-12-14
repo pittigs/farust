@@ -171,7 +171,13 @@ pub(crate) fn scene_variant_sources(
     enabled: bool,
 ) -> (std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>) {
     let (t, i, d) = shadow_variant_sources(enabled);
-    (t, std::borrow::Cow::Owned(crate::mesh_lod::dither_variant(&i)), d)
+    // Phase 188: content-unit rim light and tread UV scroll on top of the dither.
+    // Phase 191: the content factions' construction looks on top of both.
+    let i = crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i));
+    let i = crate::construction_style::construction_variant(&i);
+    // Phase 202: FA's Seraphim / Aeon build shaders (`FARUST_BUILD_LOOKS=0`: the Phase 191 look).
+    let i = if crate::build_looks::enabled() { crate::build_looks::build_look_variant(&i) } else { i };
+    (t, std::borrow::Cow::Owned(i), d)
 }
 
 #[repr(C)]
@@ -224,7 +230,7 @@ pub struct GpuUnitInstance {
     pub extra: [f32; 4], // x = bone_base+1 (0=static), y = template height (build clip), z = vet_glow, w = build_progress
     /// Phase 77: dither keep range `[x, 1 - y)` of the screen-space noise (zero = opaque; the
     /// culler writes it per emitted LOD instance), z = fade class (1 = follows the mesh → icon
-    /// fade), w unused.
+    /// fade), w = Phase 188 content rim weight (`0` = no rim; the culler keeps it).
     pub fade: [f32; 4],
 }
 
@@ -300,7 +306,7 @@ pub(crate) struct GpuMeshTemplate {
     pub alpha_cutout: bool,
 }
 
-const SHADER_WGSL: &str = r#"
+pub(crate) const SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -381,7 +387,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
 }
 "#;
 
-const SKY_SHADER_WGSL: &str = r#"
+pub(crate) const SKY_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -678,7 +684,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const WATER_SHADER_WGSL: &str = r#"
+pub(crate) const WATER_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -979,7 +985,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
 }
 "#;
 
-const HUD_SHADER_WGSL: &str = r#"
+pub(crate) const HUD_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1109,7 +1115,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const SHIELD_SHADER_WGSL: &str = r#"
+pub(crate) const SHIELD_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1193,7 +1199,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const VFX_SHADER_WGSL: &str = r#"
+pub(crate) const VFX_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1209,6 +1215,28 @@ struct Uniforms {
 @group(0) @binding(1) var t_vfx: texture_2d_array<f32>;
 @group(0) @binding(2) var s_vfx_clamp: sampler;
 @group(0) @binding(3) var s_vfx_repeat: sampler;
+// Follow-up to Phase 217: sprite layers 256.. live in a second array page (an adapter only
+// guarantees 256 layers per array).
+@group(0) @binding(4) var t_vfx_hi: texture_2d_array<f32>;
+// The same two pages again, sampled only with the repeat sampler: GLSL pairs each texture with
+// one sampler (combined image samplers), so a page read through both samplers would not
+// translate for wgpu's GL backend. Bindings 5 / 6 hold the views of 1 / 4.
+@group(0) @binding(5) var t_vfx_rep: texture_2d_array<f32>;
+@group(0) @binding(6) var t_vfx_hi_rep: texture_2d_array<f32>;
+
+fn vfx_sample_clamp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    if (layer >= 256u) {
+        return textureSampleLevel(t_vfx_hi, s_vfx_clamp, uv, i32(layer - 256u), 0.0);
+    }
+    return textureSampleLevel(t_vfx, s_vfx_clamp, uv, i32(layer), 0.0);
+}
+
+fn vfx_sample_repeat(uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    if (layer >= 256u) {
+        return textureSampleLevel(t_vfx_hi_rep, s_vfx_repeat, uv, i32(layer - 256u), 0.0);
+    }
+    return textureSampleLevel(t_vfx_rep, s_vfx_repeat, uv, i32(layer), 0.0);
+}
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -1270,13 +1298,48 @@ fn vs_particle(in: ParticleIn) -> VsOut {
 // - Additive particles return vec4(rgb * a, 0.0)
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Phase 207: mode 10 = additive sprite masked by its alpha (FA's `SrcAlpha, One` blend;
+    // sprites whose shape is only in alpha, e.g. white RGB + ring alpha).
+    if (in.mode >= 9.5) {
+        let tex = vfx_sample_clamp(in.uv, in.tex_layer);
+        let a = tex.a * in.color.a;
+        let out_rgb = tex.rgb * in.color.rgb * a * 1.85;
+        if (max(out_rgb.r, max(out_rgb.g, out_rgb.b)) < 0.004) {
+            discard;
+        }
+        return vec4<f32>(out_rgb, 0.0);
+    }
+    // Phase 181: procedural soft-profile ribbons (mode 8 = additive tracer/laser/beam,
+    // mode 9 = alpha smoke/contrail ribbon). U is across width [0..1], V is along length [0..1].
+    if (in.mode >= 7.5) {
+        let u_dist = abs(in.uv.x * 2.0 - 1.0);
+        let edge = 1.0 - smoothstep(0.70, 1.0, u_dist);
+        if (in.mode >= 8.5) {
+            let prof = exp(-u_dist * u_dist * 2.6) * edge;
+            let a = clamp(prof * in.color.a, 0.0, 1.0);
+            if (a < 0.008) {
+                discard;
+            }
+            return vec4<f32>(in.color.rgb * a, a);
+        }
+        let core = exp(-u_dist * u_dist * 5.5);
+        let halo = exp(-u_dist * u_dist * 1.9) * 0.45;
+        let tip = 1.0 - smoothstep(0.92, 1.0, in.uv.y);
+        let prof = (core + halo) * edge * mix(0.35, 1.0, tip);
+        let a = prof * in.color.a;
+        if (a < 0.004) {
+            discard;
+        }
+        let hot = mix(in.color.rgb, vec3<f32>(1.0, 0.99, 0.96), clamp(core * 0.55, 0.0, 0.55));
+        return vec4<f32>(hot * a * 1.85, 0.0);
+    }
+
     if (in.mode >= 3.5) {
-        let layer = i32(in.tex_layer);
         var tex: vec4<f32>;
         if (in.mode >= 5.5) {
-            tex = textureSampleLevel(t_vfx, s_vfx_repeat, in.uv, layer, 0.0);
+            tex = vfx_sample_repeat(in.uv, in.tex_layer);
         } else {
-            tex = textureSampleLevel(t_vfx, s_vfx_clamp, in.uv, layer, 0.0);
+            tex = vfx_sample_clamp(in.uv, in.tex_layer);
         }
         let is_add = (in.mode >= 4.5 && in.mode < 5.5) || (in.mode >= 6.5);
         let rgb = tex.rgb * in.color.rgb;
@@ -1323,7 +1386,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const BLOOM_SHADER_WGSL: &str = r#"
+pub(crate) const BLOOM_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>,
     params1: vec4<f32>,
@@ -1425,7 +1488,7 @@ fn fs_upsample(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const TONEMAP_SHADER_WGSL: &str = r#"
+pub(crate) const TONEMAP_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>, // exposure, bloom_strength, inv_gamma, direct_encode_srgb
     params1: vec4<f32>, // threshold, knee, fxaa_decode_srgb, 0
@@ -1492,7 +1555,7 @@ fn fs_tonemap_fxaa_prep(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const FXAA_SHADER_WGSL: &str = r#"
+pub(crate) const FXAA_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>,
     params1: vec4<f32>, // z = 1.0 when target_format is sRGB (convert sRGB -> linear)
@@ -1655,6 +1718,11 @@ struct ScenePipelines {
     terrain_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     instanced_pipeline: wgpu::RenderPipeline,
+    /// Phase 202: translucent construction ghosts (FA `SeraphimBuild`): a depth-only pass of the
+    /// instanced shader, then the colour pass alpha-blended on that depth (only the nearest
+    /// surface blends, as FA's `SeraphimBuildDepth` pre-pass does).
+    ghost_depth_pipeline: wgpu::RenderPipeline,
+    ghost_pipeline: wgpu::RenderPipeline,
     shield_pipeline: wgpu::RenderPipeline,
     vfx_pipeline: wgpu::RenderPipeline,
     /// Phase 78: compute-pool particle quads (`vs_particle`, instanced, indirect).
@@ -1865,10 +1933,18 @@ pub(crate) struct GpuSceneResources {
     minimap_bind_group: wgpu::BindGroup,
     hud_icons_bind_group: wgpu::BindGroup,
     hud_font_bind_group: wgpu::BindGroup,
+    /// U-35: the HUD's fallback glyph cache texture and the `(fonts, generation)` it holds.
+    hud_glyph_bind_group: wgpu::BindGroup,
+    hud_glyph_key: Option<(usize, u64)>,
     strat_icons_bind_group: wgpu::BindGroup,
     uniform_only_bg: wgpu::BindGroup,
     vfx_bgl: wgpu::BindGroupLayout,
     vfx_bind_group: wgpu::BindGroup,
+    /// Phase 191: the FA effect texture array was uploaded into these resources (a renderer
+    /// sharing a unit cache with an earlier one still needs its own upload).
+    vfx_array_set: bool,
+    /// Phase 191: the strategic icon atlas was uploaded into these resources.
+    strat_icons_set: bool,
 
     post_single_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
@@ -1950,6 +2026,14 @@ pub(crate) struct GpuSceneResources {
     dyn_decal_bgs: Vec<Option<wgpu::BindGroup>>,
     dyn_decal_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
     pub dyn_decal_rev: u64,
+    /// Phase 219: FA's tarmac pads — texture paths, their bind groups (`None`: not in the
+    /// install), the geometry per texture, and the (pad revision, camera fade) last uploaded.
+    tarmac_textures: Vec<String>,
+    tarmac_bgs: Vec<Option<wgpu::BindGroup>>,
+    tarmac_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
+    pub tarmac_key: (u64, u64),
+    /// The map's pad textures were loaded (once per match).
+    pub tarmac_preloaded: bool,
     /// Phase 153: [`crate::tree_fx::TreeFx::revision`] of the uploaded felled trees.
     pub trees_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -1962,6 +2046,12 @@ pub(crate) struct GpuSceneResources {
     /// Eye of the last [`Self::update_camera`] (prop LOD distances).
     last_eye: [f32; 3],
     unit_batches: Vec<UnitBatchGpu>,
+    /// Phase 202: translucent construction ghosts (FA `SeraphimBuild`), drawn after the units.
+    ghost_batches: Vec<UnitBatchGpu>,
+    /// Phase 220: FA's `PhaseShield` shells (personal shields on the owner's mesh).
+    phase_batches: Vec<UnitBatchGpu>,
+    /// Phase 220: FA shield bubbles and impact sections ([`crate::shield_fx`]).
+    shield_fx: crate::shield_fx::ShieldGpu,
     /// Phase 74: compute-shader frustum + LOD culling into indirect draws (`None` = CPU
     /// fallback through `unit_batches`), and whether this frame's units went through it.
     unit_cull: Option<crate::gpu_cull::GpuCuller>,
@@ -1983,6 +2073,8 @@ pub(crate) struct GpuSceneResources {
     hud_icons: Option<DynamicMeshBuf>,
     hud_text: Option<DynamicMeshBuf>,
     hud_ttf: Option<DynamicMeshBuf>,
+    /// U-35: HUD glyphs from the fallback font chain (drawn after `hud_ttf`).
+    hud_glyph: Option<DynamicMeshBuf>,
     /// Phase 74: minimap dot layers (uploaded when their ids change) and where they are drawn
     /// inside the foreground pass: `(fg index position, first index, count, base vertex)`.
     hud_dots: Option<DynamicMeshBuf>,
@@ -1993,6 +2085,10 @@ pub(crate) struct GpuSceneResources {
     map_size: [f32; 2],
     water_levels: [f32; 3],
     last_view_proj: [[f32; 4]; 4],
+    /// Phase 194: the scene uniforms of the last [`GpuSceneResources::update_camera`]; every
+    /// [`GpuSceneResources::encode_draw`] rewrites them with the current shader clock
+    /// (`eye_pos.w`), so water, wakes, sky cirrus and shields animate with a fixed camera.
+    last_uniforms: Uniforms,
     start_time: Instant,
     /// Pinned shader clock (tests; `FARUST_FIXED_TIME` does the same from the environment).
     fixed_time: Option<f32>,
@@ -2012,6 +2108,8 @@ pub(crate) struct GpuSceneResources {
     shadow_valid: bool,
     refl_valid: bool,
     pending_cascades: Option<crate::shadows::ShadowCascades>,
+    /// Phase 188: ground darkness map of the terrain (content-unit rim light).
+    ground_luma: Option<std::sync::Arc<crate::content_look::GroundLuma>>,
 }
 
 /// Phase 76: what the water path is (re)built from: the map's water data, its water ramp and
@@ -2178,6 +2276,62 @@ fn upload_texture_2d(
         },
         size,
     );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Phase 219: an RGBA8 image (capped to the low-end texture size) with its full box-filtered
+/// mip chain, built off the frame thread ([`crate::tarmacs::decode_textures`]).
+pub(crate) struct MippedRgba {
+    pub base: RgbaImage,
+    pub mips: Vec<(Vec<u8>, u32, u32)>,
+}
+
+impl MippedRgba {
+    pub(crate) fn new(img: &RgbaImage) -> Self {
+        let base = capped_rgba(img).into_owned();
+        let (w, h) = (base.width.max(1), base.height.max(1));
+        let mips = rgba_mip_chain(&base.pixels, w, h, mip_level_count(w, h));
+        Self { base, mips }
+    }
+}
+
+/// Phase 219: a 2D texture with its mip chain (tarmac pads are 1024² and seen from up to
+/// ~165 m, where a single level aliases and reads the whole image).
+fn upload_texture_2d_mipped(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    img: &MippedRgba,
+    format: wgpu::TextureFormat,
+    label: &str,
+) -> wgpu::TextureView {
+    let (w, h) = (img.base.width.max(1), img.base.height.max(1));
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1 + img.mips.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let write = |level: u32, pixels: &[u8], lw: u32, lh: u32| {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * lw), rows_per_image: Some(lh) },
+            wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+        );
+    };
+    write(0, &img.base.pixels, w, h);
+    for (k, (pixels, lw, lh)) in img.mips.iter().enumerate() {
+        write(k as u32 + 1, pixels, *lw, *lh);
+    }
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
@@ -2565,7 +2719,52 @@ fn create_vfx_array_bind_group(
 ) -> wgpu::BindGroup {
     let w = width.max(1);
     let h = height.max(1);
-    let layer_count = layers.len().clamp(1, 256) as u32;
+    // Follow-up to Phase 217: two pages of at most `VFX_TEX_PAGE_LAYERS` layers each (the
+    // second holds one unused layer while the first has room).
+    let page = crate::effects::VFX_TEX_PAGE_LAYERS;
+    let (lo, hi) = layers.split_at(layers.len().min(page));
+    let hi = &hi[..hi.len().min(page)];
+    let view_lo = create_vfx_array_page(device, queue, w, h, lo);
+    let view_hi = create_vfx_array_page(device, queue, w, h, hi);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("vfx_array_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view_lo) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler_clamp) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler_repeat) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view_hi) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&view_lo) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&view_hi) },
+        ],
+    })
+}
+
+/// A fragment-stage `texture_2d_array<f32>` entry of the VFX bind group layout (a sprite page).
+fn vfx_page_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            multisampled: false,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        },
+        count: None,
+    }
+}
+
+/// One VFX sprite array page holding `layers` (at least one layer; a layer of the wrong size
+/// uploads white).
+fn create_vfx_array_page(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    w: u32,
+    h: u32,
+    layers: &[RgbaImage],
+) -> wgpu::TextureView {
+    let layer_count = layers.len().max(1) as u32;
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("vfx_tex_array"),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: layer_count },
@@ -2578,7 +2777,7 @@ fn create_vfx_array_bind_group(
     });
     let expected = (w as usize) * (h as usize) * 4;
     let fallback_pixels = vec![255u8; expected];
-    for (i, img) in layers.iter().take(layer_count as usize).enumerate() {
+    for (i, img) in layers.iter().enumerate() {
         let data = if img.width == w && img.height == h && img.pixels.len() == expected {
             img.pixels.as_slice()
         } else {
@@ -2596,19 +2795,9 @@ fn create_vfx_array_bind_group(
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     }
-    let view = tex.create_view(&wgpu::TextureViewDescriptor {
+    tex.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
-    });
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("vfx_array_bg"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler_clamp) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler_repeat) },
-        ],
     })
 }
 
@@ -3519,6 +3708,59 @@ fn build_scene_pipelines(
         cache: None,
     });
 
+    // Phase 202: the translucent ghost passes (same shader, layout and buffers as the units).
+    let ghost_pass =
+        |label: &str, blend: Option<wgpu::BlendState>, write_mask: wgpu::ColorWrites, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(inst_pl),
+                vertex: wgpu::VertexState {
+                    module: inst_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[vertex_layout.clone(), instance_layout.clone()],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: inst_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: depth_write,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: msaa,
+                multiview: None,
+                cache: None,
+            })
+        };
+    let ghost_depth_pipeline = ghost_pass("ghost_depth_pipeline", None, wgpu::ColorWrites::empty(), true);
+    // Colour blended over the scene; the destination alpha (the water pass's refraction mask)
+    // is kept.
+    let ghost_blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    let ghost_pipeline = ghost_pass("ghost_pipeline", Some(ghost_blend), wgpu::ColorWrites::ALL, false);
+
     let shield_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shield_pipeline"),
         layout: Some(uniform_only_pl),
@@ -3637,6 +3879,8 @@ fn build_scene_pipelines(
         terrain_pipeline,
         water_pipeline,
         instanced_pipeline,
+        ghost_depth_pipeline,
+        ghost_pipeline,
         shield_pipeline,
         vfx_pipeline,
         vfx_particle_pipeline,
@@ -3680,6 +3924,11 @@ fn create_fullscreen_pipeline(
 }
 
 impl GpuSceneResources {
+    /// Phase 188: the terrain's ground darkness map (`None` without splat data).
+    pub(crate) fn ground_luma(&self) -> Option<std::sync::Arc<crate::content_look::GroundLuma>> {
+        self.ground_luma.clone()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         device: &wgpu::Device,
@@ -3974,6 +4223,15 @@ impl GpuSceneResources {
             &sampler_clamp,
             &white_img,
             "hud_font_bg",
+        );
+        let hud_glyph_bind_group = create_rgba_bind_group(
+            device,
+            queue,
+            &bind_group_layout,
+            &uniform_buf,
+            &sampler_clamp,
+            &white_img,
+            "hud_glyph_bg",
         );
         let strat_icons_bind_group = create_rgba_bind_group(
             device,
@@ -4442,16 +4700,7 @@ impl GpuSceneResources {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    },
-                    count: None,
-                },
+                vfx_page_entry(1),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -4464,6 +4713,12 @@ impl GpuSceneResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Follow-up to Phase 217: the second sprite array page (layers 256..).
+                vfx_page_entry(4),
+                // Both pages again for the repeat sampler (one sampler per texture binding, so
+                // the shader translates to GLSL).
+                vfx_page_entry(5),
+                vfx_page_entry(6),
             ],
         });
         let vfx_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4508,6 +4763,8 @@ impl GpuSceneResources {
             &shield_shader,
             &vfx_shader,
         );
+
+        let shield_fx = crate::shield_fx::ShieldGpu::new(device, &uniform_only_bgl, [&mat_bgl, &shadow_bgl, &bone_bgl]);
 
         // Post-processing pipelines: bright-pass -> bloom mip chain -> ACES tonemap (+ gamma) -> optional FXAA
         let post_single_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -4819,6 +5076,11 @@ impl GpuSceneResources {
         let shield_mesh = (sh_vb, sh_ib, sh_indices.len() as u32);
 
         let mut resources = Self {
+            ground_luma: scene
+                .terrain_splat
+                .as_ref()
+                .and_then(crate::content_look::GroundLuma::from_splat)
+                .map(std::sync::Arc::new),
             scene_pipes,
             casters,
             hud_pipeline,
@@ -4855,10 +5117,14 @@ impl GpuSceneResources {
             minimap_bind_group,
             hud_icons_bind_group,
             hud_font_bind_group,
+            hud_glyph_bind_group,
+            hud_glyph_key: None,
             strat_icons_bind_group,
             uniform_only_bg,
             vfx_bgl,
             vfx_bind_group,
+            vfx_array_set: false,
+            strat_icons_set: false,
             post_single_bgl,
             tonemap_bgl,
             post_uniform_buf,
@@ -4915,6 +5181,11 @@ impl GpuSceneResources {
             decal_batches,
             dyn_decal_bgs: Vec::new(),
             dyn_decal_geo: Vec::new(),
+            tarmac_textures: Vec::new(),
+            tarmac_bgs: Vec::new(),
+            tarmac_geo: Vec::new(),
+            tarmac_key: (u64::MAX, 0),
+            tarmac_preloaded: false,
             dyn_decal_rev: u64::MAX,
             trees_rev: u64::MAX,
             static_overlay,
@@ -4923,6 +5194,9 @@ impl GpuSceneResources {
             device: device.clone(),
             last_eye: camera.eye_position(),
             unit_batches: Vec::new(),
+            ghost_batches: Vec::new(),
+            phase_batches: Vec::new(),
+            shield_fx,
             unit_cull: None,
             unit_cull_active: false,
             particles: None,
@@ -4938,6 +5212,7 @@ impl GpuSceneResources {
             hud_icons: None,
             hud_text: None,
             hud_ttf: None,
+            hud_glyph: None,
             hud_dots: None,
             hud_dot_ids: Vec::new(),
             hud_dot_draws: Vec::new(),
@@ -4945,6 +5220,7 @@ impl GpuSceneResources {
             map_size,
             water_levels,
             last_view_proj: uniforms.view_proj,
+            last_uniforms: uniforms,
             start_time,
             fixed_time: None,
             queue: queue.clone(),
@@ -5112,6 +5388,8 @@ impl GpuSceneResources {
         reflection: Option<&crate::gpu_cull::CullView>,
         pool: Option<&crate::jobs::WorkerPool>,
     ) {
+        self.set_ghost_batches(device, list, templates);
+        self.set_phase_batches(device, list, templates);
         if let Some(c) = self.unit_cull.as_mut() {
             let shadow = &shadow[..shadow.len().min(crate::shadows::MAX_CASCADES)];
             self.cull_shadow_views = shadow.len() as u32;
@@ -5176,6 +5454,76 @@ impl GpuSceneResources {
             None => refl.clear(),
         }
         self.refl_unit_batches = Some(refl);
+    }
+
+    /// Phase 202: uploads `list`'s translucent construction ghosts, one batch per template, in
+    /// list order (sorted by template so equal meshes share a draw).
+    fn set_ghost_batches(
+        &mut self,
+        device: &wgpu::Device,
+        list: &crate::gpu_cull::UnitDrawList,
+        templates: &std::collections::BTreeMap<String, GpuMeshTemplate>,
+    ) {
+        if list.translucent.is_empty() && self.ghost_batches.is_empty() {
+            return;
+        }
+        let mut per: std::collections::BTreeMap<u32, Vec<GpuUnitInstance>> = std::collections::BTreeMap::new();
+        for (b, inst) in &list.translucent {
+            per.entry(*b).or_default().push(*inst);
+        }
+        let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = per
+            .iter()
+            .filter_map(|(b, insts)| {
+                let key = list.keys.get(*b as usize)?;
+                Some((templates.get(key)?, insts.as_slice()))
+            })
+            .collect();
+        fill_unit_batches(device, &self.queue, &mut self.ghost_batches, batches);
+    }
+
+    /// Phase 220: uploads `list`'s `PhaseShield` shells, one batch per template.
+    fn set_phase_batches(
+        &mut self,
+        device: &wgpu::Device,
+        list: &crate::gpu_cull::UnitDrawList,
+        templates: &std::collections::BTreeMap<String, GpuMeshTemplate>,
+    ) {
+        if list.phase_shell.is_empty() {
+            self.phase_batches.clear();
+            return;
+        }
+        let mut per: std::collections::BTreeMap<u32, Vec<GpuUnitInstance>> = std::collections::BTreeMap::new();
+        for (b, inst) in list.phase_shell_instances() {
+            per.entry(b).or_default().push(inst);
+        }
+        let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = per
+            .iter()
+            .filter_map(|(b, insts)| {
+                let key = list.keys.get(*b as usize)?;
+                Some((templates.get(key)?, insts.as_slice()))
+            })
+            .collect();
+        fill_unit_batches(device, &self.queue, &mut self.phase_batches, batches);
+    }
+
+    /// Phase 220: this frame's FA shield bubbles and impact sections; uploads the FA art the
+    /// first time it is given.
+    pub(crate) fn set_shield_fx(
+        &mut self,
+        device: &wgpu::Device,
+        f: &crate::shield_fx::FrameState,
+        assets: Option<&crate::shield_fx::ShieldAssets>,
+    ) {
+        if let Some(a) = assets
+            && !self.shield_fx.has_assets()
+        {
+            let queue = self.queue.clone();
+            self.shield_fx.upload_assets(device, &queue, a);
+        }
+        if self.shield_fx.has_assets() {
+            self.shield_fx.ensure_pipelines(device, self.active_aa.sample_count());
+        }
+        self.shield_fx.set_instances(device, f);
     }
 
     /// Phase 75: cull views of this frame's shadow cascades for `camera` (empty when shadows
@@ -5472,6 +5820,36 @@ impl GpuSceneResources {
         DynamicMeshBuf::upload(&mut self.hud_ttf, device, &self.queue, verts, indices, "hud_ttf");
     }
 
+    /// U-35: the HUD's fallback-font glyphs (textured with [`Self::sync_hud_glyph_texture`]).
+    pub(crate) fn set_hud_glyphs(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {
+        DynamicMeshBuf::upload(&mut self.hud_glyph, device, &self.queue, verts, indices, "hud_glyph");
+    }
+
+    /// U-35: uploads `fonts`' fallback glyph cache when it changed since the last upload.
+    pub(crate) fn sync_hud_glyph_texture(
+        &mut self,
+        device: &wgpu::Device,
+        fonts: &std::sync::Arc<crate::ui_kit::Fonts>,
+    ) {
+        let id = std::sync::Arc::as_ptr(fonts) as usize;
+        let have = self.hud_glyph_key;
+        let Some(Some((generation, img))) = fonts
+            .with_glyph_cache(|img, generation| (have != Some((id, generation))).then(|| (generation, img.clone())))
+        else {
+            return;
+        };
+        self.hud_glyph_bind_group = create_rgba_bind_group(
+            device,
+            &self.queue,
+            &self.bind_group_layout,
+            &self.uniform_buf,
+            &self.sampler_clamp,
+            &img,
+            "hud_glyph_tex",
+        );
+        self.hud_glyph_key = Some((id, generation));
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn set_hud(
         &mut self,
@@ -5605,6 +5983,61 @@ impl GpuSceneResources {
             .collect();
         self.dyn_decal_geo = (0..images.len()).map(|_| None).collect();
         self.dyn_decal_rev = u64::MAX;
+    }
+
+    /// Phase 219: the tarmac texture paths uploaded so far (in bind-group order).
+    pub(crate) fn tarmac_textures(&self) -> &[String] {
+        &self.tarmac_textures
+    }
+
+    /// Phase 219: adds tarmac textures (`None`: missing in the install, nothing drawn).
+    pub(crate) fn add_tarmac_textures(&mut self, device: &wgpu::Device, textures: Vec<(String, Option<MippedRgba>)>) {
+        for (path, img) in textures {
+            let label = format!("tarmac_{}", self.tarmac_bgs.len());
+            let bg = img.as_ref().map(|img| {
+                let view =
+                    upload_texture_2d_mipped(device, &self.queue, img, wgpu::TextureFormat::Rgba8UnormSrgb, &label);
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&label),
+                    layout: &self.bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler_clamp),
+                        },
+                    ],
+                })
+            });
+            self.tarmac_textures.push(path);
+            self.tarmac_bgs.push(bg);
+            self.tarmac_geo.push(None);
+        }
+        self.tarmac_key = (u64::MAX, 0);
+    }
+
+    /// Phase 219: replaces the tarmac geometry (one mesh per texture, in texture order).
+    pub(crate) fn set_tarmac_geometry(
+        &mut self,
+        device: &wgpu::Device,
+        meshes: &[(Vec<crate::scene::GpuVertex>, Vec<u32>)],
+    ) {
+        for (slot, (vertices, indices)) in self.tarmac_geo.iter_mut().zip(meshes) {
+            *slot = (!indices.is_empty()).then(|| {
+                let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("tarmac_vb"),
+                    contents: bytemuck::cast_slice(vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("tarmac_ib"),
+                    contents: bytemuck::cast_slice(indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                (vb, ib, indices.len() as u32)
+            });
+        }
     }
 
     /// Phase 41: replaces the geometry of dynamic decal `kind`.
@@ -5810,6 +6243,11 @@ impl GpuSceneResources {
             height,
             layers,
         );
+        self.vfx_array_set = true;
+    }
+
+    pub(crate) fn has_vfx_texture_array(&self) -> bool {
+        self.vfx_array_set
     }
 
     #[allow(dead_code)] // the living battlefield uploads segments
@@ -5859,6 +6297,11 @@ impl GpuSceneResources {
             img,
             "strat_icons_tex",
         );
+        self.strat_icons_set = true;
+    }
+
+    pub(crate) fn has_strategic_icons_texture(&self) -> bool {
+        self.strat_icons_set
     }
 
     pub(crate) fn set_hud_strategic_icons(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {
@@ -5959,6 +6402,12 @@ impl GpuSceneResources {
     }
 
     /// Whether the Phase 76 water path runs for this map (quality on and the map has water).
+    /// Phase 194: water animated by the shader clock is on screen (Water II in the view, or the
+    /// pre-Phase-76 water, which is drawn whenever the map has water).
+    pub(crate) fn surface_animating(&self) -> bool {
+        self.water_draw.is_some() && (self.water2.is_none() || self.water_visible)
+    }
+
     pub(crate) fn water2_active(&self) -> bool {
         self.water2.is_some() && self.water_draw.is_some()
     }
@@ -6029,7 +6478,7 @@ impl GpuSceneResources {
         let Some(shore) = self.water2.as_ref().and_then(|w| w.shore.as_ref()) else {
             return;
         };
-        let t = self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
+        let t = self.shader_time();
         let budget = crate::shore_waves::BUDGET[usize::from(self.water_quality == WaterQuality::High)];
         let cap = (budget as f32 * crate::low_end::fx_scale().min(1.0)) as usize;
         let focus = [camera.target[0], camera.target[2]];
@@ -6166,9 +6615,44 @@ impl GpuSceneResources {
         }
     }
 
+    /// Shader clock (seconds): the pinned time (tests, clip renders, `FARUST_FIXED_TIME`) or
+    /// wall-clock seconds since the renderer was built. It never depends on the camera or on
+    /// the sim, so water keeps moving while the game is paused or at speed 0.
+    pub(crate) fn shader_time(&self) -> f32 {
+        self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32())
+    }
+
+    /// Phase 194: rewrites the scene uniforms (and the mirrored ones of the water reflection)
+    /// with the current shader clock. Before this the clock was only written by
+    /// [`Self::update_camera`], which the play loop calls when the camera moves: the water,
+    /// wakes, shore foam, sky cirrus and shield bands stood still unless the player scrolled.
+    pub(crate) fn refresh_shader_time(&mut self, queue: &wgpu::Queue) {
+        let t = self.shader_time();
+        if self.last_uniforms.eye_pos[3].to_bits() == t.to_bits() {
+            return;
+        }
+        self.last_uniforms.eye_pos[3] = t;
+        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.last_uniforms));
+        if self.water_visible
+            && let Some(w) = self.water2.as_ref()
+        {
+            let mut ru = self.last_uniforms;
+            ru.view_proj = crate::water::reflection_view_proj(&ru.view_proj, w.elevation);
+            ru.eye_pos[1] = 2.0 * w.elevation - ru.eye_pos[1];
+            queue.write_buffer(&w.refl_uniform_buf, 0, bytemuck::bytes_of(&ru));
+        }
+    }
+
+    /// Phase 194: the shader clock the last encoded frame used (tests).
+    #[allow(dead_code)]
+    pub(crate) fn frame_shader_time(&self) -> f32 {
+        self.last_uniforms.eye_pos[3]
+    }
+
     pub(crate) fn update_camera(&mut self, queue: &wgpu::Queue, camera: &OrbitCamera) {
-        let t = self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
+        let t = self.shader_time();
         let uniforms = make_uniforms(camera, &self.lighting, self.map_size, self.water_levels, t, self.shadow_params);
+        self.last_uniforms = uniforms;
         self.last_view_proj = uniforms.view_proj;
         self.last_eye = crate::mesh_lod::lod_eye(camera);
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
@@ -6382,10 +6866,12 @@ impl GpuSceneResources {
         target_view: &wgpu::TextureView,
         clear_color: [f64; 4],
     ) {
+        // Phase 194: the shader clock advances every frame, not only on camera moves.
+        let queue = self.queue.clone();
+        self.refresh_shader_time(&queue);
         // Phase 94: half-rate shadow / reflection passes.
         let (shadow_due, refl_due) = self.half_rate_due();
         if shadow_due && let Some(c) = self.pending_cascades.take() {
-            let queue = self.queue.clone();
             self.apply_cascades(&queue, c);
         }
         self.frame_no += 1;
@@ -6568,6 +7054,23 @@ impl GpuSceneResources {
                 }
             }
         }
+        // Phase 219: FA's tarmac pads, over the map decals and under the contact shadows and
+        // the dynamic marks.
+        if self.tarmac_geo.iter().any(Option::is_some) {
+            rpass.set_pipeline(&self.scene_pipes.decal_pipeline);
+            if self.shadow_quality.enabled() {
+                rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            }
+            for (geo, bg) in self.tarmac_geo.iter().zip(&self.tarmac_bgs) {
+                if let (Some((vb, ib, n)), Some(bg)) = (geo, bg) {
+                    rpass.set_bind_group(0, bg, &[]);
+                    rpass.set_vertex_buffer(0, vb.slice(..));
+                    rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    st.add(*n, 1);
+                    rpass.draw_indexed(0..*n, 0, 0..1);
+                }
+            }
+        }
         // Phase 153: contact shadows (shadows off only) under the dynamic marks, with the
         // footprint kind's soft `scorch_mark` texture.
         if let (Some((vb, ib, n)), Some(Some(bg))) = (
@@ -6590,7 +7093,8 @@ impl GpuSceneResources {
             if self.shadow_quality.enabled() {
                 rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
             }
-            for k in [3usize, 2, 1, 0] {
+            // Phase 207: the permanent nuke marks first (under craters, scorches and treads).
+            for k in (crate::decals::NUKE_BASE..crate::decals::KINDS).chain([3usize, 2, 1, 0]) {
                 if let (Some(Some((vb, ib, n))), Some(Some(bg))) =
                     (self.dyn_decal_geo.get(k), self.dyn_decal_bgs.get(k))
                 {
@@ -6637,6 +7141,42 @@ impl GpuSceneResources {
                     c.draw(&mut rpass, d);
                 }
                 st.cull_candidates = u64::from(c.candidates());
+            }
+        }
+        // Phase 202: translucent construction ghosts (FA `SeraphimBuild`): depth first, then
+        // the colour blended on the nearest surface.
+        if !self.ghost_batches.is_empty() {
+            rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            rpass.set_bind_group(2, &self.bone_bind_group, &[]);
+            for pipe in [&self.scene_pipes.ghost_depth_pipeline, &self.scene_pipes.ghost_pipeline] {
+                rpass.set_pipeline(pipe);
+                for (vb, ib, idx_n, bg, inst_b, inst_n) in &self.ghost_batches {
+                    st.unit_batches += 1;
+                    rpass.set_bind_group(0, bg, &[]);
+                    rpass.set_vertex_buffer(0, vb.slice(..));
+                    rpass.set_vertex_buffer(1, inst_b.slice(..));
+                    rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    st.add(*idx_n, *inst_n);
+                    rpass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+                }
+            }
+        }
+        // Phase 220: FA `PhaseShield` shells over the units that carry a personal shield.
+        if !self.phase_batches.is_empty()
+            && let Some((pipe, tex_bg)) = self.shield_fx.phase()
+        {
+            rpass.set_pipeline(pipe);
+            rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            rpass.set_bind_group(2, &self.bone_bind_group, &[]);
+            rpass.set_bind_group(3, tex_bg, &[]);
+            for (vb, ib, idx_n, bg, inst_b, inst_n) in &self.phase_batches {
+                st.unit_batches += 1;
+                rpass.set_bind_group(0, bg, &[]);
+                rpass.set_vertex_buffer(0, vb.slice(..));
+                rpass.set_vertex_buffer(1, inst_b.slice(..));
+                rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(*idx_n, *inst_n);
+                rpass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
             }
         }
 
@@ -6760,6 +7300,8 @@ impl GpuSceneResources {
                 rpass.draw_indexed(0..self.shield_mesh.2, 0, 0..*inst_n);
             }
         }
+        // Phase 220: FA shield bubbles and impact sections.
+        self.shield_fx.draw(&mut rpass, &self.uniform_only_bg, &mut |i, n| st.add(i, n));
 
         // Phase 78: compute-pool particles (one indirect draw), then the CPU-built VFX segments
         // (CPU-fallback particles, streaks, glows, beams, trails).
@@ -6791,12 +7333,14 @@ impl GpuSceneResources {
         let hud_icons = self.hud_icons.as_ref().and_then(DynamicMeshBuf::active);
         let hud_text = self.hud_text.as_ref().and_then(DynamicMeshBuf::active);
         let hud_ttf = self.hud_ttf.as_ref().and_then(DynamicMeshBuf::active);
+        let hud_glyph = self.hud_glyph.as_ref().and_then(DynamicMeshBuf::active);
         let has_hud = self.hud_strat_icons.is_some()
             || hud_minimap.is_some()
             || hud_bg.is_some()
             || hud_icons.is_some()
             || hud_text.is_some()
-            || hud_ttf.is_some();
+            || hud_ttf.is_some()
+            || hud_glyph.is_some();
         let mut post_begin_written = false;
         let post_ts = |is_begin: bool, is_end: bool| -> Option<wgpu::RenderPassTimestampWrites<'_>> {
             if !is_begin && !is_end {
@@ -7028,6 +7572,13 @@ impl GpuSceneResources {
                     st.add(n, 1);
                     hpass.draw_indexed(0..n, 0, 0..1);
                 }
+            }
+            if let Some((vb, ib, n)) = hud_glyph {
+                hpass.set_bind_group(0, &self.hud_glyph_bind_group, &[]);
+                hpass.set_vertex_buffer(0, vb.slice(..));
+                hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(n, 1);
+                hpass.draw_indexed(0..n, 0, 0..1);
             }
         }
 
@@ -8014,6 +8565,220 @@ mod tests {
         // Both levels are on screen (the band dithers between them): not a plain LOD0 image.
         scene.prop_batches.iter_mut().for_each(|b| b.lods = Default::default());
         assert!(render(&scene, false) != cpu, "the LOD band did not change the image");
+    }
+
+    /// Follow-up to Phase 217: a sprite in the second array page (layer ≥ 256) draws exactly as
+    /// the same image in the first page, and a different image draws differently.
+    #[test]
+    fn vfx_sprite_in_second_array_page_draws_like_the_first() {
+        let instance = crate::gpu_ctx::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping VFX page test: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping VFX page test: no device");
+            return;
+        };
+        let (scene, camera) = synthetic_shadow_scene();
+        let (w, h) = (160u32, 100u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "vfx_page_test",
+        );
+        // 8×8 layers: a red / blue checker at layers 3 and 300, solid green at 4, 44, 299 and
+        // 301 (an off-by-one page split or a clamped index lands there), grey elsewhere.
+        let sprite =
+            |f: &dyn Fn(usize) -> [u8; 4]| RgbaImage { width: 8, height: 8, pixels: (0..64).flat_map(f).collect() };
+        let checker = sprite(&|i| if (i % 8 + i / 8) % 2 == 0 { [230, 20, 20, 255] } else { [20, 20, 230, 255] });
+        let mut layers = vec![sprite(&|_| [128, 128, 128, 255]); 310];
+        for l in [4, 44, 299, 301] {
+            layers[l] = sprite(&|_| [20, 230, 20, 255]);
+        }
+        layers[3] = checker.clone();
+        layers[300] = checker;
+        let render = |layer: u32| -> Vec<u8> {
+            let mut r = GpuSceneResources::new_with_shadows(
+                &device,
+                &queue,
+                &scene,
+                format,
+                w,
+                h,
+                false,
+                &camera,
+                ShadowQuality::Off,
+            );
+            r.set_fixed_time(Some(3.0));
+            r.set_vfx_texture_array(&device, &queue, 8, 8, &layers);
+            let [x, y, z] = camera.target;
+            let v = |dx: f32, dz: f32, u: f32, t: f32| crate::vfx::VfxVertex {
+                position: [x + dx, y + 0.5, z + dz],
+                uv: [u, t],
+                color: [1.0, 1.0, 1.0, 1.0],
+                mode: 4.0,
+                tex_layer: layer,
+            };
+            let quad = [
+                v(-15.0, -15.0, 0.0, 0.0),
+                v(15.0, -15.0, 1.0, 0.0),
+                v(15.0, 15.0, 1.0, 1.0),
+                v(-15.0, 15.0, 0.0, 1.0),
+            ];
+            r.set_vfx(&device, &quad, &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]);
+            r.update_camera(&queue, &camera);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            (0..h as usize)
+                .flat_map(|row| data[row * padded as usize..row * padded as usize + (w * 4) as usize].to_vec())
+                .collect()
+        };
+        let (low, high, green) = (render(3), render(300), render(4));
+        assert!(low == high, "layer 300 (second page) draws differently from the same image at layer 3");
+        assert!(low != green, "the sprite quad is not on screen");
+    }
+
+    /// Phase 194 regression: the water moved only while the camera scrolled, because the shader
+    /// clock (`eye_pos.w`) was written by `update_camera` alone. Two frames one second apart
+    /// with a fixed camera (uploaded once) must differ on the water, at every water quality.
+    #[test]
+    fn water_moves_with_a_fixed_camera() {
+        let instance = crate::gpu_ctx::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping water clock test: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping water clock test: no device");
+            return;
+        };
+        let (w, h) = (320u32, 200u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let msaa4 = hdr_msaa4_supported(&adapter);
+        let (scene, camera) = synthetic_water_scene();
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "water_clock_test",
+        );
+        let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let render = |r: &mut GpuSceneResources| -> Vec<u8> {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for row in 0..h as usize {
+                px.extend_from_slice(&data[row * padded as usize..row * padded as usize + (w * 4) as usize]);
+            }
+            px
+        };
+        for q in [WaterQuality::Off, WaterQuality::Low, WaterQuality::High] {
+            let mut r = GpuSceneResources::new_with_shadows(
+                &device,
+                &queue,
+                &scene,
+                format,
+                w,
+                h,
+                msaa4,
+                &camera,
+                ShadowQuality::High,
+            );
+            r.set_water_quality(&device, q);
+            r.set_fixed_time(Some(3.0));
+            // The camera is uploaded once; nothing else touches it between the frames.
+            r.update_camera(&queue, &camera);
+            let a = render(&mut r);
+            let a_again = render(&mut r);
+            assert!(a == a_again, "{q:?}: same clock, same camera, different frames");
+            r.set_fixed_time(Some(4.0));
+            let b = render(&mut r);
+            let changed = (0..(w * h) as usize).filter(|i| a[i * 4..i * 4 + 3] != b[i * 4..i * 4 + 3]).count();
+            eprintln!("{q:?}: {changed} px changed between t=3 s and t=4 s");
+            // The synthetic wave texture is almost flat: the old water moves a few hundred
+            // pixels, Water II thousands; a frozen clock moves none.
+            assert!(
+                changed > 100,
+                "{q:?}: water frames one second apart with a fixed camera are (nearly) identical ({changed} px)"
+            );
+            assert_eq!(r.frame_shader_time(), 4.0, "{q:?}: the frame did not pick up the clock");
+        }
     }
 
     #[test]

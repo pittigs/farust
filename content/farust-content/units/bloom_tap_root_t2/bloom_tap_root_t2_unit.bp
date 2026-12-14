@@ -14,6 +14,45 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'bloom_tap_root',
         UniformScale = 1.25,
+        IdleLife = {
+            IdleClip = true,
+            Rotators = {
+                {
+                    Bone = 'collar_ring',
+                    Axis = 'y',
+                    Speed = 40,
+                    Accel = 20,
+                    When = 'Active',
+                },
+                {
+                    Bone = 'drill',
+                    Axis = 'y',
+                    Speed = 60,
+                    Accel = 30,
+                    When = 'Active',
+                },
+            },
+            Sliders = {
+                {
+                    Bone = 'pump_bulb',
+                    Goal = { 0, 0.04, 0 },
+                    Speed = 0.05,
+                    Mode = 'PingPong',
+                    When = 'Active',
+                },
+            },
+            Effects = {
+                {
+                    Bone = 'cap_spire',
+                    Kind = 'Motes',
+                    Color = { 0.62, 1, 0.48 },
+                    Scale = 0.45,
+                    Offset = { 0, 0.15, 0 },
+                    Rate = 1.6,
+                    When = 'Active',
+                },
+            },
+        },
     },
     Economy = {
         BuildCostMass = 900,

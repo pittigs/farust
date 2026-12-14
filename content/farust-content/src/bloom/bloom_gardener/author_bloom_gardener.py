@@ -428,19 +428,15 @@ def write_sounds():
 
 
 def main():
-    rig = build_rig()
-    mesh = build_mesh(rig)
-    clips = make_clips(rig)
-    tris, verts = bc.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py")
-    write_textures()
+    # Phase 185: the mesh, rig, clips and textures come from kit/author_bloom185.py (the code
+    # above is the Phase 124 art, kept for reference); this script keeps the icons and sounds.
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "kit"))
+    import author_bloom185  # noqa: E402
+
+    author_bloom185.author(ID)
     bc.write_icons(HERE, ID, "commander", "cmd", tier=0, comment="Bloom ACU leaf shield with crown notch, commander star")
     write_sounds()
-    lo, hi = mesh.bounds()
-    print(
-        f"{ID}: {tris} triangles, {verts} vertices, {len(rig.bones)} bones, "
-        f"bounds {hi[0]-lo[0]:.2f}x{hi[1]-lo[1]:.2f}x{hi[2]-lo[2]:.2f} (y={lo[1]:.3f}..{hi[1]:.3f}), "
-        f"clips {[c[0] for c in clips]}"
-    )
+
 
 
 if __name__ == "__main__":

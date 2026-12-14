@@ -43,6 +43,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_reef_titan_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_reef_titan_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_reef_titan_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_reef_titan_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_reef_titan_move.sca', Loop = true },
         },
@@ -51,10 +52,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_reef_titan_select.wav',
     },
-    SizeX = 0.832, SizeY = 1.069, SizeZ = 2.5,
+    SizeX = 1.011, SizeY = 1.307, SizeZ = 2.732,
     Import = {
         Source = 'bloom_reef_titan.glb',
-        SourceSha256 = 'e32904e129769d0eb332518c9ac95bdd066d8b2577b7839b4b66d27124351d5e',
+        SourceSha256 = '5c6e6198e417163187e3b823fb1b0c5b820b0ecec53dedc72a12618082e32219',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

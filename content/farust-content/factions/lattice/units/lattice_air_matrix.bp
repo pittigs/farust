@@ -41,6 +41,7 @@ UnitBlueprint {
         },
         AnimationIdle = 'factions/lattice/anims/lattice_air_matrix_idle.sca',
         Clips = {
+            { Name = 'build', File = 'factions/lattice/anims/lattice_air_matrix_build.sca', Loop = true },
             { Name = 'death', File = 'factions/lattice/anims/lattice_air_matrix_death.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_air_matrix_idle.sca', Loop = true },
         },
@@ -49,10 +50,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_air_matrix_select.wav',
     },
-    SizeX = 1.9, SizeY = 1.344, SizeZ = 1.9,
+    SizeX = 2.01, SizeY = 1.32, SizeZ = 1.848,
     Import = {
         Source = 'lattice_air_matrix.glb',
-        SourceSha256 = 'da440dd3a3597f1e698567b3206cd172a551b392cbf8d36181ef0151b0fc3881',
+        SourceSha256 = 'c64a0b15e3f088ddae73291fd626ca74deb2de824c99ecd3e978e02dd1e59813',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

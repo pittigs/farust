@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 """Authoring script for `lattice_walker_node` — Walker Node (The Lattice T1 mobile node).
 
-Original design from docs/ART_STYLE.md §4.6 & docs/art/lattice.svg hero callout:
-  "tall tripod tensegrity walker holding one ring around a tumbling octahedral
-  core; a short light emitter on the core" — 1.0 front ring segments + cap collar
-  carry the army colour (~22% top-projected area), resting on three slender splayed
-  tensegrity legs with palladium tension struts.
+Phase 187 rebuild on the art standard (`lattice187` archetypes over `artkit` and the Phase 184
+section of lattice_common). Original design from docs/ART_STYLE.md §4.6: "tall tripod
+tensegrity walker holding one ring around a tumbling octahedral core; a short light emitter on
+the core".
 
-Outputs (next to this script):
-  lattice_walker_node.glb                   mesh, rig (11 bones), idle/move/fire/death
-  lattice_walker_node_albedo_team.png       256x256 sRGB albedo + linear team mask
-  lattice_walker_node_rme.png               256x256 roughness / metallic / emissive / AO
-  lattice_walker_node_normal.png            128x128 tangent-space normal map
-  lattice_walker_node_icon_rest.{svg,png}   32x32 strategic icon (hollow double diamond + linked rings + T1 pip)
-  lattice_walker_node_icon_sel.{svg,png}    32x32 selected icon
-  lattice_walker_node_fire.wav              light harmonic emitter pulse
-  lattice_walker_node_move.wav              tripod tensegrity step & node hum (loop)
-  lattice_walker_node_select.ogg            harmonic field chime
+- Three splayed tensegrity legs (`leg_fl`, `leg_fr`, `leg_rear`, hip `_01` / knee `_02`) on a
+  dark basalt hub (`body`); the feet stay planted while it walks (two-bone IK).
+- The head is the turret (`turret`): an octahedral shell with team panes on its upper facets,
+  three slate cradle ribs up to a team collar and a lens apex, a tumbling crystal heart (`core`)
+  inside and one segmented field ring (`ring_01`) around it.
+- A short emitter pod (`turret_pitch`) under the core's nose with a palladium lens rod
+  (`barrel`, engine recoil) and `muzzle_01` at its tip.
 
-Licence: CC-BY-SA-4.0 (see ../../../CREDITS.toml).
+Clips: idle (ring turns, core tumbles), move (planted-foot tripod gait), fire (the pod kicks
+up, the ring snaps), death (legs fold, the head drops). CC-BY-SA-4.0.
 """
 
 import math
@@ -28,202 +25,161 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(HERE))
-import lattice_common as lc
+import lattice187 as L  # noqa: E402
 
+lc = L.lc
+ak = L.ak
 ID = "lattice_walker_node"
-A = lc.ATLAS
+SEED = 7111
 
-# Three tripod legs at 120 deg: front-left (+60), front-right (-60), rear (180)
-LEGS = [
-    ("leg_fl", math.radians(60.0)),
-    ("leg_fr", math.radians(-60.0)),
-    ("leg_rear", math.radians(180.0)),
-]
-
-HIP_R, HIP_Y = 0.08, 0.72
-KNEE_R, KNEE_Y = 0.22, 0.42
-FOOT_R, FOOT_Y = 0.32, 0.0
-CORE_Y = 0.96
-
-_bones = [
-    ("root", None, [0.0, 0.0, 0.0]),
-    ("body", "root", [0.0, HIP_Y, 0.0]),
-]
-for _name, _ang in LEGS:
-    _bones.append((_name + "_01", "body", lc.radial(_ang, HIP_R, HIP_Y)))
-    _bones.append((_name + "_02", _name + "_01", lc.radial(_ang, KNEE_R, KNEE_Y)))
-_bones.extend([
-    ("ring_01", "body", [0.0, CORE_Y - 0.04, 0.0]),
-    ("core", "body", [0.0, CORE_Y, 0.0]),
-    ("muzzle_01", "core", [0.0, CORE_Y, 0.16]),
-])
-
-RIG = lc.Rig(_bones)
+HIP_Y = 0.6
+CORE_Y = 0.86
+LEGS = L.Legs([("leg_fl", math.radians(60.0)), ("leg_fr", math.radians(-60.0)), ("leg_rear", math.pi)],
+              hip_r=0.1, hip_y=HIP_Y, knee_r=0.28, knee_y=0.5, foot_r=0.4)
+R = 0.13          # core shell radius
+EMIT_Z = 0.14
 
 
-def build_mesh():
-    m = lc.Mesh(RIG)
+def build_rig():
+    rig = ak.Rig()
+    rig.add("root", None, [0.0, 0.0, 0.0])
+    rig.add("body", "root", [0.0, HIP_Y, 0.0])
+    LEGS.add_bones(rig)
+    rig.add("turret", "body", [0.0, CORE_Y, 0.0])
+    rig.add("ring_01", "turret", [0.0, CORE_Y - 0.02, 0.0])
+    rig.add("core", "turret", [0.0, CORE_Y, 0.0])
+    rig.add("turret_pitch", "turret", [0.0, CORE_Y - 0.07, EMIT_Z])
+    rig.add("barrel", "turret_pitch", [0.0, CORE_Y - 0.07, EMIT_Z + 0.1])
+    rig.add("muzzle_01", "barrel", [0.0, CORE_Y - 0.07, 0.47])
+    return rig
 
-    # --- Central basalt pelvic hub & open 3-prong ceramic cradle (`body`) ---
-    hub_rings = [
-        (lc.ngon_2d(4, 0.09, phase=0.0), 0.64),
-        (lc.ngon_2d(4, 0.14, phase=0.0), 0.72),
-        (lc.ngon_2d(4, 0.10, phase=0.0), 0.79),
-    ]
-    lc.poly_prism(m, hub_rings, A["basalt"], "body", uv_top=A["ceramic"], uv_bot=A["basalt"], smooth=True)
 
-    # Three slender open ceramic/palladium upper ribs curving up past the core to hold the cap collar
-    for _, ang in LEGS:
-        p0 = lc.radial(ang, 0.10, 0.75)
-        p1 = lc.radial(ang, 0.21, 1.00)
-        p2 = lc.radial(ang, 0.09, 1.24)
-        lc.strut(m, [p0, p1, p2], [0.024, 0.022, 0.018], A["palladium"], "body", sides=4)
+def build_mesh(rig, lod=0):
+    m = ak.HMesh(rig)
+    # --- Hub: an inverted hexagonal basalt pyramid with a slate deck and a glow seam ---
+    hub = L.hexo(0.13, phase=math.pi / 6.0)
+    ak.prism(m, L.down([0.0, HIP_Y + 0.02, 0.0]), hub, 0.0, 0.12, L.BASALT, L.CIRCUIT, "body", top_scale=0.35,
+             smooth=L.HARD, side_mats=[L.BASALT, L.DARK] * 3 if lod == 0 else None)
+    ak.prism(m, L.F([0.0, HIP_Y + 0.02, 0.0]), hub, 0.0, 0.05, L.SLATE, L.TEAM_B, "body", top_scale=0.72,
+             bevel=L.lv(lod, 0.012, 0.0), smooth=L.HARD, bottom=False)
+    if lod < 2:
+        ak.prism(m, L.F([0.0, HIP_Y + 0.005, 0.0]), L.scaled(hub, 1.04), 0.0, 0.012, L.GLOW, L.SEAM, "body", smooth=L.HARD,
+                 bottom=False)
+    # Neck: a short palladium post from the hub into the head.
+    if lod < 3:
+        L.strut(m, "body", [0.0, HIP_Y + 0.06, 0.0], [0.0, CORE_Y - R * 1.1, 0.0], 0.035, lod, mat=L.BASALT)
 
-    # Signature team-coloured cap collar perched atop the open node frame (matches lattice.svg!)
-    cap_rings = [
-        (lc.ngon_2d(4, 0.10, phase=math.pi / 4.0), 1.22),
-        (lc.ngon_2d(4, 0.16, phase=math.pi / 4.0), 1.29),
-        (lc.ngon_2d(4, 0.12, phase=math.pi / 4.0), 1.36),
-    ]
-    lc.poly_prism(m, cap_rings, A["ceramic"], "body", uv_top=A["team_framed"], uv_bot=A["basalt"], smooth=True)
-    lc.octahedron(m, [0.0, 1.39, 0.0], (0.028, 0.048, 0.028), A["glow_violet"], "body")
+    # --- Legs ---
+    LEGS.mesh(m, 0.03, lod, mats=(L.TEAM_B, L.BASALT), foot_r=0.05)
 
-    # --- Single T1 orbital field ring (`ring_01`) with bold front team-colour arc ---
-    ring_tilt = lc.quat_axis([1, 0, 0], math.radians(10.0))
-    lc.torus_ring(
-        m, [0.0, CORE_Y - 0.04, 0.0], major_r=0.34, minor_rx=0.038, minor_ry=0.024,
-        uv_rect=A["ring_team"], bone="ring_01", major_segs=18, minor_segs=5, rot=ring_tilt,
-    )
+    # --- Head (turret): octahedral shell, cradle ribs, team collar, lens apex ---
+    c = [0.0, CORE_Y, 0.0]
+    L.octa(m, "turret", c, R, lod, h=R * 1.25, mats=(L.TEAM, L.TEAM_B, L.TEAM, L.BASALT))
+    top_y = CORE_Y + R * 1.25
+    collar = L.hexo(0.1)
+    ak.prism(m, L.F([0.0, top_y + 0.04, 0.0]), collar, 0.0, 0.05, L.CER_A, L.TEAM, "turret", top_scale=0.6,
+             bevel=L.lv(lod, 0.01, 0.0), smooth=L.HARD, side_mats=[L.CER_A, L.CER_B] * 3 if lod == 0 else None)
+    if lod < 3:
+        ak.prism(m, L.down([0.0, top_y + 0.04, 0.0]), collar, 0.0, 0.04, L.BASALT, L.DARK, "turret", top_scale=0.55,
+                 smooth=L.HARD, bottom=False)
+    if lod < 2:
+        ak.crystal(m, L.F([0.0, top_y + 0.09, 0.0]), 0.025, 0.0, 0.02, 0.07, L.LENS, "turret", sides=4,
+                   mats=[L.LENS, L.CORE])
+    for i in range(3):
+        a = math.radians(60.0 + 120.0 * i)
+        p0 = [math.sin(a) * R * 0.85, CORE_Y - R * 0.5, math.cos(a) * R * 0.85]
+        p1 = [math.sin(a) * (R + 0.07), CORE_Y + 0.02, math.cos(a) * (R + 0.07)]
+        p2 = [math.sin(a) * 0.09, top_y + 0.045, math.cos(a) * 0.09]
+        if lod < 3:
+            L.strut(m, "turret", p0, p1, 0.016, lod, mat=L.SLATE, sides=4)
+        L.strut(m, "turret", p1, p2, 0.014, lod, mat=L.BASALT, sides=4)
+        if lod < 2:
+            ak.crystal(m, L.F(p1, [math.cos(a), 0.0, -math.sin(a)], [math.sin(a), 0.0, math.cos(a)], [0.0, -1.0, 0.0]),
+                       0.022, 0.0, 0.0, 0.06, L.CER_A, "turret", sides=4, mats=[L.CER_A, L.TEAM_B, L.CER_B, L.SLATE])
+    # Tumbling crystal heart, seen through the glow waist.
+    if lod < 2:
+        ak.crystal(m, L.F([0.0, CORE_Y - 0.05, 0.0]), 0.05, 0.0, 0.05, 0.05, L.CORE, "core", sides=4, mats=[L.CORE, L.GLOW])
 
-    # --- Tumbling octahedral core (`core`, elongated crystal matching lattice.svg) ---
-    lc.octahedron(
-        m, [0.0, CORE_Y, 0.0], (0.12, 0.21, 0.12),
-        A["glow_core"], "core",
-        face_uvs=[
-            A["glow_core"], A["glow_violet"], A["glow_core"], A["glow_violet"],
-            A["glow_violet"], A["glow_core"], A["glow_violet"], A["glow_core"],
-        ],
-    )
-    # Dark anodised-basalt equatorial precision band around the octahedron waist
-    waist = lc.ngon_2d(4, 0.135, phase=0.0)
-    lc.poly_prism(m, [(waist, CORE_Y - 0.022), (waist, CORE_Y + 0.022)], A["basalt"], "core", smooth=False)
+    # --- Field ring ---
+    L.segment_ring(m, "ring_01", rig.gpos["ring_01"], 0.29, 0.05, 0.04, lod, n=10, gap=0.2,
+                   mats=(L.TEAM_B, L.DARK, L.TEAM_B, L.BASALT),
+                   tilt=ak.Frame.at(rig.gpos["ring_01"], pitch=math.radians(12.0)))
+    if lod < 2:
+        for sx in (1.0, -1.0):
+            L.strut(m, "ring_01", [sx * (R + 0.02), CORE_Y - 0.02, 0.0], [sx * 0.265, CORE_Y - 0.02, 0.0], 0.012, lod,
+                    mat=L.BASALT, sides=4)
 
-    # Short light emitter prism mounted at the front of the core (`muzzle_01`)
-    lc.lens_shard(m, [0.0, CORE_Y - 0.01, 0.15], (0.034, 0.030, 0.075), A["ceramic"], "muzzle_01", rings=4, segs=4)
-    lc.octahedron(m, [0.0, CORE_Y - 0.01, 0.225], (0.020, 0.020, 0.034), A["glow_violet"], "muzzle_01")
-
-    # --- Three tall splayed tripod tensegrity legs ---
-    for name, ang in LEGS:
-        b1, b2 = name + "_01", name + "_02"
-        hip = lc.radial(ang, HIP_R, HIP_Y)
-        knee = lc.radial(ang, KNEE_R, KNEE_Y)
-        foot = lc.radial(ang, FOOT_R, FOOT_Y + 0.015)
-
-        upper = [hip, lc.radial(ang, 0.16, 0.58), knee]
-        lc.strut(m, upper, [0.036, 0.032, 0.028], A["ceramic"], b1, sides=4)
-
-        lc.octahedron(m, knee, (0.040, 0.040, 0.040), A["basalt"], b2)
-
-        lower = [knee, lc.radial(ang, 0.28, 0.21), foot]
-        lc.strut(m, lower, [0.028, 0.022, 0.016], A["ceramic"], b2, sides=4)
-
-        # Crisp 3-sided foot prism resting exactly on y = 0.0
-        foot_rings = [
-            (lc.ngon_2d(3, 0.068, phase=ang), 0.0),
-            (lc.ngon_2d(3, 0.036, phase=ang), 0.032),
-        ]
-        lc.poly_prism(m, foot_rings, A["basalt"], b2, uv_top=A["palladium"], uv_bot=A["basalt"],
-                      center=lc.radial(ang, FOOT_R, 0.0), smooth=True)
-
+    # --- Emitter: pod (turret_pitch), lens rod (barrel) ---
+    pz = rig.gpos["turret_pitch"]
+    if lod < 3:
+        L.yoke(m, "turret_pitch", [0.0, pz[1] + 0.005, pz[2] + 0.02], 0.065, 0.05, 0.06, lod)
+    L.pod(m, "turret_pitch", pz[2] - 0.02, pz[2] + 0.13, 0.045, 0.04, pz[1], lod)
+    L.rod(m, "barrel", [0.0, pz[1], pz[2] + 0.12], rig.gpos["muzzle_01"], 0.016, lod, lens_r=0.03)
+    if lod == 0:
+        L.vanes(m, "turret_pitch", [0.0, pz[1], pz[2] + 0.05], 0.06, 0.08, lod)
     return m
 
 
-# ---------------------------------------------------------------------------
-# Animations (30 fps, in place)
-# ---------------------------------------------------------------------------
-
-def idle_pose(t, dur=3.0):
-    w = 2.0 * math.pi * t / dur
-    lr = RIG.local_rest
-    return {
-        "body": (lc.add(lr("body"), [0.0, 0.010 * math.sin(w), 0.0]), lc.IDENT),
-        "ring_01": (lr("ring_01"), lc.quat_axis([0, 1, 0], w)),
-        "core": (lc.add(lr("core"), [0.0, 0.015 * math.sin(2.0 * w), 0.0]),
-                 lc.quat_mul(lc.quat_axis([0, 1, 0], -w), lc.quat_axis([1, 0, 0], math.radians(12.0) * math.sin(w)))),
-    }
-
-
-def move_pose(t, dur=0.9):
-    """0.9 s tripod tensegrity gait: legs step crisply while the octahedral core stays level."""
-    w = 2.0 * math.pi * t / dur
-    lr = RIG.local_rest
-    pose = {
-        "body": (lc.add(lr("body"), [0.0, 0.014 * math.cos(3.0 * w), 0.0]),
-                 lc.quat_axis([1, 0, 0], math.radians(3.0))),
-        "ring_01": (lr("ring_01"), lc.quat_axis([0, 1, 0], w)),
-        "core": (lr("core"), lc.quat_mul(lc.quat_axis([0, 1, 0], -w), lc.quat_axis([1, 0, 0], math.radians(-3.0)))),
-    }
-    for i, (name, ang) in enumerate(LEGS):
-        ph = w + 2.0 * math.pi * i / 3.0
-        swing = math.radians(18.0) * math.sin(ph)
-        lift = max(0.0, math.cos(ph))
-        tang = [math.cos(ang), 0.0, -math.sin(ang)]
-        pose[name + "_01"] = (lr(name + "_01"), lc.quat_mul(lc.quat_axis([0, 1, 0], swing), lc.quat_axis(tang, -math.radians(14.0) * lift)))
-        pose[name + "_02"] = (lr(name + "_02"), lc.quat_axis(tang, math.radians(18.0) * lift))
-    return pose
-
-
-def fire_pose(t, dur=0.45):
-    u = t / dur
-    p = math.sin(math.pi * u) ** 1.5
-    lr = RIG.local_rest
-    return {
-        "body": (lc.add(lr("body"), [0.0, 0.0, -0.018 * p]), lc.quat_axis([1, 0, 0], -math.radians(4.0) * p)),
-        "ring_01": (lr("ring_01"), lc.quat_axis([1, 0, 0], -math.radians(12.0) * p)),
-        "core": (lc.add(lr("core"), [0.0, 0.0, 0.025 * p]), lc.quat_axis([0, 1, 0], math.radians(45.0) * p)),
-        "muzzle_01": (lc.add(lr("muzzle_01"), [0.0, 0.0, 0.03 * p]), lc.IDENT),
-    }
-
-
-def death_pose(t, dur=1.3):
-    u = min(1.0, t / dur)
-    e = u * u * (3.0 - 2.0 * u)
-    lr = RIG.local_rest
-    pose = {
-        "body": (lc.add(lr("body"), [0.05 * e, -0.44 * e, 0.08 * e]),
-                 lc.quat_mul(lc.quat_axis([1, 0, 0], math.radians(48.0) * e),
-                             lc.quat_axis([0, 0, 1], math.radians(22.0) * e))),
-        "ring_01": (lc.add(lr("ring_01"), [0.0, -0.15 * e, 0.06 * e]),
-                    lc.quat_axis([1, 0, 1], math.radians(38.0) * e)),
-        "core": (lc.add(lr("core"), [0.03 * e, -0.22 * e, 0.06 * e]),
-                 lc.quat_axis([1, 0.5, 0], math.radians(95.0) * e)),
-    }
-    for i, (name, ang) in enumerate(LEGS):
-        tang = [math.cos(ang), 0.0, -math.sin(ang)]
-        pose[name + "_01"] = (lr(name + "_01"), lc.quat_axis(tang, math.radians(-38.0 - 8.0 * i) * e))
-        pose[name + "_02"] = (lr(name + "_02"), lc.quat_axis(tang, math.radians(52.0) * e))
-    return pose
-
-
-CLIPS = [
-    ("idle", 3.0, idle_pose),
-    ("move", 0.9, move_pose),
-    ("fire", 0.45, fire_pose),
-    ("death", 1.3, death_pose),
-]
-
-
 def main():
-    m = build_mesh()
-    tris, verts = lc.write_glb(HERE, ID, m, CLIPS, os.path.basename(__file__))
-    lc.write_textures(HERE, ID, size=256, normal_size=128,
-                      texel_fn=lambda u, v: lc.default_lattice_texel(u, v, ring_team_arc=0.34))
-    lc.write_icons(HERE, ID, "node", "node", 1,
-                   "Lattice T1 Walker Node: hollow double diamond + linked rings + T1 pip")
-    lc.write_wav(HERE, f"{ID}_fire.wav", lc.synth_beam_fire(base_hz=1180.0, sub_hz=150.0, dur=0.38))
-    lc.write_wav(HERE, f"{ID}_move.wav", lc.synth_walker_step(base_hz=175.0, dur=0.9, steps=3))
-    lc.write_ogg(HERE, f"{ID}_select.ogg", lc.synth_select_chime(base_hz=640.0, dur=0.38, interval_ratio=1.5))
-    print(f"{ID}: {tris} triangles, {verts} vertices, {len(RIG.bones)} bones, clips {[c[0] for c in CLIPS]}")
+    rig = build_rig()
+
+    def body(dy=0.0, q=None):
+        return rig.pose("body", [0.0, dy, 0.0], q)
+
+    def idle_pose(t):
+        w = 2.0 * math.pi * t / 3.0
+        bp = body(0.01 * math.sin(w), ak.qeuler(roll=math.radians(1.2) * math.sin(w)))
+        p = {"body": bp}
+        p.update(LEGS.plant(rig, bp))
+        p["ring_01"] = rig.pose("ring_01", q=ak.qeuler(yaw=w * 0.5 * 2.0))
+        p["core"] = rig.pose("core", q=ak.qeuler(yaw=w, pitch=math.radians(18.0) * math.sin(w)))
+        return p
+
+    MOVE = 0.9
+
+    def move_pose(t):
+        u = t / MOVE
+        w = 2.0 * math.pi * u
+        bp = body(0.016 * math.sin(3.0 * w) - 0.01, ak.qeuler(pitch=math.radians(3.0),
+                                                                roll=math.radians(3.0) * math.sin(w)))
+        p = {"body": bp}
+        p.update(LEGS.gait(rig, bp, u, 0.26, 0.1, [0.0, 1.0 / 3.0, 2.0 / 3.0], stance=0.68))
+        p["ring_01"] = rig.pose("ring_01", q=ak.qeuler(yaw=w))
+        p["core"] = rig.pose("core", q=ak.qeuler(yaw=2.0 * w))
+        return p
+
+    FIRE = 0.45
+
+    def fire_pose(t):
+        k = ak.kick(t, FIRE)
+        bp = body(-0.012 * k, ak.qeuler(pitch=-math.radians(2.5) * k))
+        p = {"body": bp}
+        p.update(LEGS.plant(rig, bp))
+        p["turret_pitch"] = rig.pose("turret_pitch", q=ak.qeuler(pitch=-math.radians(10.0) * k))
+        p["ring_01"] = rig.pose("ring_01", [0.0, 0.02 * k, 0.0], ak.qeuler(yaw=math.radians(40.0) * k))
+        p["core"] = rig.pose("core", q=ak.qeuler(yaw=math.radians(90.0) * k))
+        return p
+
+    DEATH = 1.3
+
+    def death_pose(t):
+        e = ak.smoothstep(min(1.0, t / DEATH))
+        p = {"body": body(-0.42 * e, ak.qeuler(pitch=math.radians(16.0) * e, roll=-math.radians(24.0) * e))}
+        p.update(LEGS.fold(rig, e, base=-40.0, knee=70.0))
+        p["ring_01"] = rig.pose("ring_01", [0.08 * e, -0.2 * e, 0.0], ak.qeuler(roll=math.radians(55.0) * e))
+        p["turret_pitch"] = rig.pose("turret_pitch", q=ak.qeuler(pitch=math.radians(30.0) * e))
+        return p
+
+    clips = [("idle", 3.0, idle_pose), ("move", MOVE, move_pose), ("fire", FIRE, fire_pose), ("death", DEATH, death_pose)]
+
+    def extras(here):
+        lc.write_icons(here, ID, "node", "node", 1, "Lattice T1 Walker Node: hollow double diamond + linked rings + T1 pip")
+        lc.write_wav(here, f"{ID}_fire.wav", lc.synth_beam_fire(base_hz=1180.0, sub_hz=150.0, dur=0.38))
+        lc.write_wav(here, f"{ID}_move.wav", lc.synth_walker_step(base_hz=175.0, dur=0.9, steps=3))
+        lc.write_ogg(here, f"{ID}_select.ogg", lc.synth_select_chime(base_hz=640.0, dur=0.38, interval_ratio=1.5))
+
+    L.finish(HERE, ID, rig, build_mesh, clips, SEED, extras=extras, levels=[2, 3],
+             grade={L.SLATE: (0.55, 1.6), L.PALL_B: (0.5, 1.6), L.CER_A: (0.62, 1.7), L.PALL: (0.5, 1.6)})
 
 
 if __name__ == "__main__":

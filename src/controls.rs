@@ -173,8 +173,6 @@ pub struct UiState {
     pub shift_held: bool,
     /// Phase 18: LMB clicks unload destination for selected air transports.
     pub unload_mode: bool,
-    /// Phase 18: index into `available_enhancements_for_selected`.
-    pub enhance_choice: usize,
     pub idle_cycle: usize,
     pub last_click: Option<ClickRecord>,
     pub replay: Option<ReplayUi>,
@@ -245,6 +243,8 @@ pub struct UiState {
     /// Phase 142: enhancement panel is only shown once the player opens it
     /// (`K` / the Enhance action), not on mere commander selection.
     pub enh_open: bool,
+    /// Phase 198: row of the enhancement panel chosen with `Shift+K` (installed by `K`).
+    pub enh_focus: Option<usize>,
     /// Phase 142: statistics graphs in the score screen are opt-in during
     /// normal play (post-game and spectate sessions always show them).
     pub score_graphs: bool,
@@ -253,6 +253,13 @@ pub struct UiState {
     pub queue_clipboard: Option<crate::interaction173::QueueClipboard>,
     pub alt_held: bool,
     pub last_refusal: Option<String>,
+    // ----- Phase 174 -----
+    /// Open hotkey overlay (F1): search text and scroll.
+    pub hotkey_overlay: Option<crate::help::HotkeyOverlay>,
+    /// Phase 111: radial menus, group cycling and cursor snap of the gamepad.
+    pub pad: crate::pad_match::PadUi,
+    /// Contextual first-time hints.
+    pub hints: crate::hints::HintState,
 }
 
 impl UiState {
@@ -581,7 +588,8 @@ pub fn unit_pick_center(session: &PlaySession, scmap: &ScMap, u: &crate::skirmis
     let scale = SCALE as f32;
     let interp = session.interp.borrow();
     let v = interp.unit_visual(u);
-    let ty = sample_terrain_y(scmap, v.xz[0], v.xz[1]);
+    // Phase 209: a seabed walker is drawn (and so picked) on the bed under the water.
+    let ty = crate::play::sample_ground_y(scmap, v.xz[0], v.xz[1], crate::play::walks_on_seabed(u));
     let half_h = session.world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * 0.5).unwrap_or(0.5);
     [v.xz[0], ty + v.altitude + half_h.max(0.2), v.xz[1]]
 }
@@ -617,7 +625,9 @@ pub fn unit_pick_half_px(
     if camera.distance >= crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
         && let Some(t) = session.world.catalog().get(&u.type_id)
     {
-        let spec = crate::strategic_icons::parse_name(&t.strategic_icon)
+        // Phase 191: content units draw their classified symbol (their catalog name is only
+        // the role fallback), so they are picked by that symbol's size too.
+        let spec = crate::strategic_icons::parse_name(&crate::strategic_icons::icon_name_for(t, None))
             .unwrap_or_else(|| crate::strategic_icons::classify(t, None));
         let (iw, ih) = spec.drawn_size(session.selected.contains(&u.id));
         best = best.max(iw.max(ih) * 0.5);
@@ -1776,56 +1786,6 @@ impl PlaySession {
         self.issue_local(Command::SetRepeat { factories, enabled });
         self.status_banner =
             if enabled { "Factory repeat queue ON".to_string() } else { "Factory repeat queue OFF".to_string() };
-    }
-
-    pub fn available_enhancements_for_selected(&self) -> Option<(UnitId, Vec<crate::skirmish::EnhancementSpec>)> {
-        for &id in &self.selected {
-            let Some(u) = self.world.unit(id) else {
-                continue;
-            };
-            if u.army != self.human_army {
-                continue;
-            }
-            let avail: Vec<_> =
-                self.world.available_enhancements(id).into_iter().filter(|e| !e.is_removal()).cloned().collect();
-            if !avail.is_empty() {
-                return Some((id, avail));
-            }
-        }
-        None
-    }
-
-    #[allow(dead_code)]
-    pub fn selected_enhancement_label(&self) -> Option<String> {
-        let (_, avail) = self.available_enhancements_for_selected()?;
-        let spec = &avail[self.ui.enhance_choice % avail.len()];
-        let text = if spec.display.is_empty() { &spec.name } else { &spec.display };
-        Some(text.chars().take(10).collect())
-    }
-
-    pub fn trigger_enhance_selected(&mut self, cycle_only: bool) {
-        let Some((id, avail)) = self.available_enhancements_for_selected() else {
-            self.status_banner = "No enhancements available for selection".to_string();
-            return;
-        };
-        if cycle_only {
-            self.ui.enhance_choice = (self.ui.enhance_choice + 1) % avail.len();
-            let spec = &avail[self.ui.enhance_choice];
-            let label = if spec.display.is_empty() { &spec.name } else { &spec.display };
-            self.status_banner = format!(
-                "Enhancement [{}/{}]: {} (M{} E{})",
-                self.ui.enhance_choice + 1,
-                avail.len(),
-                label,
-                spec.cost_mass / SCALE,
-                spec.cost_energy / SCALE
-            );
-            return;
-        }
-        let spec = &avail[self.ui.enhance_choice % avail.len()];
-        self.issue_local(Command::Enhance { unit: id, name: spec.name.clone() });
-        let label = if spec.display.is_empty() { &spec.name } else { &spec.display };
-        self.status_banner = format!("Starting enhancement: {label}");
     }
 
     /// Phase 70: lends the selection (commanders stay) to the co-op partner — the lowest

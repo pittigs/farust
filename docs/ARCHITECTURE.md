@@ -71,6 +71,7 @@ The guards that keep the boundary honest:
 | Lockstep hash checks and desync dumps | `net.rs` (`LockstepCore`), `desync_bisect.rs` |
 | Same data on every peer | `sim_data.rs` (FA archive fingerprint), mod identities in `mods.rs`, AI profile digest in the handshake |
 | Sandboxed scripts | `lua_vm.rs` (no I/O, no clock, deterministic tables) |
+| Script maths independent of the platform C library | `det_math/` (vendored FreeBSD / musl algorithms behind `math.sin` ... and `^`; exact-bit tests, and `math.lua_maths` in `farust platform-proof`) |
 | Hostile input cannot break the sim | `fuzz_sim.rs`, `fuzz_net.rs`, `fuzz_files.rs` |
 
 ## One tick, end to end
@@ -147,6 +148,12 @@ The AI is a stack of layers, all inside the deterministic boundary:
   it, so older profiles keep their hashes.
 - **Adaptive difficulty** — `skirmish_ai/adaptive.rs`: measures both sides every 30 s and
   moves a level that interpolates every profile knob between a soft floor and tuned `hard`.
+- **Fortress** — `skirmish_ai/fortress.rs` (Phase 199): the `fortress` level, the tuned
+  `hard` brain plus `data/ai/fortress.profile` (`fortress.*` knobs). It plans defence rings
+  on the enemy approach paths and re-weights them by where attacks come from. A dedicated
+  engineer crew builds, rebuilds and repairs them within an income-share budget. It also
+  builds forward artillery firebases and banks its army for triggered pushes. Only a
+  `Fortress` brain carries this state.
 - **Strategy portfolio** — in `skirmish_ai.rs` (Phase 131): 32 data-defined strategy
   templates (`data/ai/strategies.txt`) a game can force (`--ai-plan`) or pick.
 - **Nemesis** — `nemesis.rs` builds an opt-in, local player model from a player's
@@ -157,7 +164,10 @@ The AI is a stack of layers, all inside the deterministic boundary:
 - **Offline harnesses** (outside the boundary, need FA data): `ai_tune.rs` (self-play
   tuner and `eval`), `ai_report.rs` (behaviour report, strategy signatures),
   `faction_balance.rs` / `faction_ttk.rs` / `balance_parity.rs` (win rates, time-to-kill,
-  parity with FA's numbers), `coach.rs` (post-game analysis for players).
+  parity with FA's numbers), `coach.rs` (post-game analysis for players),
+  `balance_patch.rs` (Phase 118: a balance patch is a merge-only mod with a manifest; the
+  pipeline gates it with the parity harness and self-play and writes its release notes;
+  `--synthetic` needs no FA data).
 
 ### Missions, modes and scripts
 
@@ -243,8 +253,9 @@ music); `transmission.rs` queues campaign voice lines with subtitles.
 ### Tooling and verification
 
 `golden.rs` + `tests/golden-hashes.txt` (pinned hashes, `scripts/golden-rebaseline.sh`),
-`fuzz*.rs` (parsers, network decoders, hostile sim commands), `sim_profile.rs` and
-`profiler.rs` (per-system timing, the perf gate in `scripts/perf-gate.sh`),
+`fuzz*.rs` (parsers, network decoders, hostile sim commands), `sim_profile.rs`, `perf_budget.rs` and `profiler.rs` (per-system timing, multi-scene
+frame/load/memory budget gates in `scripts/perf-budget-gate.sh`, bisect helper in
+`scripts/perf-bisect.sh`, cold-start probe, and the Phase 91 gate in `scripts/perf-gate.sh`),
 `perf_cmds.rs` / `real_play.rs` / `graphics_bench.rs` (render benchmarks), `soak.rs` and
 `choke_bench.rs` (long runs), `crash.rs` (crash reports and build identity), and the
 audit commands (`*_audit.rs`, `ui_parity.rs`, `presentation_audit.rs`) that compare
@@ -255,13 +266,13 @@ FARust's output against FA's data.
 | Path | Contents |
 | --- | --- |
 | `src/` | All code; tests live next to it |
-| `tests/` | Test fixtures (`fixtures/`) and the golden-hash pins (`golden-hashes.txt`) |
+| `tests/` | Test fixtures (`fixtures/`), golden-hash pins (`golden-hashes.txt`), and perf baselines (`perf-budget-baseline.json`) |
 | `data/` | Shipped game data: AI profiles and strategies, factions, game modes, localization, coach rules, achievements |
 | `missions/` | Campaign operations, tutorial and challenge missions |
 | `content/` | Original assets (content factions), packaged like a mod, CC-BY-SA-4.0 |
 | `examples/` | Example mods |
-| `scripts/` | `perf-gate.sh`, `golden-rebaseline.sh`, two-machine and map-fetch helpers |
+| `scripts/` | `perf-gate.sh`, `perf-budget-gate.sh`, `perf-budget-rebaseline.sh`, `perf-bisect.sh`, `golden-rebaseline.sh`, two-machine and map-fetch helpers |
 | `packaging/` | Release archives, AppImage, Flatpak, Steam |
 | `docs/` | This guide, the plan, settings, release checklist, design notes ([index](README.md)) |
-| `.github/workflows/` | `ci.yml` (every push), `nightly.yml` (heavy suites), `release.yml` (tags) |
+| `.github/workflows/` | `ci.yml` (every push), `perf-budget.yml` (multi-scene perf/memory gates + bisect bot), `nightly.yml` (heavy suites), `release.yml` (tags) |
 | `.config/nextest.toml` | cargo-nextest profiles used by CI |

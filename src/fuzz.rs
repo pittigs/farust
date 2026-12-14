@@ -881,27 +881,54 @@ pub fn format_report(r: &Report) -> String {
 }
 
 pub(crate) mod alloc_guard {
-    //! Allocator that records the largest single allocation made by the current thread while
-    //! armed, so the fuzzers (`fuzz-parsers` tests, Phase 95 `fuzz-net`) can flag allocations
-    //! driven by corrupt counts. It is the process allocator in every build: unarmed, an
-    //! allocation costs one relaxed atomic load on top of the system allocator.
+    //! Allocator that records:
+    //! 1. The largest single allocation made by the current thread while armed, so the fuzzers
+    //!    (`fuzz-parsers` tests, Phase 95 `fuzz-net`) can flag allocations driven by corrupt counts.
+    //! 2. Exact live / peak heap bytes during a Phase 120 `perf-budget` scene (process-wide or
+    //!    current-thread), giving a deterministic, CPU-speed-independent memory metric for CI.
+    //!
+    //! It is the process allocator in every build: while nothing is armed, every allocation and
+    //! deallocation pays a single relaxed atomic load (`ANY_ACTIVE`) on top of the system allocator.
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
-    /// Threads currently armed (fast path: zero means nobody is measuring).
-    static ARMED_THREADS: AtomicUsize = AtomicUsize::new(0);
+    /// Total active measurement scopes across all threads (fast path: 0 means nobody is measuring).
+    static ANY_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static PROC_HEAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static PROC_HEAP_LIVE: AtomicIsize = AtomicIsize::new(0);
+    static PROC_HEAP_PEAK: AtomicIsize = AtomicIsize::new(0);
+    static PROC_HEAP_TOTAL: AtomicU64 = AtomicU64::new(0);
+    static PROC_HEAP_COUNT: AtomicU64 = AtomicU64::new(0);
 
     thread_local! {
         static ARMED: Cell<bool> = const { Cell::new(false) };
         static PEAK: Cell<usize> = const { Cell::new(0) };
+        static TL_HEAP_ACTIVE: Cell<bool> = const { Cell::new(false) };
+        static TL_HEAP_LIVE: Cell<isize> = const { Cell::new(0) };
+        static TL_HEAP_PEAK: Cell<isize> = const { Cell::new(0) };
+        static TL_HEAP_TOTAL: Cell<u64> = const { Cell::new(0) };
+        static TL_HEAP_COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Snapshot of heap allocations recorded by [`HeapTracker`].
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct HeapStats {
+        /// Peak net live heap bytes simultaneously held since tracking began.
+        pub peak_bytes: u64,
+        /// Net live heap bytes still held right now (clamped at 0).
+        pub live_bytes: u64,
+        /// Cumulative bytes allocated (and growth from realloc) while tracking.
+        pub total_alloc_bytes: u64,
+        /// Number of allocations / growing reallocs while tracking.
+        pub alloc_count: u64,
     }
 
     pub struct Guard;
 
     #[inline]
-    fn note(size: usize) {
-        if ARMED_THREADS.load(Ordering::Relaxed) == 0 {
+    fn note_fuzz(size: usize) {
+        if ANY_ACTIVE.load(Ordering::Relaxed) == 0 {
             return;
         }
         let _ = ARMED.try_with(|a| {
@@ -911,21 +938,74 @@ pub(crate) mod alloc_guard {
         });
     }
 
+    #[inline]
+    fn note_heap_delta(delta: isize, added_bytes: u64) {
+        if ANY_ACTIVE.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        if PROC_HEAP_ACTIVE.load(Ordering::Relaxed) {
+            let live = PROC_HEAP_LIVE.fetch_add(delta, Ordering::Relaxed) + delta;
+            if delta > 0 {
+                let mut prev = PROC_HEAP_PEAK.load(Ordering::Relaxed);
+                while live > prev {
+                    match PROC_HEAP_PEAK.compare_exchange_weak(prev, live, Ordering::Relaxed, Ordering::Relaxed) {
+                        Ok(_) => break,
+                        Err(actual) => prev = actual,
+                    }
+                }
+            }
+            if added_bytes > 0 {
+                PROC_HEAP_TOTAL.fetch_add(added_bytes, Ordering::Relaxed);
+                PROC_HEAP_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let _ = TL_HEAP_ACTIVE.try_with(|active| {
+            if active.get() {
+                let _ = TL_HEAP_LIVE.try_with(|l| {
+                    let live = l.get().saturating_add(delta);
+                    l.set(live);
+                    if delta > 0 {
+                        let _ = TL_HEAP_PEAK.try_with(|p| p.set(p.get().max(live)));
+                    }
+                });
+                if added_bytes > 0 {
+                    let _ = TL_HEAP_TOTAL.try_with(|t| t.set(t.get().saturating_add(added_bytes)));
+                    let _ = TL_HEAP_COUNT.try_with(|c| c.set(c.get().saturating_add(1)));
+                }
+            }
+        });
+    }
+
     unsafe impl GlobalAlloc for Guard {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            note(layout.size());
-            unsafe { System.alloc(layout) }
+            note_fuzz(layout.size());
+            let ptr = unsafe { System.alloc(layout) };
+            if !ptr.is_null() {
+                note_heap_delta(layout.size() as isize, layout.size() as u64);
+            }
+            ptr
         }
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            note(layout.size());
-            unsafe { System.alloc_zeroed(layout) }
+            note_fuzz(layout.size());
+            let ptr = unsafe { System.alloc_zeroed(layout) };
+            if !ptr.is_null() {
+                note_heap_delta(layout.size() as isize, layout.size() as u64);
+            }
+            ptr
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            note_heap_delta(-(layout.size() as isize), 0);
             unsafe { System.dealloc(ptr, layout) }
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            note(new_size);
-            unsafe { System.realloc(ptr, layout, new_size) }
+            note_fuzz(new_size);
+            let out = unsafe { System.realloc(ptr, layout, new_size) };
+            if !out.is_null() {
+                let delta = new_size as isize - layout.size() as isize;
+                let added = new_size.saturating_sub(layout.size()) as u64;
+                note_heap_delta(delta, added);
+            }
+            out
         }
     }
 
@@ -935,15 +1015,95 @@ pub(crate) mod alloc_guard {
     pub fn arm() {
         PEAK.with(|p| p.set(0));
         if !ARMED.with(|a| a.replace(true)) {
-            ARMED_THREADS.fetch_add(1, Ordering::Relaxed);
+            ANY_ACTIVE.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub fn disarm() -> usize {
         if ARMED.with(|a| a.replace(false)) {
-            ARMED_THREADS.fetch_sub(1, Ordering::Relaxed);
+            ANY_ACTIVE.fetch_sub(1, Ordering::Relaxed);
         }
         PEAK.with(|p| p.get())
+    }
+
+    /// RAII guard for heap watermark tracking (Phase 120).
+    pub struct HeapTracker {
+        process_wide: bool,
+        stopped: bool,
+    }
+
+    impl HeapTracker {
+        /// Starts process-wide heap tracking (captures allocations across all threads).
+        /// Caller must ensure only one process-wide tracker runs at a time.
+        pub fn start_process() -> Self {
+            PROC_HEAP_LIVE.store(0, Ordering::Relaxed);
+            PROC_HEAP_PEAK.store(0, Ordering::Relaxed);
+            PROC_HEAP_TOTAL.store(0, Ordering::Relaxed);
+            PROC_HEAP_COUNT.store(0, Ordering::Relaxed);
+            if !PROC_HEAP_ACTIVE.swap(true, Ordering::AcqRel) {
+                ANY_ACTIVE.fetch_add(1, Ordering::AcqRel);
+            }
+            Self { process_wide: true, stopped: false }
+        }
+
+        /// Starts thread-local heap tracking (safe in parallel unit tests).
+        #[allow(dead_code)]
+        pub fn start_thread() -> Self {
+            TL_HEAP_LIVE.with(|v| v.set(0));
+            TL_HEAP_PEAK.with(|v| v.set(0));
+            TL_HEAP_TOTAL.with(|v| v.set(0));
+            TL_HEAP_COUNT.with(|v| v.set(0));
+            if !TL_HEAP_ACTIVE.with(|a| a.replace(true)) {
+                ANY_ACTIVE.fetch_add(1, Ordering::AcqRel);
+            }
+            Self { process_wide: false, stopped: false }
+        }
+
+        /// Reads the current counters without stopping tracking.
+        pub fn snapshot(&self) -> HeapStats {
+            if self.process_wide {
+                HeapStats {
+                    peak_bytes: PROC_HEAP_PEAK.load(Ordering::Relaxed).max(0) as u64,
+                    live_bytes: PROC_HEAP_LIVE.load(Ordering::Relaxed).max(0) as u64,
+                    total_alloc_bytes: PROC_HEAP_TOTAL.load(Ordering::Relaxed),
+                    alloc_count: PROC_HEAP_COUNT.load(Ordering::Relaxed),
+                }
+            } else {
+                HeapStats {
+                    peak_bytes: TL_HEAP_PEAK.with(|v| v.get()).max(0) as u64,
+                    live_bytes: TL_HEAP_LIVE.with(|v| v.get()).max(0) as u64,
+                    total_alloc_bytes: TL_HEAP_TOTAL.with(|v| v.get()),
+                    alloc_count: TL_HEAP_COUNT.with(|v| v.get()),
+                }
+            }
+        }
+
+        /// Stops tracking and returns the final counters.
+        pub fn finish(mut self) -> HeapStats {
+            let stats = self.snapshot();
+            self.stop();
+            stats
+        }
+
+        fn stop(&mut self) {
+            if self.stopped {
+                return;
+            }
+            self.stopped = true;
+            if self.process_wide {
+                if PROC_HEAP_ACTIVE.swap(false, Ordering::AcqRel) {
+                    ANY_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+                }
+            } else if TL_HEAP_ACTIVE.with(|a| a.replace(false)) {
+                ANY_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    impl Drop for HeapTracker {
+        fn drop(&mut self) {
+            self.stop();
+        }
     }
 }
 
@@ -1038,5 +1198,20 @@ mod tests {
             (0..50).map(|_| mutate(&mut r, &mut base.clone())).collect()
         };
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn heap_tracker_records_peak_and_live_bytes() {
+        let tracker = alloc_guard::HeapTracker::start_thread();
+        let a = std::hint::black_box(vec![7u8; 256 * 1024]);
+        let b = std::hint::black_box(vec![9u8; 512 * 1024]);
+        let mid = tracker.snapshot();
+        assert!(mid.peak_bytes >= 768 * 1024, "mid={mid:?}");
+        assert!(mid.live_bytes >= 768 * 1024, "mid={mid:?}");
+        drop(b);
+        let after = tracker.finish();
+        assert!(after.peak_bytes >= 768 * 1024, "after={after:?}");
+        assert!(after.live_bytes >= 256 * 1024 && after.live_bytes < 512 * 1024, "after={after:?}");
+        drop(a);
     }
 }

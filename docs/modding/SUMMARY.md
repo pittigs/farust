@@ -9,6 +9,7 @@
 - [Game modes](game-modes.md)
 - [Missions and map packs](missions-and-maps.md)
 - [Faction kit](faction-kit.md)
+- [Living structures](idle-life.md)
 - [Publishing](publishing.md)
 
 # Reference (generated)

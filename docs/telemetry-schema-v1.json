@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/pittigs/farust/blob/main/docs/telemetry-schema-v1.json",
+  "title": "Frontier Rift (farust) Opt-In Telemetry Payload v1",
+  "description": "Strictly opt-in, anonymous per-session performance and crash summary. Off by default. Contains no player name, account or Steam ID, install ID, IP address, file paths, hostname, map/replay contents, or chat.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "app_version",
+    "build_id",
+    "rules_version",
+    "os",
+    "arch",
+    "gpu_model",
+    "gpu_backend",
+    "gpu_class",
+    "graphics_preset",
+    "resolution_bucket",
+    "low_end_mode",
+    "session_kind",
+    "duration_secs",
+    "frame_count",
+    "frame_time_ms",
+    "sim_tick_ms_p50",
+    "crash_signatures"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "minimum": 1,
+      "maximum": 1,
+      "description": "Payload schema version (always 1 for this schema)."
+    },
+    "app_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][A-Za-z0-9._-]+)?$",
+      "description": "Engine package version from Cargo.toml (semver)."
+    },
+    "build_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "description": "Compile-time build tag or short commit ID (defaults to 'local')."
+    },
+    "rules_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000,
+      "description": "Simulation rules version (RULES_VERSION)."
+    },
+    "os": {
+      "type": "string",
+      "enum": ["linux", "windows", "macos", "other"],
+      "description": "Coarse operating system family (no kernel version or hostname)."
+    },
+    "arch": {
+      "type": "string",
+      "enum": ["x86_64", "aarch64", "other"],
+      "description": "Coarse CPU architecture."
+    },
+    "gpu_model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[ -~]+$",
+      "description": "Sanitized GPU adapter model name (printable ASCII, no slashes or paths; 'unknown' if unavailable)."
+    },
+    "gpu_backend": {
+      "type": "string",
+      "enum": ["vulkan", "dx12", "metal", "gl", "none", "other"],
+      "description": "Active wgpu rendering backend."
+    },
+    "gpu_class": {
+      "type": "string",
+      "enum": ["discrete", "integrated", "virtual", "software", "unknown"],
+      "description": "Coarse GPU device class reported by wgpu."
+    },
+    "graphics_preset": {
+      "type": "string",
+      "enum": ["min", "low", "medium", "high", "ultra", "custom"],
+      "description": "Matched graphics preset from Options (or 'custom' if modified)."
+    },
+    "resolution_bucket": {
+      "type": "string",
+      "enum": ["720p", "800p", "900p", "1080p", "1440p", "2160p", "other"],
+      "description": "Coarse vertical resolution bucket (never exact multi-monitor geometry)."
+    },
+    "low_end_mode": {
+      "type": "boolean",
+      "description": "Whether Low-End Mode was active."
+    },
+    "session_kind": {
+      "type": "string",
+      "enum": ["match", "menu", "crash_only"],
+      "description": "Type of session summarized."
+    },
+    "duration_secs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400,
+      "description": "Session duration in whole seconds (clamped to 24 hours)."
+    },
+    "frame_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000000,
+      "description": "Number of rendered frames measured during the session."
+    },
+    "frame_time_ms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "p50",
+        "p95",
+        "p99",
+        "max",
+        "one_pct_low_fps",
+        "over_16ms_pct",
+        "over_33ms_pct"
+      ],
+      "properties": {
+        "p50": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "50th percentile (median) frame interval in milliseconds."
+        },
+        "p95": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "95th percentile frame interval in milliseconds."
+        },
+        "p99": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "99th percentile frame interval in milliseconds."
+        },
+        "max": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60000,
+          "description": "Maximum single frame interval in milliseconds."
+        },
+        "one_pct_low_fps": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "Mean FPS of the slowest 1% of frames."
+        },
+        "over_16ms_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Percentage of frames exceeding 16.7 ms (60 fps budget)."
+        },
+        "over_33ms_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Percentage of frames exceeding 33.3 ms (30 fps budget)."
+        }
+      }
+    },
+    "sim_tick_ms_p50": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10000,
+      "description": "Median simulation tick duration in milliseconds (0 when no sim ticks ran)."
+    },
+    "crash_signatures": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 96,
+        "pattern": "^[a-z0-9_]+:[A-Za-z0-9_.-]{1,48}:[0-9]{1,7}:[0-9a-f]{16}$"
+      },
+      "description": "Anonymized crash signatures: '<kind>:<source_basename>:<line>:<16-hex-sha256>'. Contains no directory paths, raw panic messages, or user data."
+    }
+  }
+}

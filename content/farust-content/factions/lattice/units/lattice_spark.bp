@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/lattice/anims/lattice_spark_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_spark_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_spark_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_spark_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_spark_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_spark_select.wav',
     },
-    SizeX = 0.392, SizeY = 0.148, SizeZ = 0.771,
+    SizeX = 0.34, SizeY = 0.199, SizeZ = 0.76,
     Import = {
         Source = 'lattice_spark.glb',
-        SourceSha256 = '4857a6d66b692d6341bb4920d7be1da32c4cc73dcf0ee1e8ff21fc119e7a23ef',
+        SourceSha256 = '6b345e3c783425044ad8ce091df24f33b6bda098a4189ce45d2d6ccef45abb44',
         Class = 'swarm',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -296,14 +296,24 @@ pub struct StrategicIconAtlas {
 impl StrategicIconAtlas {
     /// Rect of `name` in `state` (falls back to the rest state, then the default icon).
     pub fn rect(&self, name: &str, state: crate::strategic_icons::IconState) -> IconRect {
-        let base = normalize_icon_base_name(name);
-        if let Some(&r) = self.rects.get(&format!("{base}:{}", state.key())) {
-            return r;
+        thread_local! {
+            /// Perf: the `"{base}:{state}"` lookup key, rebuilt in place (asked per icon per frame).
+            static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
         }
-        if let Some(&r) = self.rects.get(&format!("{base}:rest")) {
-            return r;
-        }
-        self.default_rect
+        KEY.with(|k| {
+            let mut k = k.borrow_mut();
+            k.clear();
+            push_icon_base_name(&mut k, name);
+            let base_len = k.len();
+            k.push(':');
+            k.push_str(state.key());
+            if let Some(&r) = self.rects.get(k.as_str()) {
+                return r;
+            }
+            k.truncate(base_len);
+            k.push_str(":rest");
+            self.rects.get(k.as_str()).copied().unwrap_or(self.default_rect)
+        })
     }
 
     /// Uv rect of `name` (rest or selected).
@@ -435,6 +445,13 @@ pub struct WeaponDisplayInfo {
     pub recoil_return_speed: f32,
     /// `TurretPitchRange` in degrees (`90` when absent).
     pub pitch_range_deg: f32,
+    /// Phase 194: `TurretYaw` / `TurretYawRange` / `TurretPitch` in degrees (FA aim-manipulator
+    /// centre and half-range, relative to the yaw bone's bind facing; `0` range = unrestricted).
+    pub yaw_center_deg: f32,
+    pub yaw_range_deg: f32,
+    /// `TurretPitch` in degrees (`0` when absent): the centre of the pitch range, so the
+    /// barrel reaches `TurretPitch + TurretPitchRange` (Phase 193).
+    pub pitch_center_deg: f32,
     /// `TurretYawSpeed` / `TurretPitchSpeed` in degrees per second.
     pub yaw_speed_deg: f32,
     pub pitch_speed_deg: f32,
@@ -445,6 +462,9 @@ pub struct WeaponDisplayInfo {
     /// `WeaponUnpackAnimation` + rate (e.g. mobile artillery stabilizers, missile hatches).
     pub unpack_anim: Option<String>,
     pub unpack_rate: f32,
+    /// Phase 218: `WeaponRepackTimeout` in seconds (how long an unpacked weapon waits without
+    /// a target before it packs up).
+    pub repack_secs: f32,
     /// `AnimationFire` on the weapon entry (if specified by blueprint or mod).
     pub fire_anim: Option<String>,
     /// `AnimationReload` on the weapon entry (if specified).
@@ -456,6 +476,11 @@ pub struct WeaponDisplayInfo {
 pub struct DeathAnimInfo {
     pub path: String,
     pub rate: f32,
+    /// Phase 217: `Weight`, `AnimationRateMin` / `Max` (FA's `ChooseAnimBlock` and rate roll;
+    /// both rates 1 when absent).
+    pub weight: f32,
+    pub rate_min: f32,
+    pub rate_max: f32,
 }
 
 /// Phase 77: one entry of a blueprint's `Display.Mesh.LODs` chain (unit or prop). Paths are
@@ -509,6 +534,8 @@ pub struct UnitDisplayInfo {
     pub icon_fade_in_zoom: f32,
     /// `Display.AnimationDeath[]` clips (played before the wreck appears).
     pub death_anims: Vec<DeathAnimInfo>,
+    /// Phase 217: size, class, wreck and script fields FA's death threads read.
+    pub death: crate::death_fx::DeathBp,
     /// `Display.AnimationBuild` (factory build arms / engineer open).
     pub build_anim: Option<String>,
     /// `Display.AnimationBuildRate` (`1.0` when absent).
@@ -535,6 +562,8 @@ pub struct UnitDisplayInfo {
     pub water_anim: Option<String>,
     /// `Display.AnimationSurface` (submersible surfacing clip).
     pub surface_anim: Option<String>,
+    /// Phase 179: `Display.LoopingAnimation` (a unit script's idle loop, e.g. XSB1102).
+    pub looping_anim: Option<String>,
     /// `General.BuildBones.BuildEffectBones` (exact build beam origins).
     pub build_effect_bones: Vec<String>,
     /// `General.BuildBones.BuildAttachBone` (factory build pad bone).
@@ -545,6 +574,9 @@ pub struct UnitDisplayInfo {
     pub has_treads: bool,
     /// `RULEUMT_Hover` or `Display.MovementEffects.Land.Hover` present.
     pub has_hover_fx: bool,
+    /// Phase 209: `Display.MovementEffects.Seabed.Effects` names FA's `UnderWater01` terrain
+    /// movement effect (`underwater_bubbles_01_emit.bp`): ACUs, SACUs, XSL0303.
+    pub seabed_bubbles: bool,
     /// Phase 139: `Physics.Elevation` (FA world units the mesh origin of a hover unit rides
     /// above the surface; `0` when absent).
     pub elevation: f32,
@@ -553,9 +585,16 @@ pub struct UnitDisplayInfo {
     /// Phase 159: the blueprint names a valid `Display.UniformScale` (meshes are then drawn at
     /// raw size × that scale, see [`crate::render_prep::unit_mesh_span`]).
     pub has_uniform_scale: bool,
+    /// Phase 159: `Physics.MeshExtentsX/Y/Z` (FA world units; sizes the Aeon build pool,
+    /// [`crate::aeon_pool::pool_scale`]).
+    pub mesh_extents: [Option<f32>; 3],
+    /// Phase 219: `Display.Tarmacs` (FA's pads; empty without `Physics.FlattenSkirt`).
+    pub tarmacs: Vec<crate::tarmacs::TarmacBp>,
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
+    /// Phase 220: every shield the type can raise (blueprint and enhancements), FA's look.
+    pub shield_visuals: Vec<crate::shield_fx::ShieldVisual>,
     /// `Air.BankFactor` (`0` for non-air units), `Air.Winged`, `Air.MaxAirspeed`.
     pub bank_factor: f32,
     pub winged: bool,
@@ -603,12 +642,16 @@ pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
                 recoil_distance: f("RackRecoilDistance", 0.0),
                 recoil_return_speed: f("RackRecoilReturnSpeed", 0.0).abs(),
                 pitch_range_deg: f("TurretPitchRange", 90.0).abs(),
+                yaw_center_deg: f("TurretYaw", 0.0),
+                yaw_range_deg: f("TurretYawRange", 0.0).abs(),
+                pitch_center_deg: f("TurretPitch", 0.0),
                 yaw_speed_deg: f("TurretYawSpeed", 90.0).abs(),
                 pitch_speed_deg: f("TurretPitchSpeed", 60.0).abs(),
                 projectile_id: s("ProjectileId").and_then(|p| norm_asset_path(&p)).map(|p| p.to_ascii_lowercase()),
                 splash: f("DamageRadius", 0.0) > 0.0,
                 unpack_anim: s("WeaponUnpackAnimation").and_then(|p| norm_asset_path(&p)),
                 unpack_rate: f("WeaponUnpackAnimationRate", 1.0).abs().clamp(0.1, 10.0),
+                repack_secs: f("WeaponRepackTimeout", 0.0).clamp(0.0, 60.0),
                 fire_anim: s("AnimationFire").and_then(|p| norm_asset_path(&p)),
                 reload_anim: s("AnimationReload").and_then(|p| norm_asset_path(&p)),
             }
@@ -624,6 +667,12 @@ pub fn apply_weapon_bones(rig: &mut crate::sca::UnitRig, weapons: &[WeaponDispla
         weapons.iter().flat_map(|w| w.rack_bones.iter().map(move |b| (b.as_str(), w.recoil_distance))).collect();
     let muzzles: Vec<&str> = weapons.iter().flat_map(|w| w.muzzle_bones.iter().map(String::as_str)).collect();
     rig.set_weapon_bones_ex(&yaw, &pitch, &recoil, &muzzles, span_raw);
+    // Phase 194: keep the per-weapon grouping (slot = position in `weapons`).
+    let grouped: Vec<(Option<&str>, Option<&str>, Vec<&str>)> = weapons
+        .iter()
+        .map(|w| (w.yaw_bone.as_deref(), w.pitch_bone.as_deref(), w.muzzle_bones.iter().map(String::as_str).collect()))
+        .collect();
+    rig.set_weapon_aim_bones(&grouped);
 }
 
 /// Phase 159: a unit blueprint's `Display.UniformScale` (finite and positive), if any.
@@ -645,7 +694,16 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
                     let path = e.get_str("Animation").and_then(norm_asset_path)?;
                     let lo = e.get_f64("AnimationRateMin").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
                     let hi = e.get_f64("AnimationRateMax").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(lo);
-                    Some(DeathAnimInfo { path, rate: ((lo + hi) * 0.5).clamp(0.1, 10.0) as f32 })
+                    let both = e.get_f64("AnimationRateMin").is_some() && e.get_f64("AnimationRateMax").is_some();
+                    let (rmin, rmax) = if both { (lo as f32, hi as f32) } else { (1.0, 1.0) };
+                    let weight = e.get_f64("Weight").filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0) as f32;
+                    Some(DeathAnimInfo {
+                        path,
+                        rate: ((lo + hi) * 0.5).clamp(0.1, 10.0) as f32,
+                        weight,
+                        rate_min: rmin,
+                        rate_max: rmax,
+                    })
                 })
                 .collect()
         })
@@ -679,6 +737,13 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
                 })
             })
         });
+    let seabed_bubbles = display
+        .and_then(|d| d.get("MovementEffects"))
+        .and_then(|m| m.get("Seabed"))
+        .and_then(|l| l.get("Effects"))
+        .is_some_and(|e| {
+            e.table_list().iter().any(|ef| ef.get_str("Type").is_some_and(|t| t.eq_ignore_ascii_case("UnderWater01")))
+        });
     let build_bones = bp.get("General").and_then(|g| g.get("BuildBones"));
     let build_effect_bones =
         build_bones.and_then(|b| b.get("BuildEffectBones")).map(Value::string_list).unwrap_or_default();
@@ -704,6 +769,8 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
     UnitDisplayInfo {
         lods,
         icon_fade_in_zoom,
+        // The unit id (its script) is set by the renderer, which knows it.
+        death: crate::death_fx::parse_death_bp("", bp),
         walk_anim: anim_str("AnimationWalk"),
         idle_anim: anim_str("AnimationIdle"),
         walk_rate,
@@ -723,27 +790,35 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         reload_anim: anim_str("AnimationReload"),
         water_anim: anim_str("AnimationWater"),
         surface_anim: anim_str("AnimationSurface"),
+        looping_anim: anim_str("LoopingAnimation"),
         build_effect_bones,
         build_attach_bone,
         motion_type,
         has_treads,
         has_hover_fx,
+        seabed_bubbles,
         elevation: physics.and_then(|p| p.get_f64("Elevation")).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0)
             as f32,
         uniform_scale: bp_uniform_scale(bp).unwrap_or(1.0),
         has_uniform_scale: bp_uniform_scale(bp).is_some(),
+        mesh_extents: ["MeshExtentsX", "MeshExtentsY", "MeshExtentsZ"]
+            .map(|k| physics.and_then(|p| p.get_f64(k)).filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)),
+        tarmacs: crate::tarmacs::parse_tarmacs(bp),
         weapons: parse_weapon_display_info(bp),
         personal_shield,
+        shield_visuals: crate::shield_fx::visuals_from_bp(bp),
         bank_factor: air_f("BankFactor").abs(),
         winged: air.and_then(|a| a.get("Winged")).is_some_and(|v| matches!(v, Value::Bool(true))),
         max_airspeed: air_f("MaxAirspeed").max(0.0),
     }
 }
 
-/// Render-side projectile mesh info from a `*_proj.bp` (`Display.UniformScale`, `MISSILE` category).
+/// Render-side projectile mesh info from a `*_proj.bp` (`Display.UniformScale`,
+/// `Display.MeshBlueprint`, `MISSILE` category).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectileDisplayInfo {
     pub uniform_scale: f32,
+    pub mesh_blueprint: Option<String>,
     pub missile: bool,
 }
 
@@ -753,16 +828,20 @@ pub fn parse_projectile_blueprint(text: &str) -> Result<Value, String> {
 }
 
 pub fn parse_projectile_display_info(bp: &Value) -> ProjectileDisplayInfo {
+    let display = bp.get("Display");
     let uniform_scale =
-        bp.get("Display").and_then(|d| d.get_f64("UniformScale")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0)
-            as f32;
+        display.and_then(|d| d.get_f64("UniformScale")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0) as f32;
+    let mesh_blueprint = display
+        .and_then(|d| d.get_str("MeshBlueprint"))
+        .map(|s| s.trim().replace('\\', "/").trim_start_matches('/').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let missile = bp
         .get("Categories")
         .map(Value::string_list)
         .unwrap_or_default()
         .iter()
         .any(|c| c.eq_ignore_ascii_case("MISSILE"));
-    ProjectileDisplayInfo { uniform_scale, missile }
+    ProjectileDisplayInfo { uniform_scale, mesh_blueprint, missile }
 }
 
 /// Like [`load_unit_scene`] but CPU-poses the mesh with a skeletal clip: `anim` is `walk`, `idle`,
@@ -2196,6 +2275,21 @@ const CORE_STRATEGIC_ICONS: &[&str] = &[
     "icon_experimental_generic",
 ];
 
+/// [`normalize_icon_base_name`] appended to `out` without allocating: the leaf after the last
+/// slash or backslash (the normaliser turns backslashes into slashes first), minus the same
+/// suffixes, lowercased.
+fn push_icon_base_name(out: &mut String, raw: &str) {
+    let s = raw.trim();
+    let leaf = s.rsplit(['/', '\\']).next().unwrap_or(s);
+    let no_ext = strip_suffix_ci(leaf, ".dds").unwrap_or(leaf);
+    let base = strip_suffix_ci(no_ext, "_rest")
+        .or_else(|| strip_suffix_ci(no_ext, "_selectedover"))
+        .or_else(|| strip_suffix_ci(no_ext, "_selected"))
+        .or_else(|| strip_suffix_ci(no_ext, "_over"))
+        .unwrap_or(no_ext);
+    out.extend(base.chars().map(|c| c.to_ascii_lowercase()));
+}
+
 #[allow(dead_code)]
 fn normalize_icon_base_name(raw: &str) -> String {
     let s = raw.trim().replace('\\', "/");
@@ -2705,6 +2799,59 @@ mod tests {
     }
 
     #[test]
+    fn atlas_rect_matches_the_formatted_key_lookup() {
+        use crate::strategic_icons::IconState;
+        // The lookup `rect` replaced: normalise, then "{base}:{state}", then "{base}:rest".
+        fn rect_formatted(atlas: &StrategicIconAtlas, name: &str, state: IconState) -> IconRect {
+            let base = normalize_icon_base_name(name);
+            if let Some(&r) = atlas.rects.get(&format!("{base}:{}", state.key())) {
+                return r;
+            }
+            if let Some(&r) = atlas.rects.get(&format!("{base}:rest")) {
+                return r;
+            }
+            atlas.default_rect
+        }
+        let custom = vec!["icon_custom_cruiser".to_string(), "farust_ship2_antinavy".to_string()];
+        let atlas = load_strategic_icon_atlas(None, &custom);
+        let mut names: Vec<String> = atlas.rects.keys().map(|k| k.split(':').next().unwrap().to_string()).collect();
+        names.extend(CORE_STRATEGIC_ICONS.iter().map(|n| format!("/Textures/UI\\{}_Selected.DDS", n.to_uppercase())));
+        names.extend(
+            ["", "unknown_icon", "icon_land1_directfire_over", "ICON_BOT2_ENGINEER_rest.dds"].map(String::from),
+        );
+        for name in &names {
+            for state in IconState::ALL {
+                assert_eq!(atlas.rect(name, state), rect_formatted(&atlas, name, state), "{name:?} {state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn icon_base_name_without_allocating_matches_the_normaliser() {
+        for raw in [
+            "",
+            "  ",
+            "icon_land1_directfire",
+            "ICON_LAND1_DirectFire_rest.dds",
+            "/textures/ui/common/game/strategicicons/icon_bot2_engineer_selected.dds",
+            "textures\\ui\\icon_structure1_antiair_SELECTEDOVER.DDS",
+            "mixed/path\\icon_ship3_antinavy_over",
+            "  icon_commander_generic_rest  ",
+            "trailing/",
+            "trailing\\",
+            "_rest",
+            ".dds",
+            "x.dds_rest",
+            "icon_experimental_generic_selected_rest",
+            "ünïcode/ÄBC_Selected.dds",
+        ] {
+            let mut out = String::from("prefix");
+            push_icon_base_name(&mut out, raw);
+            assert_eq!(out, format!("prefix{}", normalize_icon_base_name(raw)), "{raw:?}");
+        }
+    }
+
+    #[test]
     fn gpu_vertex_layout_is_48_bytes() {
         assert_eq!(size_of::<GpuVertex>(), 48);
         let v = GpuVertex {
@@ -2921,6 +3068,7 @@ mod tests {
                 water_params: ScMapWaterParams::default(),
                 props: Vec::new(),
                 props_tail_range: None,
+                terrain_type_tail_range: None,
                 props_dirty: false,
                 skybox: None,
                 wave_generators: Vec::new(),

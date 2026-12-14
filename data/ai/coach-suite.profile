@@ -1,0 +1,80 @@
+# farust AI profile — the coach exit suite's frozen opponent (Phase 196).
+# `farust coach suite` and the Phase 105 exit tests play every army with this profile, not
+# with the shipped `hard` (data/ai/hard.profile). A coach detection test must not move
+# when the hard AI gets stronger: games ending sooner cut the injected mistake windows short
+# (Phase 196 shortened three synthetic games until their windows no longer closed).
+# This file is a frozen copy of data/ai/hard.profile as it was before Phase 196
+# (power_tech = 0). Do not re-tune it along with hard.profile; when the suite needs a
+# re-measure, change this file deliberately and note it in docs/PLAN.md.
+base = hard52
+think = 10
+max_cmds = 40
+reorder = 20
+eng_base = 4
+eng_max = 14
+eng_parallel = 3
+max_land_fac = 8
+fac_per_income = 3  # hard52 4
+queue_opening = 1  # hard52 3
+sloppy_opening = 0
+energy_margin = 110  # hard52 100
+energy_ratio = 5
+max_pgen_batch = 4  # hard52 2
+attack_ratio = 110
+retreat_ratio = 180
+min_attack_power = 900
+wave_units = 0
+micro = 1
+overcharge = 1
+scouting = 1
+raids = 1
+guards = 5  # hard52 3
+smart_comp = 1
+threat_targets = 1
+mex_danger = 180  # hard52 150
+mex_range = 100000
+mex_upgrade_income = 14
+mex_parallel = 1  # hard52 2
+fac_upgrade = 1
+team_coord = 1
+tech = 1
+air = 1
+naval = 1
+tech_push = 0  # hard52 1
+turtle = 0
+air_focus = 0
+exp_income = 100  # hard52 0
+fac_t2_income = 15
+fac_t3_income = 35
+air_income = 14  # hard52 18
+mex_t3_income = 35  # hard52 40
+raid_start = 2400
+hurt_pct = 25
+defend_urgent = 80
+pd_income = 10  # hard52 0
+energy_by_mass = 0
+navy = 1  # hard52 0
+naval_income = 8
+naval_fac_income = 15
+max_naval_fac = 3
+fleet_power = 600
+air_ctl = 1  # hard52 0
+drops = 1  # hard52 0
+drop_size = 6
+exps = 1  # hard52 0
+exp_max = 3
+exp_escort = 8
+exp_retreat = 35
+strat_eng = 10
+nukes = 1  # hard52 0
+nuke_income = 200  # hard52 120
+smd = 1  # hard52 0
+smd_tick = 21000
+arty = 0
+arty_income = 250
+react = 1  # hard52 0
+tech_afford = 1  # hard52 0
+stall_expand = 1  # hard52 0
+team_share = 1  # hard52 0
+team_share_pct = 25
+power_tech = 0  # frozen: the hard AI before Phase 196 (hard.profile has 1)

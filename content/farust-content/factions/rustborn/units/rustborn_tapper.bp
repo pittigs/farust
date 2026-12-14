@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_tapper_select.wav',
     },
-    SizeX = 0.85, SizeY = 0.867, SizeZ = 0.85,
+    SizeX = 0.844, SizeY = 0.701, SizeZ = 0.8,
     Import = {
         Source = 'rustborn_tapper.glb',
-        SourceSha256 = '52f986903b54adf32f3869412bccaa06544ef897d69730cd3d5cae1195f8fa9f',
+        SourceSha256 = '5c51c8f89f29293810f65fcea860d3c7a577bcb6b07c70a7ef29260d650c548e',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

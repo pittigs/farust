@@ -52,7 +52,8 @@ UnitBlueprint {
             },
             RangeCategory = 'UWRC_DirectFire',
             WeaponCategory = 'Direct Fire',
-            TurretBoneYaw = 'body',
+            TurretBoneYaw = 'turret',
+            TurretBonePitch = 'turret_pitch',
             TurretYawSpeed = 120,
         },
         {
@@ -92,7 +93,8 @@ UnitBlueprint {
                         },
                         RangeCategory = 'UWRC_DirectFire',
                         WeaponCategory = 'Direct Fire',
-                        TurretBoneYaw = 'body',
+                        TurretBoneYaw = 'turret',
+                        TurretBonePitch = 'turret_pitch',
                         TurretYawSpeed = 120,
                     },
                     {
@@ -129,7 +131,8 @@ UnitBlueprint {
                         },
                         RangeCategory = 'UWRC_DirectFire',
                         WeaponCategory = 'Direct Fire',
-                        TurretBoneYaw = 'body',
+                        TurretBoneYaw = 'turret',
+                        TurretBonePitch = 'turret_pitch',
                         TurretYawSpeed = 120,
                     },
                     {

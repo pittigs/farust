@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/lattice/anims/lattice_sonar_drone_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_sonar_drone_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_sonar_drone_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_sonar_drone_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_sonar_drone_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_sonar_drone_select.wav',
     },
-    SizeX = 0.606, SizeY = 0.473, SizeZ = 1.32,
+    SizeX = 0.684, SizeY = 0.46, SizeZ = 1.31,
     Import = {
         Source = 'lattice_sonar_drone.glb',
-        SourceSha256 = 'af1df4aace74d687fe252f6c23db0f08403b421aefac5b85d9208d68f5ec8891',
+        SourceSha256 = '7bd7009f32b110b6496eb0fe69164bf78dcd4c81a93c61e9b161e2415b9511a6',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

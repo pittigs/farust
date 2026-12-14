@@ -17,6 +17,8 @@
 
 pub mod bidi;
 pub mod glyphs;
+pub mod osk;
+pub mod pad_glyphs;
 pub mod widgets;
 #[allow(unused_imports)]
 pub use widgets::*;
@@ -89,7 +91,8 @@ pub fn hit_test<A: Copy>(widgets: &[(Rect, A)], x: f32, y: f32) -> Option<A> {
 pub mod theme {
     pub const TEXT: [f32; 4] = [0.88, 0.91, 0.93, 1.0];
     pub const DIM: [f32; 4] = [0.56, 0.63, 0.69, 1.0];
-    pub const FAINT: [f32; 4] = [0.36, 0.41, 0.46, 1.0];
+    // Phase 176: FAINT lifted to 4.5 : 1 on the panel fill (it was 3.9 : 1).
+    pub const FAINT: [f32; 4] = [0.46, 0.51, 0.56, 1.0];
     pub const ACCENT: [f32; 4] = [0.47, 0.86, 0.96, 1.0];
     pub const GOLD: [f32; 4] = [0.95, 0.82, 0.48, 1.0];
     pub const PANEL: [f32; 4] = [0.035, 0.05, 0.07, 0.90];
@@ -99,9 +102,13 @@ pub mod theme {
     // for TEXT at 4.5 : 1 and DIM at 4.5 : 1 on selected rows (WCAG, linear light).
     pub const ROW_SEL: [f32; 4] = [0.045, 0.15, 0.18, 0.95];
     pub const ROW_SEL_END: [f32; 4] = [0.02, 0.06, 0.075, 0.85];
-    pub const ROW_HOVER: [f32; 4] = [0.09, 0.15, 0.19, 0.95];
-    pub const BTN: [f32; 4] = [0.08, 0.11, 0.14, 0.96];
-    pub const BTN_HOVER: [f32; 4] = [0.12, 0.22, 0.27, 0.98];
+    // Phase 176: darker so warning colours (bad / gold) keep 4.5 : 1 on a hovered row.
+    pub const ROW_HOVER: [f32; 4] = [0.05, 0.09, 0.12, 0.95];
+    // Phase 176: DIM on a plain button / card at 4.5 : 1 (was 4.3 : 1).
+    pub const BTN: [f32; 4] = [0.07, 0.10, 0.13, 0.96];
+    // Phase 176: hover / active buttons and tabs dark enough for TEXT at 4.5 : 1 (the
+    // lighter top of the gradient was 3.0 : 1).
+    pub const BTN_HOVER: [f32; 4] = [0.06, 0.12, 0.155, 0.98];
     pub const BTN_PRIMARY: [f32; 4] = [0.025, 0.12, 0.065, 0.97];
     pub const BTN_PRIMARY_HOVER: [f32; 4] = [0.03, 0.14, 0.075, 0.98];
     pub const FIELD: [f32; 4] = [0.015, 0.02, 0.03, 0.95];
@@ -347,6 +354,9 @@ pub struct Fonts {
     supplements: Vec<&'static Font>,
     /// Phase 170: fallback glyphs rasterised so far ([`Tex::Glyphs`]).
     glyph_cache: std::sync::Mutex<glyphs::GlyphCache>,
+    /// Phase 175b: measured text widths per (font, size, string), shared by every menu
+    /// frame (cleared when full; menu strings repeat every frame).
+    measure_cache: std::sync::Mutex<std::collections::HashMap<u64, (String, f32)>>,
 }
 
 /// Where a character's glyph comes from.
@@ -373,6 +383,7 @@ impl Fonts {
             fit_log: std::sync::Mutex::new(None),
             supplements: glyphs::fallback_fonts(),
             glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
+            measure_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -414,6 +425,7 @@ impl Fonts {
             fit_log: std::sync::Mutex::new(None),
             supplements: glyphs::fallback_fonts(),
             glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
+            measure_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -453,25 +465,40 @@ impl Fonts {
         let base = (y + face.ascent * k).round();
         let mut pen = x;
         for ch in s.chars() {
-            let g = *face.glyph(ch);
+            // U-35: characters the face lacks come from the fallback fonts (glyph cache
+            // texture, marked UVs); everything else is laid out exactly as before.
+            let (g, gk, marked) = match self.source(Some(face), ch) {
+                GlyphSrc::Supplement(i) => {
+                    let (g, gk, _) = self.supplement_glyph(i, ch, st);
+                    (g, gk, true)
+                }
+                _ => (*face.glyph(ch), k, false),
+            };
             if g.width > 0.0 {
-                let rx = (pen + g.left * k).round();
-                let ry = base + g.top * k;
-                let rw = g.width * k;
-                let rh = g.height * k;
-                let ndc = |px: f32, py: f32| [2.0 * px / screen_w - 1.0, 1.0 - 2.0 * py / screen_h];
-                let vbase = verts.len() as u32;
-                verts.extend_from_slice(&[
-                    HudVertex { pos: ndc(rx, ry), uv: [g.uv[0], g.uv[1]], color },
-                    HudVertex { pos: ndc(rx + rw, ry), uv: [g.uv[2], g.uv[1]], color },
-                    HudVertex { pos: ndc(rx + rw, ry + rh), uv: [g.uv[2], g.uv[3]], color },
-                    HudVertex { pos: ndc(rx, ry + rh), uv: [g.uv[0], g.uv[3]], color },
-                ]);
-                idx.extend_from_slice(&[vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3]);
+                let rx = (pen + g.left * gk).round();
+                let ry = base + g.top * gk;
+                let rw = g.width * gk;
+                let rh = g.height * gk;
+                let uv = if marked { glyph_layer_uv(g.uv) } else { g.uv };
+                push_glyph_quad(verts, idx, [rx, ry, rw, rh], uv, color, screen_w, screen_h);
             }
-            pen += g.advance * k;
+            pen += g.advance * gk;
         }
         pen - x
+    }
+
+    /// U-35: the fallback glyph for `c` at `px` logical pixels when no primary font draws
+    /// it: `(glyph in raster px, raster -> logical scale, fallback ascent in logical px)`, or
+    /// `None` when no fallback font has it either. Used by the HUD's 3x5 text path.
+    pub fn fallback_glyph(&self, c: char, px: f32) -> Option<(AtlasGlyph, f32, f32)> {
+        let i = self.supplements.iter().position(|f| f.glyph_index(c) != 0)?;
+        Some(self.supplement_glyph(i, c, body(px)))
+    }
+
+    /// U-35: how often the fallback glyph cache was emptied (cached glyph UVs from before a
+    /// reset are stale).
+    pub fn glyph_cache_resets(&self) -> u64 {
+        self.glyph_cache.lock().map_or(0, |g| g.resets)
     }
 
     #[allow(dead_code)]
@@ -505,8 +532,33 @@ impl Fonts {
 
     /// Width of an already shaped / reordered string.
     pub fn measure_visual(&self, st: TextStyle, s: &str) -> f32 {
+        // Phase 175b: menu frames re-measure the same strings every frame; cache them.
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (match st.font {
+            FontKind::Body => 0u8,
+            FontKind::Bold => 1,
+            FontKind::Title => 2,
+        })
+        .hash(&mut hasher);
+        st.px.to_bits().hash(&mut hasher);
+        s.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Ok(cache) = self.measure_cache.lock()
+            && let Some((text, w)) = cache.get(&key)
+            && text == s
+        {
+            return *w;
+        }
         let face = self.face(st.font, st.px);
-        s.chars().map(|c| self.advance(face, st, c)).sum()
+        let w: f32 = s.chars().map(|c| self.advance(face, st, c)).sum();
+        if let Ok(mut cache) = self.measure_cache.lock() {
+            if cache.len() >= 2048 {
+                cache.clear();
+            }
+            cache.insert(key, (s.to_string(), w));
+        }
+        w
     }
 
     /// Advance of one character in logical px.
@@ -694,6 +746,43 @@ impl Fonts {
     }
 }
 
+/// U-35: HUD quads whose texture is the fallback glyph cache ([`Tex::Glyphs`]) instead of the
+/// font atlas carry both UV components with the sign bit set (`-0.0` included), so they can
+/// travel through the HUD's TrueType / 3x5 layers (layout cache, panel slides, occlusion)
+/// and be split into their own layer at the end ([`glyph_cache_uv`]). Exactly reversible.
+pub fn glyph_layer_uv(uv: [f32; 4]) -> [f32; 4] {
+    [-uv[0], -uv[1], -uv[2], -uv[3]]
+}
+
+/// U-35: the glyph cache UV of a vertex marked by [`glyph_layer_uv`], or `None`.
+#[inline]
+pub fn glyph_cache_uv(uv: [f32; 2]) -> Option<[f32; 2]> {
+    (uv[0].is_sign_negative() && uv[1].is_sign_negative()).then(|| [-uv[0], -uv[1]])
+}
+
+/// One textured glyph quad (`r` = x, y, w, h in logical px; `uv` = u0, v0, u1, v1).
+#[allow(clippy::too_many_arguments)]
+pub fn push_glyph_quad(
+    verts: &mut Vec<HudVertex>,
+    idx: &mut Vec<u32>,
+    r: [f32; 4],
+    uv: [f32; 4],
+    color: [f32; 4],
+    screen_w: f32,
+    screen_h: f32,
+) {
+    let [rx, ry, rw, rh] = r;
+    let ndc = |px: f32, py: f32| [2.0 * px / screen_w - 1.0, 1.0 - 2.0 * py / screen_h];
+    let vbase = verts.len() as u32;
+    verts.extend_from_slice(&[
+        HudVertex { pos: ndc(rx, ry), uv: [uv[0], uv[1]], color },
+        HudVertex { pos: ndc(rx + rw, ry), uv: [uv[2], uv[1]], color },
+        HudVertex { pos: ndc(rx + rw, ry + rh), uv: [uv[2], uv[3]], color },
+        HudVertex { pos: ndc(rx, ry + rh), uv: [uv[0], uv[3]], color },
+    ]);
+    idx.extend_from_slice(&[vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3]);
+}
+
 // ---------------------------------------------------------------------------
 // Images
 // ---------------------------------------------------------------------------
@@ -790,6 +879,14 @@ pub struct Canvas<'a> {
     pub log: Option<Box<DrawLog>>,
     /// Box handed to the text being drawn by [`Canvas::text_in`] (audit only).
     pending_bounds: Option<Rect>,
+    /// Phase 176: the next text is a disabled widget's label (see [`TextRec::inactive`]).
+    pending_inactive: bool,
+    /// Phase 169: breadcrumb trail drawn before the header title by [`Canvas::chrome`]
+    /// (`PLAY › CAMPAIGN ›`; the screen's own title follows it).
+    pub crumb: Option<String>,
+    /// Phase 175b: pressed widget rect (x, y, w, h) and its current press inset in
+    /// logical px (`None` = no press animation this frame; always `None` in audits).
+    pub press: Option<([f32; 4], f32)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -813,6 +910,9 @@ pub struct TextRec {
     pub background: [f32; 4],
     /// The full string when [`Fonts::fit`] shortened it with "...".
     pub truncated_from: Option<String>,
+    /// Phase 176: the label of a disabled widget (WCAG exempts inactive controls from the
+    /// contrast rule; the audit still checks it for clipping and overlap).
+    pub inactive: bool,
 }
 
 /// One filled area (rect, gradient, image) with its mean colour.
@@ -988,7 +1088,26 @@ impl<'a> Canvas<'a> {
             None
         };
         fonts.set_raster_scale(1.0);
-        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new(), log: None, pending_bounds: None }
+        Self {
+            w,
+            h,
+            scale: 1.0,
+            fonts,
+            images,
+            hover,
+            classic,
+            batches: Vec::new(),
+            log: None,
+            pending_bounds: None,
+            pending_inactive: false,
+            crumb: None,
+            press: None,
+        }
+    }
+
+    /// Phase 175b: lengths of every batch now (for menu-motion post-transforms).
+    pub fn batch_mark(&self) -> crate::menu_motion::BatchMark {
+        self.batches.iter().map(|b| (b.verts.len(), b.idx.len())).collect()
     }
 
     /// Phase 90: a canvas for a `phys_w`×`phys_h` target drawn at UI `scale`: the logical
@@ -1215,7 +1334,9 @@ impl<'a> Canvas<'a> {
         shown: &str,
         color: [f32; 4],
     ) -> f32 {
+        let _p = crate::profiler::scope("menu.text");
         let bounds = self.pending_bounds.take();
+        let inactive = std::mem::take(&mut self.pending_inactive);
         if self.log.is_some() && !shown.trim().is_empty() {
             let rect = Rect::new(x, y, self.fonts.measure_visual(st, shown), self.fonts.line_height(st));
             let truncated_from = self.fonts.fitted_from(logical).or_else(|| self.fonts.fitted_from(shown));
@@ -1231,6 +1352,7 @@ impl<'a> Canvas<'a> {
                     color,
                     background,
                     truncated_from,
+                    inactive,
                 });
             }
         }
@@ -1312,6 +1434,36 @@ impl<'a> Canvas<'a> {
         self.text(x, r.y + (r.h - lh) * 0.5, st, s, color);
     }
 
+    /// Phase 176: like [`Canvas::text_in`] but a label too wide for `r` (even shrunk to
+    /// 85 %) wraps onto two lines centred in `r` (the second shortened if it must be).
+    pub fn text_in_2lines(&mut self, r: Rect, st: TextStyle, s: &str, color: [f32; 4], align: Align) {
+        let (one, t) = self.fonts.fit_shrink(st, s, r.w, (st.px * 0.85).max(10.0));
+        if t == s {
+            self.text_in(r, one, s, color, align);
+            return;
+        }
+        let mut small = TextStyle { px: (st.px * 0.85).max(10.0).min(st.px), ..st };
+        // Two lines may overhang the box by 2 px at either edge, no more.
+        let lh2 = 2.0 * self.fonts.line_height(small);
+        if lh2 > r.h + 4.0 {
+            small.px = (small.px * (r.h + 4.0) / lh2).max(9.0);
+        }
+        let lines = self.fonts.wrap(small, s, r.w);
+        if lines.len() < 2 {
+            // Fits on one line at the smaller size.
+            let (one, t) = self.fonts.fit_shrink(small, s, r.w, small.px);
+            self.text_in(r, one, &t, color, align);
+            return;
+        }
+        let lh = self.fonts.line_height(small);
+        let first = lines[0].trim_end().to_string();
+        let rest = s.strip_prefix(first.as_str()).map_or_else(|| lines[1..].join(" "), |x| x.trim_start().to_string());
+        let second = self.fonts.fit(small, &rest, r.w);
+        let y0 = r.y + (r.h - 2.0 * lh) * 0.5;
+        self.text_in(Rect::new(r.x, y0, r.w, lh), small, &first, color, align);
+        self.text_in(Rect::new(r.x, y0 + lh, r.w, lh), small, &second, color, align);
+    }
+
     // ---- widgets -------------------------------------------------------------
 
     /// Dark translucent panel with border, top highlight and corner brackets.
@@ -1360,6 +1512,11 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn button(&mut self, r: Rect, label: &str, st: WState) {
+        // Phase 175b: button press animation (shrinks toward the press, back in 150 ms).
+        let r = match self.press {
+            Some((p, inset)) if inset > 0.0 && p == [r.x, r.y, r.w, r.h] => r.inset(inset),
+            _ => r,
+        };
         if let Some(pal) = self.classic {
             let bg = if st.disabled {
                 [0.05, 0.06, 0.07, 0.9]
@@ -1394,6 +1551,7 @@ impl<'a> Canvas<'a> {
             let px = (r.h * 0.48).clamp(12.0, 22.0);
             // Phase 170 (U-08): shrink the font before shortening the label.
             let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 12.0, 10.0);
+            self.pending_inactive = st.disabled;
             self.text_in(r, sty, &label, color, Align::Center);
             return;
         }
@@ -1422,6 +1580,7 @@ impl<'a> Canvas<'a> {
         let color = if st.disabled { theme::FAINT } else { theme::TEXT };
         let px = (r.h * 0.48).clamp(12.0, 22.0);
         let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 10.0, 10.0);
+        self.pending_inactive = st.disabled;
         self.text_in(r, sty, &label, color, Align::Center);
     }
 
@@ -1437,10 +1596,13 @@ impl<'a> Canvas<'a> {
             self.outline(r, 1.5, if st.hover && !st.disabled { pal.bracket } else { pal.border_outer });
             let arrow = if st.disabled { theme::FAINT } else { pal.title_gold };
             let px = (r.h * 0.55).clamp(11.0, 17.0);
+            self.pending_inactive = st.disabled;
             self.text_in(Rect::new(r.x + 6.0, r.y, 12.0, r.h), bold(px), "<", arrow, Align::Left);
+            self.pending_inactive = st.disabled;
             self.text_in(Rect::new(r.right() - 18.0, r.y, 12.0, r.h), bold(px), ">", arrow, Align::Right);
             let (vs, v) = self.fonts.fit_shrink(body(px), value, r.w - 36.0, 10.0);
             let col = if st.disabled { theme::DIM } else { theme::TEXT };
+            self.pending_inactive = st.disabled;
             self.text_in(r, vs, &v, col, Align::Center);
             return;
         }
@@ -1448,10 +1610,13 @@ impl<'a> Canvas<'a> {
         self.outline(r, 1.0, if st.hover && !st.disabled { theme::ACCENT } else { theme::BORDER });
         let arrow = if st.disabled { theme::FAINT } else { theme::ACCENT };
         let px = (r.h * 0.55).clamp(11.0, 17.0);
+        self.pending_inactive = st.disabled;
         self.text_in(Rect::new(r.x + 6.0, r.y, 12.0, r.h), bold(px), "<", arrow, Align::Left);
+        self.pending_inactive = st.disabled;
         self.text_in(Rect::new(r.right() - 18.0, r.y, 12.0, r.h), bold(px), ">", arrow, Align::Right);
         let (vs, v) = self.fonts.fit_shrink(body(px), value, r.w - 36.0, 10.0);
         let col = if st.disabled { theme::DIM } else { theme::TEXT };
+        self.pending_inactive = st.disabled;
         self.text_in(r, vs, &v, col, Align::Center);
     }
 
@@ -1830,8 +1995,43 @@ impl Canvas<'_> {
     /// Phase 170 (U-10 / U-24): the header title and subtitle share the header width; each
     /// shrinks its font (to 22 / 11 px) before it is shortened.
     fn chrome_titles(&mut self, f: &Frame, title_text: &str, subtitle: &str, tcol: [f32; 4], scol: [f32; 4]) {
-        let tx = f.content.x + 16.0;
-        let max_title = if subtitle.is_empty() { f.content.w - 16.0 } else { (f.content.w * 0.6).min(900.0) };
+        // Phase 111: with a pad as the last input the button prompts take the subtitle's
+        // place at the right of the header.
+        let pad = crate::pad_input::pad_active();
+        let subtitle = if pad { "" } else { subtitle };
+        let mut tx = f.content.x + 16.0;
+        let mut max_title =
+            if subtitle.is_empty() && !pad { f.content.w - 16.0 } else { (f.content.w * 0.6).min(900.0) };
+        // Phase 169: the breadcrumb trail (`PLAY › `) in front of the title. It only takes
+        // room the title and the subtitle leave free (at most a third of the title's room)
+        // and is left out rather than shortened.
+        if let Some(crumb) = self.crumb.clone().filter(|c| !c.is_empty()) {
+            let st = bold(17.0);
+            let tw = self.measure(title(34.0), title_text);
+            let sub_w = if subtitle.is_empty() { 0.0 } else { self.measure(body(15.0), subtitle) + 24.0 };
+            let free = (f.content.right() - tx - tw - sub_w).min(max_title - tw) - 10.0;
+            let room = (max_title * 0.34).min(free);
+            let (cst, ct) = self.fonts.fit_shrink(st, &crumb, room.max(1.0), 12.0);
+            let cw = self.measure(cst, &ct);
+            if ct == crumb && cw <= room {
+                // Each level is its own label (the audit then matches it against its loc
+                // string), the `›` separators are drawn between them.
+                let mut x = tx;
+                for (i, part) in crumb.trim_end_matches(" ›").split(" › ").enumerate() {
+                    if i > 0 {
+                        x += self.measure(cst, " ");
+                    }
+                    let pw = self.measure(cst, part);
+                    self.text_in(Rect::new(x, 8.0, pw + 2.0, 50.0), cst, part, scol, Align::Left);
+                    x += pw + self.measure(cst, " ");
+                    let sw = self.measure(cst, "›");
+                    self.text_in(Rect::new(x, 8.0, sw + 2.0, 50.0), cst, "›", scol, Align::Left);
+                    x += sw;
+                }
+                tx += cw + 10.0;
+                max_title = (max_title - cw - 10.0).max(80.0);
+            }
+        }
         let (tst, tt) = self.fonts.fit_shrink(title(34.0), title_text, max_title, 22.0);
         let tw = self.measure(tst, &tt);
         self.text_in(Rect::new(tx, 8.0, max_title, 50.0), tst, &tt, tcol, Align::Left);
@@ -1845,9 +2045,15 @@ impl Canvas<'_> {
 
     /// One-line status text in the footer, centered between the footer buttons.
     pub fn footer_status(&mut self, f: &Frame, text: &str, color: [f32; 4]) {
-        let r = Rect::new(f.content.x + 190.0, f.footer.y, (f.content.w - 420.0).max(50.0), f.footer.h);
-        let t = self.fonts.fit(body(15.0), text, r.w);
-        self.text_in(r, body(15.0), &t, color, Align::Center);
+        self.footer_status_between(f, 190.0, 230.0, text, color);
+    }
+
+    /// Phase 176: the footer status between `left` px of left buttons and `right` px of
+    /// right buttons; a long status shrinks before it is shortened.
+    pub fn footer_status_between(&mut self, f: &Frame, left: f32, right: f32, text: &str, color: [f32; 4]) {
+        let r = Rect::new(f.content.x + left, f.footer.y, (f.content.w - left - right).max(50.0), f.footer.h);
+        let (st, t) = self.fonts.fit_shrink(body(15.0), text, r.w, 12.0);
+        self.text_in(r, st, &t, color, Align::Center);
     }
 
     /// Full-screen "loading" overlay.
@@ -1865,7 +2071,7 @@ impl Canvas<'_> {
 // Renderer
 // ---------------------------------------------------------------------------
 
-const UI_SHADER: &str = r#"
+pub(crate) const UI_SHADER: &str = r#"
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -2345,6 +2551,7 @@ pub struct WindowGpu {
     queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
     renderer: UiRenderer,
+    pub adapter_name: String,
 }
 
 impl WindowGpu {
@@ -2364,7 +2571,16 @@ impl WindowGpu {
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
         }))
+        .or_else(|| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: true,
+            }))
+        })
         .ok_or_else(|| "no compatible GPU adapter for the menu window".to_string())?;
+        let info = adapter.get_info();
+        let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
             .map_err(|e| format!("failed to request GPU device: {e}"))?;
         let caps = surface.get_capabilities(&adapter);
@@ -2382,7 +2598,11 @@ impl WindowGpu {
         };
         surface.configure(&device, &config);
         let renderer = UiRenderer::new(&device, &queue, format, fonts);
-        Ok(Self { window, surface, device, queue, config, renderer })
+        Ok(Self { window, surface, device, queue, config, renderer, adapter_name })
+    }
+
+    pub fn wait_idle(&self) {
+        self.device.poll(wgpu::Maintain::Wait);
     }
 
     pub fn size(&self) -> (f32, f32) {

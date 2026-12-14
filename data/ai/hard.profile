@@ -12,6 +12,20 @@
 # Phase 155: reactive opponent play (react: Ai.React counter-battery curve, expansion raid
 # defence, ACU caution, scout refresh, stall re-targeting, stall discipline) and teching
 # when the income affords it (tech_afford) switched on.
+# Phase 183: stall_expand switched on (keep expanding while mass-stalled). Without it the
+# Phase 155 factory catch-up froze this profile at six extractors whenever a mass stall
+# blocked the factory it was waiting for (the Phase 118 25 % on the Phase 124 maps). The
+# Phase 183 re-tuned candidate is data/ai/hard-phase183-candidate.profile (not shipped:
+# docs/PLAN.md, Phase 183).
+# Phase 195: team_share switched on (share a sustained surplus with a stalling teammate,
+# team_share_pct 25 % of gross income; no effect without teammates).
+# Phase 196: power_tech switched on (energy is built at the army's highest affordable
+# generator tier; lower-tier engineers assist it; T1 generators only in an energy
+# emergency). Without it the hard AI covered its base with 60+ T1 generators late in
+# the game (docs/PLAN.md, Phase 196).
+# Phase 205: air_war 20 (the air war on every map: air factories once the land army can
+# hold its first wave, an air scout, interceptors while the enemy flies, bombers and
+# gunships up to a fifth of the army's mobile mass, mobile anti-air while the enemy flies).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -81,3 +95,9 @@ arty = 0
 arty_income = 250
 react = 1  # hard52 0
 tech_afford = 1  # hard52 0
+stall_expand = 1  # hard52 0
+team_share = 1  # hard52 0
+team_share_pct = 25
+power_tech = 1  # hard52 0
+power_site = 1  # hard52 0
+air_war = 20  # hard52 0

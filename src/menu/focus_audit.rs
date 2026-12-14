@@ -69,6 +69,8 @@ impl MenuState {
                 // Tab leaves a text field (no focus trap).
                 self.focus = FocusField::None;
                 self.kb_focus.apply(&ws, mv);
+                // Phase 169: the rollover sound follows the keyboard focus too.
+                self.cue = Some(crate::ui_parity::menu_cues::ROLLOVER);
                 Some(MenuEvent::None)
             }
             FocusKey::Move(mv) => {
@@ -105,6 +107,7 @@ impl MenuState {
                     return Some(MenuEvent::None);
                 }
                 self.kb_focus.apply(&ws, mv);
+                self.cue = Some(crate::ui_parity::menu_cues::ROLLOVER);
                 Some(MenuEvent::None)
             }
             FocusKey::Activate => {
@@ -209,8 +212,7 @@ impl MenuState {
             "playtest.menu_hint",
             "Type what looks wrong. Enter saves it with a screenshot of this screen, Esc cancels.",
         );
-        let hint = c.fonts.fit(body(14.0), &hint, inner.w);
-        c.text(inner.x, inner.y + 4.0, body(14.0), &hint, theme::DIM);
+        c.text_in_2lines(Rect::new(inner.x, inner.y, inner.w, 38.0), body(14.0), &hint, theme::DIM, Align::Left);
         let field = Rect::new(inner.x, inner.y + 40.0, inner.w, 36.0);
         c.text_field(field, note, true, "", WState::default());
         let where_ = crate::loc::tr("playtest.menu_where", "Screen: {s}").replace("{s}", &self.screen_key());
@@ -269,6 +271,8 @@ pub struct AuditState<'a> {
     pub batches: Vec<crate::ui_kit::Batch>,
     /// Interactive widgets (`action debug name`, rect).
     pub widgets: Vec<(String, Rect)>,
+    /// Phase 174: the widgets without a tooltip (first language only).
+    pub no_tooltip: Vec<(String, Rect)>,
     /// The focus walk (computed once per state and size, in the first language).
     pub walk: Option<FocusWalk>,
     pub fonts: &'a Fonts,
@@ -362,6 +366,7 @@ fn fixture_data() -> Vec<String> {
         ]
         .map(str::to_string),
     );
+    v.extend(servers_screen::FIXTURE_TEXT.map(str::to_string));
     v
 }
 
@@ -378,6 +383,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.draft = defaults;
     st.status = String::new();
     st.status_err = false;
+    st.nemesis = nemesis_screen::NemesisPage::fixture();
     let maps: Vec<LobbyMap> = FIXTURE_MAPS
         .iter()
         .map(|(id, name, size, armies)| LobbyMap {
@@ -385,6 +391,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
             name: (*name).into(),
             size: (*size, *size),
             armies: *armies,
+            meta: Default::default(),
         })
         .collect();
     st.map_count = maps.len();
@@ -459,6 +466,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.friends = friends_screen::FriendsPage::new();
     st.watch = watch_live_screen::WatchLivePage::new();
     st.tournaments = tournament_screen::TournamentsPage::new();
+    st.servers = servers_screen::ServersPage::fixture();
     st.mp_rendezvous = "127.0.0.1:15050".into();
     st.mp_join_addr = String::new();
     st.mp_password.clear();
@@ -471,6 +479,9 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.focus = FocusField::None;
     st.menu_report = Default::default();
     st.kit = Default::default();
+    st.motion = Default::default();
+    // Phase 169: no Continue sources, stack or battle render from this machine.
+    st.nav = Default::default();
 }
 
 /// The audit fixture in English (unit tests of other menu modules).
@@ -487,9 +498,21 @@ fn screen(s: ScreenId) -> Setup {
     Box::new(move |st: &mut MenuState| st.screen = s)
 }
 
+fn hub(h: shell::Hub) -> Setup {
+    Box::new(move |st: &mut MenuState| {
+        st.screen = ScreenId::Main;
+        st.nav.hub = Some(h);
+    })
+}
+
 fn audit_setups() -> Vec<(String, Setup)> {
     let mut v: Vec<(String, Setup)> = vec![
         ("Main".into(), screen(ScreenId::Main)),
+        // Phase 169: each hub open.
+        ("Main/Play".into(), hub(shell::Hub::Play)),
+        ("Main/Online".into(), hub(shell::Hub::Online)),
+        ("Main/Library".into(), hub(shell::Hub::Library)),
+        ("Main/Commander".into(), hub(shell::Hub::Commander)),
         ("Skirmish".into(), screen(ScreenId::Skirmish)),
         (
             "Skirmish/8 slots".into(),
@@ -521,6 +544,18 @@ fn audit_setups() -> Vec<(String, Setup)> {
             Box::new(|st: &mut MenuState| {
                 if matches!(st.mp_session, MpSession::None) {
                     let _ = st.start_host_lobby("127.0.0.1:0");
+                    // Phase 176: the OS picks the port; show a fixed one so audits and
+                    // snapshots draw the same text on every run.
+                    const SHOWN: &str = "127.0.0.1:15000";
+                    if let MpSession::Host(h) = &mut st.mp_session {
+                        let real = h.local_addr.to_string();
+                        h.local_addr = SHOWN.parse().expect("fixed lobby address");
+                        for l in &mut h.chat {
+                            l.text = l.text.replace(&real, SHOWN);
+                        }
+                        st.mp_host_addr = SHOWN.to_string();
+                        st.status = st.status.replace(&real, SHOWN);
+                    }
                 }
                 st.screen = ScreenId::MpLobby;
             }),
@@ -600,6 +635,15 @@ fn audit_setups() -> Vec<(String, Setup)> {
         ("Friends", screen(ScreenId::Friends)),
         ("WatchLive", screen(ScreenId::WatchLive)),
         ("Tournaments", screen(ScreenId::Tournaments)),
+        ("CommunityServers", screen(ScreenId::CommunityServers)),
+        ("Nemesis", screen(ScreenId::Nemesis)),
+        (
+            "Nemesis/Report",
+            Box::new(|st: &mut MenuState| {
+                st.screen = ScreenId::Nemesis;
+                st.nemesis.report = nemesis_screen::ReportState::Ready(Box::new(nemesis_screen::fixture_report()));
+            }),
+        ),
         (
             "Main/F9 report",
             Box::new(|st: &mut MenuState| {
@@ -610,7 +654,40 @@ fn audit_setups() -> Vec<(String, Setup)> {
         ),
     ];
     v.extend(more.into_iter().map(|(id, f)| (id.to_string(), f)));
+    // Phase 111: pad states (prompts in pad glyphs). Opt-in (`--screens Pad` or
+    // `--handheld`), so the default run and its baseline stay as they are.
+    let pad: Vec<(&str, Setup)> = vec![
+        (
+            "Pad/Main hints",
+            Box::new(|st: &mut MenuState| {
+                crate::pad_input::force_on_thread(Some(crate::pad_input::GlyphStyle::Letters));
+                st.screen = ScreenId::Main;
+            }),
+        ),
+        (
+            "Pad/Keys gamepad",
+            Box::new(|st: &mut MenuState| {
+                crate::pad_input::force_on_thread(Some(crate::pad_input::GlyphStyle::Shapes));
+                st.screen = ScreenId::Keys;
+                st.keys_group = super::pad_menu::PAD_TAB;
+            }),
+        ),
+        (
+            "Pad/On-screen keyboard",
+            Box::new(|st: &mut MenuState| {
+                crate::pad_input::force_on_thread(Some(crate::pad_input::GlyphStyle::Letters));
+                st.screen = ScreenId::Profile;
+                st.open_osk(FocusField::ProfileName);
+            }),
+        ),
+    ];
+    v.extend(pad.into_iter().map(|(id, f)| (id.to_string(), f)));
     v
+}
+
+/// Phase 111: the `Pad/` states run only when asked for by name.
+pub fn pad_states_wanted(only: &[String]) -> bool {
+    only.iter().any(|o| o.to_ascii_lowercase().starts_with("pad"))
 }
 
 /// Draws every menu state (filtered by `only`: state ids or their prefixes, case-insensitive)
@@ -623,6 +700,8 @@ pub fn audit_states(
     each: &mut dyn FnMut(AuditState),
 ) -> Result<usize, String> {
     let opts = MenuOptions { snapshot: Some(PathBuf::from("ui-audit")), ..MenuOptions::default() };
+    // Phase 175b: audits/snapshots never animate (deterministic PNGs).
+    let prev_audit = crate::menu_motion::set_audit(true);
     let mut st = MenuState::new(game_dir, &opts)?;
     let data = fixture_data();
     let mut drawn = 0usize;
@@ -633,7 +712,7 @@ pub fn audit_states(
                 .any(|o| o.eq_ignore_ascii_case("all") || id.to_ascii_lowercase().starts_with(&o.to_ascii_lowercase()))
     };
     for (id, setup) in audit_setups() {
-        if !wanted(&id) {
+        if !wanted(&id) || (id.starts_with("Pad/") && !pad_states_wanted(only)) {
             continue;
         }
         for &(pw, ph) in sizes {
@@ -641,6 +720,8 @@ pub fn audit_states(
             for (li, lang) in langs.iter().enumerate() {
                 // Every state starts from the same fixture (some setups mutate it).
                 audit_fixture(&mut st, game_dir, lang);
+                crate::pad_input::force_on_thread(None);
+                st.kit.osk = None;
                 setup(&mut st);
                 let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale, &st.fonts, &st.images, None);
                 c.start_log();
@@ -649,8 +730,16 @@ pub fn audit_states(
                 let (lw, lh) = (c.w, c.h);
                 let batches = std::mem::take(&mut c.batches);
                 drop(c);
-                let widgets: Vec<(String, Rect)> =
-                    st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), r)).collect();
+                let all = st.widgets(lw, lh);
+                let no_tooltip: Vec<(String, Rect)> = if li == 0 {
+                    all.iter()
+                        .filter(|(_, a)| st.tooltip_for(*a).is_none())
+                        .map(|(r, a)| (format!("{a:?}"), *r))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let widgets: Vec<(String, Rect)> = all.into_iter().map(|(r, a)| (format!("{a:?}"), r)).collect();
                 let walk = (li == 0).then(|| st.focus_walk(lw, lh));
                 each(AuditState {
                     id: id.clone(),
@@ -660,6 +749,7 @@ pub fn audit_states(
                     log,
                     batches,
                     widgets,
+                    no_tooltip,
                     walk,
                     fonts: &st.fonts,
                     images: &st.images,
@@ -670,11 +760,347 @@ pub fn audit_states(
         }
     }
     st.close_mp_session();
+    crate::pad_input::force_on_thread(None);
     crate::loc::set_thread_language(None);
+    crate::menu_motion::set_audit(prev_audit);
     if !cfg!(test) {
         settings::set_active(None);
     }
     Ok(drawn)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 175b: `menu-profile` — per-state draw cost and input-latency probe
+// ---------------------------------------------------------------------------
+
+/// One menu state's draw cost (median / p95 over the measured frames).
+pub struct MenuStateCost {
+    pub id: String,
+    pub median_ms: f64,
+    pub p95_ms: f64,
+}
+
+/// One menu input of the latency probe: input handling plus the next frame.
+pub struct MenuLatencyRow {
+    pub name: &'static str,
+    pub input_ms: f64,
+    pub frame_ms: f64,
+    pub total_ms: f64,
+    /// The frame right after the input differs from the frame before it.
+    pub feedback: bool,
+}
+
+impl MenuLatencyRow {
+    pub fn pass(&self) -> bool {
+        self.feedback && self.total_ms < 50.0
+    }
+}
+
+fn profile_state() -> Result<MenuState, String> {
+    let opts = MenuOptions { snapshot: Some(PathBuf::from("menu-profile")), hermetic: true, ..MenuOptions::default() };
+    let mut st = MenuState::new(Path::new("/nonexistent"), &opts)?;
+    audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+    crate::loc::set_thread_language(None);
+    Ok(st)
+}
+
+/// Draws `st` once at physical `pw`x`ph`; returns (geometry hash, draw ms).
+fn profile_frame(st: &MenuState, pw: u32, ph: u32) -> (u64, f64) {
+    use std::hash::{Hash, Hasher};
+    let scale = settings::ui_scale_for(pw, ph);
+    let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale, &st.fonts, &st.images, None);
+    let t0 = std::time::Instant::now();
+    st.draw(&mut c);
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for b in &c.batches {
+        b.verts.len().hash(&mut hasher);
+        for v in &b.verts {
+            for x in v.pos.iter().chain(&v.uv).chain(&v.color) {
+                x.to_bits().hash(&mut hasher);
+            }
+        }
+    }
+    (hasher.finish(), ms)
+}
+
+/// Times every menu state (the `ui-audit` state list) at `pw`x`ph`, `frames` draws each.
+pub fn run_menu_profile(pw: u32, ph: u32, frames: usize) -> Result<Vec<MenuStateCost>, String> {
+    let prev_audit = crate::menu_motion::set_audit(true);
+    let result = (|| {
+        let mut st = profile_state()?;
+        let frames = frames.max(3);
+        let mut out = Vec::new();
+        for (id, setup) in audit_setups() {
+            audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+            crate::loc::set_thread_language(None);
+            setup(&mut st);
+            for _ in 0..3 {
+                profile_frame(&st, pw, ph);
+            }
+            let mut samples: Vec<f64> = (0..frames).map(|_| profile_frame(&st, pw, ph).1).collect();
+            samples.sort_by(|a, b| a.total_cmp(b));
+            let median_ms = samples[samples.len() / 2];
+            let p95_ms = samples[((samples.len() as f64 * 0.95) as usize).min(samples.len() - 1)];
+            out.push(MenuStateCost { id, median_ms, p95_ms });
+        }
+        st.close_mp_session();
+        Ok(out)
+    })();
+    crate::menu_motion::set_audit(prev_audit);
+    if !cfg!(test) {
+        settings::set_active(None);
+    }
+    result
+}
+
+/// Phase 175b latency probe (Phase 143 shape): hub open, dropdown open, text-field
+/// typing, scroll-list scroll, modal open and tab switch — each must show its feedback
+/// in the very next frame, under 50 ms.
+pub fn run_menu_latency_probe(pw: u32, ph: u32) -> Result<Vec<MenuLatencyRow>, String> {
+    let prev_audit = crate::menu_motion::set_audit(true);
+    let result = (|| {
+        let mut st = profile_state()?;
+        let scale = settings::ui_scale_for(pw, ph);
+        let (w, h) = (pw as f32 / scale, ph as f32 / scale);
+        for _ in 0..3 {
+            profile_frame(&st, pw, ph);
+        }
+        let mut rows: Vec<MenuLatencyRow> = Vec::new();
+        let mut measure = |st: &mut MenuState, name: &'static str, act: &mut dyn FnMut(&mut MenuState) -> bool| {
+            let (before, _) = profile_frame(st, pw, ph);
+            let t0 = std::time::Instant::now();
+            let handled = act(st);
+            let input_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let (after, frame_ms) = profile_frame(st, pw, ph);
+            rows.push(MenuLatencyRow {
+                name,
+                input_ms,
+                frame_ms,
+                total_ms: input_ms + frame_ms,
+                feedback: handled && after != before,
+            });
+        };
+        // Main-menu hub open (click PLAY).
+        st.screen = ScreenId::Main;
+        st.nav.hub = None;
+        measure(&mut st, "hub_open", &mut |s| {
+            let Some((r, _)) =
+                s.widgets(w, h).into_iter().find(|(_, a)| *a == Action::Shell(shell::ShellAct::Hub(shell::Hub::Play)))
+            else {
+                return false;
+            };
+            let (x, y) = r.center();
+            s.click(w, h, x, y);
+            s.nav.hub == Some(shell::Hub::Play)
+        });
+        // Dropdown open (first Options field with a dropdown source).
+        st.screen = ScreenId::Options;
+        measure(&mut st, "dropdown_open", &mut |s| {
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| s.dropdown_source(*a).is_some()) else {
+                return false;
+            };
+            s.open_dropdown(a, r) && s.kit.dropdown.is_some()
+        });
+        st.kit.dropdown = None;
+        // Text-field typing (Multiplayer join address).
+        st.screen = ScreenId::Multiplayer;
+        measure(&mut st, "text_typing", &mut |s| {
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| matches!(a, Action::Focus(_))) else {
+                return false;
+            };
+            s.activate(h, r, a, r.center().0);
+            let before = s.active_field_mut().map(|t| t.len()).unwrap_or(0);
+            s.edit_input(crate::ui_kit::EditInput::Insert("x".to_string()))
+                && s.active_field_mut().map(|t| t.len()).unwrap_or(0) > before
+        });
+        // Scroll-list scroll (Replays, keyboard page/down through the real list path).
+        st.screen = ScreenId::Replays;
+        measure(&mut st, "list_scroll", &mut |s| {
+            let before = (s.replay_selected, s.replay_scroll);
+            s.list_key(w, h, crate::ui_kit::ListKey::PageDown) && (s.replay_selected, s.replay_scroll) != before
+        });
+        // Modal open (first widget that asks for confirmation).
+        st.screen = ScreenId::Options;
+        measure(&mut st, "modal_open", &mut |s| {
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| s.confirmation(*a).is_some()) else {
+                return false;
+            };
+            s.activate(h, r, a, r.center().0);
+            s.kit.dialog.is_some()
+        });
+        st.kit.dialog = None;
+        st.kit.confirmed = false;
+        // Tab switch (Options tab other than the current one).
+        measure(&mut st, "tab_switch", &mut |s| {
+            let cur = s.options.tab;
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| matches!(a, Action::OptTab(t) if *t != cur))
+            else {
+                return false;
+            };
+            s.activate(h, r, a, r.center().0);
+            s.options.tab != cur
+        });
+        st.close_mp_session();
+        Ok(rows)
+    })();
+    crate::menu_motion::set_audit(prev_audit);
+    if !cfg!(test) {
+        settings::set_active(None);
+    }
+    result
+}
+
+/// Phase 120: result of one `menu_shell` performance-budget run.
+#[derive(Debug, Clone)]
+pub struct MenuShellSample {
+    pub load_ms: f64,
+    pub draw_ms: f64,
+    pub raster_ms: f64,
+    pub frame_ms: f64,
+    pub hash: u64,
+    pub workload: String,
+    pub peak_heap_bytes: u64,
+    pub retained_heap_bytes: u64,
+}
+
+/// Phase 120: deterministic headless menu-shell bench scene (no FA data, no GPU).
+/// Measures menu cold-init (`load_ms`), 1080p menu layout/draw across representative screens
+/// (`draw_ms`), CPU software rasterisation (`raster_ms`), and exact live/peak heap bytes.
+pub fn bench_menu_shell(
+    pw: u32,
+    ph: u32,
+    frames: usize,
+    process_heap: bool,
+    inject_mem_bytes: usize,
+) -> Result<MenuShellSample, String> {
+    use crate::fuzz::alloc_guard::HeapTracker;
+    use crate::perf_budget::ThreadClock;
+    use crate::profiler;
+
+    let prev_audit = crate::menu_motion::set_audit(true);
+    let result = (|| {
+        let tracker = if process_heap { HeapTracker::start_process() } else { HeapTracker::start_thread() };
+        let t_load = ThreadClock::now();
+        let mut st = {
+            let _p = profiler::scope("perf.load");
+            profile_state()?
+        };
+        let load_ms = t_load.elapsed_ms();
+
+        // Optional memory-regression self-test payload (kept alive across draw & rasterise).
+        let _mem_inject: Vec<u8> = if inject_mem_bytes > 0 {
+            let mut v = vec![0x5Au8; inject_mem_bytes];
+            std::hint::black_box(&mut v);
+            v
+        } else {
+            Vec::new()
+        };
+
+        let wanted = ["Main", "Main/Play", "Skirmish", "Options/Graphics", "Keys"];
+        let setups: Vec<_> = audit_setups().into_iter().filter(|(id, _)| wanted.contains(&id.as_str())).collect();
+        let frames = frames.max(3);
+
+        let mut fnv: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_hash = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+
+        // Measure 1080p UI draw per screen (fixture setup stays outside the draw timer,
+        // matching `menu-profile`). Sum each screen's median so regressions on any screen show up.
+        let mut draw_ms = 0.0;
+        let mut total_verts = 0usize;
+        let scale_hd = settings::ui_scale_for(pw, ph);
+        for (_, setup) in &setups {
+            audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+            crate::loc::set_thread_language(None);
+            setup(&mut st);
+            for _ in 0..2 {
+                let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale_hd, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+            }
+            let mut per_screen = Vec::with_capacity(frames);
+            let mut screen_verts = 0usize;
+            for _ in 0..frames {
+                let t0 = ThreadClock::now();
+                let verts = {
+                    let _p = profiler::scope("perf.frame");
+                    let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale_hd, &st.fonts, &st.images, None);
+                    st.draw(&mut c);
+                    c.batches.iter().map(|b| b.verts.len()).sum::<usize>()
+                };
+                per_screen.push(t0.elapsed_ms());
+                screen_verts = verts;
+            }
+            draw_ms += crate::sim_profile::median(&per_screen);
+            total_verts += screen_verts;
+        }
+
+        // Software-rasterise Main at 320x180 (deterministic CPU frame + framebuffer memory,
+        // balanced with the 5-screen 1080p draw cost so regressions in either show up clearly).
+        audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+        crate::loc::set_thread_language(None);
+        st.screen = ScreenId::Main;
+        st.nav.hub = None;
+        let (rw, rh) = (320u32, 180u32);
+        let scale = settings::ui_scale_for(rw, rh);
+        let mut raster_samples = Vec::with_capacity(3);
+        let mut raster_px = 0usize;
+        for _ in 0..3 {
+            let t0 = ThreadClock::now();
+            let img = {
+                let _p = profiler::scope("perf.frame");
+                let _pr = profiler::scope("menu.raster");
+                let mut c = Canvas::new_scaled(rw as f32, rh as f32, scale, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+                crate::ui_audit::rasterize(&c.batches, &st.fonts, &st.images, rw, rh)
+            };
+            let ms = t0.elapsed_ms();
+            raster_px = img.pixels.len();
+            // Sample every 64th byte for a fast deterministic pixel digest.
+            let mut phash = 0xcbf2_9ce4_8422_2325u64;
+            for &b in img.pixels.iter().step_by(64) {
+                phash ^= u64::from(b);
+                phash = phash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            mix_hash(&mut fnv, phash);
+            std::hint::black_box(img.pixels.first());
+            raster_samples.push(ms);
+        }
+        let raster_ms = crate::sim_profile::median(&raster_samples);
+        mix_hash(&mut fnv, total_verts as u64);
+
+        let heap = tracker.snapshot();
+        st.close_mp_session();
+        let _ = tracker.finish();
+        drop(_mem_inject);
+
+        Ok(MenuShellSample {
+            load_ms,
+            draw_ms,
+            raster_ms,
+            frame_ms: draw_ms + raster_ms,
+            hash: fnv,
+            workload: format!(
+                "screens={} verts={} draw={:.2}ms raster={}x{}({:.2}ms,{}B)",
+                setups.len(),
+                total_verts,
+                draw_ms,
+                rw,
+                rh,
+                raster_ms,
+                raster_px
+            ),
+            peak_heap_bytes: heap.peak_bytes,
+            retained_heap_bytes: heap.live_bytes,
+        })
+    })();
+    crate::menu_motion::set_audit(prev_audit);
+    if !cfg!(test) {
+        settings::set_active(None);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -711,18 +1137,32 @@ mod tests {
         // Arrows / Enter without a focused widget keep the screen's own meaning.
         assert!(st.focus_key(W, H, FocusKey::Activate).is_none());
         assert!(st.focus_key(W, H, FocusKey::Move(FocusMove::Down)).is_none());
-        tab_to(&mut st, Action::Go(ScreenId::Skirmish));
+        // Phase 169: Enter on PLAY opens the hub and moves the focus into it.
+        tab_to(&mut st, Action::Shell(shell::ShellAct::Hub(shell::Hub::Play)));
+        st.focus_key(W, H, FocusKey::Activate).unwrap();
+        assert_eq!(st.nav.hub, Some(shell::Hub::Play));
+        assert_eq!(st.kb_focus.current, Some(Action::Go(ScreenId::Campaign)), "Continue is off: Campaign first");
+        st.focus_key(W, H, FocusKey::Move(FocusMove::Down));
+        assert_eq!(st.kb_focus.current, Some(Action::Go(ScreenId::Skirmish)));
         let ev = st.focus_key(W, H, FocusKey::Activate).unwrap();
         assert!(matches!(ev, MenuEvent::None));
         assert_eq!(st.screen, ScreenId::Skirmish);
         assert!(st.kb_focus.get(&st.widgets(W, H)).is_some(), "the new screen starts focused");
         // The map list scrolls with the arrow keys once a map row is focused.
-        tab_to(&mut st, Action::Skirmish(LobbyAction::SelectMap(1)));
+        let first_visible = st
+            .widgets(W, H)
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Skirmish(LobbyAction::SelectMap(i)) => Some(*i),
+                _ => None,
+            })
+            .unwrap();
+        tab_to(&mut st, Action::Skirmish(LobbyAction::SelectMap(first_visible)));
         for _ in 0..30 {
             st.focus_key(W, H, FocusKey::Move(FocusMove::Down));
         }
         let lob = st.lobby.as_ref().unwrap();
-        assert_eq!(lob.selected, lob.maps.len() - 1, "Down reaches the last map below the view");
+        assert_eq!(lob.selected, *lob.visible_maps().last().unwrap(), "Down reaches the last map below the view");
         assert!(st.kb_focus.get(&st.widgets(W, H)).is_some(), "focus follows the scrolled row");
         tab_to(&mut st, Action::Skirmish(LobbyAction::Start));
         let ev = st.focus_key(W, H, FocusKey::Activate).unwrap();

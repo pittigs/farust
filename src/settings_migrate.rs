@@ -27,12 +27,15 @@
 //! | 15 | 140 | unit_outline | |
 //! | 16 | 149 | panel_symbols, battlefield_symbols | |
 //! | 17 | 110 | chat_filter | |
+//! | 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay now) |
+//! | 19 | 117 | telemetry, telemetry_url | |
+//! | 20 | 191 | (none) | `last_skirmish` / `skirmish_presets`: setups `v1` (faction = list index) → `v2` (faction = key) |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 20;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +46,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 17] = [
+pub const FORMATS: [Format; 20] = [
     Format {
         schema: 1,
         phase: "20",
@@ -101,6 +104,9 @@ pub const FORMATS: [Format; 17] = [
     Format { schema: 15, phase: "140", added: &["unit_outline"] },
     Format { schema: 16, phase: "149", added: &["panel_symbols", "battlefield_symbols"] },
     Format { schema: 17, phase: "110", added: &["chat_filter"] },
+    Format { schema: 18, phase: "174", added: &["hints", "hints_seen"] },
+    Format { schema: 19, phase: "117", added: &["telemetry", "telemetry_url"] },
+    Format { schema: 20, phase: "191", added: &[] },
 ];
 
 /// One `key=value` line of the file.
@@ -212,6 +218,43 @@ pub fn step(from: u32, entries: &mut Vec<Entry>) -> Option<String> {
                     set_value(entries, "lod_detail", &detail.to_string());
                     notes.push(format!("preset graphics -> effect_density {density}, lod_detail {detail}"));
                 }
+            }
+            (!notes.is_empty()).then(|| notes.join("; "))
+        }
+        // Phase 174: F1 opens the hotkey overlay (FA's key-bindings help); the AI toggle that
+        // had it moves to Ctrl+F1 unless the player already bound the overlay themselves.
+        17 => (value_of(entries, "key.toggle_ai").is_some_and(|v| v.eq_ignore_ascii_case("F1"))
+            && !has(entries, "key.hotkey_overlay"))
+        .then(|| {
+            set_value(entries, "key.toggle_ai", "Ctrl+F1");
+            "key.toggle_ai F1 -> Ctrl+F1 (F1 shows the hotkeys now)".to_string()
+        }),
+        // Phase 191: saved skirmish setups named factions by their index in the lobby list,
+        // which shifts with the enabled mods (an out-of-range index silently became UEF). They
+        // name the faction key now; the index form is rewritten with the order it had
+        // (`crate::lobby::LEGACY_FACTION_ORDER`).
+        19 => {
+            let mut notes = Vec::new();
+            if let Some(v) = value_of(entries, "last_skirmish").map(str::to_string)
+                && v.starts_with("v1|")
+                && let Some(up) = crate::lobby::SavedSetup::upgrade_text(&v)
+            {
+                set_value(entries, "last_skirmish", &up);
+                notes.push("last_skirmish factions by key".to_string());
+            }
+            if let Some(v) = value_of(entries, "skirmish_presets").map(str::to_string)
+                && v.contains("v1|")
+            {
+                let up: Vec<String> = v
+                    .split(';')
+                    .map(|p| match p.split_once('=') {
+                        Some((name, enc)) if enc.starts_with("v1|") => crate::lobby::SavedSetup::upgrade_text(enc)
+                            .map_or_else(|| p.to_string(), |e| format!("{name}={e}")),
+                        _ => p.to_string(),
+                    })
+                    .collect();
+                set_value(entries, "skirmish_presets", &up.join(";"));
+                notes.push("skirmish_presets factions by key".to_string());
             }
             (!notes.is_empty()).then(|| notes.join("; "))
         }
@@ -430,6 +473,46 @@ mod tests {
                 Box::new(|s: &Settings| {
                     assert!(s.panel_symbols && !s.battlefield_symbols);
                     assert!(!s.chat_filter, "the Phase 110 chat filter defaults off (opt-in)");
+                }),
+            ),
+            (
+                "v17_phase110.ini",
+                17,
+                Box::new(|s: &Settings| {
+                    use crate::keymap::Action as KA;
+                    assert!(s.chat_filter);
+                    // Phase 174: the old F1 AI toggle moves aside for the hotkey overlay.
+                    let ai: Vec<String> = s.keys.get(KA::ToggleAi).iter().map(crate::keymap::chord_display).collect();
+                    assert_eq!(ai, vec!["Ctrl+F1".to_string()]);
+                    assert!(s.keys.conflicts_with(KA::HotkeyOverlay).is_empty(), "{:?}", s.keys.conflicts());
+                    assert!(s.hints && s.hints_seen.is_empty(), "first-time hints start on");
+                }),
+            ),
+            (
+                "v18_phase174.ini",
+                18,
+                Box::new(|s: &Settings| {
+                    assert!(s.hints && s.hints_seen == "adjacency");
+                    assert!(!s.telemetry, "Phase 117 telemetry defaults off (strictly opt-in)");
+                    assert!(s.telemetry_url.is_empty(), "Phase 117 telemetry_url has no default server");
+                }),
+            ),
+            (
+                "v19_phase117.ini",
+                19,
+                Box::new(|s: &Settings| {
+                    // Phase 191: the owner's setup (all seven factions by list index) keeps
+                    // its factions by key instead of turning the content factions into UEF.
+                    assert_eq!(
+                        s.last_skirmish,
+                        "v2|SCMP_009|64087|a:uef:0:1:0,a:aeon:1:1:1,a:cybran:0:1:2,a:seraphim:1:1:3,a:bloom:0:1:4,a:lattice:1:1:5,a:rustborn:0:1:6,h:aeon:1:1:7"
+                    );
+                    // Presets too; an index past the known list stays visible as `#9`.
+                    assert_eq!(
+                        s.skirmish_presets,
+                        "Duel=v2|SCMP_001|7|h:bloom:0:1:0,a:rustborn:1:2:1;Odd=v2|SCMP_002|9|h:uef:0:1:0,a:#9:1:1:1"
+                    );
+                    assert!(!s.telemetry);
                 }),
             ),
             (

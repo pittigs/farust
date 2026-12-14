@@ -95,6 +95,37 @@ impl WaterQuality {
     }
 }
 
+/// Phase 169: the main menu's backdrop scene (`menu_backdrop`): three Frontier Rift mock-ups
+/// for the owner to pick from. `horizon` (the default) is the most neutral one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuBackdrop {
+    /// The planet's edge with the rift of light rising from it (the logo's scene), stars.
+    #[default]
+    Horizon,
+    /// The seven factions' emblems in an arc over the horizon.
+    Emblems,
+    /// A battle from the newest local replay, rendered by the engine (a still on low-end
+    /// machines or without a replay).
+    Battle,
+}
+
+impl MenuBackdrop {
+    pub const ALL: [MenuBackdrop; 3] = [Self::Horizon, Self::Emblems, Self::Battle];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Horizon => "horizon",
+            Self::Emblems => "emblems",
+            Self::Battle => "battle",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        Self::ALL.into_iter().find(|q| q.key().eq_ignore_ascii_case(t))
+    }
+}
+
 /// Phase 42 anti-aliasing mode (`off`, `fxaa`, `msaa4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AaMode {
@@ -174,10 +205,10 @@ impl UiTheme {
     }
 }
 
-/// Phase 179: Modern HUD surface finish (`solid`, `liquid-glass` = default,
+/// Phase 250: Modern HUD surface finish (`solid`, `liquid-glass` = default,
 /// `frosted-ice`). Classic theme always renders solid. Liquid glass is a
 /// deep-tinted translucent fill with an icy top edge (no backdrop-blur pass);
-/// see `docs/HUD-ISSUES.md` Phase 179 notes.
+/// see Phase 250 in `docs/PLAN.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudFinish {
     Solid,
@@ -239,7 +270,7 @@ pub struct Settings {
     pub card_hotkeys: bool,
     /// Phase 27: UI layout & skin theme (`modern` or `classic`).
     pub ui_theme: UiTheme,
-    /// Phase 179: Modern HUD surface finish (`solid`/`liquid-glass`/`frosted-ice`).
+    /// Phase 250: Modern HUD surface finish (`solid`/`liquid-glass`/`frosted-ice`).
     pub hud_finish: HudFinish,
     /// Phase 37: localization language code (`us`, `de`, `fr`, ...).
     pub language: String,
@@ -276,6 +307,16 @@ pub struct Settings {
     pub first_run_done: bool,
     /// Phase 170: sort column / direction of the menu tables (`replays=1:desc;mods=0:asc`).
     pub table_sort: String,
+    /// Phase 171: last skirmish setup (`SavedSetup` encoding, see crate::lobby) restored
+    /// when the skirmish screen opens; also the Rematch source. Small documented API:
+    /// read/write only via these two string keys so Phase 169 Continue can reuse it.
+    pub last_skirmish: String,
+    /// Phase 171: named presets `name=encoded;...` (same encoding as `last_skirmish`).
+    pub skirmish_presets: String,
+    /// Phase 171: comma-separated favourite map ids.
+    pub favourite_maps: String,
+    /// Phase 171: `mapid=unix_secs,...` recently-played stamps for map sort.
+    pub recent_maps: String,
     /// Phase 93 audio buses (percent, `0..=100`; 100 = the stock mix): announcer / unit
     /// voices, ambience beds and interface sounds.
     pub voice_volume: u8,
@@ -334,6 +375,19 @@ pub struct Settings {
     pub faf_area_orders: bool,
     pub faf_copy_paste: bool,
     pub faf_order_feedback: bool,
+    /// Phase 174: contextual first-time hints (adjacency, overflow, stall, …) on / off, and
+    /// the hints already shown (comma-separated ids, see [`crate::hints::HintId`]).
+    pub hints: bool,
+    pub hints_seen: String,
+    /// Phase 169: no menu transitions or backdrop camera drift (`FARUST_REDUCED_MOTION`).
+    pub reduced_motion: bool,
+    /// Phase 169: main-menu backdrop scene (`FARUST_MENU_BACKDROP`).
+    pub menu_backdrop: MenuBackdrop,
+    /// Phase 117: strictly opt-in anonymous perf/crash telemetry (default off,
+    /// `FARUST_TELEMETRY`) and configurable receiver URL (default empty = no server,
+    /// `FARUST_TELEMETRY_URL`). See [`crate::telemetry`].
+    pub telemetry: bool,
+    pub telemetry_url: String,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -346,11 +400,16 @@ pub struct Settings {
 pub enum UiScale {
     Auto,
     Percent(u16),
+    /// Phase 111: handheld (Steam Deck class) preset — the largest scale that still leaves
+    /// the [`UI_MIN_LOGICAL`] canvas, so text is as big as the layout allows (100 % at
+    /// 1280×800, 150 % at 1920×1080 / 1200).
+    Handheld,
 }
 
 /// Options presets for [`UiScale`] (the file accepts any `75..=200`).
-pub const UI_SCALE_PRESETS: [UiScale; 9] = [
+pub const UI_SCALE_PRESETS: [UiScale; 10] = [
     UiScale::Auto,
+    UiScale::Handheld,
     UiScale::Percent(75),
     UiScale::Percent(90),
     UiScale::Percent(100),
@@ -371,13 +430,15 @@ impl UiScale {
         match self {
             UiScale::Auto => "auto".to_string(),
             UiScale::Percent(p) => p.to_string(),
+            UiScale::Handheld => "handheld".to_string(),
         }
     }
 
     pub fn label(self) -> String {
         match self {
-            UiScale::Auto => "AUTO".to_string(),
+            UiScale::Auto => crate::loc::tr("ui.auto", "AUTO"),
             UiScale::Percent(p) => format!("{p}%"),
+            UiScale::Handheld => crate::loc::tr("ui.ui_scale_handheld", "HANDHELD"),
         }
     }
 
@@ -385,6 +446,9 @@ impl UiScale {
         let t = v.trim().trim_end_matches('%').trim();
         if t.eq_ignore_ascii_case("auto") {
             return Some(UiScale::Auto);
+        }
+        if t.eq_ignore_ascii_case("handheld") {
+            return Some(UiScale::Handheld);
         }
         let p: u16 = t.parse().ok()?;
         (UI_SCALE_MIN..=UI_SCALE_MAX).contains(&p).then_some(UiScale::Percent(p))
@@ -417,6 +481,7 @@ pub fn effective_ui_scale(setting: UiScale, w: u32, h: u32, dpi: f32) -> f32 {
     let want = match setting {
         UiScale::Auto => auto_ui_scale(w, h, dpi),
         UiScale::Percent(p) => p.clamp(UI_SCALE_MIN, UI_SCALE_MAX) as f32 / 100.0,
+        UiScale::Handheld => UI_SCALE_MAX as f32 / 100.0,
     };
     let fit = (w.max(1) as f32 / UI_MIN_LOGICAL.0).min(h.max(1) as f32 / UI_MIN_LOGICAL.1);
     want.min(fit.max(0.5)).max(0.5)
@@ -459,6 +524,10 @@ impl Default for Settings {
             game_dir: String::new(),
             first_run_done: false,
             table_sort: String::new(),
+            last_skirmish: String::new(),
+            skirmish_presets: String::new(),
+            favourite_maps: String::new(),
+            recent_maps: String::new(),
             voice_volume: 100,
             ambient_volume: 100,
             ui_volume: 100,
@@ -487,6 +556,12 @@ impl Default for Settings {
             faf_area_orders: false,
             faf_copy_paste: false,
             faf_order_feedback: false,
+            hints: true,
+            hints_seen: String::new(),
+            reduced_motion: false,
+            menu_backdrop: MenuBackdrop::Horizon,
+            telemetry: false,
+            telemetry_url: String::new(),
             unknown: Vec::new(),
         }
     }
@@ -568,7 +643,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 60] = [
+pub const KEYS: [&str; 70] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -628,7 +703,17 @@ pub const KEYS: [&str; 60] = [
     "faf_area_orders",
     "faf_copy_paste",
     "faf_order_feedback",
+    "hints",
+    "hints_seen",
     "table_sort",
+    "last_skirmish",
+    "skirmish_presets",
+    "favourite_maps",
+    "recent_maps",
+    "reduced_motion",
+    "menu_backdrop",
+    "telemetry",
+    "telemetry_url",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -795,8 +880,8 @@ impl Settings {
             "gamma" => self.gamma_x100 = parse_gamma_x100(v)?,
             "mods" => self.mods = parse_mod_list(v)?,
             "ui_scale" => {
-                self.ui_scale =
-                    UiScale::parse(v).ok_or_else(|| format!("'{v}' is not auto or {UI_SCALE_MIN}..={UI_SCALE_MAX}"))?
+                self.ui_scale = UiScale::parse(v)
+                    .ok_or_else(|| format!("'{v}' is not auto, handheld or {UI_SCALE_MIN}..={UI_SCALE_MAX}"))?
             }
             "gamepad" => self.gamepad = parse_bool(v)?,
             "pad_deadzone" => {
@@ -817,6 +902,12 @@ impl Settings {
             "game_dir" => self.game_dir = validate_game_dir(v)?,
             "first_run_done" => self.first_run_done = parse_bool(v)?,
             "table_sort" => self.table_sort = v.trim().chars().filter(|c| !c.is_control()).take(256).collect(),
+            "last_skirmish" => self.last_skirmish = v.trim().chars().filter(|c| !c.is_control()).take(512).collect(),
+            "skirmish_presets" => {
+                self.skirmish_presets = v.trim().chars().filter(|c| !c.is_control()).take(2048).collect()
+            }
+            "favourite_maps" => self.favourite_maps = v.trim().chars().filter(|c| !c.is_control()).take(1024).collect(),
+            "recent_maps" => self.recent_maps = v.trim().chars().filter(|c| !c.is_control()).take(1024).collect(),
             "voice_volume" => self.voice_volume = parse_percent(v)?,
             "ambient_volume" => self.ambient_volume = parse_percent(v)?,
             "ui_volume" => self.ui_volume = parse_percent(v)?,
@@ -848,7 +939,16 @@ impl Settings {
             "faf_reclaim_labels" => self.faf_reclaim_labels = parse_bool(v)?,
             "faf_area_orders" => self.faf_area_orders = parse_bool(v)?,
             "faf_copy_paste" => self.faf_copy_paste = parse_bool(v)?,
+            "reduced_motion" => self.reduced_motion = parse_bool(v)?,
+            "menu_backdrop" => {
+                self.menu_backdrop =
+                    MenuBackdrop::parse(v).ok_or_else(|| format!("'{v}' is not horizon, emblems or battle"))?
+            }
             "faf_order_feedback" => self.faf_order_feedback = parse_bool(v)?,
+            "hints" => self.hints = parse_bool(v)?,
+            "hints_seen" => self.hints_seen = crate::hints::normalize_seen(v),
+            "telemetry" => self.telemetry = parse_bool(v)?,
+            "telemetry_url" => self.telemetry_url = crate::telemetry::validate_telemetry_url(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -898,6 +998,10 @@ impl Settings {
             "game_dir" => self.game_dir.clone(),
             "first_run_done" => b(self.first_run_done),
             "table_sort" => self.table_sort.clone(),
+            "last_skirmish" => self.last_skirmish.clone(),
+            "skirmish_presets" => self.skirmish_presets.clone(),
+            "favourite_maps" => self.favourite_maps.clone(),
+            "recent_maps" => self.recent_maps.clone(),
             "voice_volume" => self.voice_volume.to_string(),
             "ambient_volume" => self.ambient_volume.to_string(),
             "ui_volume" => self.ui_volume.to_string(),
@@ -926,6 +1030,12 @@ impl Settings {
             "faf_area_orders" => b(self.faf_area_orders),
             "faf_copy_paste" => b(self.faf_copy_paste),
             "faf_order_feedback" => b(self.faf_order_feedback),
+            "hints" => b(self.hints),
+            "hints_seen" => self.hints_seen.clone(),
+            "reduced_motion" => b(self.reduced_motion),
+            "menu_backdrop" => self.menu_backdrop.key().to_string(),
+            "telemetry" => b(self.telemetry),
+            "telemetry_url" => self.telemetry_url.clone(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -958,6 +1068,12 @@ impl Settings {
             if let Err(err) = s.set(&key, &e.value) {
                 warnings.push(format!("line {}: {err}", e.line));
             }
+        }
+        // Phase 111: an untouched Phase 90 pad layout becomes the new default (radial build /
+        // order menus on X / Y). A value upgrade only, no schema step: the old layout is
+        // still the file's own words until the next save writes the new one.
+        if s.pad == crate::gamepad::PadMap::phase90_default() {
+            s.pad = crate::gamepad::PadMap::default();
         }
         (s, warnings)
     }
@@ -1129,6 +1245,7 @@ pub fn set_active(s: Option<Settings>) {
     LIVE_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     LOW_END_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     CRASH_FLAG.store(0, std::sync::atomic::Ordering::Relaxed);
+    TELEMETRY_FLAG.store(0, std::sync::atomic::Ordering::Relaxed);
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -1209,8 +1326,14 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_MAPS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.maps_dir = v.trim().to_string()).is_some());
     env("FARUST_RENDER_SCALE", &mut |v| RenderScale::parse(v).map(|r| s.render_scale = r).is_some());
     env("FARUST_LOW_END", &mut |v| parse_bool(v).map(|b| s.low_end = b).is_ok());
+    env("FARUST_REDUCED_MOTION", &mut |v| parse_bool(v).map(|b| s.reduced_motion = b).is_ok());
+    env("FARUST_MENU_BACKDROP", &mut |v| MenuBackdrop::parse(v).map(|m| s.menu_backdrop = m).is_some());
     env("FARUST_BATTERY_CAP", &mut |v| parse_battery_cap(v).map(|c| s.battery_fps_cap = c).is_ok());
     env("FARUST_UPDATE_CHECK", &mut |v| parse_bool(v).map(|b| s.update_check = b).is_ok());
+    env("FARUST_TELEMETRY", &mut |v| parse_bool(v).map(|b| s.telemetry = b).is_ok());
+    env("FARUST_TELEMETRY_URL", &mut |v| {
+        crate::telemetry::validate_telemetry_url(v).map(|u| s.telemetry_url = u).is_ok()
+    });
     env("FARUST_STEAM_APP_ID", &mut |v| crate::steam_net::parse_app_id(v).map(|id| s.steam_app_id = id).is_ok());
     // Multipliers (`1.5`) map onto the percentage settings, clamped to the menu's range.
     env("FARUST_FX_DENSITY", &mut |v| {
@@ -1429,6 +1552,23 @@ pub fn crash_reports() -> bool {
 
 static CRASH_FLAG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// Phase 117: opt-in telemetry flag (`telemetry`, `FARUST_TELEMETRY`, default off).
+/// Read at panic time too, so it uses an atomic cache and never takes the settings lock.
+pub fn telemetry_enabled() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match TELEMETRY_FLAG.load(Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = effective().telemetry;
+            TELEMETRY_FLAG.store(if on { 2 } else { 1 }, Relaxed);
+            on
+        }
+    }
+}
+
+static TELEMETRY_FLAG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// Phase 93: extra maps folder (`maps_dir`, `FARUST_MAPS_DIR`).
 pub fn maps_dir() -> Option<PathBuf> {
     let d = effective().maps_dir;
@@ -1441,7 +1581,7 @@ pub fn mods_dir() -> Option<PathBuf> {
     (!d.is_empty()).then(|| PathBuf::from(d))
 }
 
-/// Phase 90: cached UI scale setting (bit 31 = known, low 16 bits = percent, 0 = auto).
+/// Phase 90: cached UI scale setting (bit 31 = known, low 16 bits = percent, 0 = auto, 1 = handheld).
 static UI_SCALE_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Phase 90: DPI factor of the window the UI is drawn in (`f32` bits; 0 = unknown = 1.0).
 static UI_DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1453,11 +1593,16 @@ pub fn ui_scale_setting() -> UiScale {
     let c = UI_SCALE_CACHE.load(Relaxed);
     if c & (1 << 31) != 0 {
         let p = (c & 0xFFFF) as u16;
-        return if p == 0 { UiScale::Auto } else { UiScale::Percent(p) };
+        return match p {
+            0 => UiScale::Auto,
+            1 => UiScale::Handheld,
+            p => UiScale::Percent(p),
+        };
     }
     let s = effective().ui_scale;
     let p = match s {
         UiScale::Auto => 0,
+        UiScale::Handheld => 1,
         UiScale::Percent(p) => u32::from(p),
     };
     UI_SCALE_CACHE.store((1 << 31) | p, Relaxed);
@@ -1615,10 +1760,33 @@ pub fn input_settings() -> Settings {
     }
 }
 
+/// Phase 175a: lock-free cached HUD display flags, tagged with the [`generation`] they were
+/// read at (`gen << 8 | flags`; bit 0 = known, bit 1 = Classic theme, bit 2 = card_hotkeys,
+/// bit 3 = reduced_motion, bit 4 = faf_all_queues_shift), so a [`set_active`] racing a reader
+/// can never leave stale flags behind.
+static HUD_SETTINGS_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn hud_settings_flags() -> u8 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let cur_gen = generation();
+    let c = HUD_SETTINGS_CACHE.load(Relaxed);
+    if c & 1 != 0 && c >> 8 == cur_gen {
+        return c as u8;
+    }
+    let s = effective();
+    let f = 1
+        | u8::from(s.ui_theme == UiTheme::Classic) << 1
+        | u8::from(s.card_hotkeys) << 2
+        | u8::from(s.reduced_motion) << 3
+        | u8::from(s.faf_all_queues_shift) << 4;
+    HUD_SETTINGS_CACHE.store(cur_gen << 8 | u64::from(f), Relaxed);
+    f
+}
+
 /// Whether the command card grid hotkeys are enabled (`card_hotkeys`, or
 /// `FARUST_CARD_HOTKEYS=1`).
 pub fn card_hotkeys_enabled() -> bool {
-    effective().card_hotkeys
+    hud_settings_flags() & 4 != 0
 }
 
 /// Phase 39: colour-blind safe army colours (`FARUST_COLORBLIND=1` overrides).
@@ -1636,7 +1804,8 @@ pub fn faf_smart_select() -> bool {
     effective().faf_smart_select
 }
 pub fn faf_all_queues_shift() -> bool {
-    effective().faf_all_queues_shift
+    // Read every frame by the pending-order overlays: the cached flag.
+    hud_settings_flags() & 16 != 0
 }
 pub fn faf_reclaim_labels() -> bool {
     effective().faf_reclaim_labels
@@ -1649,6 +1818,37 @@ pub fn faf_copy_paste() -> bool {
 }
 pub fn faf_order_feedback() -> bool {
     effective().faf_order_feedback
+}
+
+/// Phase 174: writes the first-time hint state (on / off, hints shown) to `settings.ini` and
+/// the active settings, so a hint is not shown again in later matches. No-op in tests and
+/// without a config dir.
+pub fn persist_hints(enabled: bool, seen: &str) {
+    let seen = crate::hints::normalize_seen(seen);
+    if let Ok(mut g) = ACTIVE.write()
+        && let Some(s) = g.as_mut()
+    {
+        s.hints = enabled;
+        s.hints_seen = seen.clone();
+    }
+    if cfg!(test) {
+        return;
+    }
+    if let Some(path) = settings_path() {
+        let (mut s, _) = Settings::load_from(&path);
+        if s.hints_seen != seen || s.hints != enabled {
+            s.hints = enabled;
+            s.hints_seen = seen;
+            let _ = s.save_to(&path);
+        }
+    }
+}
+
+/// Phase 169: menus skip transitions and backdrop drift (`reduced_motion`,
+/// `FARUST_REDUCED_MOTION`).
+pub fn reduced_motion() -> bool {
+    // Asked several times per HUD frame: the cached flag, not a settings clone per call.
+    hud_settings_flags() & 8 != 0
 }
 
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
@@ -1688,17 +1888,29 @@ pub fn subtitles() -> bool {
 
 /// Active UI visual theme (`FARUST_UI_THEME` env var overrides `settings.ini`, default `Modern`).
 pub fn ui_theme() -> UiTheme {
-    effective().ui_theme
+    if hud_settings_flags() & 2 != 0 { UiTheme::Classic } else { UiTheme::Modern }
 }
 
-/// Phase 179: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
+/// Phase 250: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
 pub fn hud_finish() -> HudFinish {
     effective().hud_finish
 }
 
 /// Active localization language (`FARUST_LANG` env var overrides `settings.ini`, default `"us"`).
 pub fn language() -> String {
-    effective().language
+    static CACHE: RwLock<Option<(u64, String)>> = RwLock::new(None);
+    let cur_gen = generation();
+    if let Ok(g) = CACHE.read()
+        && let Some((cached_gen, ref lang)) = *g
+        && cached_gen == cur_gen
+    {
+        return lang.clone();
+    }
+    let lang = effective().language;
+    if let Ok(mut g) = CACHE.write() {
+        *g = Some((cur_gen, lang.clone()));
+    }
+    lang
 }
 
 /// Active rendezvous server address (`FARUST_RENDEZVOUS` env var overrides `settings.ini`).
@@ -1709,6 +1921,22 @@ pub fn effective_rendezvous(override_s: Option<&Settings>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 111: the handheld preset is the largest scale with a 1280×720 logical canvas.
+    #[test]
+    fn handheld_ui_scale_fills_the_minimum_canvas() {
+        assert_eq!(UiScale::parse("handheld"), Some(UiScale::Handheld));
+        assert_eq!(UiScale::Handheld.key(), "handheld");
+        assert!(UI_SCALE_PRESETS.contains(&UiScale::Handheld));
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 1280, 800, 1.0), 1.0);
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 1920, 1080, 1.0), 1.5);
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 1920, 1200, 1.0), 1.5);
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 3840, 2160, 1.0), 2.0);
+        let st = Settings { ui_scale: UiScale::Handheld, ..Settings::default() };
+        let (back, errs) = Settings::parse(&st.to_ini());
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(back.ui_scale, UiScale::Handheld);
+    }
 
     #[test]
     fn round_trip_preserves_every_key() {
@@ -1757,6 +1985,10 @@ mod tests {
             game_dir: "/games/Supreme Commander Forged Alliance".into(),
             first_run_done: true,
             table_sort: "replays=2:asc".into(),
+            last_skirmish: String::new(),
+            skirmish_presets: String::new(),
+            favourite_maps: String::new(),
+            recent_maps: String::new(),
             voice_volume: 55,
             ambient_volume: 0,
             ui_volume: 80,
@@ -1785,6 +2017,12 @@ mod tests {
             faf_area_orders: true,
             faf_copy_paste: true,
             faf_order_feedback: true,
+            hints: false,
+            hints_seen: "stall,shield".into(),
+            reduced_motion: true,
+            menu_backdrop: MenuBackdrop::Battle,
+            telemetry: true,
+            telemetry_url: "https://telemetry.example.org/v1/telemetry".into(),
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

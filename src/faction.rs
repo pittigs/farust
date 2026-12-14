@@ -378,6 +378,57 @@ impl Mechanics {
     }
 }
 
+/// Phase 191: how a faction's structures (and units leaving its factories) appear while being
+/// built, and what its builders draw. Display only: never read by the simulation, not part of
+/// the sim state hash. `ConstructionStyle = 'Sprout' | 'Scrap' | 'Facet'` in the faction
+/// definition; the FA factions (and definitions without the key) keep FA's per-faction look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConstructionStyle {
+    /// FA's own look per unit family (UEF / Cybran / Aeon / Seraphim).
+    #[default]
+    Fa,
+    /// Bloom: a root ring grips the ground, the stalk grows from the centre, the outer plates
+    /// unfold last; builders graft with curling sap tendrils.
+    Sprout,
+    /// Rustborn: girder frame first, plates welded on in patches with hot seams; builders throw
+    /// a jagged welding arc and falling sparks.
+    Scrap,
+    /// Lattice: crystallises from the core outward in faceted shells inside a lattice
+    /// wireframe of the whole shape; builders spin thin light threads.
+    Facet,
+}
+
+impl ConstructionStyle {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fa" => Some(Self::Fa),
+            "sprout" => Some(Self::Sprout),
+            "scrap" => Some(Self::Scrap),
+            "facet" => Some(Self::Facet),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fa => "fa",
+            Self::Sprout => "sprout",
+            Self::Scrap => "scrap",
+            Self::Facet => "facet",
+        }
+    }
+
+    /// Shader family code of the build-up look (`extra.z = -1 - code`; 0..3 are FA's).
+    pub fn shader_code(self) -> Option<f32> {
+        match self {
+            Self::Fa => None,
+            Self::Sprout => Some(4.0),
+            Self::Scrap => Some(5.0),
+            Self::Facet => Some(6.0),
+        }
+    }
+}
+
 /// HUD / menu theme colours (RGBA, linear 0..1).
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
@@ -695,6 +746,8 @@ pub struct FactionDef {
     pub names: BTreeMap<String, String>,
     pub mechanics: Mechanics,
     pub theme: Option<Theme>,
+    /// Phase 191: construction look (display only).
+    pub construction_style: ConstructionStyle,
     /// Announcer / unit voice set (an FA faction key: the FA banks are per faction).
     pub voice: String,
     /// Weapon-effect style (an FA faction key).
@@ -1138,6 +1191,11 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         }),
         None => base.and_then(|b| b.theme),
     };
+    let construction_style = match root.get_str("ConstructionStyle") {
+        Some(v) => ConstructionStyle::parse(v)
+            .ok_or_else(|| err(format!("ConstructionStyle '{v}' is not Fa, Sprout, Scrap or Facet")))?,
+        None => base.map(|b| b.construction_style).unwrap_or_default(),
+    };
     let fa_key = |k: Option<&str>, what: &str| -> Result<Option<String>, String> {
         match k.map(|s| s.trim().to_ascii_lowercase()) {
             Some(k) if ["uef", "cybran", "aeon", "seraphim"].contains(&k.as_str()) => Ok(Some(k)),
@@ -1407,6 +1465,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         names,
         mechanics,
         theme,
+        construction_style,
         voice,
         effects,
         opening_acu,
@@ -1966,3 +2025,8 @@ pub fn decode_wire(data: &[u8], pos: &mut usize) -> Result<Vec<FactionWire>, Str
 #[cfg(test)]
 #[path = "faction_tests.rs"]
 pub(crate) mod tests;
+
+/// Phase 118: synthetic FA blueprints (outside tests for `balance-patch --synthetic`).
+#[path = "faction_synthetic.rs"]
+pub mod synthetic;
+pub(crate) use synthetic::synthetic_fa_roots;

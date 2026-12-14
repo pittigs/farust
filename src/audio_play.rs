@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
+use crate::audio_bp::{BpAudio, FaLayer, ImpactTarget, UnitAudio};
 use crate::camera::OrbitCamera;
 use crate::flowfield::NavDomain;
 use crate::play::{self, PlaySession};
@@ -73,7 +74,7 @@ const SPEC_DIALOGUE: CueSpec = CueSpec {
 /// Phase 24: looping construction / movement sounds (no cooldown; capped by the book).
 const SPEC_LOOP: CueSpec = CueSpec::sfx(0.32, 0.0, 8, 0.9);
 /// Unit loops audible at once (below [`xact::MAX_LOOP_VOICES`] so one-shots keep room).
-const LOOP_LIMIT: usize = 6;
+const LOOP_LIMIT: usize = 5;
 /// Loops only for units within this camera-eye distance (world units).
 const LOOP_RANGE: f32 = 260.0;
 
@@ -94,10 +95,10 @@ const UI_ORDER_ENHANCE: &str = "UI_Enhancements_Click";
 const UI_MODE_TOGGLE: &str = "UI_Tab_Click_01";
 const UI_TOGGLE: &str = "UI_Menu_Select_01";
 const UI_VOLUME: &str = "UI_Menu_Rollover_Sml";
-const WEAPON_EXCLUDE: &[&str] = &["_charge", "_loop", "_stop", "_start", "_rof", "_flight", "_water", "_oc"];
+pub(crate) const WEAPON_EXCLUDE: &[&str] = &["_charge", "_loop", "_stop", "_start", "_rof", "_flight", "_water", "_oc"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fac {
+pub(crate) enum Fac {
     Uef,
     Cybran,
     Aeon,
@@ -105,10 +106,10 @@ enum Fac {
 }
 
 impl Fac {
-    const ALL: [Fac; 4] = [Fac::Uef, Fac::Cybran, Fac::Aeon, Fac::Seraphim];
+    pub(crate) const ALL: [Fac; 4] = [Fac::Uef, Fac::Cybran, Fac::Aeon, Fac::Seraphim];
 
     #[cfg(test)]
-    fn from_key(key: &str) -> Self {
+    pub(crate) fn from_key(key: &str) -> Self {
         let k = key.to_ascii_lowercase();
         if k.contains("cyb") {
             Fac::Cybran
@@ -121,7 +122,7 @@ impl Fac {
         }
     }
 
-    fn prefix(self) -> &'static str {
+    pub(crate) fn prefix(self) -> &'static str {
         match self {
             Fac::Uef => "UE",
             Fac::Cybran => "UR",
@@ -131,7 +132,7 @@ impl Fac {
     }
 
     /// Phase 152: small land impact (`Impacts` bank).
-    fn impact_land(self) -> &'static str {
+    pub(crate) fn impact_land(self) -> &'static str {
         match self {
             Fac::Uef => "Impact_Land_Gen_UEF",
             Fac::Cybran => "Impact_Land_Gen_CYBRAN",
@@ -141,7 +142,7 @@ impl Fac {
     }
 
     /// Phase 152: water splash (`Impacts` bank; Seraphim has none of its own).
-    fn impact_water(self) -> &'static str {
+    pub(crate) fn impact_water(self) -> &'static str {
         match self {
             Fac::Uef | Fac::Seraphim => "Impact_Water_Splash_UEF",
             Fac::Cybran => "Impact_Water_Splash_CYBRAN",
@@ -150,7 +151,7 @@ impl Fac {
     }
 
     /// Phase 152: medium explosive impact (Overcharge hits).
-    fn impact_medium(self) -> &'static str {
+    pub(crate) fn impact_medium(self) -> &'static str {
         match self {
             Fac::Uef => "UEF_Expl_Med_Impact",
             Fac::Cybran => "CYB_Expl_Med_Impact",
@@ -160,7 +161,7 @@ impl Fac {
     }
 
     /// Phase 152: naval explosion (`Impacts` bank).
-    fn naval_explosion(self, big: bool) -> &'static str {
+    pub(crate) fn naval_explosion(self, big: bool) -> &'static str {
         match (self, big) {
             (Fac::Uef | Fac::Seraphim, false) => "UEF_Expl_Sml_Naval",
             (Fac::Uef | Fac::Seraphim, true) => "UEF_Expl_Lrg_Naval",
@@ -172,7 +173,7 @@ impl Fac {
     }
 
     /// Phase 152: tactical silo launch cue (FA T2 silo `Audio.Fire`).
-    fn tactical_launch(self) -> &'static str {
+    pub(crate) fn tactical_launch(self) -> &'static str {
         match self {
             Fac::Uef => "UEB2108_Missile_Cruise",
             Fac::Cybran => "URB2108_Missile_Cruise",
@@ -182,7 +183,7 @@ impl Fac {
     }
 
     /// Phase 152: strategic launcher cue (FA T3 silo `Audio.Fire`; UEB2305 uses URB2305's).
-    fn nuke_launch(self) -> &'static str {
+    pub(crate) fn nuke_launch(self) -> &'static str {
         match self {
             Fac::Uef | Fac::Cybran => "URB2305_Missile_Cruise",
             Fac::Aeon => "UAB2305_Missile_Quantum",
@@ -190,7 +191,7 @@ impl Fac {
         }
     }
 
-    fn select_name(self) -> &'static str {
+    pub(crate) fn select_name(self) -> &'static str {
         match self {
             Fac::Uef => "UEF",
             Fac::Cybran => "Cybran",
@@ -200,7 +201,7 @@ impl Fac {
     }
 
     /// Generic faction weapon when the firing unit type has no own weapon cue.
-    fn weapon(self, heavy: bool, anti_air: bool) -> &'static str {
+    pub(crate) fn weapon(self, heavy: bool, anti_air: bool) -> &'static str {
         match (self, anti_air, heavy) {
             (Fac::Uef, true, _) => "UEL0104_Railgun",
             (Fac::Uef, false, true) => "UEL0202_Cannon_Dbl",
@@ -217,7 +218,7 @@ impl Fac {
         }
     }
 
-    fn nuke_impact(self) -> &'static str {
+    pub(crate) fn nuke_impact(self) -> &'static str {
         match self {
             Fac::Uef => "UEF_Nuke_Impact",
             Fac::Cybran => "Cybran_Nuke_Impact",
@@ -225,7 +226,19 @@ impl Fac {
         }
     }
 
-    fn destroy(self, structure: bool, tier: u8) -> &'static str {
+    /// Phase 207: the strategic missile's impact cues per FA data: the projectile's
+    /// `OnImpact` sound plus, for UEF, its effect controller's blueprint `Audio` (FA plays
+    /// `Cybran_Nuke_Impact` there). Aeon, Cybran and Seraphim play one cue.
+    pub(crate) fn strategic_impact(self) -> &'static [&'static str] {
+        match self {
+            Fac::Uef => &["UEF_Nuke_Impact", "Cybran_Nuke_Impact"],
+            Fac::Aeon => &["Aeon_Nuke_Impact"],
+            Fac::Cybran => &["Cybran_Nuke_Impact"],
+            Fac::Seraphim => &["XSB2305_Impact"],
+        }
+    }
+
+    pub(crate) fn destroy(self, structure: bool, tier: u8) -> &'static str {
         match (self, structure, tier) {
             (Fac::Uef, true, _) => "UEB_Destroy_Med_Land",
             (Fac::Uef, false, 4..) => "UEL_Destroy_Huge",
@@ -245,7 +258,7 @@ impl Fac {
     }
 
     /// ACU warp-in (Seraphim has none of its own; Aeon/Cybran reuse UEF's as well).
-    fn gate_in(self) -> &'static str {
+    pub(crate) fn gate_in(self) -> &'static str {
         match self {
             Fac::Uef | Fac::Seraphim => "UEL0001_Gate_In",
             Fac::Cybran => "URL0001_Gate_In",
@@ -253,7 +266,7 @@ impl Fac {
         }
     }
 
-    fn builder_fallbacks(self) -> [String; 2] {
+    pub(crate) fn builder_fallbacks(self) -> [String; 2] {
         let p = self.prefix();
         [format!("{p}L0105_Construct_Start"), format!("{p}L0001_Construct_Start")]
     }
@@ -515,7 +528,7 @@ fn order_cue(cmd: &Command) -> &'static str {
         }
         Command::Enhance { .. } => UI_ORDER_BUILD,
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
-        Command::GiveUnits { .. } => UI_ORDER_STOP,
+        Command::GiveUnits { .. } | Command::SetShare { .. } => UI_ORDER_STOP,
         Command::Teleport { .. } => UI_ORDER_MOVE,
         Command::Mutate { .. } | Command::Deploy { .. } | Command::SwapHardpoint { .. } | Command::ScrapUnit { .. } => {
             UI_ORDER_MOVE
@@ -685,25 +698,41 @@ impl AnnouncerEvent {
         }
     }
 
-    /// Per-event minimum replay interval in seconds (mirrors FA `VOReplayTime` ~15–60 s).
+    /// Per-event minimum replay interval in seconds. Phase 221: FA's `aibrain.lua`
+    /// `VOReplayTime` where FA has the line (`NuclearLaunchDetected` 1, `OnCommanderUnderAttackVO`
+    /// 15, `ExperimentalDetected` 60, `BaseUnderAttack` 30, `OnUnitCapLimitReached` 60,
+    /// `OnTransportFull` 1); the others are farust's own (FA's economy and shield warnings are
+    /// not in its Lua) — proposals, see `docs/PLAN.md` Phase 221.
     pub const fn cooldown_secs(self) -> f64 {
         match self {
-            AnnouncerEvent::StrategicLaunchDetected => 10.0,
+            AnnouncerEvent::StrategicLaunchDetected => 1.0,
             AnnouncerEvent::EnemyNukeInbound => 20.0,
-            AnnouncerEvent::CommanderUnderAttack => 20.0,
-            AnnouncerEvent::ExperimentalDetected => 45.0,
+            AnnouncerEvent::CommanderUnderAttack => 15.0,
+            AnnouncerEvent::ExperimentalDetected => 60.0,
             AnnouncerEvent::StrategicMissileDestroyed => 10.0,
             AnnouncerEvent::BaseUnderAttack => 30.0,
             AnnouncerEvent::StructureLost => 25.0,
-            AnnouncerEvent::ShieldDown => 25.0,
+            // Phase 221 proposal (was 25 s): a shield under siege announced every 26–50 s.
+            AnnouncerEvent::ShieldDown => 60.0,
             AnnouncerEvent::EnergyStorageEmpty => 40.0,
             AnnouncerEvent::MassStorageEmpty => 40.0,
             AnnouncerEvent::EnergyStorageLow => 40.0,
             AnnouncerEvent::MassStorageLow => 40.0,
             AnnouncerEvent::UnitCapReached => 60.0,
-            AnnouncerEvent::TransportFull => 20.0,
+            AnnouncerEvent::TransportFull => 1.0,
             AnnouncerEvent::MassStorageFull => 60.0,
             AnnouncerEvent::EnergyStorageFull => 60.0,
+        }
+    }
+
+    /// Phase 221 (proposal): events that share one replay clock: "storage low" and "storage
+    /// empty" of one resource count as one warning (an AI match played "low" then "empty"
+    /// 7–9 s apart four times).
+    pub const fn cooldown_group(self) -> AnnouncerEvent {
+        match self {
+            AnnouncerEvent::EnergyStorageLow => AnnouncerEvent::EnergyStorageEmpty,
+            AnnouncerEvent::MassStorageLow => AnnouncerEvent::MassStorageEmpty,
+            e => e,
         }
     }
 
@@ -857,7 +886,7 @@ impl AnnouncerQueue {
         candidates: impl IntoIterator<Item = S>,
         now_secs: f64,
     ) -> bool {
-        if let Some(&last) = self.last_played.get(&event)
+        if let Some(&last) = self.last_played.get(&event.cooldown_group())
             && now_secs - last < event.cooldown_secs()
         {
             return false;
@@ -911,7 +940,7 @@ impl AnnouncerQueue {
         let last_played = &self.last_played;
         self.pending.retain(|p| {
             now_secs - p.enqueued_at <= Self::MAX_QUEUE_AGE_SECS
-                && !last_played.get(&p.event).is_some_and(|&t| now_secs - t < p.event.cooldown_secs())
+                && !last_played.get(&p.event.cooldown_group()).is_some_and(|&t| now_secs - t < p.event.cooldown_secs())
         });
 
         if voice_active {
@@ -931,7 +960,7 @@ impl AnnouncerQueue {
                 .max_by_key(|(_, p)| (p.event.priority(), Reverse(p.seq)))
                 .map(|(i, _)| i)?;
             let item = self.pending.remove(best_idx);
-            self.last_played.insert(item.event, now_secs);
+            self.last_played.insert(item.event.cooldown_group(), now_secs);
             if let Some(tok) = try_play(item.event, &item.candidates) {
                 self.was_voice_active = true;
                 self.played_count += 1;
@@ -1426,21 +1455,208 @@ struct Tracked {
     transport_full: bool,
     pos: [f32; 3],
     stamp: u32,
+    /// Phase 221: the per-unit sound state FA's scripts key on.
+    s: UnitSound,
 }
 
-/// Phase 24: kind of a looping unit sound.
+/// Phase 221: what a unit's FA sound keys depend on, diffed frame to frame.
+#[derive(Debug, Clone, Default)]
+struct UnitSound {
+    type_id: String,
+    layer: FaLayer,
+    /// Moving with stop hysteresis ([`MOVE_STOP_TICKS`]).
+    moving: bool,
+    last_move_tick: u64,
+    shield_on: bool,
+    cargo: usize,
+    airborne: bool,
+    docked: bool,
+    /// Bit `i`: sim weapon `i` is (partly) unpacked.
+    unpacked: u32,
+    reclaiming: bool,
+    enhancing: bool,
+    enh_count: usize,
+    deploying: bool,
+    silo_progress: i64,
+    silo_charging: bool,
+    /// Footprint radius (world units), for unit-hit impacts and structure deaths.
+    radius: f32,
+}
+
+/// Phase 221: FA's `GetCurrentLayer()` for `u` as the sound scripts test it.
+fn fa_layer(world: &Skirmish, u: &crate::skirmish::Unit, bpu: Option<&UnitAudio>) -> FaLayer {
+    match u.domain {
+        NavDomain::Air if u.altitude > 0 => FaLayer::Air,
+        NavDomain::Naval => {
+            if bpu.is_some_and(|b| b.submersible) {
+                FaLayer::Sub
+            } else {
+                FaLayer::Water
+            }
+        }
+        _ if world.is_water_at((u.pos.x, u.pos.y)) => {
+            let floats = u.motion.motion_kind == crate::skirmish::MotionKind::Hover
+                || bpu.is_some_and(|b| {
+                    b.structure
+                        || b.motion_type.eq_ignore_ascii_case("RULEUMT_Hover")
+                        || b.motion_type.eq_ignore_ascii_case("RULEUMT_AmphibiousFloating")
+                });
+            if floats { FaLayer::Water } else { FaLayer::Seabed }
+        }
+        _ => FaLayer::Land,
+    }
+}
+
+/// Phase 221: the sound state of `u` at `tick` (`prev`: last frame's, for hysteresis).
+fn unit_sound(
+    world: &Skirmish,
+    u: &crate::skirmish::Unit,
+    bpu: Option<&UnitAudio>,
+    tick: u64,
+    prev: Option<&UnitSound>,
+) -> UnitSound {
+    use crate::skirmish::UnitOrder;
+    let moving_now = !u.role.is_structure() && u.carried_by.is_none() && u.moving;
+    let last_move_tick = if moving_now { tick } else { prev.map_or(0, |p| p.last_move_tick) };
+    let moving =
+        moving_now || prev.is_some_and(|p| p.moving && tick.saturating_sub(p.last_move_tick) < MOVE_STOP_TICKS);
+    let mut unpacked = 0u32;
+    for (i, w) in u.weapons.iter().enumerate().take(32) {
+        if w.fire.unpacks && w.unpacked > 0 {
+            unpacked |= 1 << i;
+        }
+    }
+    let front = u.orders.front();
+    UnitSound {
+        type_id: match prev {
+            Some(p) if p.type_id == u.type_id => p.type_id.clone(),
+            _ => u.type_id.clone(),
+        },
+        layer: fa_layer(world, u, bpu),
+        moving,
+        last_move_tick,
+        shield_on: u.shield_max_hp > 0 && u.shield_on,
+        cargo: u.cargo.len(),
+        airborne: u.domain == NavDomain::Air && u.altitude > 0,
+        docked: u.domain == NavDomain::Air && u.carried_by.is_some(),
+        unpacked,
+        reclaiming: matches!(front, Some(UnitOrder::Reclaim { .. })) && !u.moving,
+        enhancing: matches!(front, Some(UnitOrder::Enhance(_))) && u.build.is_some(),
+        enh_count: u.enh.installed.len(),
+        deploying: u.salv.deploy_timer > 0,
+        silo_progress: u.silo_progress,
+        silo_charging: prev.is_some_and(|p| p.silo_progress != u.silo_progress),
+        radius: u.radius as f32 / SCALE as f32,
+    }
+}
+
+/// Phase 221: a small deterministic hash (death-explosion timing; never the sim RNG).
+fn mix_hash(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
+}
+
+/// Phase 221: a projectile followed for its impact and flight sounds.
+#[derive(Debug, Clone)]
+struct ProjTrack {
+    army: ArmyId,
+    shooter_type: Option<String>,
+    slot: u8,
+    is_missile: bool,
+    is_nuke: bool,
+    direct: bool,
+    pos: (i64, i64),
+    target: (i64, i64),
+    stamp: u32,
+}
+
+/// Phase 221: a unit that fired since last frame.
+#[derive(Debug, Clone)]
+struct Shooter {
+    x: i64,
+    y: i64,
+    army: ArmyId,
+    unit: UnitId,
+    type_id: String,
+    slot: u8,
+    layer: FaLayer,
+}
+
+/// Phase 221: what `on_event` needs from the frame's diff.
+struct EventCtx<'a> {
+    shooters: &'a [Shooter],
+    vanished: &'a [ProjTrack],
+    death_spots: &'a [[f32; 2]],
+    tick: u64,
+}
+
+/// Phase 221: per-unit one-shots (motion start / stop, shields, unpack, ...) only for units
+/// this close to the camera eye (world units): FA's `UnitMove_LodCutoff` likewise culls them.
+const ONESHOT_RANGE: f32 = LOOP_RANGE;
+
+/// Phase 221: a beam or barrel loop held by one unit weapon.
+#[derive(Debug, Clone)]
+struct WeaponLoop {
+    /// Beam (`BeamLoop`, `BeamStop`) or barrel (`BarrelLoop`, `BarrelStop`).
+    beam: bool,
+    loop_cue: Option<String>,
+    stop_cue: Option<String>,
+    until_tick: u64,
+    pos: [f32; 3],
+}
+
+/// Phase 221: a one-shot due at a later sim tick (`Destroyed`, `DeathExplosion`).
+#[derive(Debug, Clone)]
+struct Delayed {
+    due_tick: u64,
+    cue: String,
+    pos: [f32; 3],
+    event: &'static str,
+}
+
+/// Phase 221: a unit stops counting as moving after this many ticks (1 s) without motion:
+/// the sim's `moving` flag drops between path legs and while a crowd jostles; FA's motion
+/// events do not, so a pause shorter than this plays neither `StopMove` nor `StartMove`.
+const MOVE_STOP_TICKS: u64 = 10;
+/// Phase 221: unit loops / weapon loops / projectile loops audible at once. Their sum is
+/// [`xact::MAX_LOOP_VOICES`], so loops never steal each other in the mixer.
+const WEAPON_LOOP_LIMIT: usize = 2;
+const FLIGHT_LOOP_LIMIT: usize = 1;
+/// Phase 221: one-shot spec of motion start / stop, layer transitions, shield / load /
+/// landing / unpack cues (positional, short cooldown, a few at once).
+const SPEC_MOTION: CueSpec = CueSpec::sfx(0.5, 0.2, 3, 0.9);
+/// Phase 221: beam / barrel start and stop, charge cues.
+const SPEC_WEAPON_FX: CueSpec = CueSpec::sfx(0.55, 0.06, 3, 1.0);
+
+/// Phase 24: kind of a looping unit sound (Phase 221: in priority order; one loop per
+/// unit, the first kind wins).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoopKind {
-    /// Builder / factory working on a job (`*_Construct_Loop`).
+    /// Builder / factory working on a job (`ConstructLoop`).
     Construct,
-    /// Mobile unit moving (`*_Move_Loop`).
+    /// Phase 221: ACU / SCU installing an enhancement (`EnhanceLoop`).
+    Enhance,
+    /// Phase 221: engineer reclaiming (`ReclaimLoop`).
+    Reclaim,
+    /// Mobile unit moving (`AmbientMove*`).
     Move,
+    /// Phase 221: completed structure humming (`ActiveLoop`, silo `NukeCharge`, content
+    /// `ambient`).
+    Active,
+    /// Phase 221: a beam weapon's `BeamLoop` / a gatling's `BarrelLoop` (weapon book).
+    Weapon,
+    /// Phase 221: a projectile's `ExistLoop` (projectile book).
+    Flight,
 }
 
-/// A loop a unit wants this frame; `score` ranks audibility (higher = closer).
+/// A loop an owner (unit, unit weapon or projectile) wants this frame; `score` ranks
+/// audibility (higher = closer).
 #[derive(Debug, Clone, PartialEq)]
-pub struct LoopWant {
-    pub unit: UnitId,
+pub struct LoopWant<K = UnitId> {
+    pub unit: K,
     pub kind: LoopKind,
     pub cue: String,
     pub pos: [f32; 3],
@@ -1455,40 +1671,52 @@ struct LoopActive {
 }
 
 /// What to do with the mixer this frame.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct LoopPlan {
-    pub start: Vec<LoopWant>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopPlan<K = UnitId> {
+    pub start: Vec<LoopWant<K>>,
     pub stop: Vec<u64>,
     pub update: Vec<(u64, [f32; 3])>,
 }
 
-/// Phase 24 bookkeeping of looping unit sounds: which unit owns which loop voice. Pure
-/// (no engine access) so the start/stop logic is unit-testable.
-#[derive(Debug, Clone, Default)]
-pub struct LoopBook {
-    active: BTreeMap<UnitId, LoopActive>,
+impl<K> Default for LoopPlan<K> {
+    fn default() -> Self {
+        Self { start: Vec::new(), stop: Vec::new(), update: Vec::new() }
+    }
 }
 
-impl LoopBook {
+/// Phase 24 bookkeeping of looping unit sounds: which owner holds which loop voice. Pure
+/// (no engine access) so the start/stop logic is unit-testable.
+#[derive(Debug, Clone)]
+pub struct LoopBook<K = UnitId> {
+    active: BTreeMap<K, LoopActive>,
+}
+
+impl<K> Default for LoopBook<K> {
+    fn default() -> Self {
+        Self { active: BTreeMap::new() }
+    }
+}
+
+impl<K: Ord + Copy> LoopBook<K> {
     /// Score bonus keeping already-playing loops (avoids flapping at the limit).
     const KEEP_BONUS: f32 = 40.0;
 
-    /// Reconciles running loops with `wants` (several per unit allowed; construction wins
-    /// over movement), keeping at most `limit` by score. `alive(voice)` reports whether a
+    /// Reconciles running loops with `wants` (several per owner allowed; the first
+    /// [`LoopKind`] wins), keeping at most `limit` by score. `alive(voice)` reports whether a
     /// voice still plays (stolen / failed voices are forgotten and may restart).
-    pub fn plan(&mut self, mut wants: Vec<LoopWant>, limit: usize, alive: impl Fn(u64) -> bool) -> LoopPlan {
+    pub fn plan(&mut self, mut wants: Vec<LoopWant<K>>, limit: usize, alive: impl Fn(u64) -> bool) -> LoopPlan<K> {
         self.active.retain(|_, a| alive(a.voice));
-        wants.sort_by_key(|a| (a.unit, a.kind));
-        wants.dedup_by_key(|w| w.unit);
-        let eff = |w: &LoopWant, active: &BTreeMap<UnitId, LoopActive>| {
+        wants.sort_by(|a, b| a.unit.cmp(&b.unit).then(a.kind.cmp(&b.kind)));
+        wants.dedup_by(|a, b| a.unit == b.unit);
+        let eff = |w: &LoopWant<K>, active: &BTreeMap<K, LoopActive>| {
             let keep = active.get(&w.unit).is_some_and(|a| a.kind == w.kind && a.cue == w.cue);
             w.score + if keep { Self::KEEP_BONUS } else { 0.0 }
         };
         wants.sort_by(|a, b| eff(b, &self.active).total_cmp(&eff(a, &self.active)).then(a.unit.cmp(&b.unit)));
         wants.truncate(limit);
         let mut plan = LoopPlan::default();
-        let keep: BTreeMap<UnitId, &LoopWant> = wants.iter().map(|w| (w.unit, w)).collect();
-        let stale: Vec<UnitId> = self
+        let keep: BTreeMap<K, &LoopWant<K>> = wants.iter().map(|w| (w.unit, w)).collect();
+        let stale: Vec<K> = self
             .active
             .iter()
             .filter(|(u, a)| keep.get(u).is_none_or(|w| w.kind != a.kind || w.cue != a.cue))
@@ -1509,7 +1737,7 @@ impl LoopBook {
     }
 
     /// Records that `w` started on mixer voice `voice`.
-    pub fn started(&mut self, w: &LoopWant, voice: u64) {
+    pub fn started(&mut self, w: &LoopWant<K>, voice: u64) {
         self.active.insert(w.unit, LoopActive { kind: w.kind, cue: w.cue.clone(), voice });
     }
 
@@ -1610,6 +1838,17 @@ pub struct GameAudio {
     result_seen: bool,
     /// Phase 24: running construction / movement loops.
     loops: LoopBook,
+    /// Phase 221: FA blueprint `Audio` tables (`None`: no install, or still loading).
+    bp: Option<std::sync::Arc<BpAudio>>,
+    bp_rx: Option<std::sync::mpsc::Receiver<BpAudio>>,
+    /// Phase 221: projectiles in flight (impact cue per projectile, `ExistLoop`).
+    projs: BTreeMap<u32, ProjTrack>,
+    flight_loops: LoopBook<u32>,
+    /// Phase 221: beam / barrel loops per (unit, blueprint weapon slot).
+    weapon_loops: BTreeMap<(UnitId, u8), WeaponLoop>,
+    weapon_loop_book: LoopBook<(UnitId, u8)>,
+    /// Phase 221: one-shots due at a later tick.
+    delayed: Vec<Delayed>,
     /// Played-cue histogram (render-mix log / cue mapping verification).
     pub played: BTreeMap<String, u32>,
     /// Phase 150: ordered cue instances for `audio trace`.
@@ -1635,7 +1874,20 @@ impl GameAudio {
         if !has_fa && !has_content {
             return None;
         }
-        let ga = Self::with_engine(AudioEngine::new(game_dir.filter(|_| has_fa), muted))?;
+        let mut ga = Self::with_engine(AudioEngine::new(game_dir.filter(|_| has_fa), muted))?;
+        // Phase 221: the blueprint `Audio` tables load off the frame thread.
+        if let Some(dir) = game_dir.filter(|_| has_fa) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let dir = dir.to_path_buf();
+            let spawned = std::thread::Builder::new().name("farust-bp-audio".into()).spawn(move || {
+                if let Ok(bp) = BpAudio::load(&dir) {
+                    let _ = tx.send(bp);
+                }
+            });
+            if spawned.is_ok() {
+                ga.bp_rx = Some(rx);
+            }
+        }
         println!(
             "audio:    {} cues indexed{} | F3 mute, F4/F5 volume",
             ga.engine.cue_count(),
@@ -1651,7 +1903,35 @@ impl GameAudio {
 
     /// Phase 109: offline audio for an optional FA install (still loads active content-pack audio).
     pub fn offline_opt(game_dir: Option<&Path>) -> Option<Self> {
-        Self::with_engine(AudioEngine::offline(game_dir))
+        let mut ga = Self::with_engine(AudioEngine::offline(game_dir))?;
+        // Phase 221: offline renders load the blueprint `Audio` tables up front (deterministic).
+        if let Some(dir) = game_dir.filter(|d| d.join("sounds").is_dir()) {
+            ga.bp = BpAudio::load(dir).ok().map(std::sync::Arc::new);
+        }
+        Some(ga)
+    }
+
+    /// Phase 221: replaces the blueprint `Audio` tables (tests, synthetic catalogs).
+    #[allow(dead_code)]
+    pub fn set_blueprint_audio(&mut self, bp: Option<BpAudio>) {
+        self.bp = bp.map(std::sync::Arc::new);
+        self.bp_rx = None;
+        self.dyn_names.clear();
+    }
+
+    /// Phase 221: picks up the blueprint tables once the loader thread is done.
+    fn poll_blueprint_audio(&mut self) {
+        if let Some(rx) = &self.bp_rx {
+            match rx.try_recv() {
+                Ok(bp) => {
+                    self.bp = Some(std::sync::Arc::new(bp));
+                    self.bp_rx = None;
+                    self.dyn_names.clear();
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.bp_rx = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
     }
 
     /// Phase 109: pulls `frames` stereo PCM samples from the offline mixer.
@@ -1702,6 +1982,13 @@ impl GameAudio {
             at_cap_prev: false,
             result_seen: false,
             loops: LoopBook::default(),
+            bp: None,
+            bp_rx: None,
+            projs: BTreeMap::new(),
+            flight_loops: LoopBook::default(),
+            weapon_loops: BTreeMap::new(),
+            weapon_loop_book: LoopBook::default(),
+            delayed: Vec::new(),
             played: BTreeMap::new(),
             trace: Vec::new(),
             trace_missing: Vec::new(),
@@ -1840,12 +2127,36 @@ impl GameAudio {
         world.catalog().get(type_id).and_then(|t| t.ext.content_art.as_deref()).unwrap_or(type_id).to_ascii_lowercase()
     }
 
+    /// Phase 221: the impact-relevant data of a projectile in flight.
+    fn proj_track(world: &Skirmish, p: &crate::skirmish::Projectile, stamp: u32) -> ProjTrack {
+        ProjTrack {
+            army: p.army,
+            shooter_type: world.unit(p.shooter).map(|u| u.type_id.clone()),
+            slot: p.weapon_slot,
+            is_missile: p.is_missile,
+            is_nuke: p.is_nuke,
+            direct: p.direct,
+            pos: (p.pos.x, p.pos.y),
+            target: (p.target.x, p.target.y),
+            stamp,
+        }
+    }
+
     /// Adopts the current world state without playing anything (headless fast-forward / seek).
     pub fn prime(&mut self, s: &mut PlaySession) {
         let _ = s.world.drain_audio_events();
         for v in self.loops.clear() {
             self.engine.fade_out(v, 0.1);
         }
+        // Phase 221: weapon / flight loops and pending one-shots belong to the skipped span.
+        for v in self.weapon_loop_book.clear().into_iter().chain(self.flight_loops.clear()) {
+            self.engine.fade_out(v, 0.1);
+        }
+        self.weapon_loops.clear();
+        self.delayed.clear();
+        self.poll_blueprint_audio();
+        let bp = self.bp.clone();
+        let tick = s.world.tick();
         self.announcer.clear_pending();
         // Phase 100: a seek skips the dialogue backlog.
         s.ui.transmissions.clear();
@@ -1855,6 +2166,7 @@ impl GameAudio {
         self.units.clear();
         self.seen_experimentals.clear();
         for u in s.world.units().filter(|u| u.alive) {
+            let bpu = bp.as_deref().and_then(|b| b.unit(&u.type_id));
             self.units.insert(
                 u.id,
                 Tracked {
@@ -1867,6 +2179,7 @@ impl GameAudio {
                     transport_full: Self::is_transport_full(&s.world, u),
                     pos: [0.0; 3],
                     stamp: self.stamp,
+                    s: unit_sound(&s.world, u, bpu, tick, None),
                 },
             );
             if (u.role == Role::Experimental || u.tier >= 4)
@@ -1876,6 +2189,8 @@ impl GameAudio {
                 self.seen_experimentals.insert(u.id);
             }
         }
+        let stamp = self.stamp;
+        self.projs = s.world.projectiles().map(|p| (p.id, Self::proj_track(&s.world, p, stamp))).collect();
         self.enemy_nukes = s
             .world
             .projectiles()
@@ -2007,11 +2322,19 @@ impl GameAudio {
                             format!("{fac}_select_vehicle"),
                         ]
                     }
-                    VoiceBank::Fa(fac) => vec![
-                        format!("{}_Select_{cat}", fac.select_name()),
-                        format!("{}_Select_Vehicle", fac.select_name()),
-                        UI_TOGGLE.to_string(),
-                    ],
+                    VoiceBank::Fa(fac) => {
+                        // Phase 221: the unit's own blueprint `UISelection` (FA `selection.lua`),
+                        // then the Phase 150 category voice.
+                        let own = self.bp.as_deref().and_then(|b| b.unit(&u.type_id)?.cue("UISelection"));
+                        own.map(str::to_string)
+                            .into_iter()
+                            .chain([
+                                format!("{}_Select_{cat}", fac.select_name()),
+                                format!("{}_Select_Vehicle", fac.select_name()),
+                                UI_TOGGLE.to_string(),
+                            ])
+                            .collect()
+                    }
                 };
                 self.play_first(&names, SPEC_SELECT, None, 1.0);
             }
@@ -2095,13 +2418,20 @@ impl GameAudio {
         let to_world = |x: i64, y: i64, alt: i64| [x as f32 / scale, ground + alt as f32 / scale, y as f32 / scale];
 
         // ---- unit lifecycle & announcer damage/intel diff --------------------------
+        self.poll_blueprint_audio();
+        let bp = self.bp.clone();
+        let eye = cam.eye_position();
+        let near_eye =
+            |p: [f32; 3], r: f32| (p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2) <= r * r;
         self.stamp = self.stamp.wrapping_add(1);
         let stamp = self.stamp;
         let primed = self.primed;
         let last_tick = self.last_tick;
-        let mut shooters: Vec<(i64, i64, ArmyId, String)> = Vec::new();
+        let mut shooters: Vec<Shooter> = Vec::new();
         let mut starts: Vec<(String, ArmyId, Role, [f32; 3])> = Vec::new();
         let mut births: Vec<(String, ArmyId, Role, [f32; 3])> = Vec::new();
+        // Phase 221: blueprint one-shots found by the diff (cue, position, event).
+        let mut unit_cues: Vec<(String, [f32; 3], &'static str)> = Vec::new();
         let mut commander_hit = false;
         let mut shield_collapsed = false;
         let mut base_hit_pos: Option<(i64, i64)> = None;
@@ -2113,8 +2443,19 @@ impl GameAudio {
                 continue;
             }
             let p = to_world(u.pos.x, u.pos.y, u.altitude);
+            let bpu = bp.as_deref().and_then(|b| b.unit(&u.type_id));
+            let prev_sound = self.units.get(&u.id).map(|t| &t.s);
+            let snd = unit_sound(&s.world, u, bpu, tick, prev_sound);
             if primed && u.last_shot.is_some_and(|(_, t)| t >= last_tick) {
-                shooters.push((u.pos.x, u.pos.y, u.army, u.type_id.clone()));
+                shooters.push(Shooter {
+                    x: u.pos.x,
+                    y: u.pos.y,
+                    army: u.army,
+                    unit: u.id,
+                    type_id: u.type_id.clone(),
+                    slot: u.last_shot_slot,
+                    layer: snd.layer,
+                });
             }
             let building = u.build.is_some();
             let tfull = if u.army == focus { Self::is_transport_full(&s.world, u) } else { false };
@@ -2136,12 +2477,87 @@ impl GameAudio {
                             transport_became_full = true;
                         }
                     }
+                    // Phase 221: FA's per-unit sound moments, diffed against last frame.
+                    if primed && near_eye(p, ONESHOT_RANGE) {
+                        let old = &t.s;
+                        match bpu {
+                            Some(b) => {
+                                let mut push = |c: Option<&str>, ev: &'static str| {
+                                    if let Some(c) = c {
+                                        unit_cues.push((c.to_string(), p, ev));
+                                    }
+                                };
+                                if snd.moving && !old.moving {
+                                    push(b.start_move(snd.layer), "move-start");
+                                } else if !snd.moving && old.moving {
+                                    push(b.stop_move(old.layer), "move-stop");
+                                }
+                                if snd.layer != old.layer && snd.layer != FaLayer::Air && old.layer != FaLayer::Air {
+                                    push(b.transition(snd.layer), "layer-change");
+                                }
+                                if snd.shield_on != old.shield_on {
+                                    push(b.cue(if snd.shield_on { "ShieldOn" } else { "ShieldOff" }), "shield-toggle");
+                                } else if snd.shield_on && t.shield_hp == 0 && u.shield_hp > 0 {
+                                    // FA `shield.lua`: a collapsed shield re-enters its OnState
+                                    // after recharging, which calls `OnShieldEnabled` (`ShieldOn`).
+                                    push(b.cue("ShieldOn"), "shield-toggle");
+                                }
+                                if snd.cargo > old.cargo {
+                                    push(b.cue("Load"), "transport-load");
+                                } else if snd.cargo < old.cargo {
+                                    push(b.cue("Unload"), "transport-unload");
+                                }
+                                if snd.airborne != old.airborne {
+                                    push(b.cue(if snd.airborne { "TakeOff" } else { "Landing" }), "air-vertical");
+                                }
+                                if snd.docked && !old.docked {
+                                    push(b.cue("Refueling"), "air-refuel");
+                                }
+                                let opened = snd.unpacked & !old.unpacked;
+                                if opened != 0 {
+                                    push(b.cue("Activate"), "weapon-unpack");
+                                    push(b.cue("Open"), "weapon-unpack");
+                                    for (i, w) in u.weapons.iter().enumerate().take(32) {
+                                        if opened & (1 << i) != 0 {
+                                            push(b.weapon(w.bp_slot).and_then(|wa| wa.cue("Unpack")), "weapon-unpack");
+                                        }
+                                    }
+                                }
+                                if old.unpacked != 0 && snd.unpacked == 0 {
+                                    push(b.cue("Close"), "weapon-pack");
+                                }
+                                if snd.reclaiming && !old.reclaiming {
+                                    push(b.cue("StartReclaim"), "reclaim-start");
+                                }
+                                if snd.enhancing && !old.enhancing {
+                                    push(b.cue("EnhanceStart"), "enhance-start");
+                                } else if !snd.enhancing && old.enhancing {
+                                    let done = snd.enh_count > old.enh_count;
+                                    push(b.cue(if done { "EnhanceEnd" } else { "EnhanceFail" }), "enhance-end");
+                                }
+                                if !building && t.building {
+                                    push(b.cue("ConstructStop"), "construction-stop");
+                                }
+                            }
+                            None => {
+                                // Content units: their own deploy cue (Phase 221).
+                                if snd.deploying
+                                    && !old.deploying
+                                    && let VoiceBank::Original(_) = Self::voice_bank(&s.world, u.army)
+                                {
+                                    let art = Self::content_unit_key(&s.world, &u.type_id);
+                                    unit_cues.push((format!("{art}_deploy"), p, "deploy"));
+                                }
+                            }
+                        }
+                    }
                     t.building = building;
                     t.hp = u.hp;
                     t.shield_hp = u.shield_hp;
                     t.transport_full = tfull;
                     t.pos = p;
                     t.stamp = stamp;
+                    t.s = snd;
                 }
                 None => {
                     if primed || u.role == Role::Commander {
@@ -2159,6 +2575,7 @@ impl GameAudio {
                             transport_full: tfull,
                             pos: p,
                             stamp,
+                            s: snd,
                         },
                     );
                 }
@@ -2183,20 +2600,143 @@ impl GameAudio {
             keep
         });
 
+        // ---- Phase 221: projectiles that ended since last frame (impact matching) ------
+        let mut vanished: Vec<ProjTrack> = Vec::new();
+        {
+            let world = &s.world;
+            for p in world.projectiles() {
+                match self.projs.get_mut(&p.id) {
+                    Some(t) => {
+                        t.pos = (p.pos.x, p.pos.y);
+                        t.stamp = stamp;
+                    }
+                    None => {
+                        self.projs.insert(p.id, Self::proj_track(world, p, stamp));
+                    }
+                }
+            }
+            self.projs.retain(|_, t| {
+                let keep = t.stamp == stamp;
+                if !keep {
+                    vanished.push(t.clone());
+                }
+                keep
+            });
+        }
+
+        // ---- deaths (Phase 221: the unit's own blueprint keys) -------------------------
+        let mut lost_structure_role: Option<Role> = None;
+        let mut death_spots: Vec<[f32; 2]> = Vec::new();
+        self.trace_event = "unit-destroyed".to_string();
+        for d in deaths {
+            let bpu = bp.as_deref().and_then(|b| b.unit(&d.s.type_id));
+            match bpu.filter(|b| b.cue("Killed").is_some() || b.cue("Destroyed").is_some()) {
+                Some(b) => {
+                    death_spots.push([d.pos[0], d.pos[2]]);
+                    let milli = ((d.pos[0] * scale) as i64, (d.pos[2] * scale) as i64);
+                    let wet = s.world.is_water_at(milli);
+                    let layer = d.s.layer;
+                    for c in b.killed(layer) {
+                        self.play(c, SPEC_DEATH, Some(d.pos), 1.0);
+                    }
+                    if d.s.airborne
+                        && wet
+                        && let Some(c) = b.cue("AirUnitWaterImpact")
+                    {
+                        self.play(c, SPEC_DEATH, Some(d.pos), 1.0);
+                    }
+                    if let Some(c) = b.cue("Destroyed") {
+                        // FA `DeathThreadDestructionWaitTime`: ships 5 s, subs 10 s.
+                        let wait = match d.s.layer {
+                            FaLayer::Sub => 100,
+                            FaLayer::Water if !b.structure => 50,
+                            _ => 0,
+                        };
+                        if wait == 0 {
+                            self.play(c, SPEC_DEATH, Some(d.pos), 1.0);
+                        } else {
+                            self.delayed.push(Delayed {
+                                due_tick: tick + wait,
+                                cue: c.to_string(),
+                                pos: d.pos,
+                                event: "unit-destroyed",
+                            });
+                        }
+                    }
+                    // FA `CreateTimedStuctureUnitExplosion`: a structure of `SizeX >= 2` plays
+                    // `DeathExplosion` floor(SizeX x 0.333 x 2..5) + 1 times, 0.2-0.7 s apart
+                    // (the draws from a hash of the unit; never the sim RNG).
+                    let h = mix_hash(
+                        u64::from(d.stamp) ^ (u64::from(d.pos[0].to_bits()) << 20) ^ u64::from(d.pos[2].to_bits()),
+                    );
+                    let n = u64::from(b.death_explosions(2 + (h % 4) as u32)).min(16);
+                    if n > 0
+                        && let Some(c) = b.cue("DeathExplosion")
+                    {
+                        let mut at = tick;
+                        for i in 0..n {
+                            self.delayed.push(Delayed {
+                                due_tick: at,
+                                cue: c.to_string(),
+                                pos: d.pos,
+                                event: "structure-explosion",
+                            });
+                            at += 2 + (mix_hash(h ^ i) % 6);
+                        }
+                    }
+                }
+                None if d.role != Role::Commander => {
+                    let cue = Self::voice_bank(&s.world, d.army).destroy(d.role.is_structure(), d.tier);
+                    self.play(&cue, SPEC_DEATH, Some(d.pos), 1.0);
+                }
+                // SimEvent::AcuDied plays the nuke-scale blast.
+                None => {}
+            }
+            let death_weight = match d.tier {
+                4.. => 2.2,
+                3 => 0.9,
+                2 => 0.55,
+                _ => 0.35,
+            };
+            self.music_dir.add_spatial_combat(
+                death_weight,
+                [d.pos[0], d.pos[2]],
+                cam_xz,
+                s.world.are_allies(focus, d.army),
+            );
+            if primed && d.army == focus && d.role.is_structure() && d.role != Role::Wall {
+                lost_structure_role.get_or_insert(d.role);
+                base_hit_pos.get_or_insert(((d.pos[0] * scale) as i64, (d.pos[2] * scale) as i64));
+            }
+        }
+
         // ---- sim events ------------------------------------------------------------
         let events = s.world.drain_audio_events();
         let mut intercepted_any = false;
         if primed {
+            let ctx = EventCtx { shooters: &shooters, vanished: &vanished, death_spots: &death_spots, tick };
             for ev in &events {
                 if matches!(ev, SimEvent::MissileIntercepted { .. }) {
                     intercepted_any = true;
                 }
-                self.on_event(&s.world, focus, cam_xz, ev, &shooters, &to_world);
+                self.on_event(&s.world, focus, cam_xz, ev, &ctx, &to_world);
             }
         }
+        for (cue, p, ev) in unit_cues {
+            self.trace_event = ev.to_string();
+            self.play(&cue, SPEC_MOTION, Some(p), 1.0);
+        }
+        self.play_delayed(tick);
         self.trace_event = "construction-start".to_string();
         for (type_id, army, role, p) in starts {
             let bank = Self::voice_bank(&s.world, army);
+            if let Some(c) = bp.as_deref().and_then(|b| b.unit(&type_id)).map(|b| b.cue("Construct")) {
+                // Phase 221: FA plays the builder's own `Construct` (nothing without one).
+                if let Some(c) = c {
+                    self.play(c, SPEC_CONSTRUCT, Some(p), 1.0);
+                }
+                continue;
+            }
             match bank {
                 VoiceBank::Original(fac) => {
                     let art = Self::content_unit_key(&s.world, &type_id);
@@ -2219,13 +2759,20 @@ impl GameAudio {
         for (type_id, army, role, p) in births {
             let bank = Self::voice_bank(&s.world, army);
             let upper = type_id.to_ascii_uppercase();
+            let bpu = bp.as_deref().and_then(|b| b.unit(&type_id));
             if !primed {
-                // Initial commanders warp in; also seed initial economy state cleanly.
-                let names = match &bank {
-                    VoiceBank::Original(_) => vec![bank.gate_in()],
-                    VoiceBank::Fa(_) => vec![format!("{upper}_Gate_In"), bank.gate_in()],
+                // Initial commanders warp in (FA: `CommanderArrival`).
+                let names = match (&bank, bpu.and_then(|b| b.cue("CommanderArrival"))) {
+                    (_, Some(c)) => vec![c.to_string()],
+                    (VoiceBank::Original(_), None) => vec![bank.gate_in()],
+                    (VoiceBank::Fa(_), None) => vec![format!("{upper}_Gate_In"), bank.gate_in()],
                 };
                 self.play_first(&names, SPEC_GATE_IN, Some(p), 1.0);
+            } else if let Some(b) = bpu.filter(|_| matches!(bank, VoiceBank::Fa(_))) {
+                // Phase 221: FA plays the unit's own `DoneBeingBuilt` (nothing without one).
+                if let Some(c) = b.cue("DoneBeingBuilt") {
+                    self.play(c, if role.is_structure() { SPEC_ACTIVATE } else { SPEC_ROLLOUT }, Some(p), 1.0);
+                }
             } else if role.is_structure() {
                 let names = match &bank {
                     VoiceBank::Original(fac) => vec![format!("{fac}_activate")],
@@ -2238,31 +2785,6 @@ impl GameAudio {
                     VoiceBank::Fa(_) => format!("{upper}_Move_Start"),
                 };
                 self.play(&cue, SPEC_ROLLOUT, Some(p), 1.0);
-            }
-        }
-        let mut lost_structure_role: Option<Role> = None;
-        self.trace_event = "unit-destroyed".to_string();
-        for d in deaths {
-            if d.role == Role::Commander {
-                continue; // SimEvent::AcuDied plays the nuke-scale blast.
-            }
-            let cue = Self::voice_bank(&s.world, d.army).destroy(d.role.is_structure(), d.tier);
-            self.play(&cue, SPEC_DEATH, Some(d.pos), 1.0);
-            let death_weight = match d.tier {
-                4.. => 2.2,
-                3 => 0.9,
-                2 => 0.55,
-                _ => 0.35,
-            };
-            self.music_dir.add_spatial_combat(
-                death_weight,
-                [d.pos[0], d.pos[2]],
-                cam_xz,
-                s.world.are_allies(focus, d.army),
-            );
-            if primed && d.army == focus && d.role.is_structure() && d.role != Role::Wall {
-                lost_structure_role.get_or_insert(d.role);
-                base_hit_pos.get_or_insert(((d.pos[0] * scale) as i64, (d.pos[2] * scale) as i64));
             }
         }
 
@@ -2339,10 +2861,20 @@ impl GameAudio {
             }
             let prev_inbound = self.enemy_nukes.get(&p.id).copied();
             if prev_inbound.is_none() {
-                let c = bank.announcer_cues(
+                let mut c = bank.announcer_cues(
                     AnnouncerEvent::StrategicLaunchDetected,
                     AnnouncerEvent::StrategicLaunchDetected.default_cues(),
                 );
+                // Phase 221: FA's nuke weapon hands every enemy brain the launcher's own
+                // `Audio.NuclearLaunchDetected` line (FA banks only: content factions keep
+                // their own voices).
+                if matches!(bank, VoiceBank::Fa(_))
+                    && let Some(own) = world
+                        .unit(p.shooter)
+                        .and_then(|u| self.bp.as_deref()?.unit(&u.type_id)?.cue("NuclearLaunchDetected"))
+                {
+                    c.insert(0, own.to_string());
+                }
                 self.announcer.enqueue(AnnouncerEvent::StrategicLaunchDetected, c, now);
             }
             let halfway = p.ticks_lived * 2 >= p.total_ticks.max(1);
@@ -2559,29 +3091,80 @@ impl GameAudio {
     }
 
     /// Phase 24: starts / moves / stops looping construction and movement sounds for the
-    /// closest working or moving units (at most [`LOOP_LIMIT`]).
+    /// closest working or moving units (at most [`LOOP_LIMIT`]). Phase 221: FA units loop
+    /// their own blueprint keys (`ConstructLoop`, `EnhanceLoop`, `ReclaimLoop`,
+    /// `AmbientMove*` by layer, `ActiveLoop`, `NukeCharge`); beam / barrel loops and
+    /// projectile `ExistLoop` have their own small books.
     fn update_loops(&mut self, world: &Skirmish, cam: &OrbitCamera, to_world: &dyn Fn(i64, i64, i64) -> [f32; 3]) {
         let eye = cam.eye_position();
+        let dist = |p: [f32; 3]| ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2)).sqrt();
+        let tick = world.tick();
+        let bp = self.bp.clone();
+        let running = world.result().is_none();
         let mut wants = Vec::new();
-        if world.result().is_none() {
+        if running {
             for u in world.units() {
                 if !u.alive || u.carried_by.is_some() {
                     continue;
                 }
-                let kind = if u.build.is_some() && (u.role.is_builder() || u.role.is_factory()) {
-                    LoopKind::Construct
-                } else if u.moving && !u.role.is_structure() {
-                    LoopKind::Move
-                } else {
-                    continue;
-                };
                 let p = to_world(u.pos.x, u.pos.y, u.altitude);
-                let d = ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2)).sqrt();
+                let d = dist(p);
                 if d > LOOP_RANGE {
                     continue;
                 }
-                let upper = u.type_id.to_ascii_uppercase();
+                let constructing = u.build.is_some() && (u.role.is_builder() || u.role.is_factory());
+                let tracked = self.units.get(&u.id);
+                let snd = tracked.map(|t| &t.s);
+                // Phase 213: every live unit is finished (a unit under construction is a
+                // site, not a unit). FA starts `ActiveLoop` in `OnStopBeingBuilt` and nothing in
+                // `OnStartBuild` / `UpgradingState` stops it, so a structure keeps humming while
+                // it upgrades or builds (trunk muted it whenever the unit had a job).
+                let finished = tracked.is_some();
                 let bank = Self::voice_bank(world, u.army);
+                let bpu = match bank {
+                    VoiceBank::Fa(_) => bp.as_deref().and_then(|b| b.unit(&u.type_id)),
+                    VoiceBank::Original(_) => None,
+                };
+                if let (Some(b), Some(st)) = (bpu, snd) {
+                    let mut want = |kind: LoopKind, cue: Option<&str>, bonus: f32| {
+                        if let Some(c) = cue {
+                            wants.push(LoopWant { unit: u.id, kind, cue: c.to_string(), pos: p, score: bonus - d });
+                        }
+                    };
+                    if constructing {
+                        want(LoopKind::Construct, b.cue("ConstructLoop"), 0.0);
+                    }
+                    if st.enhancing {
+                        want(LoopKind::Enhance, b.cue("EnhanceLoop"), 0.0);
+                    }
+                    if st.reclaiming {
+                        want(LoopKind::Reclaim, b.cue("ReclaimLoop"), 0.0);
+                    }
+                    if st.moving && !b.structure {
+                        want(LoopKind::Move, b.ambient_move(st.layer), 0.0);
+                    }
+                    if finished {
+                        // FA `Unit.OnStopBeingBuilt` plays `ActiveLoop` as the unit's ambient;
+                        // shield generators stop it with the shield (`OnShieldDisabled`), a
+                        // charging silo adds `NukeCharge` (XSB2401 / XSB2305 scripts).
+                        if st.silo_charging {
+                            want(LoopKind::Active, b.cue("NukeCharge"), -20.0);
+                        } else if !b.keys.contains_key("ShieldOn") || st.shield_on {
+                            want(LoopKind::Active, b.cue("ActiveLoop"), -20.0);
+                        }
+                    }
+                    continue;
+                }
+                let kind = if constructing {
+                    LoopKind::Construct
+                } else if u.moving && !u.role.is_structure() {
+                    LoopKind::Move
+                } else if finished && u.role.is_structure() && matches!(bank, VoiceBank::Original(_)) {
+                    LoopKind::Active
+                } else {
+                    continue;
+                };
+                let upper = u.type_id.to_ascii_uppercase();
                 let cue = match (kind, bank) {
                     (LoopKind::Construct, VoiceBank::Original(fac)) => {
                         let art = Self::content_unit_key(world, &u.type_id);
@@ -2590,6 +3173,11 @@ impl GameAudio {
                     (LoopKind::Move, VoiceBank::Original(_)) => {
                         let art = Self::content_unit_key(world, &u.type_id);
                         self.loop_cue(format!("ml:{upper}"), &[format!("{art}_move")])
+                    }
+                    // Phase 221: a content structure's own `Audio.ActiveLoop` (`<art>_ambient`).
+                    (LoopKind::Active, VoiceBank::Original(_)) => {
+                        let art = Self::content_unit_key(world, &u.type_id);
+                        self.loop_cue(format!("al:{upper}"), &[format!("{art}_ambient")])
                     }
                     (LoopKind::Construct, VoiceBank::Fa(fac)) => {
                         let fallback = if u.role.is_factory() {
@@ -2602,14 +3190,99 @@ impl GameAudio {
                     (LoopKind::Move, VoiceBank::Fa(_)) => {
                         self.loop_cue(format!("ml:{upper}"), &[format!("{upper}_Move_Loop")])
                     }
+                    _ => None,
                 };
                 if let Some(cue) = cue {
-                    wants.push(LoopWant { unit: u.id, kind, cue, pos: p, score: -d });
+                    let score = if kind == LoopKind::Active { -20.0 - d } else { -d };
+                    wants.push(LoopWant { unit: u.id, kind, cue, pos: p, score });
                 }
             }
         }
+        // Only cues that resolve compete for a voice.
+        wants.retain(|w| self.cue(&w.cue, SPEC_LOOP).is_some());
         let engine = self.engine.clone();
         let plan = self.loops.plan(wants, LOOP_LIMIT, |v| engine.voice_active(v));
+        self.apply_loop_plan(plan, "loop-start", |b, w, v| b.loops.started(w, v));
+
+        // ---- Phase 221: beam / barrel loops (FA `BeamLoop` on the beam entity, `BarrelLoop`
+        // while the turret tracks); the stop cue plays when the window closes.
+        let mut ended = Vec::new();
+        let mut wwants = Vec::new();
+        for (&(uid, slot), w) in &mut self.weapon_loops {
+            let unit = world.unit(uid).filter(|u| u.alive);
+            if !running || unit.is_none() || w.until_tick < tick {
+                ended.push((uid, slot));
+                continue;
+            }
+            if let Some(u) = unit {
+                w.pos = to_world(u.pos.x, u.pos.y, u.altitude);
+            }
+            let d = dist(w.pos);
+            if let Some(c) = &w.loop_cue
+                && d <= LOOP_RANGE
+            {
+                wwants.push(LoopWant {
+                    unit: (uid, slot),
+                    kind: LoopKind::Weapon,
+                    cue: c.clone(),
+                    pos: w.pos,
+                    score: -d,
+                });
+            }
+        }
+        for k in ended {
+            if let Some(w) = self.weapon_loops.remove(&k)
+                && let Some(c) = w.stop_cue
+                && dist(w.pos) <= ONESHOT_RANGE
+            {
+                self.trace_event = if w.beam { "beam-stop" } else { "barrel-stop" }.to_string();
+                self.play(&c, SPEC_WEAPON_FX, Some(w.pos), 1.0);
+            }
+        }
+        wwants.retain(|w| self.cue(&w.cue, SPEC_LOOP).is_some());
+        let plan = self.weapon_loop_book.plan(wwants, WEAPON_LOOP_LIMIT, |v| engine.voice_active(v));
+        self.apply_loop_plan(plan, "weapon-loop", |b, w, v| b.weapon_loop_book.started(w, v));
+
+        // ---- Phase 221: projectile `ExistLoop` (FA `Projectile.OnCreate`), closest only.
+        let mut fwants = Vec::new();
+        if running && let Some(b) = bp.as_deref() {
+            for pr in world.projectiles() {
+                let Some(t) = self.projs.get(&pr.id) else {
+                    continue;
+                };
+                let Some(ty) = t.shooter_type.as_deref() else {
+                    continue;
+                };
+                let keys = if t.slot != crate::skirmish::NO_BP_SLOT {
+                    b.weapon_projectile(ty, t.slot)
+                } else if t.is_missile {
+                    b.missile_weapon(ty, t.is_nuke).and_then(|w| b.projectile(w.projectile.as_deref()?))
+                } else {
+                    None
+                };
+                let Some(c) = keys.and_then(|k| k.get("ExistLoop")) else {
+                    continue;
+                };
+                let p = to_world(pr.pos.x, pr.pos.y, pr.z);
+                let d = dist(p);
+                if d <= LOOP_RANGE {
+                    fwants.push(LoopWant {
+                        unit: pr.id,
+                        kind: LoopKind::Flight,
+                        cue: c.cue.clone(),
+                        pos: p,
+                        score: -d,
+                    });
+                }
+            }
+        }
+        fwants.retain(|w| self.cue(&w.cue, SPEC_LOOP).is_some());
+        let plan = self.flight_loops.plan(fwants, FLIGHT_LOOP_LIMIT, |v| engine.voice_active(v));
+        self.apply_loop_plan(plan, "flight-loop", |b, w, v| b.flight_loops.started(w, v));
+    }
+
+    /// Applies one loop book's plan to the mixer; `started` records a started voice.
+    fn apply_loop_plan<K>(&mut self, plan: LoopPlan<K>, event: &str, started: impl Fn(&mut Self, &LoopWant<K>, u64)) {
         for v in plan.stop {
             self.engine.fade_out(v, 0.25);
         }
@@ -2622,9 +3295,9 @@ impl GameAudio {
             };
             if let TriggerOutcome::Played(v) = self.engine.start_loop(id, Some(w.pos), 1.0) {
                 *self.played.entry(w.cue.clone()).or_insert(0) += 1;
-                self.trace_event = "loop-start".to_string();
+                self.trace_event = event.to_string();
                 self.record_trace(&w.cue, Bus::Sfx, Some(w.pos), SPEC_LOOP.volume);
-                self.loops.started(&w, v);
+                started(self, &w, v);
             }
         }
     }
@@ -2635,27 +3308,74 @@ impl GameAudio {
         focus: ArmyId,
         cam_xz: [f32; 2],
         ev: &SimEvent,
-        shooters: &[(i64, i64, ArmyId, String)],
+        ctx: &EventCtx,
         to_world: &dyn Fn(i64, i64, i64) -> [f32; 3],
     ) {
+        let bp = self.bp.clone();
         match ev {
-            SimEvent::WeaponFired { from, army, heavy, anti_air, .. } => {
+            SimEvent::WeaponFired { from, to, army, heavy, anti_air } => {
                 self.trace_event = "weapon-fire".to_string();
                 let near = 4 * SCALE;
-                let shooter = shooters
+                let shooter = ctx
+                    .shooters
                     .iter()
-                    .filter(|(x, y, a, _)| a == army && (x - from.0).abs() <= near && (y - from.1).abs() <= near)
-                    .min_by_key(|(x, y, _, _)| (x - from.0).abs() + (y - from.1).abs())
-                    .map(|(_, _, _, t)| t.clone());
-                let own = shooter.and_then(|t| {
-                    let art = world.catalog().get(&t).and_then(|u| u.ext.content_art.as_deref());
-                    self.weapon_cue_for(&t, art)
-                });
-                let fallback = Self::voice_bank(world, *army).weapon_fallback(*heavy, *anti_air);
+                    .filter(|sh| sh.army == *army && (sh.x - from.0).abs() <= near && (sh.y - from.1).abs() <= near)
+                    .min_by_key(|sh| (sh.x - from.0).abs() + (sh.y - from.1).abs());
                 let wpos = to_world(from.0, from.1, from.2);
-                match own {
-                    Some(n) => self.play_first(&[n.as_str(), fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
-                    None => self.play_first(&[fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
+                // Phase 221: the firing weapon's own blueprint sounds.
+                let wa = shooter.and_then(|sh| Some((sh, bp.as_deref()?.weapon(&sh.type_id, sh.slot)?)));
+                let mut fired = false;
+                if let Some((sh, wa)) = wa {
+                    // A weapon without a `Fire` key is silent in FA too.
+                    fired = wa.fire(sh.layer).is_none_or(|c| self.play(c, SPEC_WEAPON, Some(wpos), 1.0));
+                    if wa.muzzle_charge_delay > 0.0
+                        && let Some(c) = wa.cue("MuzzleChargeStart")
+                    {
+                        self.play(c, SPEC_WEAPON_FX, Some(wpos), 1.0);
+                    }
+                    if let Some(c) = wa.cue("ChargeStart") {
+                        self.play(c, SPEC_WEAPON_FX, Some(wpos), 1.0);
+                    }
+                    let reset = world
+                        .unit(sh.unit)
+                        .and_then(|u| u.weapons.iter().find(|w| w.bp_slot == sh.slot))
+                        .map_or(10, |w| w.reset);
+                    if wa.is_beam() {
+                        let window = u64::from(wa.beam_window_ticks(reset));
+                        self.hold_weapon_loop(sh.unit, sh.slot, true, wa, wpos, ctx.tick + window);
+                    }
+                    if wa.keys.contains_key("BarrelLoop") || wa.keys.contains_key("BarrelStart") {
+                        self.hold_weapon_loop(sh.unit, sh.slot, false, wa, wpos, ctx.tick + u64::from(reset) + 10);
+                    }
+                    // The sim's anti-air shot is hit-scan: FA's AA projectile lands on the
+                    // aircraft (`ImpactUnitAir` -> `Impact`) — play it at the target now.
+                    let hitscan_aa = *anti_air
+                        && world
+                            .unit(sh.unit)
+                            .and_then(|u| u.weapons.iter().find(|w| w.bp_slot == sh.slot))
+                            .is_some_and(|w| w.splash_radius == 0 && !w.beam);
+                    if hitscan_aa
+                        && let Some(pk) = wa.projectile.as_deref().and_then(|p| bp.as_deref()?.projectile(p))
+                        && let Some(c) = crate::audio_bp::impact_cue(pk, ImpactTarget::UnitAir)
+                    {
+                        let c = c.to_string();
+                        self.trace_event = "impact".to_string();
+                        self.play(&c, SPEC_IMPACT, Some(to_world(to.0, to.1, to.2)), 1.0);
+                    }
+                }
+                // Units without blueprint data (content factions) or an unresolved `Fire`:
+                // the Phase 24 / 152 mapping.
+                if !fired {
+                    self.trace_event = "weapon-fire".to_string();
+                    let own = shooter.and_then(|sh| {
+                        let art = world.catalog().get(&sh.type_id).and_then(|u| u.ext.content_art.as_deref());
+                        self.weapon_cue_for(&sh.type_id, art)
+                    });
+                    let fallback = Self::voice_bank(world, *army).weapon_fallback(*heavy, *anti_air);
+                    match own {
+                        Some(n) => self.play_first(&[n.as_str(), fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
+                        None => self.play_first(&[fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
+                    }
                 }
                 self.music_dir.add_spatial_combat(
                     if *heavy { 0.11 } else { 0.05 },
@@ -2670,12 +3390,59 @@ impl GameAudio {
                 let p = Some(wpos);
                 let fac = Self::impact_fac(world, *army);
                 if *is_nuke {
-                    self.play("UEF_Nuke_Impact", SPEC_NUKE, p, 1.0);
+                    // Phase 207: the launcher's faction cues (was UEF's for every faction);
+                    // content factions their own bank's nuke cue, else UEF's.
+                    match Self::voice_bank(world, *army) {
+                        VoiceBank::Fa(f) if crate::nuke_fx::enabled() => {
+                            for cue in f.strategic_impact() {
+                                self.play_first(&[*cue, "UEF_Nuke_Impact"], SPEC_NUKE, p, 1.0);
+                            }
+                        }
+                        VoiceBank::Original(_) if crate::nuke_fx::enabled() => {
+                            let own = Self::voice_bank(world, *army).nuke_impact();
+                            self.play_first(&[own.as_str(), "UEF_Nuke_Impact"], SPEC_NUKE, p, 1.0);
+                        }
+                        _ => {
+                            self.play("UEF_Nuke_Impact", SPEC_NUKE, p, 1.0);
+                        }
+                    }
                     self.music_dir.add_combat(6.0);
+                    return;
+                }
+                // Phase 221: a unit's death blast: its own `Killed` / `Destroyed` played.
+                if pos.2 == SCALE
+                    && ctx.death_spots.iter().any(|d| (d[0] - wpos[0]).powi(2) + (d[1] - wpos[2]).powi(2) <= 9.0)
+                {
+                    self.music_dir.add_spatial_combat(0.20, [wpos[0], wpos[2]], cam_xz, false);
+                    return;
+                }
+                // Phase 221: the projectile that made it plays its own `Impact*` (FA
+                // `Projectile.OnImpact`).
+                let target = match layer {
+                    ImpactLayer::Water => ImpactTarget::Water,
+                    ImpactLayer::Air => ImpactTarget::UnitAir,
+                    ImpactLayer::Shield => ImpactTarget::Shield,
+                    ImpactLayer::Land if self.unit_at(wpos, *army) => ImpactTarget::Unit,
+                    ImpactLayer::Land => ImpactTarget::Terrain,
+                };
+                let own = (pos.2 == SCALE / 2)
+                    .then(|| self.projectile_impact(world, ctx.vanished, (pos.0, pos.1), *army, target))
+                    .flatten();
+                // An unresolved blueprint cue falls back to the Phase 152 mapping below.
+                if let Some(c) = own
+                    && self.play(&c, SPEC_IMPACT, p, 1.0)
+                {
+                    let w = if *radius <= 5 * SCALE / 2 { 0.06 } else { 0.25 };
+                    self.music_dir.add_spatial_combat(w, [wpos[0], wpos[2]], cam_xz, false);
                 } else if *radius <= 5 * SCALE / 2 {
                     // Phase 152: the sim reports the impact layer, the dealing army and the FA
                     // damage type (Phase 150 guessed the air layer from the height).
                     match layer {
+                        // Phase 221: with blueprint data `ShieldHit` is silent (FA shields
+                        // have no sound); an unmatched shell on a shield gets a generic hit.
+                        ImpactLayer::Shield if bp.is_some() => {
+                            self.play_first(&[fac.impact_medium(), fac.impact_land()], SPEC_IMPACT, p, 1.0)
+                        }
                         // `ShieldHit` already plays the shield impact.
                         ImpactLayer::Shield => {}
                         ImpactLayer::Air => {
@@ -2716,20 +3483,51 @@ impl GameAudio {
             }
             SimEvent::ShieldHit { pos, army } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
-                self.play("Impact_Land_Gen_AEON", SPEC_SHIELD, Some(wpos), 1.0);
+                // Phase 221: FA's shields make no sound of their own; the projectile's
+                // `Impact` plays (Explosion on the shield layer). Without blueprint data the
+                // Phase 152 stand-in stays.
+                if bp.is_none() {
+                    self.play("Impact_Land_Gen_AEON", SPEC_SHIELD, Some(wpos), 1.0);
+                }
                 self.music_dir.add_spatial_combat(0.06, [wpos[0], wpos[2]], cam_xz, world.are_allies(focus, *army));
             }
-            SimEvent::MissileLaunched { pos, is_nuke, army, .. } => {
+            SimEvent::MissileLaunched { pos, is_nuke, army, source } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
-                // Phase 152: the launching army picks its faction's silo cue (FA blueprints'
-                // `Audio.Fire`: UEB2108 / URB2108 / UAB2108 / XSB2108, UEB2305 … XSB2305).
+                // Phase 221: silo missiles carry no shooter; the launch names it, so the
+                // missile's `ExistLoop` and `Impact*` come from the launcher's blueprint.
+                if let Some(src) = world.unit(*source) {
+                    let d = |t: &ProjTrack| (t.pos.0 - pos.0).abs() + (t.pos.1 - pos.1).abs();
+                    if let Some(t) = self
+                        .projs
+                        .values_mut()
+                        .filter(|t| {
+                            t.army == *army && t.is_missile && t.is_nuke == *is_nuke && t.shooter_type.is_none()
+                        })
+                        .min_by_key(|t| d(t))
+                    {
+                        t.shooter_type = Some(src.type_id.clone());
+                    }
+                }
+                // Phase 221: the launcher's own missile weapon `Fire` (Phase 152 mapped the
+                // T2 / T3 silo cues per faction).
+                let own = world
+                    .unit(*source)
+                    .and_then(|u| bp.as_deref()?.missile_weapon(&u.type_id, *is_nuke)?.fire(FaLayer::Land))
+                    .map(str::to_string);
                 let fac = Self::impact_fac(world, *army);
-                let (own, fallback) = if *is_nuke {
+                let (legacy, fallback) = if *is_nuke {
                     (fac.nuke_launch(), "UEB2305_Nuke_Fire")
                 } else {
                     (fac.tactical_launch(), "UEB2108_Missile_Cruise")
                 };
-                self.play_first(&[own, fallback], SPEC_MISSILE, Some(wpos), 1.0);
+                self.trace_event = "missile-launch".to_string();
+                match own {
+                    Some(c) => self.play(&c, SPEC_MISSILE, Some(wpos), 1.0),
+                    None => {
+                        self.play_first(&[legacy, fallback], SPEC_MISSILE, Some(wpos), 1.0);
+                        true
+                    }
+                };
                 if *is_nuke {
                     self.music_dir.add_combat(5.0);
                 } else {
@@ -2742,6 +3540,10 @@ impl GameAudio {
             SimEvent::UpgradeComplete { pos, .. } => {
                 self.play("GLB_Enhance_Stop", SPEC_ENHANCE, Some(to_world(pos.0, pos.1, pos.2)), 1.0);
             }
+            // Phase 197: a soft completion cue at the building that ranked up.
+            SimEvent::EcoRankUp { pos, .. } => {
+                self.play("GLB_Enhance_Stop", SPEC_ENHANCE, Some(to_world(pos.0, pos.1, pos.2)), 0.7);
+            }
             SimEvent::Teleported { to, .. } => {
                 self.trace_event = "teleport".to_string();
                 self.play_first(
@@ -2753,6 +3555,104 @@ impl GameAudio {
             }
             // Construction is voiced from the unit lifecycle diff (start / activate).
             SimEvent::BuildSpark { .. } => {}
+        }
+    }
+
+    /// Phase 221: whether a unit other than `army`'s stands at `p` (a shell landing there hit
+    /// it: FA `Impact` / `ImpactUnit`, not `ImpactTerrain`).
+    fn unit_at(&self, p: [f32; 3], army: ArmyId) -> bool {
+        self.units.values().any(|t| {
+            t.army != army
+                && t.s.layer != FaLayer::Air
+                && (t.pos[0] - p[0]).powi(2) + (t.pos[2] - p[2]).powi(2) <= (t.s.radius + 0.75).powi(2)
+        })
+    }
+
+    /// Phase 221: the `Impact*` cue of the projectile (ended since last frame) that landed
+    /// at `at`: same army, nearest to its aim point or last position.
+    fn projectile_impact(
+        &self,
+        world: &Skirmish,
+        vanished: &[ProjTrack],
+        at: (i64, i64),
+        army: ArmyId,
+        target: ImpactTarget,
+    ) -> Option<String> {
+        let bp = self.bp.as_deref()?;
+        let d2 = |a: (i64, i64)| {
+            let (dx, dy) = ((a.0 - at.0) as f64 / SCALE as f64, (a.1 - at.1) as f64 / SCALE as f64);
+            dx * dx + dy * dy
+        };
+        let pt = vanished
+            .iter()
+            .filter(|p| p.army == army)
+            .map(|p| (d2(p.target).min(d2(p.pos)), p))
+            .filter(|(d, _)| *d <= 144.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?
+            .1;
+        let ty = pt.shooter_type.as_deref()?;
+        let keys = if pt.slot != crate::skirmish::NO_BP_SLOT {
+            bp.weapon_projectile(ty, pt.slot)
+        } else if pt.is_missile {
+            bp.missile_weapon(ty, pt.is_nuke).and_then(|w| bp.projectile(w.projectile.as_deref()?))
+        } else {
+            None
+        }?;
+        let _ = (world, pt.direct);
+        crate::audio_bp::impact_cue(keys, target).map(str::to_string)
+    }
+
+    /// Phase 221: keeps a beam (`BeamStart` / `BeamLoop` / `BeamStop`) or barrel
+    /// (`BarrelStart` / `BarrelLoop` / `BarrelStop`) running until `until_tick`; plays the
+    /// start cue when it was not running.
+    fn hold_weapon_loop(
+        &mut self,
+        unit: UnitId,
+        slot: u8,
+        beam: bool,
+        wa: &crate::audio_bp::WeaponAudio,
+        pos: [f32; 3],
+        until_tick: u64,
+    ) {
+        let key = (unit, slot);
+        let (start, looping, stop) =
+            if beam { ("BeamStart", "BeamLoop", "BeamStop") } else { ("BarrelStart", "BarrelLoop", "BarrelStop") };
+        match self.weapon_loops.get_mut(&key) {
+            Some(w) if w.beam == beam => {
+                w.until_tick = w.until_tick.max(until_tick);
+                w.pos = pos;
+            }
+            _ => {
+                if let Some(c) = wa.cue(start) {
+                    let c = c.to_string();
+                    self.trace_event = if beam { "beam-start" } else { "barrel-start" }.to_string();
+                    self.play(&c, SPEC_WEAPON_FX, Some(pos), 1.0);
+                }
+                self.weapon_loops.insert(
+                    key,
+                    WeaponLoop {
+                        beam,
+                        loop_cue: wa.cue(looping).map(str::to_string),
+                        stop_cue: wa.cue(stop).map(str::to_string),
+                        until_tick,
+                        pos,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Phase 221: plays the one-shots that came due.
+    fn play_delayed(&mut self, tick: u64) {
+        if self.delayed.is_empty() {
+            return;
+        }
+        let (due, keep): (Vec<Delayed>, Vec<Delayed>) =
+            std::mem::take(&mut self.delayed).into_iter().partition(|d| d.due_tick <= tick);
+        self.delayed = keep;
+        for d in due {
+            self.trace_event = d.event.to_string();
+            self.play(&d.cue, SPEC_DEATH, Some(d.pos), 1.0);
         }
     }
 
@@ -3417,7 +4317,11 @@ pub fn mix_check(
         en.0 += 1;
         en.1 += e.volume;
     }
-    let pass = st.clipped == 0 && st.peak <= 1.0 && ms.peak_voices <= xact::MAX_VOICES && ha == hb;
+    let pass = st.clipped == 0
+        && st.peak <= 1.0
+        && ms.peak_voices <= xact::MAX_VOICES
+        && ms.peak_loops <= xact::MAX_LOOP_VOICES
+        && ha == hb;
     let mut out = String::new();
     out.push_str(&format!(
         "mix-check: {} ({:.1}s, ticks 0..{})\n",
@@ -3434,8 +4338,16 @@ pub fn mix_check(
         st.clipped
     ));
     out.push_str(&format!(
-        "mixer: triggered {} | cooldown-dropped {} | voice-limit-dropped {} | stolen {} | peak voices {}/{} | min limiter {:.2}\n",
-        ms.triggered, ms.dropped_cooldown, ms.dropped_voice_limit, ms.stolen, ms.peak_voices, xact::MAX_VOICES, ms.min_limiter_gain
+        "mixer: triggered {} | cooldown-dropped {} | voice-limit-dropped {} | stolen {} | peak voices {}/{} (loops {}/{}) | min limiter {:.2}\n",
+        ms.triggered,
+        ms.dropped_cooldown,
+        ms.dropped_voice_limit,
+        ms.stolen,
+        ms.peak_voices,
+        xact::MAX_VOICES,
+        ms.peak_loops,
+        xact::MAX_LOOP_VOICES,
+        ms.min_limiter_gain
     ));
     for (bus, (n, sum)) in &bus_vol {
         out.push_str(&format!("bus {bus}: {n} cue(s), mean attenuated volume {:.2}\n", sum / *n as f32));
@@ -3498,6 +4410,9 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
             add(&format!("{fs} {slot} (fallback)"), f.weapon(heavy, aa));
         }
         add(&format!("{fs} ACU death"), f.nuke_impact());
+        for cue in f.strategic_impact() {
+            add(&format!("{fs} strategic missile impact"), cue);
+        }
         for (st, tier, slot) in [(false, 1, "T1"), (false, 2, "T2/T3"), (false, 4, "T4"), (true, 1, "structure")] {
             add(&format!("{fs} {slot} destroyed"), f.destroy(st, tier));
         }
@@ -3825,8 +4740,9 @@ mod tests {
 
         // While voice is active, nothing else overlaps.
         assert!(q.poll(11.0, true, |_, c| Some(c[0].clone())).is_none());
-        // Within the 10s cooldown of StrategicLaunchDetected, re-enqueue is rejected.
-        assert!(!q.enqueue(AnnouncerEvent::StrategicLaunchDetected, ["nuke_det"], 15.0));
+        // Within the 1 s cooldown of StrategicLaunchDetected (FA `NuclearLaunchDetected`),
+        // re-enqueue is rejected.
+        assert!(!q.enqueue(AnnouncerEvent::StrategicLaunchDetected, ["nuke_det"], 11.0));
 
         // Voice finishes at t=12.0 -> brief 0.35s breath gap holds at 12.0 and 12.2.
         assert!(q.poll(12.0, false, |_, c| Some(c[0].clone())).is_none());
@@ -3854,6 +4770,25 @@ mod tests {
         // Stale queued items (> 12s old) expire instead of playing late.
         assert!(q.poll(110.0, false, |_, c| Some(c[0].clone())).is_none());
         assert_eq!(q.pending_len(), 0);
+    }
+
+    /// Phase 221: FA's `VOReplayTime` where FA has the line; "storage low" and "empty" of one
+    /// resource share one replay clock (proposal).
+    #[test]
+    fn announcer_cooldowns_follow_fa_and_econ_warnings_share_a_clock() {
+        assert_eq!(AnnouncerEvent::CommanderUnderAttack.cooldown_secs(), 15.0);
+        assert_eq!(AnnouncerEvent::ExperimentalDetected.cooldown_secs(), 60.0);
+        assert_eq!(AnnouncerEvent::BaseUnderAttack.cooldown_secs(), 30.0);
+        assert_eq!(AnnouncerEvent::UnitCapReached.cooldown_secs(), 60.0);
+        assert_eq!(AnnouncerEvent::TransportFull.cooldown_secs(), 1.0);
+        let mut q = AnnouncerQueue::default();
+        assert!(q.enqueue(AnnouncerEvent::EnergyStorageLow, ["e_low"], 10.0));
+        let (ev, _) = q.poll(10.0, false, |_, c| Some(c[0].clone())).unwrap();
+        assert_eq!(ev, AnnouncerEvent::EnergyStorageLow);
+        // "Empty" 8 s after "low" is the same warning; mass is a different one.
+        assert!(!q.enqueue(AnnouncerEvent::EnergyStorageEmpty, ["e_empty"], 18.0));
+        assert!(q.enqueue(AnnouncerEvent::MassStorageEmpty, ["m_empty"], 18.0));
+        assert!(q.enqueue(AnnouncerEvent::EnergyStorageEmpty, ["e_empty"], 51.0));
     }
 
     #[test]
@@ -3969,6 +4904,7 @@ mod tests {
                 water_params: ScMapWaterParams::default(),
                 props: Vec::new(),
                 props_tail_range: None,
+                terrain_type_tail_range: None,
                 props_dirty: false,
                 skybox: None,
                 wave_generators: Vec::new(),
@@ -4056,6 +4992,13 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             at_cap_prev: false,
             result_seen: false,
             loops: LoopBook::default(),
+            bp: None,
+            bp_rx: None,
+            projs: BTreeMap::new(),
+            flight_loops: LoopBook::default(),
+            weapon_loops: BTreeMap::new(),
+            weapon_loop_book: LoopBook::default(),
+            delayed: Vec::new(),
             played: BTreeMap::new(),
             trace: Vec::new(),
             trace_missing: Vec::new(),
@@ -4362,5 +5305,246 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             assert_eq!(menu.played.get(&format!("{fac}_music_select")), Some(&1));
         }
         assert!(!menu.play_faction_stinger("uef"), "FA factions do not play original stingers");
+    }
+
+    /// Phase 221: an AI match on FA data plays the blueprint cues at FA's moments (weapon
+    /// `Fire`, projectile unit / terrain impacts, `StartMove` / `StopMove` on motion, not at
+    /// rollout) and leaves the sim untouched (same world hash with and without audio).
+    #[test]
+    fn blueprint_cues_follow_fa_moments_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        if !gd.join("sounds").is_dir() {
+            return;
+        }
+        let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
+        let world = |c: crate::skirmish::Catalog| Skirmish::on_map(c, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
+        // Long enough for the two AIs to trade unit hits: under rules 41 (Phase 204) the
+        // first hit on a unit in this match lands after tick 4500.
+        let ticks = 6000;
+        let mut plain = PlaySession::new(world(catalog.clone()), 0, true, 1);
+        for _ in 0..ticks {
+            if plain.world.result().is_none() {
+                plain.step_sim();
+            }
+        }
+        let out = trace_match(&gd, PlaySession::new(world(catalog), 0, true, 1), &map.scmap, ticks, false).unwrap();
+        assert!(out.contains(&format!("hash {}", plain.world.hash_hex())), "audio changed the sim");
+        let lines: Vec<(&str, &str)> = out
+            .lines()
+            .filter(|l| l.trim_start().starts_with("tick"))
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                Some((*f.get(2)?, *f.get(3)?))
+            })
+            .collect();
+        let has = |cue: &str, ev: &str| lines.iter().any(|(c, e)| c.ends_with(cue) && *e == ev);
+        assert!(has("_Move_Start", "move-start") && has("_Move_Stop", "move-stop"), "motion cues");
+        assert!(!lines.iter().any(|(c, e)| c.ends_with("_Move_Start") && *e == "unit-complete"), "rollout move-start");
+        // The Titan fires its plasma cannon (trunk played the Flayer missile cue for it).
+        assert!(has("UEL0303_Plasma_Cannon", "weapon-fire") || !lines.iter().any(|(c, _)| c.starts_with("UEL0303")));
+        assert!(has("_Expl_Med_Impact", "impact"), "unit-hit impacts");
+        assert!(has("Impact_Land_Gen_UEF", "impact") || has("Impact_Land_Gen_CYBRAN", "impact"), "terrain impacts");
+    }
+
+    /// Phase 221: a 200-unit 2v2 fight of the four FA factions stays inside the mixer's
+    /// budget (<= 40 one-shot / 8 loop voices), never clips and leaves the sim untouched.
+    #[test]
+    fn two_hundred_unit_fight_stays_in_the_voice_budget_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        if !gd.join("sounds").is_dir() {
+            return;
+        }
+        let world = crate::perf_cmds::spawn_team_battle(&catalog, &map, 200, None).unwrap();
+        let report = match mix_check(&gd, PlaySession::new(world, 0, true, 1), &map.scmap, 900, None) {
+            Ok(r) => r,
+            Err(r) => panic!("mix-check failed:\n{r}"),
+        };
+        assert!(report.contains("clipped 0"), "{report}");
+    }
+
+    /// Phase 221: a Monkeylord's microwave laser plays `BeamStart`, holds `BeamLoop` while it
+    /// fires (across target changes) and plays `BeamStop` once it stops (FA `CollisionBeam`
+    /// ambient + `BeamStop`).
+    #[test]
+    fn beam_loop_starts_and_stops_with_the_beam_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Some(wa) = ga.bp.as_deref().and_then(|b| b.weapon("URL0402", 0).cloned()) else { return };
+        let (Some(start), Some(looping), Some(stop)) = (wa.cue("BeamStart"), wa.cue("BeamLoop"), wa.cue("BeamStop"))
+        else {
+            return;
+        };
+        let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
+        let mut w = Skirmish::on_map(catalog, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
+        let s0 = w.armies()[0].start;
+        let at = (s0.0 + 60 * SCALE, s0.1);
+        w.spawn_unit(1, "URL0402", at).expect("monkeylord");
+        for i in 0..4 {
+            w.spawn_unit(0, "UEL0201", (at.0 + (14 + 2 * i) * SCALE, at.1 + 3 * SCALE)).expect("tank");
+        }
+        w.rebuild_spatial();
+        ga.set_map(&map.scmap);
+        let mut s = PlaySession::new(w, 0, true, 1);
+        let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+        for _ in 0..600 {
+            ga.before_step(&s);
+            if s.world.result().is_none() {
+                s.step_sim();
+            }
+            let mut cam = play::battle_snapshot_camera(&s.world, &map.scmap, 16.0 / 9.0);
+            cam.distance = 90.0;
+            ga.after_step(&mut s, &cam);
+            let _ = ga.engine.render(fpt);
+        }
+        let log: Vec<String> = ga.trace.iter().map(|e| format!("{} {} {}", e.tick, e.cue, e.event)).collect();
+        let at_of = |cue: &str, ev: &str| ga.trace.iter().find(|e| e.cue == cue && e.event == ev).map(|e| e.tick);
+        let t_start = at_of(start, "beam-start").unwrap_or_else(|| panic!("no {start}:\n{}", log.join("\n")));
+        let t_loop = at_of(looping, "weapon-loop").unwrap_or_else(|| panic!("no {looping}:\n{}", log.join("\n")));
+        let t_stop = at_of(stop, "beam-stop").unwrap_or_else(|| panic!("no {stop}:\n{}", log.join("\n")));
+        assert!(t_start <= t_loop && t_loop < t_stop, "{t_start} {t_loop} {t_stop}");
+        // Switching from one tank to the next keeps the one beam running.
+        let starts = ga.trace.iter().filter(|e| e.event == "beam-start").count();
+        assert_eq!(starts, 1, "beam restarted on retarget:\n{}", log.join("\n"));
+    }
+
+    /// Phase 221: the nuke sequence — the launcher's own missile `Fire`, the missile's
+    /// `ExistLoop` while it flies, the faction's strategic impact.
+    #[test]
+    fn nuke_launch_flight_and_impact_sequence_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Some(bp) = ga.bp.clone() else { return };
+        let Some(fire) = bp.missile_weapon("UEB2305", true).and_then(|w| w.fire(FaLayer::Land)) else { return };
+        let Some(flight) = bp
+            .missile_weapon("UEB2305", true)
+            .and_then(|w| bp.projectile(w.projectile.as_deref()?))
+            .and_then(|k| k.get("ExistLoop"))
+            .map(|r| r.cue.clone())
+        else {
+            return;
+        };
+        let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
+        let mut w = Skirmish::on_map(catalog, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
+        let s0 = w.armies()[0].start;
+        let silo = w.spawn_unit(0, "UEB2305", (s0.0 + 30 * SCALE, s0.1)).expect("silo");
+        w.script_unit_mut(silo).unwrap().silo_missiles = 1;
+        w.rebuild_spatial();
+        let (cx, cy) = (map.size.0 / 2, map.size.1 / 2);
+        ga.set_map(&map.scmap);
+        let mut s = PlaySession::new(w, 0, true, 1);
+        let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+        let scale = SCALE as f32;
+        for t in 0..1500 {
+            if t == 50 {
+                s.world.issue(0, crate::skirmish::Command::LaunchMissile { unit: silo, x: cx, y: cy });
+            }
+            ga.before_step(&s);
+            if s.world.result().is_none() {
+                s.step_sim();
+            }
+            // Follow the missile (else the silo).
+            let at = s.world.projectiles().find(|p| p.is_nuke).map(|p| (p.pos.x, p.pos.y)).unwrap_or((cx, cy));
+            let mut cam = play::battle_snapshot_camera(&s.world, &map.scmap, 16.0 / 9.0);
+            cam.target = [at.0 as f32 / scale, cam.target[1], at.1 as f32 / scale];
+            cam.distance = 90.0;
+            ga.after_step(&mut s, &cam);
+            let _ = ga.engine.render(fpt);
+            if ga.trace.iter().any(|e| e.event == "impact" && e.bus == "Sfx" && e.cue.contains("Nuke")) {
+                break;
+            }
+        }
+        let log: Vec<String> = ga.trace.iter().map(|e| format!("{} {} {}", e.tick, e.cue, e.event)).collect();
+        let at_of = |f: &dyn Fn(&TraceEntry) -> bool| ga.trace.iter().find(|e| f(e)).map(|e| e.tick);
+        let t_fire = at_of(&|e| e.cue == fire && e.event == "missile-launch");
+        let t_flight = at_of(&|e| e.cue == flight && e.event == "flight-loop");
+        let t_impact = at_of(&|e| e.event == "impact" && e.cue.contains("Nuke"));
+        match (t_fire, t_flight, t_impact) {
+            (Some(a), Some(b), Some(c)) => assert!(a <= b && b < c, "{a} {b} {c}"),
+            _ => panic!("nuke sequence {t_fire:?} {t_flight:?} {t_impact:?}:\n{}", log.join("\n")),
+        }
+    }
+
+    /// Phase 213: a half-built extractor is a site and hums nowhere; a finished T1 extractor
+    /// hums (`ActiveLoop`, FA `OnStopBeingBuilt`) and keeps humming while it upgrades to T2
+    /// (FA `UpgradingState` never stops it; trunk muted it for the whole upgrade).
+    #[test]
+    fn phase213_structures_hum_only_when_finished_and_keep_humming_while_upgrading_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Some(hum) = ga.bp.as_deref().and_then(|b| b.unit("UEB1103")).and_then(|u| u.cue("ActiveLoop")) else {
+            return;
+        };
+        let hum = hum.to_string();
+        let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
+        let mut w = Skirmish::on_map(catalog, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
+        let s0 = w.armies()[0].start;
+        let mut pts: Vec<(i64, i64)> = w.mass_points().to_vec();
+        pts.sort_by_key(|p| (p.0 - s0.0).abs() + (p.1 - s0.1).abs());
+        let (mp, site) = (pts[0], pts[1]);
+        let mex = w.spawn_unit(0, "UEB1103", mp).expect("extractor");
+        let eng = w.spawn_unit(0, "UEL0105", (site.0 - 6 * SCALE, site.1)).expect("engineer");
+        w.rebuild_spatial();
+        w.issue(0, Command::Build { builder: eng, unit_type: "UEB1103".into(), x: site.0, y: site.1, queue: false });
+        ga.set_map(&map.scmap);
+        let mut s = PlaySession::new(w, 0, true, 1);
+        let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+        let mut cam = play::battle_snapshot_camera(&s.world, &map.scmap, 16.0 / 9.0);
+        cam.target = [
+            mp.0 as f32 / SCALE as f32,
+            play::sample_terrain_y(&map.scmap, mp.0 as f32 / SCALE as f32, mp.1 as f32 / SCALE as f32),
+            mp.1 as f32 / SCALE as f32,
+        ];
+        cam.distance = 40.0;
+        let hums = |ga: &GameAudio| -> Vec<UnitId> {
+            let mut v: Vec<UnitId> = ga
+                .loops
+                .active
+                .iter()
+                .filter(|(_, a)| a.kind == LoopKind::Active && a.cue == hum)
+                .map(|(k, _)| *k)
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let (mut site_half, mut upgrading) = (false, 0u32);
+        for i in 0..4000 {
+            for a in 0..2 {
+                s.world.bench_set_resources(a, 5_000 * SCALE, 50_000 * SCALE);
+            }
+            ga.before_step(&s);
+            if s.world.result().is_none() {
+                s.step_sim();
+            }
+            ga.after_step(&mut s, &cam);
+            let _ = ga.engine.render(fpt);
+            let site_prog = s.world.unit(eng).and_then(|u| u.build.as_ref()).map(|j| j.progress_permille());
+            if site_prog.is_some_and(|p| (300..800).contains(&p)) && i > 5 {
+                site_half = true;
+                // Only the finished extractor hums; the half-built one is a site.
+                assert_eq!(hums(&ga), vec![mex], "half built: only the finished extractor hums");
+            }
+            if i == 40 {
+                s.world.issue(0, Command::Upgrade { unit: mex, target_type: "UEB1202".into() });
+            }
+            let up = s.world.unit(mex).and_then(|u| u.build.as_ref()).map(|j| j.progress_permille());
+            if up.is_some_and(|p| p > 20) {
+                upgrading += 1;
+                assert!(hums(&ga).contains(&mex), "the upgrading extractor keeps humming");
+            }
+            if site_half && upgrading > 30 {
+                break;
+            }
+        }
+        assert!(site_half && upgrading > 30, "saw the half-built site ({site_half}) and the upgrade ({upgrading})");
     }
 }
