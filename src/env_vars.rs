@@ -194,7 +194,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         Class::Dev,
         "=0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement)",
     ),
-    env("FARUST_STRICT_PERF", Class::Dev, "enforce the latency-probe frame budget in debug builds"),
+    env(
+        "FARUST_STRICT_PERF",
+        Class::Dev,
+        "enforce the wall-clock budgets inside unit tests (latency probes, loopback pings; the nightly perf step sets it)",
+    ),
     env("FARUST_NET_LOG", Class::Dev, "log lockstep turn traffic every 100 turns"),
     env("FARUST_FORCE_TCP_FALLBACK", Class::Dev, "=1 skips UDP hole punching (tests the TCP relay path)"),
     env("FARUST_FUZZ_TRACE", Class::Dev, "print every fuzz case"),

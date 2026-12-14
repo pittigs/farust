@@ -70,7 +70,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_BUILD_LOOKS` | =0 turns off FA's Seraphim / Aeon build looks (Phase 202 before / after shots) |
 | `FARUST_TARMACS` | =0 turns off FA's tarmac pads under structures (Phase 219 before / after shots) |
 | `FARUST_CONSTRUCTION_STYLES` | =0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement) |
-| `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
+| `FARUST_STRICT_PERF` | enforce the wall-clock budgets inside unit tests (latency probes, loopback pings; the nightly perf step sets it) |
 | `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
 | `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |
 | `FARUST_FORCE_TCP_FALLBACK` | =1 skips UDP hole punching (tests the TCP relay path) |
