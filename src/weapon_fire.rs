@@ -840,6 +840,7 @@ fn measure_slot(
             outer: (0, 0),
             shell: crate::skirmish::ShellExtra::default(),
             weapon_slot: slot,
+            drop_alt: 0,
         };
         d.shell_mesh = living.projectile_mesh_key(w, &p);
         if let Some(u) = w.unit(me) {
@@ -1345,7 +1346,10 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     match args.get(2).map(String::as_str) {
         Some("snapshot") => cmd_snapshot(args),
         Some("parity") => cmd_parity(args),
+        // Phase 259: bombs against FA (release point, fall, string, damage per pass).
+        Some("bombs") => crate::bomb_parity::cmd(args, &game_dir_arg(args)),
         _ => Err("usage: farust weapon-fire parity [GAME_DIR] [--faction F] [--units A,B] [--out FILE] [--check] | \
+                  weapon-fire bombs [GAME_DIR] [--content DIR] [--out FILE] | \
                   weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B] [--out DIR] [--tag T] [--size WxH] \
                   [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z]"
             .into()),

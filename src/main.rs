@@ -38,6 +38,7 @@ mod balance_patch;
 mod base_manager;
 mod bc_encode;
 mod blueprint;
+mod bomb_parity;
 mod branding;
 mod build_looks;
 mod camera;

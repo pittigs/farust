@@ -11614,6 +11614,7 @@ mod tests {
             outer: (0, 0),
             shell: crate::skirmish::ShellExtra::default(),
             weapon_slot: crate::skirmish::NO_BP_SLOT,
+            drop_alt: 0,
         };
         for uid in ["UEL0201", "URL0107", "XSL0201"] {
             for poly in &lib.unit_weapon_fx(uid).unwrap().poly_trails {

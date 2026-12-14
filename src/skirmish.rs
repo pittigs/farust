@@ -4475,6 +4475,11 @@ pub struct Projectile {
     /// Phase 208: blueprint slot of the weapon that fired it ([`NO_BP_SLOT`] = unknown, e.g.
     /// fragments). Presentation record only: the sim never reads it and it is not hashed.
     pub weapon_slot: u8,
+    /// Phase 259 (rules 43): a falling bomb's height above the ground under the bomber when
+    /// it was released (milli); 0 for every other projectile. A bomb flies its `start` →
+    /// `target` ground line at the bomber's speed for `total_ticks` (the fall time) and
+    /// bursts there; the renderer draws it falling from this height.
+    pub drop_alt: i64,
 }
 
 /// Phase 193 (rules 35): what an artillery shell or tactical missile carries beyond the
@@ -12782,6 +12787,7 @@ impl Skirmish {
                 outer: (0, 0),
                 shell: ShellExtra::default(),
                 weapon_slot: NO_BP_SLOT,
+                drop_alt: 0,
             },
         );
     }
@@ -13757,6 +13763,7 @@ impl Skirmish {
                 outer: (0, 0),
                 shell: ShellExtra::default(),
                 weapon_slot: NO_BP_SLOT,
+                drop_alt: 0,
             },
         );
     }
