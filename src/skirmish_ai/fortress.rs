@@ -134,6 +134,7 @@ fortress_knobs!(
     support_aa = 10,
     support_arty = 15,
     acu_upgrade_income = 20,
+    t_firebase_income = 24,
 );
 
 impl Cfg {
@@ -398,6 +399,58 @@ pub fn priority(ring: Ring, def: Def, main: bool, rebuild: bool, attacked: bool)
     if attacked && front { base.saturating_sub(8) } else { base }
 }
 
+/// Phase 206b: the turtle's template — FA's turtle base (`TurtleMain`: base defences T1 / T2
+/// / T3 with point defence, anti-air and TMD together, shields near the energy and the
+/// factories, perimeter defences, defensive points on the approaches) reimplemented on the
+/// rings: a perimeter of point defence and anti-air around the core from the first minutes,
+/// shields and a TMD over the core as soon as T2 stands, heavier gates on every approach.
+pub fn template_turtle(ring: Ring, main: bool, wet: bool, mexes: u32) -> Vec<(Def, u8)> {
+    let mut t = template(ring, main, wet, mexes);
+    let extra: &[(Def, u8)] = match ring {
+        Ring::Core => &[(Def::Pd1, 2), (Def::Aa1, 1), (Def::Tmd, 1), (Def::Aa2, 1), (Def::Pd2, 1), (Def::Shield3, 1)],
+        Ring::Inner => &[(Def::Pd1, 1), (Def::Pd2, 1), (Def::Wall, 3)],
+        Ring::Outer => &[(Def::Pd2, 1)],
+        Ring::Outpost => &[(Def::Aa2, 1)],
+        Ring::Firebase => &[(Def::Aa2, 1), (Def::Pd2, 1)],
+    };
+    for &(d, n) in extra {
+        match t.iter_mut().find(|x| x.0 == d) {
+            Some(x) => x.1 += n,
+            None => t.push((d, n)),
+        }
+    }
+    t
+}
+
+/// Phase 206b: the turtle's build order — the perimeter first (T1 point defence and
+/// anti-air at the gates and around the core), then the core's shield and TMD as the first
+/// T2 builds, the T2 gate guns, walls; artillery and launchers last.
+pub fn priority_turtle(ring: Ring, def: Def, main: bool, rebuild: bool, attacked: bool) -> u32 {
+    if rebuild {
+        return 0;
+    }
+    let base = match (ring, def) {
+        (Ring::Outer, Def::Pd1 | Def::Aa1) if main => 10,
+        (Ring::Inner, Def::Pd1) => 11,
+        (Ring::Inner, Def::Aa1) => 12,
+        (Ring::Core, Def::Pd1) => 13,
+        (Ring::Core, Def::Aa1) => 14,
+        (Ring::Outer, Def::Pd1 | Def::Aa1) => 15,
+        (Ring::Core, Def::Shield2) => 18,
+        (Ring::Outer, Def::Pd2) if main => 19,
+        (Ring::Core, Def::Tmd) => 20,
+        (Ring::Inner, Def::Pd2) => 21,
+        (Ring::Outer, Def::Wall) | (Ring::Inner, Def::Wall) => 23,
+        (Ring::Firebase, Def::Pd2 | Def::Shield2) => 24,
+        (Ring::Core, Def::Pd2 | Def::Aa2) => 26,
+        (Ring::Outer, Def::Arty2) | (Ring::Firebase, Def::Arty2) => 36,
+        (Ring::Firebase, Def::Tml) | (Ring::Outer, Def::Tml) => 48,
+        _ => priority(ring, def, main, false, false),
+    };
+    let front = matches!(ring, Ring::Outer | Ring::Inner) && matches!(def, Def::Pd1 | Def::Aa1 | Def::Pd2 | Def::Aa2);
+    if attacked && front { base.saturating_sub(8) } else { base }
+}
+
 /// Defence share of the mass income (percent) at `tick`, `last_hit` = tick the base was last
 /// attacked (0 = never): `share_early` until `early_tick`, rising linearly to `share_mid` at
 /// `mid_tick`; `+share_attacked` within `attack_window` of a hit; `-share_calm` from
@@ -418,6 +471,76 @@ pub fn share_pct(c: &Cfg, tick: u64, last_hit: u64) -> i64 {
         s -= c.share_calm;
     }
     s.clamp(0, 90)
+}
+
+/// Phase 206b: the game-ending plan, chosen from what the scouts saw once T3 stands (FA's
+/// turtle keeps several endgame builders — T3 artillery, experimental artillery, nukes,
+/// satellites, experimentals — and the conditions decide; farust scores the same options
+/// against the enemy it has seen and picks one by weight, so the endgame varies).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Finisher {
+    /// Experimentals as the spearhead of the pushes.
+    Experimental,
+    /// Strategic missiles (not while an enemy anti-nuke is known).
+    Nuke,
+    /// Heavy artillery in range of the enemy base.
+    Artillery,
+    /// A T3 land army and frequent pushes.
+    T3Land,
+}
+
+impl Finisher {
+    pub const ALL: [Finisher; 4] = [Finisher::Experimental, Finisher::Nuke, Finisher::Artillery, Finisher::T3Land];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Finisher::Experimental => "experimentals",
+            Finisher::Nuke => "strategic missiles",
+            Finisher::Artillery => "heavy artillery",
+            Finisher::T3Land => "T3 land army",
+        }
+    }
+
+    /// The profile `p` playing this endgame: the chosen tool comes early, the others late
+    /// or not at all. Before a choice the turtle builds no heavy artillery.
+    pub fn apply(f: Option<Finisher>, p: Profile) -> Profile {
+        match f {
+            None => Profile { arty: false, ..p },
+            Some(Finisher::Experimental) => {
+                Profile { exp_income: 60, exp_max: p.exp_max.max(3), arty: false, nuke_income: 320, ..p }
+            }
+            Some(Finisher::Nuke) => Profile { nukes: true, nuke_income: 110, arty: false, exp_income: 160, ..p },
+            Some(Finisher::Artillery) => {
+                Profile { arty: true, arty_income: 90, nuke_income: 320, exp_income: 160, ..p }
+            }
+            Some(Finisher::T3Land) => Profile { arty: false, nuke_income: 320, exp_income: 200, ..p },
+        }
+    }
+}
+
+/// Phase 206b: what the turtle's endgame choice sees (all from its own intel).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EndIn {
+    /// Enemy anti-nukes and shields remembered.
+    pub smd: u32,
+    pub shields: u32,
+    /// Enemy anti-air and surface defence power seen.
+    pub aa: i64,
+    pub def: i64,
+    /// Heavy artillery could stand near home with the enemy base in range.
+    pub arty_site: bool,
+    /// The faction has a strategic launcher / an experimental it can field.
+    pub nuke: bool,
+    pub exp: bool,
+}
+
+/// Weights of each endgame option (0 = not possible now).
+pub fn finisher_weights(i: &EndIn) -> [u32; 4] {
+    let exp = if i.exp { 4 + u32::from(i.def >= 1_500) } else { 0 };
+    let nuke = if i.nuke && i.smd == 0 { 3 + 2 * u32::from(i.shields >= 2) + u32::from(i.def >= 1_500) } else { 0 };
+    let arty = if i.arty_site { 3 + u32::from(i.def >= 1_500) } else { 0 };
+    let land = 3 + 2 * u32::from(i.def < 600) + u32::from(i.aa >= 800);
+    [exp, nuke, arty, land]
 }
 
 /// Why a push was launched.
@@ -595,6 +718,8 @@ pub struct Slot {
     pub retry: u64,
     /// Phase 206: added in answer to a sighting (built ahead of the template's order).
     pub react: bool,
+    /// Phase 206b: tick the turtle first saved up for this slot (0 = not waiting).
+    pub saving_since: u64,
 }
 
 /// One launched push.
@@ -659,6 +784,15 @@ pub struct Fortress {
     pub repairing: BTreeMap<UnitId, UnitId>,
     /// Phase 206: sightings already answered (bits over `intel::SEEN_*`, bit 7 = heavy air).
     pub reacted: u8,
+    /// Phase 206b: plays the turtle rework (off for `pre206b:fortress` and `pre206:`).
+    pub turtle: bool,
+    /// Phase 206b: answers added per kind as the seen threat grew (air, navy, land
+    /// attacks, artillery), and the tick of the last scaling step.
+    pub scaled: [u8; 4],
+    pub last_scale: u64,
+    /// Phase 206b: the game-ending plan chosen from scouting, and when.
+    pub finisher: Option<Finisher>,
+    pub finisher_tick: u64,
     pub stats: Stats,
     pub log: Vec<String>,
 }
@@ -692,7 +826,8 @@ impl Fortress {
     fn add_group(&mut self, g: Group) -> usize {
         let i = self.groups.len();
         let main = g.ring == Ring::Outer && self.groups.iter().all(|x| x.ring != Ring::Outer);
-        for (def, n) in template(g.ring, main, g.wet.is_some(), g.mexes) {
+        let tpl = if self.turtle { template_turtle } else { template };
+        for (def, n) in tpl(g.ring, main, g.wet.is_some(), g.mexes) {
             for k in 0..n {
                 self.slots.push(Slot {
                     group: i,
@@ -709,6 +844,7 @@ impl Fortress {
                     rebuild: false,
                     retry: 0,
                     react: false,
+                    saving_since: 0,
                 });
             }
         }
@@ -735,6 +871,7 @@ impl Fortress {
                 rebuild: false,
                 retry: 0,
                 react: true,
+                saving_since: 0,
             });
             self.stats.react_slots += 1;
         }
@@ -952,6 +1089,9 @@ impl Smart {
         if v.p.intel > 0 {
             self.fort_react(v, &mut f);
         }
+        if f.turtle {
+            self.fort_turtle(v, &mut f, bt);
+        }
         // Tech events: a new T3 factory or a new experimental.
         let t3 = v.factories.iter().filter(|x| x.tier >= 3).count() as u32;
         let exps = v.have[Role::Experimental.code() as usize];
@@ -1049,6 +1189,7 @@ impl Smart {
     /// First think: approaches from every enemy start, inner gates, the core, types.
     fn fort_plan(&mut self, v: &View, f: &mut Fortress, c: &Cfg) {
         f.planned = true;
+        f.turtle = !self.pre206b && v.p.intel > 0;
         let w = v.w;
         for d in Def::ALL {
             f.types.insert(d, resolve(w, v.f, d));
@@ -1309,6 +1450,137 @@ impl Smart {
         }
     }
 
+    /// Phase 206b: the turtle's answers grow with what was seen (one more answer per step of
+    /// the threat, checked once a minute), and its endgame is chosen from scouting once T3
+    /// stands (re-chosen when the plan is blocked: an anti-nuke seen, no artillery site).
+    fn fort_turtle(&mut self, v: &View, f: &mut Fortress, bt: &BaseThreat) {
+        let tick = v.tick;
+        let tier = v.engineers.iter().map(|e| e.tier).max().unwrap_or(1);
+        let core = f.groups.iter().position(|g| g.ring == Ring::Core);
+        let main = f.main_group();
+        if tick >= f.last_scale + 600 {
+            f.last_scale = tick;
+            // Air: one more anti-air per 300 power of enemy aircraft seen, up to 8.
+            let air_want = (self.enemy_air_seen / 300).clamp(0, 8) as u8;
+            if f.scaled[0] < air_want {
+                f.scaled[0] += 1;
+                let def = if tier >= 3 {
+                    Def::Aa3
+                } else if tier >= 2 {
+                    Def::Aa2
+                } else {
+                    Def::Aa1
+                };
+                let gi = if f.scaled[0] % 2 == 1 { core } else { main.or(core) };
+                if let Some(gi) = gi {
+                    f.add_react_slots(gi, def, 1);
+                    f.note(tick, format!("enemy air power {}: {} more", self.enemy_air_seen, def.name()));
+                }
+            }
+            // Navy: torpedo defence at the shore by the enemy fleet's power (one per 500).
+            let fleet = self.fleet.enemy.filter(|(.., t)| tick < *t + 3_000).map_or(0, |(_, p, _)| p);
+            let navy_want = (fleet / 500).clamp(0, 4) as u8;
+            if f.scaled[1] < navy_want
+                && let Some(gi) = f.groups.iter().position(|g| g.why == "shore defence (navy seen)")
+            {
+                f.scaled[1] += 1;
+                f.add_react_slots(gi, Def::Torpedo, 1);
+                if tier >= 2 {
+                    f.add_react_slots(gi, Def::Pd2, 1);
+                }
+                f.note(tick, format!("enemy fleet power {fleet}: more shore defence"));
+            }
+            // Land attacks: point defence on the approach that was hit, by the attack's size.
+            let land_want = (f.hit_peak / 400).clamp(0, 6) as u8;
+            if f.scaled[2] < land_want {
+                f.scaled[2] += 1;
+                let hp = bt.pos.unwrap_or(v.start);
+                let gi = f
+                    .groups
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| matches!(g.ring, Ring::Outer | Ring::Inner) && !g.dead)
+                    .min_by_key(|(i, g)| (d2(g.center, hp), *i))
+                    .map(|(i, _)| i)
+                    .or(core);
+                if let Some(gi) = gi {
+                    let def = if tier >= 3 {
+                        Def::Pd3
+                    } else if tier >= 2 {
+                        Def::Pd2
+                    } else {
+                        Def::Pd1
+                    };
+                    f.add_react_slots(gi, def, 1);
+                    f.note(tick, format!("attack of power {}: {} more", f.hit_peak, def.name()));
+                }
+            }
+            // Artillery: shields over the core and the main approach as the enemy's guns grow.
+            let arty_want = (self.enemy_arty_dps / 60).clamp(0, 3) as u8;
+            if f.scaled[3] < arty_want && tier >= 2 {
+                f.scaled[3] += 1;
+                let gi = if f.scaled[3] % 2 == 1 { core } else { main.or(core) };
+                if let Some(gi) = gi {
+                    f.add_react_slots(gi, Def::Shield2, 1);
+                    f.note(tick, format!("enemy artillery dps {}: one more shield", self.enemy_arty_dps));
+                }
+            }
+        }
+        // Endgame: chosen once T3 stands, re-checked every three minutes.
+        let t3 = v.factories.iter().any(|x| x.tier >= 3) || tier >= 3;
+        if !t3 || (f.finisher.is_some() && tick < f.finisher_tick + 1_800) {
+            return;
+        }
+        let smd = self.strat.structs.values().filter(|x| x.smd_radius > 0).count() as u32;
+        let shields = self.strat.structs.values().filter(|x| x.shield_radius > 0).count() as u32;
+        let aa = v.focus.map_or(0, |(_, fs)| {
+            let tm = self.tm();
+            tm.sum(&tm.anti_air, fs, 80 * U)
+        });
+        let input = EndIn {
+            smd,
+            shields,
+            aa,
+            def: i64::from(self.enemy_def_seen),
+            arty_site: self.arty_site(v).is_some(),
+            nuke: has(v.w, &v.f.strat_missile),
+            exp: self.choose_experimental(v).is_some(),
+        };
+        let wts = finisher_weights(&input);
+        let blocked = f.finisher.is_some_and(|x| wts[Finisher::ALL.iter().position(|y| *y == x).unwrap_or(0)] == 0);
+        f.finisher_tick = tick;
+        if f.finisher.is_some() && !blocked {
+            return;
+        }
+        let total: u32 = wts.iter().sum();
+        if total == 0 {
+            return;
+        }
+        let mut r = (self.rand() % u64::from(total)) as u32;
+        let mut pick = Finisher::T3Land;
+        for (i, w) in wts.iter().enumerate() {
+            if r < *w {
+                pick = Finisher::ALL[i];
+                break;
+            }
+            r -= *w;
+        }
+        f.note(
+            tick,
+            format!(
+                "endgame: {} (weights exp {} nuke {} arty {} T3 land {}; enemy anti-nukes {smd}, shields {shields}, \
+                 anti-air {aa}, defence {})",
+                pick.name(),
+                wts[0],
+                wts[1],
+                wts[2],
+                wts[3],
+                input.def
+            ),
+        );
+        f.finisher = Some(pick);
+    }
+
     /// Outposts for extractor clusters away from the base.
     fn fort_outposts(&self, v: &View, f: &mut Fortress, c: &Cfg) {
         if v.inc_m_s() < c.outpost_income {
@@ -1325,6 +1597,11 @@ impl Smart {
                 continue;
             }
             let n = v.mexes.iter().filter(|x| d2(pos(x), m) <= sq(20 * U)).count() as u32;
+            // Phase 206b: the turtle fortifies clusters, not every lone extractor (its crew
+            // walked to single extractors 300 m away and lost the guns there).
+            if f.turtle && (n < 2 || v.focus.is_some_and(|(_, fs)| d2(m, v.start) * 100 > d2(fs, v.start) * 20)) {
+                continue;
+            }
             let wet = self.wet_site(v, m);
             let d = v.focus.map_or_else(|| dir(v.start, m), |(_, fs)| dir(m, fs));
             f.add_group(Group {
@@ -1363,7 +1640,8 @@ impl Smart {
                 f.note(tick, format!("firebase {gi} given up after {lost} losses"));
             }
         }
-        if (f.stats.firebases as i64) >= c.firebase_max || v.inc_m_s() < c.firebase_income {
+        let fb_income = if f.turtle { c.t_firebase_income } else { c.firebase_income };
+        if (f.stats.firebases as i64) >= c.firebase_max || v.inc_m_s() < fb_income {
             return;
         }
         if tick < f.last_firebase + 1_800 || f.path_out.len() < 2 {
@@ -1565,6 +1843,9 @@ impl Smart {
         match s.def {
             Def::Torpedo | Def::Sonar => g.wet.is_some(),
             Def::Aa3 => self.enemy_air_seen > 0 || v.tick >= 9_000,
+            // Phase 206b: the turtle's core TMD comes with its first T2 defences (FA's turtle
+            // builds T2 point defence, anti-air and TMD as one group).
+            Def::Tmd if f.turtle && g.ring == Ring::Core => v.tick >= 4_800 || self.intel.seen(super::intel::SEEN_TML),
             Def::Tmd => {
                 v.tick >= 7_200
                     || self.strat.structs.values().any(|x| x.role == Role::MissileSilo && x.tier <= 2)
@@ -1592,6 +1873,21 @@ impl Smart {
         };
         let k = i64::from(s.k);
         let pd_side = |j: i64| [0, -7, 7, -14][(j as usize) % 4] * U;
+        // Phase 206b: the turtle's core perimeter stands around the factories, facing the
+        // threat and both flanks (not on the start point, where the factories are).
+        if f.turtle && g.ring == Ring::Core {
+            let ring = |j: i64, r: i64| {
+                let (fw, sd) = [(1, 0), (0, 1), (0, -1), (-1, 0), (1, 1), (1, -1)][(j as usize) % 6];
+                off(fw * r, sd * r)
+            };
+            match s.def {
+                Def::Pd1 => return ring(k, 16 * U),
+                Def::Pd2 => return ring(k + 4, 15 * U),
+                Def::Aa1 | Def::Aa2 | Def::Aa3 => return ring(k + 1 + i64::from(s.def == Def::Aa2), 11 * U),
+                Def::Tmd => return ring(k + 3, 9 * U),
+                _ => {}
+            }
+        }
         match s.def {
             Def::Pd1 => off(4 * U, pd_side(k)),
             Def::Pd2 => off(5 * U, pd_side(k + 1)),
@@ -1664,15 +1960,19 @@ impl Smart {
         let upgrading_fac = v.factories.iter().any(|x| upgrading(x));
         let to_t3 = v.factories.iter().any(|x| x.tier >= 2 && upgrading(x));
         let tech_hold = !attacked && upgrading_fac && v.mass < 100 * U && v.inc_m_s() < 40;
-        let mut cap = 1 + (v.inc_m_s() / 15).max(0) as usize;
+        // Phase 206b: the turtle builds two defences at once from the start, one more per
+        // 10 mass/s, and keeps one going through its T3 upgrade (one at a time held it at a
+        // defence a minute for the first twelve minutes).
+        let mut cap =
+            if f.turtle { 2 + (v.inc_m_s() / 10).max(0) as usize } else { 1 + (v.inc_m_s() / 15).max(0) as usize };
         if v.mass_stall() {
             cap = cap.div_ceil(2);
         }
         if tech_hold {
-            cap = 1;
+            cap = 1 + usize::from(f.turtle);
         }
         if to_t3 && !attacked {
-            cap = 0;
+            cap = usize::from(f.turtle);
         }
         let mut pending = f.slots.iter().filter(|s| s.issued > 0 && s.unit.is_none() && !s.rebuild).count();
         // Phase 206: a firebase without a gun yet has its own lane — one of its slots under
@@ -1698,6 +1998,7 @@ impl Smart {
                 .collect()
         };
         let mut fb_pending = f.slots.iter().any(|s| fb_open(&f, s) && s.issued > 0 && s.unit.is_none());
+
         let mut order: Vec<(u32, std::cmp::Reverse<i64>, usize)> = f
             .slots
             .iter()
@@ -1706,7 +2007,11 @@ impl Smart {
             .map(|(i, s)| {
                 let g = &f.groups[s.group];
                 let main = Some(s.group) == f.main_group() || g.ring != Ring::Outer;
-                let mut pr = priority(g.ring, s.def, main, s.rebuild, attacked);
+                let mut pr = if f.turtle {
+                    priority_turtle(g.ring, s.def, main, s.rebuild, attacked)
+                } else {
+                    priority(g.ring, s.def, main, s.rebuild, attacked)
+                };
                 if p.intel > 0 && !s.rebuild {
                     // Phase 206: answers to sightings come before the template's later slots,
                     // and a firebase raises its guns before its shield and artillery.
@@ -1741,9 +2046,15 @@ impl Smart {
             let ep = pos(e);
             // 1. + 3. Rebuilds come first in `order`, then new slots by priority.
             let mut issued = false;
+            // Phase 206b: the turtle saves for its next slot instead of letting cheaper,
+            // later slots spend the budget first (its core shields never stood before).
+            let mut saving = false;
             for &(prio, _, si) in &order {
                 if taken.contains(&si) {
                     continue;
+                }
+                if saving && prio > 0 {
+                    break;
                 }
                 let s = &f.slots[si];
                 if fb_open(&f, s) && !escorted.contains(&s.group) {
@@ -1765,13 +2076,28 @@ impl Smart {
                 }
                 let credit = if rebuild || (p.intel > 0 && s.react) || fb_lane { c.allowance } else { 0 };
                 if f.stats.def_spent + cost > f.budget(&c, tick) + credit {
+                    // A slot that has waited three minutes for its budget no longer blocks
+                    // the cheaper ones behind it.
+                    if f.turtle && !rebuild {
+                        let sl = &mut f.slots[si];
+                        if sl.saving_since == 0 {
+                            sl.saving_since = tick;
+                        }
+                        if tick < sl.saving_since + 1_800 {
+                            saving = true;
+                        }
+                    }
                     continue;
                 }
                 let want = self.fort_desired(v, &f, s);
                 let site = if s.rebuild && s.site.is_some() && v.w.site_is_free(&ty, want.0, want.1) {
                     Some(want)
                 } else {
+                    // Phase 206b: the turtle widens the search in its packed core (its core
+                    // shields found no free site next to the factories and never stood).
+                    let wide = if f.turtle { 12 } else { 5 };
                     self.find_site(v, &ty, want, 5)
+                        .or_else(|| (wide > 5).then(|| self.find_site(v, &ty, want, wide)).flatten())
                 };
                 taken.insert(si);
                 let Some(site) = site else { continue };
@@ -2164,18 +2490,40 @@ impl Smart {
                 })
                 .map(|t| t.id.clone())
         };
-        let aa_pct = c.support_aa + if self.enemy_air_seen > 0 { 10 } else { 0 };
+        let turtle = self.fort.as_ref().is_some_and(|f| f.turtle);
+        let (aa_pct, shield_pct, arty_pct) = if turtle {
+            // Phase 206b: the support shares follow what the scouts saw — anti-air with the
+            // enemy air force (10 % at first sight, up to 30 %), mobile shields against
+            // enemy artillery, artillery only as a siege tool against seen defences (none
+            // against an army in the open, where it was a third of the army before).
+            let air = i64::from(self.enemy_air_seen);
+            let aa = if air > 0 { (10 + air / 60).min(30) } else { 4 };
+            let sh = c.support_shield + if self.enemy_arty_dps >= 25 { 8 } else { 0 };
+            let def = i64::from(self.enemy_def_seen);
+            let ar = if def >= 1_200 {
+                25
+            } else if def >= 500 {
+                15
+            } else if def >= 200 {
+                6
+            } else {
+                0
+            };
+            (aa, sh, ar)
+        } else {
+            (c.support_aa + if self.enemy_air_seen > 0 { 10 } else { 0 }, c.support_shield, c.support_arty)
+        };
         if aa * 100 < n * aa_pct
             && let Some(id) = best(&is_aa)
         {
             return Some(id);
         }
-        if shields * 100 < n * c.support_shield
+        if shields * 100 < n * shield_pct
             && let Some(id) = best(&is_shield)
         {
             return Some(id);
         }
-        if arty * 100 < n * c.support_arty
+        if arty * 100 < n * arty_pct
             && let Some(id) = best(&|t: &UnitType| is_artillery(t))
         {
             return Some(id);
@@ -2313,6 +2661,51 @@ mod tests {
             template(Ring::Firebase, false, false, 0).iter().filter(|x| x.0 == Def::Arty2).map(|x| x.1).sum::<u8>()
                 >= 2
         );
+    }
+
+    /// Phase 206b: the turtle's template fortifies the core from T1 (point defence and
+    /// anti-air around the factories) and puts its shield and TMD first among the T2 builds;
+    /// artillery and launchers come after the walls.
+    #[test]
+    fn turtle_template_fortifies_the_core_first() {
+        let core = template_turtle(Ring::Core, false, false, 0);
+        for d in [Def::Pd1, Def::Aa1, Def::Shield2, Def::Tmd, Def::Pd2] {
+            assert!(core.iter().any(|x| x.0 == d), "core lacks {d:?}");
+        }
+        assert!(!template(Ring::Core, false, false, 0).iter().any(|x| x.0 == Def::Pd1), "first pass had no core guns");
+        let count = |t: &[(Def, u8)]| t.iter().map(|x| u32::from(x.1)).sum::<u32>();
+        for r in [Ring::Core, Ring::Inner, Ring::Outer, Ring::Outpost, Ring::Firebase] {
+            assert!(count(&template_turtle(r, true, false, 3)) > count(&template(r, true, false, 3)), "{r:?}");
+        }
+        let pr = |r, d| priority_turtle(r, d, true, false, false);
+        assert!(pr(Ring::Core, Def::Pd1) < pr(Ring::Core, Def::Shield2));
+        assert!(pr(Ring::Core, Def::Shield2) < pr(Ring::Outer, Def::Pd2));
+        assert!(pr(Ring::Core, Def::Tmd) < pr(Ring::Outer, Def::Arty2));
+        assert!(pr(Ring::Outer, Def::Wall) < pr(Ring::Firebase, Def::Arty2));
+        assert_eq!(priority_turtle(Ring::Core, Def::Shield2, true, true, false), 0, "rebuilds first");
+        assert!(priority_turtle(Ring::Inner, Def::Pd2, false, false, true) < pr(Ring::Inner, Def::Pd2));
+    }
+
+    /// Phase 206b: the endgame options follow what was seen.
+    #[test]
+    fn endgame_weights_follow_the_scouting() {
+        let open = EndIn { arty_site: true, nuke: true, exp: true, ..EndIn::default() };
+        assert!(finisher_weights(&open).iter().all(|w| *w > 0));
+        let smd = EndIn { smd: 1, ..open };
+        assert_eq!(finisher_weights(&smd)[1], 0, "no nuke into a known anti-nuke");
+        let far = EndIn { arty_site: false, ..open };
+        assert_eq!(finisher_weights(&far)[2], 0, "no artillery without a site in range");
+        let shielded = EndIn { shields: 3, ..open };
+        assert!(finisher_weights(&shielded)[1] > finisher_weights(&open)[1], "nukes against shields");
+        let weak = EndIn { def: 100, ..open };
+        let strong = EndIn { def: 2_000, ..open };
+        assert!(finisher_weights(&weak)[3] > finisher_weights(&strong)[3], "T3 land against a weak defence");
+        assert!(finisher_weights(&EndIn::default())[3] > 0, "a land push is always possible");
+        let p = Profile::of(Difficulty::Hard);
+        assert!(!Finisher::apply(None, Profile { arty: true, ..p }).arty);
+        assert!(Finisher::apply(Some(Finisher::Artillery), p).arty);
+        assert!(Finisher::apply(Some(Finisher::Nuke), p).nuke_income < p.nuke_income);
+        assert!(Finisher::apply(Some(Finisher::Experimental), p).exp_income < p.exp_income);
     }
 
     fn play_small(seed: u64, ticks: u64) -> (crate::skirmish::Skirmish, ScriptedAi) {

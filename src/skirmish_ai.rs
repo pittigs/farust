@@ -301,6 +301,67 @@ impl Personality {
     }
 }
 
+/// Phase 206b: a scripted opponent for the Fortress adaptation measurements
+/// (`fortress-report --opponents script:air,...`): `hard` that commits to one plan so the
+/// Fortress's answer to it can be measured. Never offered in the lobby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Script {
+    /// Air factories early and many, few land factories.
+    Air,
+    /// Naval factories early and many (on maps with a sea lane).
+    Navy,
+    /// Land spam: early, frequent T1 / T2 land attacks, no air.
+    Land,
+    /// Mobile artillery as most of the land army and heavy artillery from 100 mass/s.
+    Arty,
+    /// Tactical missile launchers from 12 mass/s.
+    Tml,
+    /// The Phase 53 turtle personality.
+    Turtle,
+}
+
+impl Script {
+    pub const ALL: [Script; 6] = [Script::Air, Script::Navy, Script::Land, Script::Arty, Script::Tml, Script::Turtle];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Script::Air => "air",
+            Script::Navy => "navy",
+            Script::Land => "land",
+            Script::Arty => "arty",
+            Script::Tml => "tml",
+            Script::Turtle => "turtle",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|x| x.name() == s.trim())
+            .ok_or_else(|| format!("unknown scripted opponent '{s}' (air, navy, land, arty, tml, turtle)"))
+    }
+
+    /// The profile `p` committed to this plan.
+    pub fn apply(self, p: Profile) -> Profile {
+        match self {
+            Script::Air => Profile { max_land_fac: 2, ..Personality::Air.apply(p) },
+            Script::Navy => Profile {
+                naval: true,
+                navy: true,
+                naval_income: 4,
+                naval_fac_income: 6,
+                max_naval_fac: 5,
+                max_land_fac: 2,
+                ..p
+            },
+            Script::Land => Profile { air: false, air_war: 0, exps: false, nukes: false, ..Personality::Rush.apply(p) },
+            Script::Arty => Profile { arty: true, arty_income: 100, ..p },
+            Script::Tml => p,
+            Script::Turtle => Personality::Turtle.apply(p),
+        }
+    }
+}
+
 /// Parses `rush` (every army) or a per-army list `rush,turtle` (cycled to `armies`).
 pub fn parse_personality_list(s: &str, armies: usize) -> Result<Vec<Personality>, String> {
     let list: Vec<Personality> =
@@ -1347,6 +1408,24 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 206b: the Fortress as it played after the first Phase 206 pass (rules 43 before
+    /// the turtle / adaptation rework): `pre206b:fortress`. Ignored by every other level.
+    pub fn before_phase206b(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre206b = true;
+        }
+        self
+    }
+
+    /// Phase 206b: `hard` committed to a scripted plan (adaptation measurements).
+    pub fn with_script(army: ArmyId, script: Script) -> Self {
+        let mut ai = Self::with_difficulty(army, Difficulty::Hard);
+        if let Brain::Smart(s) = &mut ai.brain {
+            s.script = Some(script);
+        }
+        ai
+    }
+
     /// Phase 195: team shares this AI started and stopped.
     pub fn share_counts(&self) -> (u32, u32) {
         match &self.brain {
@@ -2189,6 +2268,10 @@ struct Smart {
     pre205: bool,
     /// Phase 206: plays the profile without scouting / intel (`pre206:LEVEL`).
     pre206: bool,
+    /// Phase 206b: the Fortress plays its first Phase 206 pass (`pre206b:fortress`).
+    pre206b: bool,
+    /// Phase 206b: a scripted opponent's committed plan (measurements only).
+    script: Option<Script>,
     /// Phase 206: interest list, sightings, scouts ([`intel`]).
     intel: intel::Intel,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
@@ -2284,6 +2367,8 @@ impl Smart {
             pre204: false,
             pre205: false,
             pre206: false,
+            pre206b: false,
+            script: None,
             intel: intel::Intel::default(),
             team_share: None,
             plan: None,
@@ -2468,6 +2553,13 @@ impl Smart {
         }
         self.adapt(w);
         let mut p = self.personality.apply(self.profile());
+        if let Some(sc) = self.script {
+            p = sc.apply(p);
+        }
+        // Phase 206b: the turtle's endgame plan.
+        if let Some(fo) = self.fort.as_ref().filter(|fo| fo.turtle) {
+            p = fortress::Finisher::apply(fo.finisher, p);
+        }
         // Phase 127: a content faction's own AI knobs (`Ai.Profile`) and its reactions to
         // what it has seen (`Ai.React`); FA factions declare none.
         if let Some(def) = f.def.as_ref() {
@@ -3235,6 +3327,9 @@ impl Smart {
         if p.navy {
             self.navy_wants(v, &mut want);
         }
+        if self.script == Some(Script::Navy) && self.naval_home.is_some() && has(w, &f.naval_factory) && lands >= 1 {
+            want.naval = want.naval.max((1 + inc / 12).min(5) as u32);
+        }
         if self.air.on && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
             want.air = want.air.max((2 + (inc / 30) as u32).min(4));
         }
@@ -3299,6 +3394,10 @@ impl Smart {
         }
         if p.micro && p.tech && inc >= 35 && has(w, &f.tac_missile) {
             want.tml = 1;
+        }
+        // Phase 206b scripted opponents (measurements only).
+        if self.script == Some(Script::Tml) && inc >= 12 && has(w, &f.tac_missile) {
+            want.tml = (1 + inc / 15).min(5) as u32;
         }
         // Phase 30: one staging platform (two with a big air force) once aircraft fly.
         let aircraft =
@@ -4972,6 +5071,23 @@ impl Smart {
     }
 
     fn land_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
+        // Phase 206b: the scripted artillery opponent fills three quarters of its army with
+        // artillery.
+        if self.script == Some(Script::Arty) && !self.rand().is_multiple_of(4) {
+            let arty: Vec<(String, u32)> = producible(v.w, v.f, fac, &[])
+                .into_iter()
+                .filter(|t| {
+                    t.role == Role::Mobile
+                        && matches!(t.domain, NavDomain::Land | NavDomain::Amphibious)
+                        && t.tier <= fac.tier
+                        && is_artillery(t)
+                })
+                .map(|t| (t.id.clone(), 1 + u32::from(t.tier)))
+                .collect();
+            if let Some(id) = self.weighted(&arty) {
+                return Some(id);
+            }
+        }
         // Phase 199: the fortress mixes mobile shields / anti-air / artillery into its army.
         if self.fort.is_some()
             && let Some(id) = self.fort_support_pick(v, fac)
@@ -5092,18 +5208,27 @@ impl Smart {
         let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= self.nemesis_raid_start(v.p);
         let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
         let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
+        let turtle = self.fort.as_ref().is_some_and(|f| f.turtle);
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
                 let k = kind_of(t);
                 let mut wgt: u32 = match k {
                     Kind::Line if t.tier == top => 45,
+                    // Phase 206b: the turtle retires its T1 line units once T3 stands (they
+                    // were a fifth of its T3-era production).
+                    Kind::Line if turtle && t.tier + 1 < top => 4,
                     Kind::Line => 20,
                     Kind::Artillery => 16,
+                    Kind::Fast if turtle && top >= 2 => 2,
                     Kind::Fast => 8,
                     Kind::AntiAir => 0,
                 };
-                if k == Kind::Artillery && self.enemy_def_seen > 250 {
+                // Phase 206b: the turtle keeps its T1 artillery at the normal weight (the
+                // Seraphim Fortress lost to easy without it) but skips the bonus once enemy
+                // defences are seen; its siege comes from the support share instead, which
+                // follows the defences it has seen (`fort_support_pick`).
+                if k == Kind::Artillery && self.enemy_def_seen > 250 && !turtle {
                     wgt += 30;
                 }
                 // Phase 134 (Nemesis only): a predicted land-heavy composition
@@ -6807,6 +6932,22 @@ mod tests {
         // that it turned round and closed in, like the attack ping above.
         let a1: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
         assert!(a1 * 2 < a0, "army came to defend the alert ({a0} -> {a1})");
+    }
+
+    /// Phase 206b: scripted opponents parse and commit their profile to one plan.
+    #[test]
+    fn scripted_opponents_commit_to_one_plan() {
+        for sc in Script::ALL {
+            assert_eq!(Script::parse(sc.name()).unwrap(), sc);
+        }
+        assert!(Script::parse("bogus").is_err());
+        let hard = Profile::of(Difficulty::Hard);
+        assert!(Script::Air.apply(hard).air_focus);
+        assert!(!Script::Land.apply(hard).air);
+        assert!(Script::Arty.apply(hard).arty);
+        assert!(Script::Turtle.apply(hard).turtle);
+        assert!(Script::Navy.apply(hard).max_naval_fac > hard.max_naval_fac);
+        assert_eq!(ScriptedAi::with_script(1, Script::Tml).difficulty, Difficulty::Hard);
     }
 
     #[test]

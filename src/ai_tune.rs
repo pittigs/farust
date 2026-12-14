@@ -44,6 +44,9 @@ pub enum Kind {
     /// Phase 206: `pre206:<contestant>` — that contestant without Phase 206's scouting,
     /// intel and reactions (its rules-42 self).
     Pre206(Box<Contestant>),
+    /// Phase 206b: `pre206b:<contestant>` — the Fortress as the first Phase 206 pass left it
+    /// (before the turtle and adaptation rework); every other level plays unchanged.
+    Pre206b(Box<Contestant>),
 }
 
 impl Contestant {
@@ -59,6 +62,10 @@ impl Contestant {
     /// (`plan/<name>`, or `plan/<faction>/<name>` for that faction's exact template —
     /// the form `ai-tune --start` optimises), or the path of a profile file.
     pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Some(rest) = spec.strip_prefix("pre206b:") {
+            let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Pre206b(Box::new(inner)) });
+        }
         if let Some(rest) = spec.strip_prefix("pre206:") {
             let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
             return Ok(Self { name: spec.to_string(), kind: Kind::Pre206(Box::new(inner)) });
@@ -107,6 +114,7 @@ impl Contestant {
             Kind::Pre204(c) => c.profile().before_phase204(),
             Kind::Pre205(c) => c.profile().before_phase205(),
             Kind::Pre206(c) => c.profile().before_phase206(),
+            Kind::Pre206b(c) => c.profile(),
         }
     }
 
@@ -121,6 +129,7 @@ impl Contestant {
             Kind::Pre204(c) => c.ai(army).before_phase204(),
             Kind::Pre205(c) => c.ai(army).before_phase205(),
             Kind::Pre206(c) => c.ai(army).before_phase206(),
+            Kind::Pre206b(c) => c.ai(army).before_phase206b(),
         }
     }
 }
@@ -1518,6 +1527,16 @@ mod tests {
         let spread = make_slots(3, &[1, 2], &pairs, true);
         let seen: BTreeSet<(usize, usize)> = spread.iter().map(|(_, _, f)| *f).collect();
         assert_eq!(seen.len(), 3);
+    }
+
+    /// Phase 206b: `pre206b:fortress` names the first-pass Fortress, which plays the
+    /// unchanged Fortress profile (only the brain flag differs).
+    #[test]
+    fn pre206b_contestant_parses() {
+        let c = Contestant::parse("pre206b:fortress").unwrap();
+        assert_eq!(c.name, "pre206b:fortress");
+        assert!(matches!(c.kind, Kind::Pre206b(_)));
+        assert_eq!(c.profile(), Contestant::parse("fortress").unwrap().profile());
     }
 
     /// Phase 183: the re-tuned candidate (not shipped) stays a loadable profile file, so
