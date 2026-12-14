@@ -18768,6 +18768,559 @@ scenes in every run, branch within the trunk's own run-to-run spread.
   only. No tag `v1.0.0` without the owner's explicit go (standing).
 - Exit: no open blocker from the playtest; the launch review (121) can start.
 
+## Roadmap — Phases 250–260: an AI that works things out, bombs, team play (planned 2026-12-14)
+
+**Asked (owner, 2026-12-14).** "our created ai has a strong focus on land", compare it with
+FAF's M27; then: "please dont set anything fix, fix means scripted and predictable so it
+should adjust how much air is needed and so on"; the promised siege and defensive play "didnt
+happen yet"; "sometimes the bombs look off"; "the team sharing is not good done right now";
+"do a check if there are any fixed values which should not be fixed".
+
+**Reference read.** M27AI (github.com/maudlin27/M27AI, about 96 000 lines of Lua, superseded
+by the same author's M28AI) was read for ideas only: no Lua, table or unit number is copied.
+What it does that this AI does not:
+- air factories by need (fighters wanted, scouts, torpedo bombers, transports), bounded by
+  mass and energy income, with 15–50 % of mass going to air at T3 depending on air control;
+- land factories cut on low mass, while an experimental is built and near the unit cap;
+- bomber effectiveness tracked as mass killed against mass cost per tier;
+- an artillery share of 10–60 % from the enemy's point-defence threat, skirmishers kept only
+  while they pay back;
+- many platoons matched against enemy threat groups;
+- commander upgrades and commander-centred play; shot and bomb dodging, kiting, split fire;
+- pausing by category in a mass or energy stall, several upgrades at once.
+
+### The rule for this arc: nothing fixed
+
+No share, cap, income gate or minute gate decides what the AI does. Each arm (land, air,
+anti-air, static defence, siege, navy, economy, tech) gets a **need**, recomputed at every
+think from what the AI knows:
+- **what it has seen of the enemy**, fading with age (the threat map and structure memory are
+  fog-honest already): air mass, anti-air mass, point defence, artillery, army size, tech;
+- **what its own spending returned**: mass killed per mass spent, per arm and unit class;
+- **the map**: distance and path to the enemy, chokes, water, contested mass points;
+- **what the economy can carry**: mass and energy income are the only limits.
+
+Mass is split across the arms in proportion to need. Timings are conditions ("the approach is
+held"), not minutes. Two limits are accepted: a formula still has **weights**, which are data
+tuned by self-play (`ai-tune`), and **variation** (a leaning drawn at match start, close
+choices by weighted chance) comes from the match seed, so lockstep and replays hold.
+
+Exits are **response tests** (more enemy anti-air seen → fewer bombers built, and the
+reverse) plus strength against the version before. Those numbers check the behaviour; they
+are not the behaviour.
+
+### Audit of fixed values (trunk `3f45cb12`, rules 42; counted outside the tests)
+
+| file | comparisons with a literal | literal `min` / `max` / `clamp` | named constants |
+|---|---|---|---|
+| `src/skirmish_ai.rs` | 274 | 56 | 35 |
+| `src/skirmish_ai/fortress.rs` | 109 | 23 | 8 |
+| `src/skirmish_ai/strategic.rs` | 51 | 14 | 13 |
+| `src/skirmish_ai/air.rs` | 34 | 5 | 11 |
+| `src/skirmish_ai/fields.rs` | 26 | 6 | 8 |
+| `src/skirmish_ai/salvage.rs` | 15 | 3 | 2 |
+| `src/skirmish_ai/navy.rs` | 13 | 3 | 7 |
+| `src/skirmish_ai/engage.rs` | 7 | 17 | 3 |
+| `src/skirmish_ai/team_share.rs` | 5 | 1 | 3 |
+
+Plus 78 profile knobs (`data/ai/hard.profile`) and 35 `fortress.*` knobs. Not every literal
+is a decision (some are geometry or bookkeeping); Phase 250 sorts them. The ones that decide
+how the AI plays, by kind:
+
+| kind | examples (trunk) | becomes |
+|---|---|---|
+| factory counts by income | land `1 + income / fac_per_income`, at most `max_land_fac` 8; air `1 + income × share / 8`, at most `AIR_FAC_MAX` 4; naval 1, 2 from 30 mass/s, `max_naval_fac` 3 | factories follow the mass each arm's need is given |
+| unit caps | `STRIKE_MAX` 16 strike aircraft; 8 strikers and 16 ships in the older paths; `FLEET_CAP` 30; `ISLAND_LAND_GUARDS` 12; `exp_max` 3 | no cap; the need falls when the arm stops paying back |
+| fixed shares | `air_war` 20 %; `team_share_pct` 25 %; Fortress `share_early` 12 → `share_mid` 35, `share_attacked` +15, `share_calm` −10 | the split of needs |
+| income gates (20 in `compute_wants` alone) | AA from 3 mass/s, radar 6, mass storage 18, shield 30 and 60, TML 35, second air factory 45, experimental 100, nuke 200, heavy artillery 180 / 250, Fortress firebase 30, ACU upgrade 20 | built when its cost pays back against the threat it answers |
+| minute gates | `AIR_OPEN_TICK` 12 min, `raid_start` 4 min, `smd_tick` 35 min (Fortress 25), Fortress T3 AA at 15 min and TMD at 12 min, crew from 4 min, opening rules "before 4 min" | conditions on what was seen and what stands |
+| attack and retreat ratios | `attack_ratio` 110 %, `retreat_ratio` 180 %, `min_attack_power` 900, `hurt_pct` 25, `defend_urgent` 80; Fortress `push_power` 2 200, `push_ratio` 150 | the local strength ratio with the returns of the last pushes |
+| composition weights | line unit 45 / 20, artillery 16, fast 8, anti-air 0; +30 artillery once 250 defence was seen; +40 anti-air once any enemy air was seen | weights from the enemy mix seen and from kill returns per class |
+| group sizes | bomber and gunship wings of 2 or 3, `drop_size` 6, `exp_escort` 8, `guards` 5, `raids` 1 | sized against the target and its cover |
+| reaction thresholds | shield when enemy artillery ≥ 25 DPS or air > 300; counter-battery curves; `mex_danger` 180 | continuous in the threat, no step |
+| economy | `energy_margin` 110, `energy_ratio` 5, `eng_base` 4 / `eng_max` 14, `mex_upgrade_income` 14, `mex_parallel` 1, `fac_t2_income` 15, `fac_t3_income` 35 | payback time of each investment against the others |
+| team sharing | storage ≥ 90 % for 3 thinks, stop below 50 %, 60 s cooldown | need of the ally against the spare of the giver (done in Phase 260) |
+
+Left fixed on purpose (not behaviour): geometry (`GATHER_DIST`, exit lanes, build spacing),
+memory lengths, command and think budgets, map-reading thresholds, and everything the
+benchmark profiles (`hard52`, `hard19`, stand-ins, the adaptive floor, Legacy) pin.
+
+### Arc AK — The need model and what follows from it (250–258)
+
+All AI phases keep this project's pattern: measure first, a profile switch that is off for
+the benchmarks and stand-ins, a `preNNN:` contestant, `tests/ai-bands.txt` not re-pinned.
+One AI phase holds the rules slot at a time.
+
+### Phase 250 — The need model (planned; AI only; first of the arc)
+- `src/skirmish_ai/needs.rs`: per arm, a need from the four inputs above; a returns ledger
+  (mass spent, mass killed, mass lost per arm and unit class, credited through the shooter as
+  Phase 205's probe does); the mass split; a seeded leaning per army.
+- Sort the audit's literals into "decision" and "not a decision", in a table kept in the
+  repository, and move Phase 205's air values (`air_war`, `AIR_FAC_MAX`, `STRIKE_MAX`,
+  `AIR_OPEN_TICK`, wing sizes) and the factory counts onto the model first. Phase 206's
+  Fortress mix (`fortress_mix.rs`, if merged) is the same idea for one level: one model, not
+  two.
+- A tool `farust ai-tune respond`: scripted opponents (no AA, heavy AA, air, land spam,
+  turtle, navy) and the split the AI ends up with against each.
+- Exit: response tests pass in the right direction for every arm; two seeds of the same
+  pairing give visibly different mixes; `hard` scores at least 50 % against `pre250:hard`;
+  think time inside the Phase 236 budget.
+
+### Phase 251 — Air and land that follow the game (planned; AI only; after 250)
+- Air need from enemy anti-air and air seen, bomber and gunship returns, and whether the
+  enemy can be reached by land; air becomes the main arm when that pays (M27's air
+  dominance), with no band around the share.
+- Land factories give way while another arm leads, while an experimental is built and in a
+  mass stall. Air factory tiers follow the need for the units they unlock.
+- Exit: against an enemy with no anti-air the air damage at 20 min at least doubles against
+  `pre251:`; against heavy anti-air the bomber count falls; no strength loss.
+
+### Phase 252 — Several army groups (planned; AI only; after 250)
+- The one main army (gather / attack / retreat / defend) becomes groups whose number and size
+  follow the enemy threat groups seen: main push, defenders, escorts, raid parties; spare
+  strength moves to the group that needs it.
+- Exit: a scripted two-prong attack is held on both fronts; units lost per unit killed fall
+  against `pre252:`.
+
+### Phase 253 — Commander upgrades and commander play (planned; AI only; after 250)
+- The AI uses no commander enhancement, though the rules have them. An upgrade is bought when
+  its cost pays back against the threat the commander faces; how far forward it plays follows
+  the local strength ratio.
+- Exit: `hard` commanders carry an upgrade in most games that last long enough; commander
+  deaths per game do not rise.
+
+### Phase 254 — Unit micro for `hard` (planned; AI only; before the Phase 236 cost check)
+- Phase 136's engage layer runs only with a learned Nemesis policy. A base set for `hard`:
+  ranged units kite, fire is split to avoid overkill, units step out of slow shells and bomb
+  drops. M27's hover-bombing is an engine exploit and stays out.
+- Exit: the base set beats no micro in the micro arena; think time inside the 236 budget.
+
+### Phase 255 — Economy under stall (planned; AI only; early: the other phases need the mass)
+- Phase 205 records that `hard` stalls most of the time. In a stall, pause what returns least
+  for its drain at that moment and resume in reverse; several extractor and factory upgrades
+  at once when their payback allows.
+- Exit: the share of game time in a mass or energy stall falls; mass income at 10 and 20 min
+  is not lower; no strength loss.
+
+### Phase 256 — A fortress that pays for its walls (in progress as Phase 206, second pass)
+- Phase 199 promised "massive defence", a creeping artillery line and big timed pushes.
+  Measured: 7.6 % of mass in defence (planned 30–40 %), siege wins 3 % (0 % after 206's first
+  pass), Fortress vs `hard` 58 % → 39 % → 33 %. The owner on 206's first pass: no fortress or
+  turtle to be seen, "artillery all the time".
+- The second pass of 206 (branch `t3/phase-206b-fortress-turtle`, driven by another session)
+  covers this and Phase 257. What is left for here after it is measured: defence need from
+  the enemy army seen on each approach and from what past attacks cost, paid by fewer land
+  factories (M27's turtle and eco modes run about a third to half of the normal count; a
+  hypothesis to measure, not a number to adopt).
+- Exit: as Phase 206's, plus the response test (a quiet enemy gets fewer walls and more
+  economy).
+
+### Phase 257 — Siege that wins (after 206's second pass; AI only)
+- Siege need from the enemy's static defence seen: firebases as soon as the approach is
+  held, the whole crew on one, shield and point defence before the guns; a mobile siege
+  group (mobile artillery and missile launchers with shields and anti-air); air strikes on
+  enemy shields and artillery before a push. No firebase against an enemy without walls.
+- Exit: firebases whose first gun stands, siege wins and firebases lost before a gun, each
+  against the Phase 206 numbers.
+
+### Phase 258 — Defence for every level (planned; AI only; after 250)
+- Falls out of the split: being outgunned on an approach raises the defence need there
+  (point defence, missile defence, shields) and the economy need, and lowers the push need
+  until the ratio recovers.
+- Exit: against a scripted early rush `hard` survives to 15 min in an agreed share; no
+  strength loss against `pre258:`.
+
+Folded into planned phases: **231** takes the land mix by returns (artillery share from the
+point defence seen, skirmishers while they pay back); **226 / 232** take engineer drops onto
+plateaus; **233** takes an air role per team.
+
+### Arc AL — Bombs and team play (259–260)
+
+### Phase 259 — Bombs that fall like bombs (done 2026-12-14, branch `t3/phase-259-bombs`; rules 43 → 44 (merged after Phase 260, renumbered from 43); awaits the owner's look check and decisions)
+- Report (owner): "sometimes the bombs look off by design".
+- Found (planning): FA bombs have `MuzzleVelocity 0` (they leave the plane with its speed and
+  fall). The blueprint reader took muzzle velocity 0 as a beam; Phases 208 and 214–216 list
+  this as open for all four factions and only removed the wrongly drawn beam.
+
+**Measured first** (`farust weapon-fire bombs [--content DIR] [--out FILE]`, new; FA data read
+through the loaders; bench: bomber 150 m south of a held UEL0201, at full speed, Attack
+order; a second run with the tank crossing the flight line at full speed;
+`docs/balance/phase259_bombs_before.txt` / `…_after.txt`). FA facts per bomber: `Elevation`
+h, `MaxAirspeed` v, fall `sqrt(2h / 4.9)`, throw v × fall, `MuzzleSalvoSize` ×
+`MuzzleSalvoDelay` × v (string), `BombDropThreshold`, damage per bomb (`Damage × DoTPulses +
+InitialDamage`), `DamageRadius`, `MaxRadius`. FA's drop itself (`NeedToComputeBombDrop`) is
+engine code; `defaultweapons.lua` has no bomb logic, so the release rule below is inferred
+from the data, not read.
+
+**What was wrong, per cause** (trunk, rules 42):
+1. *Bombs were mortar shells.* A bomb weapon has splash, so it went through the Phase 29
+   lobbed-shell path: spawned at the bomber's ground position, 14 m/s (muzzle velocity 0),
+   an arc d / 4 high, aimed straight at the target. Drawn from 1.2 m above the ground under
+   the bomber, rising and arcing forward. Release height 0 m for every bomber.
+2. *Released by range, not by the drop.* Released as soon as the target was inside
+   `MaxRadius` and the ±45° arc: 39–45 m away for T1 / T2, 88.8–90 m for T3 and the Ahwassa
+   (FA throws 27–64 m). Fall time 2.7–3.0 s (T1 / T2) and 6.3–6.4 s (strategic).
+3. *Homing.* Every bomb landed exactly on the target's position at release (string spacing
+   0): a still target always took the whole string. T1 bombers reloaded on the approach and
+   dropped twice per pass (UEA0103 360 per pass against FA's 180, Janus 1050 against 300).
+4. *Never hit a moving target.* The shell aimed at where the target was: 0 damage on the
+   crossing tank for every bomber (miss 7–22 m); only the Ahwassa's 20 m radius hit (44 000 in
+   60 s).
+5. *Impacts.* Impact effects came from the shooter's per-unit fx at a radius-derived size
+   (`0.65 r`, 0.6–3.5); a radius ≥ 18 m drew the ACU nuke (the Ahwassa). FA's
+   `FxLandHitScale` (UEF strategic bomb 0.5) was not read.
+
+**Changed (rules 44, `src/skirmish.rs`).**
+- A bomb weapon (winged aircraft, `MuzzleVelocity` 0, not kamikaze; `FireModel.bomb`) is not
+  a beam and not a shell. It releases at the tick the middle of its string comes closest to
+  the target, within `BombDropThreshold` (3 m when the blueprint has none: content bombers)
+  plus the target's radius, with the target led by the fall time (`LeadTarget` weapons).
+- The bomb is a falling projectile (`Projectile.drop_alt`): it keeps the bomber's velocity,
+  falls `sqrt(2h / 4.9)` from the bomber's altitude (h runs to the ground where it lands)
+  and bursts there with the weapon's splash. The rest of a `MuzzleSalvoSize` string drops on
+  the salvo timing along the flight line, target or not (FA drops the whole salvo); a string
+  under way flies straight.
+- Bomb weapons acquire to their drop distance (`bomb_reach`: v × (fall + half the string) +
+  threshold; the Notha's 40.7 m against `MaxRadius` 40).
+- Bomb runs steer for where the target will be when the string lands and break off past it
+  by the reach plus a turn diameter (≤ 10 s), so fast bombers line up another run.
+- Render (`src/render_prep.rs`, `src/effects.rs`): the bomb is drawn from the bomber down
+  the free-fall parabola, nose turning down, with its own mesh / poly-trail and no tracer;
+  it bursts with its own weapon's FA impact emitters at `FxLandHitScale`, never the nuke
+  stand-in.
+- Bench (`bench_exact_aim`, balance-parity duels with a bomber): a held bomber's strings
+  fall on its target, so the Phase 97 rows still measure cycle × damage.
+- Rules bump: `RULES_VERSION` 44, legacy entry rules 43 = `50b8728a` (the Phase 260 merge), balance sample and
+  season `base_rules` 44, golden rules line 43 → 44 (no pin moved: the test catalog has no
+  bomber; `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2` unchanged; perf-budget scene
+  hashes equal trunk's). `tests/ai-matrix/rules-44.txt`. `tests/ai-bands.txt` not re-pinned
+  (every band test passes). Measured on the branch as rules 43, before the merge with Phase 260.
+- Challenge `strike_package`: its scripted solution peels each bomber off south-east after
+  its drop (overflying the target now carries it on into the anti-air belt); gold again.
+
+**Before / after per bomber** (held tank: release height, bomber–target distance at release,
+fall, bombs / spacing, damage of the first pass, passes in 60 s; crossing tank: damage of
+the first pass and in 60 s; FA pass = one string centred on the tank, from the data):
+
+| bomber | FA h / throw / string | FA pass | before: rel h, rel d, fall | before: still pass, p60 | before: crossing pass / 60 s | after: rel h, rel d, fall | after: still pass (b × sp), p60 | after: crossing pass / 60 s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| UEA0103 Scorcher | 18 m / 27.1 m / 5 × 2.0 m | 180 | 0, 40.0, 2.8 s | 360 (6 bombs), 6 | 0 / 0 | 18, 31.0, 2.6 s | 180 (5 × 2.0), 5 | 180 / 360 |
+| URA0103 Zeus | 18 / 27.1 / 6 × 2.0 | 200 | 0, 40.0, 2.8 | 350 (7), 5 | 0 / 0 | 18, 32.0, 2.6 | 200 (6 × 2.0), 5 | 200 / 800 |
+| UAA0103 Shimmer | 18 / 27.1 / 1 | 200 | 0, 40.0, 2.8 | 400 (2), 5 | 0 / 0 | 18, 27.0, 2.6 | 200, 5 | 200 / 600 |
+| XSA0103 Sinnve | 18 / 27.1 / 1 | 250 | 0, 40.0, 2.8 | 500 (2), 5 | 0 / 0 | 18, 27.0, 2.6 | 250, 5 | 250 / 750 |
+| DEA0202 Janus | 18 / 40.7 / 8 × 3.75 | 300 | 0, 45.0, 3.0 | 1050 (7), 7 | 0 / 0 | 18, 57.0, 2.6 | 150 (8 × 4.5), 6 | 300 / 750 |
+| XSA0202 Notha | 18 / 40.7 / 1 | 1175 | 0, 39.0, 2.7 | 1175, 5 | 0 / 0 | 18, 40.5, 2.6 | 1175, 4 | 1175 / 4700 |
+| UEA0304 Ambassador | 20 / 48.6 / 1 | 3000 | 0, 88.8, 6.3 | 3000, 7 | 0 / 0 | 20, 49.7, 2.8 | 3000, 4 | 3000 / 12 000 |
+| URA0304 Revenant | 20 / 48.6 / 1 | 2750 | 0, 88.8, 6.3 | 2750, 7 | 0 / 0 | 20, 49.7, 2.8 | 2750, 4 | 2750 / 11 000 |
+| UAA0304 Shocker | 20 / 48.6 / 1 | 3450 | 0, 88.8, 6.3 | 3450, 7 | 0 / 0 | 20, 49.7, 2.8 | 3450, 4 | 3450 / 13 800 |
+| XSA0304 Sinntha | 20 / 48.6 / 1 | 3250 | 0, 88.8, 6.3 | 3250, 7 | 0 / 0 | 20, 49.7, 2.8 | 3250, 4 | 3250 / 13 000 |
+| XSA0402 Ahwassa | 25 / 63.9 / 1 | 11 000 | 0, 90.0, 6.4 | 11 000, 5 | 0 / 44 000 | 25, 64.0, 3.1 | 11 000, 4 | 11 000 / 44 000 |
+| bloom_blight_bomber | 20 / 42.9 / 1 | 2850 | 0, 39.0, 2.7 | 2850, 11 | 0 / 0 | 20, 43.5, 2.8 | 2850, 9 | 2850 / 14 250 |
+| bloom_dropper | 16 / 30.7 / 1 | 330 | 0, 39.6, 2.8 | 330, 9 | 0 / 0 | 16, 31.2, 2.5 | 330, 9 | 330 / 1980 |
+| bloom_glider | 18 / 43.4 / 1 | 240 | 0, 39.6, 2.8 | 240, 11 | 0 / 0 | 18, 42.8, 2.6 | 240, 9 | 240 / 1680 |
+| lattice_eclipse_bomber | 18 / 44.7 / 1 | 2850 | 0, 39.5, 2.8 | 2850, 8 | 0 / 2850 | 18, 44.4, 2.6 | 2850, 7 | 2850 / 2850 |
+| lattice_pulse_bomber | 14 / 25.1 / 1 | 190 | 0, 39.8, 2.8 | 190, 7 | 0 / 0 | 14, 25.1, 2.3 | 190, 4 | 190 / 190 |
+| rustborn_junk_bomber | 18 / 32.5 / 1 | 414 | 0, 39.6, 2.8 | 414, 9 | 0 / 0 | 18, 32.4, 2.6 | 414, 9 | 414 / 2484 |
+
+Every bomb now leaves the bomber at its altitude, lands where FA's data throws it, and every
+string is centred on the target (miss ≤ 0.4 m held, ≤ 0.8 m crossing). Fall time is one tick
+short of FA's (2.6 s against 2.71 s: the projectile steps in its spawn tick). The torpedo
+bombers (muzzle velocity > 0) and the CZAR's depth charges (not winged, no
+`NeedToComputeBombDrop`) stay on their old paths. Lattice crossing in 60 s is one pass: the
+tank leaves the drone's field.
+
+**Damage per pass (balance check, no unit number changed).** Per pass, still and crossing,
+every bomber now deals FA's string damage except the Janus on a still tank (150 against FA's
+300): its `MuzzleSalvoDelay` 0.25 s rounds to 3 ticks (Phase 97 burst model), so its bombs
+fall 4.5 m apart instead of 3.75 m, and with a 2.5 m radius only one of the two middle bombs
+reaches the tank when the release tick falls 0.75 m off (crossing: 300). Before, still
+targets took up to 3.5× FA's pass damage (two drops per pass, homing) and moving targets
+nothing. Passes in 60 s: T1 5 (was 5–6), Janus 6, Notha 4, T3 4 (was 7: they no longer drop
+from 90 m), Ahwassa 4.
+
+**AI** (`farust ai-tune air --maps SCMP_004,SCMP_016 --seeds 1-4 --factions all --ai hard
+--threads 6`, 112 armies, minute 30, per army):
+
+| faction | bombers built | sorties | air damage to surface | air damage to air | aircraft lost |
+| --- | --- | --- | --- | --- | --- |
+| all | 15.5 → 14.0 | 63.4 → 66.1 | 18 879 → 11 050 (−41 %) | 3543 → 4567 | 30.3 → 34.6 |
+| aeon | 29.0 → 21.8 | 90.8 → 79.9 | 32 158 → 12 358 | 2885 → 3716 | 35.9 → 39.1 |
+| bloom | 17.8 → 15.3 | 76.5 → 87.6 | 23 273 → 16 254 | 4033 → 6248 | 33.0 → 38.4 |
+| cybran | 9.2 → 10.1 | 47.4 → 57.2 | 21 936 → 23 949 | 3444 → 4906 | 26.5 → 37.2 |
+| lattice | 2.9 → 3.9 | 42.1 → 47.0 | 4936 → 591 | 2766 → 3461 | 22.3 → 27.3 |
+| rustborn | 0.1 → 0.2 | 65.2 → 56.0 | 572 → 1485 | 5546 → 6107 | 20.2 → 20.1 |
+| seraphim | 21.8 → 22.0 | 47.9 → 50.8 | 27 445 → 12 563 | 1932 → 3111 | 29.5 → 37.1 |
+| uef | 27.7 → 24.8 | 73.5 → 83.9 | 21 836 → 10 149 | 4197 → 4422 | 44.4 → 43.1 |
+
+Sorties hold; the AI's bombers deal about 40 % less to surface targets (10 minutes: 1992 →
+893). Likely causes (not split up by measurement): bombs no longer double up per pass or
+home on moving engineers; bombers must now fly over the target and its flak instead of
+dropping from 40–90 m; Lattice drones hold at their field's edge and cannot overfly a target
+outside it. The level matrix (`tests/ai-matrix/rules-44.txt`, 96 games per pair) narrowed:
+hard vs normal 71.9 → 67.7 %, fortress vs hard 58.3 → 46.4 %, normal vs nemesis 31.2 → 37.5 %.
+No AI decision code was changed.
+
+**Evidence** (not committed: FA art). `farust weapon-fire bomb-snapshot --units …` (new)
+renders a pass every tick and composes release, ⅓, ⅔, landing and burst frames. After
+strips: `/tmp/claude-1000/-home-bas-pit--t3-worktrees-farust-t3-f8abbdfa-93b4d61655325fd8/6aaccbd1-c93b-4b1d-86f8-e74160e43b55/scratchpad/after/<id>_after.png`
+for UEA0103, URA0103, UAA0103, XSA0103, DEA0202, UEA0304 and XSA0402; before stills (trunk
+`weapon-fire snapshot`) in `…/scratchpad/before/`. Before: a column of glowing balls rising
+from the ground under the bomber and a large white flash; after: bombs falling forward from
+the bomber, a scorch and the projectile's own FA burst on the tanks.
+
+**What a player should see.** Bombs leave the bomber at its height, keep moving forward as
+they fall, and land a throw ahead of where they were released, on the target; T1 / Janus
+strings fall as a line of bursts along the flight path. Bombers fly over the target and come
+round for another pass. The impact is the bomb's own FA effect at FA's size (the Ahwassa no
+longer shows a Commander nuke). A bomber hits a moving tank now; it no longer drops twice
+per pass on a still one.
+
+**Not verified.**
+- No real FA captures (the Phase 148 harness still awaits the owner): the release rule, the
+  string centred on the target and the lead on moving targets are inferred from the data,
+  not compared with FA's engine.
+- `FiringRandomness` is not applied to bombs (the Ahwassa's 3).
+- Torpedo bombers, the CZAR's depth charges and kamikaze drones are unchanged.
+- The AI's surface damage drop is not broken down by cause.
+- No in-game look by eye beyond the rendered strips.
+
+**Open points for the owner.**
+1. Release rule: the string is centred on the target. FA's engine may start the string at
+   the target instead. Keep it centred?
+2. The Janus string is 4.5 m spaced (0.25 s rounded to 3 ticks): half FA's damage on a still
+   target. Leave it, or round salvo delays differently for bombs (a rules change)?
+3. AI bombers deal about 40 % less to surface targets, and the level gaps narrowed.
+   Accept, or re-tune the AI's bomber targets in the air-war rewrite?
+4. Lattice bombers cannot bomb outside their field (the drone holds at the edge).
+   Let them overfly, or keep them field-bound?
+
+### Phase 260 — Team sharing that works like a team (done 2026-12-14 on `t3/phase-260-team-sharing`; rules 42 → 43, protocol 34 → 35; awaits the owner's play check and decisions)
+
+**Report (owner).** "the team sharing is not good done right now". It was not said whether
+that is how the AI allies share or the panel, so both were measured and changed. Phase 195
+gave a percentage of income per ally; its AI gave a flat 25 % only while its own storage was
+90 % full, "mostly energy and rarely mass".
+
+**Measured first** (`farust team-share-bench`, extended with a probe; see *Tools*). AI-only
+team games, two levels per team (hard and normal), FA factions, the same seeds on both
+binaries. 2v2: SCMP_015 / 017 / 022 / 031, seeds 1–100, 30 000-tick cap. 4v4: SCMP_001 /
+009, seeds 1–60, 18 000-tick cap. "Floats" means an ally that is not stalled holds at least
+ten ticks of the stalled army's shortfall. An episode is "helped" when the stalled army
+receives any share or gift before the stall ends.
+
+What was wrong, **AI side**:
+- Mass hardly moved. 2v2: 72 mass shared per game against 6 251 energy; 4v4: 2 649 mass
+  against 55 328 energy. The Phase 18 overflow (full storage spills to allies) moved
+  ~100 000 (2v2) and ~424 000 (4v4) energy per game, so the AI rule added little on top.
+- The giver decided from its own storage, not from the ally's need. Mass stall episodes were
+  helped 0 % (2v2) and 1 % (4v4) of the time. In 4v4, 1 728 s of the 5 010 s of mass stall
+  per team (34 %) happened while a teammate floated; for energy 290 of 341 s (85 %).
+- Shares started late and stopped early. The first help came 36.6 s (mass) and 11.5 s
+  (energy) into a 4v4 stall. 5.1 shares per 4v4 game were stopped, 18 % of them while the
+  receiver still ran below 90 % efficiency (2v2: 0.6 per game, 28 %).
+- Nobody asked and nobody answered: an ask was answered for mass in 3 % of the cases (mean
+  1 134 s to the first help) and for energy in 27 % (572 s); see the ask table.
+- Sharing changed nothing in the result. 2v2 share on vs off: team 0 won 43 vs 42 of 100.
+
+What was wrong, **panel side** (walk of `team_share_ui.rs`, `hud.rs`, `controls.rs`
+against FA's `SimUtils.lua` and the diplomacy dialog):
+- No one-off gift of stored mass or energy (FA: `GiveResourcesToPlayer`, a part of what is
+  stored). The panel only set a standing percentage of income.
+- Units could be given only with a hotkey that picked the first human ally, else the first
+  ally: no choice of ally and no button.
+- No line showing which ally stalls on what, so a player could not tell whom to help.
+- No way to ask for mass or energy, and no way to see an ally's ask. FA has no ask button
+  either (players use chat); this is new, not parity.
+- A defeated army's units: already covered by Phase 103's `ShareCondition` lobby option
+  (Destroy, the default and stock FA's behaviour: this install's `lobbyOptions.lua` has no
+  share option and `aibrain.OnDefeat` kills the units; FullShare gives units, and with them
+  their income, to the strongest ally). Nothing built.
+
+**Changed.**
+- Sim (rules 43, protocol 35):
+  - `Command::Gift { to, mass, energy }` (tag 39) moves stored resources now. Each amount is
+    clamped to the giver's stock and the receiver's room; nothing moves to a non-ally, and a
+    gift that moves nothing is rejected.
+  - `Command::Ask { resource, amount }` (tag 40) opens, changes or (amount 0) withdraws an
+    army's ask. It is capped at its storage, closed when shares and gifts have brought the
+    amount, and cleared when the army is defeated or has no ally. Open asks are hashed only
+    while one is open, so games without asks hash as before.
+  - Units: `Command::GiveUnits` (Phase 70) already follows FA's rules (commanders and
+    carried units stay, cargo goes with its transport, orders are cleared, the receiver's
+    unit cap applies). It is now reachable per ally from the panel.
+- AI (`src/skirmish_ai/team_share.rs`, profile knob `team_need`, on for normal and up):
+  - Each think it reads every ally's economy (`Eco`: stock, cap, supply, request,
+    efficiency, and what its started builds still need). The need is the shortfall over the
+    time its committed work lasts, minus its stock, at most its room. The spare is what is
+    left after its own shortfall over the same span. A stalling army has no spare.
+  - The team gives min(Σ need, Σ spare). Each giver's part follows its spare, split by need;
+    a part smaller than one think's shortfall is dropped. Gifts are one-off
+    `Command::Gift`s, so there is no standing share to start late or stop early. No fixed
+    percentage, storage gate, cooldown or minute gate is left.
+  - An open ask is answered by equalising the time both armies' stores last, at most what
+    is left of the ask.
+  - An AI asks once its need went unhelped for its own span while an ally has spare, and
+    withdraws once it has spare itself. That is 5.8 asks per 2v2 game and 30 per 4v4 game,
+    across all armies.
+  - Phase 250 feeds `ShareBrain::own_spare`; `Eco`, `split`, `equalize` and
+    `need_with_ask` are the interface. `src/skirmish_ai.rs` only gained the knob and the
+    `pre260` switch.
+  - Off (`team_need = 0`, the Phase 195 rule bit-identical): `hard52`, `hard19`, the
+    stand-ins, the adaptive floor, Legacy, `easy`, and the new contestant `pre260:LEVEL`.
+  - AI unit gifts: not built and not measured (see *Not verified*). The command is there
+    for players.
+- Panel (Ctrl+Shift+T):
+  - Two ask buttons at the top: ASK: MASS / ASK: ENERGY. The amount is my need, else my
+    room. While open, the button reads CANCEL and the line beside it says "You ask for
+    3.0k energy, got 6".
+  - Per ally, a third line says what it stalls on and what it asks for: amber while it
+    asks, orange while it stalls. Next to it are three buttons: MASS +amount and
+    ENERGY +amount (its need, else half my stock) and UNITS (n), which gives the
+    selected units.
+  - The share badge turns amber while an ally asks; its tooltip lists the asks.
+  - Keys while the panel is open: G gives (the focused resource), A asks, U gives the
+    selected units. Every older control and key is unchanged. All text is in the 11
+    `data/loc/farust/*.lua` files.
+
+**Before / after** (all AIs on the Phase 195 rule = before; all AIs by need = after; per game;
+stall times per team).
+
+| 2v2, 100 games | before | after |
+|---|---|---|
+| mass shared by the AI | 72 | 4 763 |
+| energy shared by the AI | 6 251 | 90 536 |
+| energy spilled by the Phase 18 overflow | 103 597 | 94 425 |
+| mass stall | 2 222 s | 2 221 s |
+| … of it while a teammate floats | 154 s | 103 s |
+| mass stall episodes helped / mean wait | 0 % / — | 29 % / 2.3 s |
+| energy stall | 165 s | 163 s |
+| … of it while a teammate floats | 65 s | 34 s |
+| energy stall episodes helped / mean wait | 13 % / 5.4 s | 63 % / 2.8 s |
+| shares stopped while the receiver still stalls | 0.6 (28 % of stops) | none (gifts) |
+| AI asks / helped / answered in full | 0 | 5.8 / 90 % (3.7 s) / 65 % |
+
+| 4v4, 60 games | before | after |
+|---|---|---|
+| mass shared by the AI | 2 649 | 27 171 |
+| energy shared by the AI | 55 328 | 260 222 |
+| energy spilled by the Phase 18 overflow | 423 990 | 418 397 |
+| mass stall | 5 010 s | 5 017 s |
+| … of it while a teammate floats | 1 728 s | 901 s |
+| mass stall episodes helped / mean wait | 1 % / 36.6 s | 49 % / 1.4 s |
+| unhelped mass stall episode time | 2 844 s | 791 s |
+| energy stall | 341 s | 265 s |
+| … of it while a teammate floats | 290 s | 171 s |
+| energy stall episodes helped / mean wait | 22 % / 11.5 s | 64 % / 3.4 s |
+| shares stopped while the receiver still stalls | 5.1 (18 % of stops) | none (gifts) |
+| AI asks / helped / answered in full | 0 | 30 / 86 % (1.4 s) / 81 % |
+| gift commands | 0 | 4 212 |
+
+Total mass stall did not fall: in these games both allies mostly run short of mass at once
+(the AIs spend all they have), and sharing cannot cover a team-wide shortfall. What fell is
+the stall while a teammate floats.
+
+**Asks** (`--ask-probe`: team 0's first army stops sharing and, from minute 3, asks every
+minute for its need in each resource it has no open ask for, like a player would; the time
+is from the ask to the first help, and to the full amount):
+
+| ask probe | 2v2 before | 2v2 after | 4v4 before | 4v4 after |
+|---|---|---|---|---|
+| mass: helped / mean time | 3 % / 1 134 s | 99 % / 8.4 s | 38 % / 693 s | 100 % / 2.1 s |
+| mass: answered in full / mean time | 1 % / 1 174 s | 65 % / 366 s | 32 % / 884 s | 88 % / 200 s |
+| energy: helped / mean time | 27 % / 572 s | 100 % / 2.7 s | 53 % / 308 s | 67 % / 3.4 s |
+| energy: answered in full / mean time | 18 % / 893 s | 99 % / 21.6 s | 30 % / 597 s | 99 % / 11.4 s |
+
+(4v4: 30 games each.) The 4v4 energy "helped" of 67 % is low because the probe samples
+every 10 ticks: an ask answered by a single gift closes before a partial help is seen, so it
+counts as answered in full, not as helped. A mass ask is helped at once but often answered
+only in part: allies give what they can
+spare, and in most of these games no one spares much mass for long.
+
+**Win rates** (sharing must not make a team lose more often):
+
+| 2v2, 100 games each | team 0 | team 1 | draws |
+|---|---|---|---|
+| all Phase 195, share off | 42 | 58 | 0 |
+| all Phase 195, share on | 43 | 57 | 0 |
+| all by need | 59 | 40 | 1 |
+| team 0 by need vs team 1 Phase 195 | 51 | 49 | 0 |
+| team 0 Phase 195 vs team 1 by need | 50 | 50 | 0 |
+
+With sides swapped, the team that shares by need won 101 of 200 games (50.5 %) against the
+Phase 195 team. Given the side bias (43 / 57), no effect would also give 50 %. The
+"all by need" row differs from the others because the games themselves differ, not
+because of the sides. `farust ai-tune eval hard pre260:hard --teams 2` on SCMP_015 / 017 /
+022, seeds 1–4, both sides: hard 14–10–0 (58 %, 24 games; per map 5–3, 5–3, 4–4).
+In 4v4, all 60 games of every run hit the 18 000-tick cap, so they are compared on which
+team led on kills:
+
+| 4v4, 60 games each, led on kills | team 0 | team 1 |
+|---|---|---|
+| all Phase 195, share off | 23 | 37 |
+| all Phase 195, share on | 27 | 32 (+1 won) |
+| all by need | 30 | 30 |
+| team 0 by need vs Phase 195 | 23 | 37 |
+| team 0 Phase 195 vs by need | 25 | 35 |
+
+The team that shares by need led 58 of 120 games (48 %); no effect either way within the
+noise. So the exit "the sharing team does not lose more often than with sharing off" holds,
+and sharing by need does not yet win games either.
+
+**What a player sees and does.** In a team game, open the share panel (Ctrl+Shift+T or the
+badge). Each ally has a line saying what it stalls on and whether it asks. Next to it, MASS
++n and ENERGY +n give that amount now, and UNITS (n) hands over the selected units. The ask
+buttons at the top ask the allies for what you need; AI allies answer within seconds
+(energy in full in ~20 s, mass in part). When an AI ally asks, the badge on the economy bar
+turns amber, and its tooltip and the ally's line say how much it asks for.
+
+**Checks.** Games without allies are bit-identical to trunk: `sim-run --ticks 10000
+--hash` `35db8f2bd7a6faf2`, golden pins 0 of 6 changed (rules line 43), 20 1v1 bench games
+identical to the trunk binary. The `pre260` 2v2 games are bit-identical to trunk on 8 seeds, and with sharing off the
+by-need AI plays bit-identically to the Phase 195 rule (10 2v2 games).
+Tests: codec round trip for tags 39 / 40, gift and ask sim tests, the AI need tests, the
+panel test, and save / load with a gift and an ask. UI: `ui-audit` at the baseline. Its one
+clipped finding is the Analysis `it` row, which trunk's binary reports as well.
+`loc-lint --strict` 0. `perf-budget --check` passes (every scene hash equals trunk's).
+Re-approved snapshots: `HUD/{Modern,Classic}/TeamShare` and
+`TeamShareBadge`, us and de, 1920x1080 and 1280x800 (16 files).
+
+**Tools.** `farust team-share-bench` gained the probe (stall and float time per team and
+resource, episodes, help time, by minute and by level, stops, asks, gifts), `--pre260`,
+`--pre260-team 0|1` and `--ask-probe`. `farust ai-tune eval` gained `--teams N` (N per side)
+and the contestant `pre260:LEVEL`.
+
+**Versions.** `RULES_VERSION` 43, `PROTOCOL_VERSION` 35, command tags 39 (`Gift`) and 40
+(`Ask`). `LEGACY_BUILDS` gains rules 42 → `c1d280ab` (renumber on merge). The replay header
+(v11), save (v3, saves are replays) and settings schema are unchanged. The balance sample's
+`base_rules` is 43.
+
+**Not verified.**
+- AI unit gifts and engineers lent to an ally's big build: not built and not measured, so it
+  is unknown whether they help. The command is there for players.
+- Played by a human: the panel and the asks were checked only through the UI audit,
+  snapshots and unit tests, not in a played match.
+- Multiplayer: gifts and asks went through the codec round trip and the lockstep
+  determinism tests, not a game between two machines.
+- Replay size: AI gifts add ~4 200 commands to a 30-minute 4v4 replay and ~370 to a 2v2
+  replay; not measured against the rest of the stream.
+- The observer's read-only panel does not show asks.
+- `tests/ai-bands.txt` was not re-pinned; every band test passed.
+
+**Open points for the owner.**
+1. Was the report about the AI's sharing, the panel, or both? Both were changed.
+2. Sharing by need moves 10–60× more mass and halves the stall while a teammate floats, but
+   does not change the win rate measurably. Keep it as it is, or let the AI also lend
+   engineers or units (not measured yet)?
+3. Should AI asks also make a sound or a chat line for the human teammate? Now only the
+   badge, its tooltip and the panel show them.
+4. A defeated ally's units: the lobby default stays Destroy (stock FA). FAF players may
+   expect Full Share; switch the default?
+
+**Order.** 259 at any time. 260 is done (its AI part landed before 250, behind the
+`ShareBrain::own_spare` feed 250 fills).
+Then 250 (after Phase 206's second pass is merged: both rewrite the same AI files), 255,
+251, 258, 252, 253, 257, 254.
+
 ### Perf headroom after Phases 201–219 (done 2026-12-14)
 **Status.** Done on `t3/perf-headroom-frame-time` (from `7cdc8e0b`). Render / sim speed only:
 `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`, every perf-budget scene hash, the golden

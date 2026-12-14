@@ -725,6 +725,7 @@ pub const FA_KEYS: &[&str] = &[
     "BankFactor",
     "BeamCollisionDelay",
     "BeamLifetime",
+    "BombDropThreshold",
     "BreakOffDistance",
     "BreakOffTrigger",
     "BuffType",

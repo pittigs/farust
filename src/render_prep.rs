@@ -2234,6 +2234,30 @@ struct PrevProj {
     last_trail_tail: [f32; 3],
     r: f32,
     frame_no: u64,
+    /// Phase 259: a falling bomb (bursts with its own weapon's FA impact at FA scale) and the
+    /// blueprint slot of the weapon that dropped it.
+    bomb: bool,
+    slot: u8,
+}
+
+/// Phase 259: a bomb's drawn position and direction at flight fraction `t` (`0..=1`): it falls
+/// from `drop_alt` above the ground under the release point (`g0`) onto the ground where it
+/// lands (`g1`) on FA's free-fall parabola `y = top - (top - g1) t²` while it keeps the
+/// bomber's ground speed, so its nose turns from level to steeply down (`VelocityAlign`).
+pub fn bomb_fall_pose(
+    start: [f32; 2],
+    land: [f32; 2],
+    g0: f32,
+    g1: f32,
+    drop_alt: f32,
+    t: f32,
+) -> ([f32; 3], [f32; 3]) {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let top = g0 + drop_alt.max(0.0);
+    let fall = (top - g1).max(0.0);
+    let pos = [start[0] + (land[0] - start[0]) * t, top - fall * t * t, start[1] + (land[1] - start[1]) * t];
+    let dir = normalize3([land[0] - start[0], -2.0 * fall * t, land[1] - start[1]]);
+    (pos, dir)
 }
 
 /// Phase 181: short-lived render-only visual shot for hitscan AA weapons (`t_air`, no sim projectile).
@@ -7146,6 +7170,14 @@ impl LivingBattlefield {
                     let seg = sub3(tp, [sx, sy, sz]);
                     let tot = dot3(seg, seg).sqrt().max(0.1);
                     (raw_pos, normalize3(seg), sp, tp, tot)
+                } else if p.drop_alt > 0 {
+                    // Phase 259: a bomb falls from the bomber's height onto its point.
+                    let g0 = crate::play::sample_terrain_y(scmap, sx, sz);
+                    let g1 = crate::play::sample_terrain_y(scmap, tx, tz);
+                    let h = p.drop_alt as f32 / scale;
+                    let (pos, dir) = bomb_fall_pose([sx, sz], [tx, tz], g0, g1, h, pvis.t_frac);
+                    let tot = (hdist * hdist + (g0 + h - g1).powi(2)).sqrt().max(0.1);
+                    (pos, dir, [sx, g0 + h, sz], [tx, g1, tz], tot)
                 } else {
                     let kind = ArcKind::of(p);
                     let (h, dh) = arc_profile(kind, pvis.t_frac);
@@ -7251,6 +7283,8 @@ impl LivingBattlefield {
                         last_trail_tail: tail,
                         r,
                         frame_no,
+                        bomb: p.drop_alt > 0,
+                        slot: p.weapon_slot,
                     },
                 );
                 continue;
@@ -7445,7 +7479,9 @@ impl LivingBattlefield {
 
                 // 3. Speed- & frame-time-tied procedural tapered tracer when no FA poly-trail /
                 //    proj-beam exists (content factions, `FA_PATH=/nonexistent`, or mortar-only emitters).
-                if !drew_fa_ribbon {
+                //    Phase 259: never on a falling bomb (FA bombs draw no tracer).
+                let is_bomb = p.drop_alt > 0;
+                if !drew_fa_ribbon && !is_bomb {
                     let (max_len, min_len, base_w, h_col, t_col) = if is_arty {
                         (3.0f32, 0.75f32, 0.28f32, style.arty_head, style.arty_tail)
                     } else {
@@ -7488,7 +7524,10 @@ impl LivingBattlefield {
                 } else {
                     (0.55, 4.5, 1.9)
                 };
-                f.glows.push((pos, glow_base, glow_px, glow_max, glow_col));
+                // Phase 259: a bomb with its FA mesh shows the mesh alone (no head glow).
+                if !(is_bomb && key.is_some()) {
+                    f.glows.push((pos, glow_base, glow_px, glow_max, glow_col));
+                }
 
                 // 5. Continuous FA `FxTrails` emitter particles (mortar smoke, plasma sparks, etc.).
                 if let Some(w) = proj_wfx
@@ -7537,6 +7576,8 @@ impl LivingBattlefield {
                     last_trail_tail: next_trail_tail,
                     r,
                     frame_no,
+                    bomb: p.drop_alt > 0,
+                    slot: p.weapon_slot,
                 },
             );
             if key.is_some() {
@@ -7576,7 +7617,31 @@ impl LivingBattlefield {
                     };
                     let r = pp.r;
                     let reached = pp.t_frac >= 0.80 || dist3(pp.last_pos, pp.target_pos) <= pp.speed_per_tick * 1.6;
-                    if pp.nuke && crate::nuke_fx::enabled() {
+                    // Phase 259: a bomb bursts with its own weapon's FA impact emitters at FA's
+                    // scale (`FxLandHitScale`), never the size-by-radius stand-in or the nuke
+                    // look (the Ahwassa's 20 m bomb drew the ACU nuke).
+                    let bomb_fx = pp
+                        .bomb
+                        .then(|| shooter_tid.as_deref().and_then(|tid| shell_weapon_fx(&self.effects, tid, pp.slot)))
+                        .flatten()
+                        .filter(|w| !w.impact.is_empty());
+                    let shielded = shields.iter().any(|s| {
+                        let dx = hit_pos[0] - s.1[0];
+                        let dz = hit_pos[2] - s.1[2];
+                        dx * dx + dz * dz <= s.2 * s.2
+                    });
+                    if let Some(w) = bomb_fx.filter(|_| !shielded) {
+                        f.vfx.spawn_emitters(
+                            &w.impact,
+                            hit_pos,
+                            [0.0, 1.0, 0.0],
+                            w.impact_scale,
+                            None,
+                            crate::vfx::FxClass::Burst,
+                        );
+                    } else if pp.bomb && shielded {
+                        // Absorbed by a dome: the ripple/flash comes from the shield HP diff.
+                    } else if pp.nuke && crate::nuke_fx::enabled() {
                         // Phase 207: FA's staged nuke (the launcher's faction look) where it
                         // lands; shot down, the defender's interceptor burst in mid-air instead
                         // (FA spawns no nuke controller when the missile hits a projectile).
@@ -10580,6 +10645,25 @@ mod tests {
     use super::*;
     use crate::sim::SCALE;
 
+    /// Phase 259: a bomb leaves level with the bomber, keeps its ground speed and falls on a
+    /// parabola onto the landing point, nose turning down.
+    #[test]
+    fn phase259_bomb_falls_on_a_parabola_from_the_bomber() {
+        let (p0, d0) = bomb_fall_pose([0.0, 0.0], [27.0, 0.0], 10.0, 10.0, 18.0, 0.0);
+        assert!((p0[1] - 28.0).abs() < 1e-4 && p0[0].abs() < 1e-4, "starts at the bomber: {p0:?}");
+        assert!(d0[1].abs() < 1e-4 && d0[0] > 0.99, "leaves level: {d0:?}");
+        let (ph, dh) = bomb_fall_pose([0.0, 0.0], [27.0, 0.0], 10.0, 10.0, 18.0, 0.5);
+        assert!((ph[0] - 13.5).abs() < 1e-4, "keeps its ground speed");
+        assert!((ph[1] - 23.5).abs() < 1e-4, "a quarter of the fall at half time: {ph:?}");
+        assert!(dh[1] < 0.0);
+        let (p1, d1) = bomb_fall_pose([0.0, 0.0], [27.0, 0.0], 10.0, 10.0, 18.0, 1.0);
+        assert!((p1[0] - 27.0).abs() < 1e-4 && (p1[1] - 10.0).abs() < 1e-4, "lands: {p1:?}");
+        assert!(d1[1] < -0.7, "steeply down at impact: {d1:?}");
+        // Lands on lower ground: falls the extra height.
+        let (pl, _) = bomb_fall_pose([0.0, 0.0], [27.0, 0.0], 10.0, 6.0, 18.0, 1.0);
+        assert!((pl[1] - 6.0).abs() < 1e-4);
+    }
+
     /// Phase 209: a unit that died on the seabed (or a submerged sub) sinks from where it was
     /// drawn; a ship that died on the surface still sinks from the surface.
     #[test]
@@ -11614,6 +11698,7 @@ mod tests {
             outer: (0, 0),
             shell: crate::skirmish::ShellExtra::default(),
             weapon_slot: crate::skirmish::NO_BP_SLOT,
+            drop_alt: 0,
         };
         for uid in ["UEL0201", "URL0107", "XSL0201"] {
             for poly in &lib.unit_weapon_fx(uid).unwrap().poly_trails {

@@ -26,6 +26,8 @@
 # Phase 205: air_war 20 (the air war on every map: air factories once the land army can
 # hold its first wave, an air scout, interceptors while the enemy flies, bombers and
 # gunships up to a fifth of the army's mobile mass, mobile anti-air while the enemy flies).
+# Phase 260: team_need 1 (share by need: gifts sized from an ally's shortfall against this
+# army's spare every think, and asks of its own, instead of Phase 195's 25 % rule).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -98,6 +100,7 @@ tech_afford = 1  # hard52 0
 stall_expand = 1  # hard52 0
 team_share = 1  # hard52 0
 team_share_pct = 25
+team_need = 1  # hard52 0
 power_tech = 1  # hard52 0
 power_site = 1  # hard52 0
 air_war = 20  # hard52 0

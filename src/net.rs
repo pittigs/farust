@@ -137,7 +137,8 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// receiver's network thread) about once per second, and the host sends its per-link table
 /// (`MSG_NET_PINGS` 42) after a bundle about once per second. UI only: nothing enters the sim,
 /// the bundles or the hashes; sim rules unchanged (v38).
-pub const PROTOCOL_VERSION: u32 = 34;
+/// v35 (Phase 260): `Command::Gift` (tag 39) and `Command::Ask` (tag 40); sim rules v43.
+pub const PROTOCOL_VERSION: u32 = 35;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).

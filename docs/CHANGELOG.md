@@ -8,7 +8,47 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v42 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v44 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 259: bombs fall like bombs** (rules bump; replays of rules 43 play in the archived
+  build `50b8728`).
+  - Bombs leave the bomber at its height, keep its speed and fall under FA gravity onto the
+    target, a throw ahead of the release point (27 m for T1 bombers, 49 m for T3, 64 m for
+    the Ahwassa). The release is computed from the drop and the bomb's
+    `BombDropThreshold`, not from `MaxRadius`. Strings (Scorcher, Zeus, Janus) fall as a line
+    of bursts along the flight path, centred on the target. Bombers fly over the target and
+    come round for another pass.
+  - Before, a bomb was a mortar shell lobbed from the ground under the bomber. It was
+    released 40–90 m out and homed on the target's position, so still targets took up to
+    3.5 times FA's damage per pass and moving targets took none. Now every FA bomber deals
+    FA's string damage per pass on still and on moving tanks. The exception is the Janus on
+    a still tank: half, because its salvo delay rounds to 3 ticks.
+  - The impact is the bomb's own FA effect at FA's `FxLandHitScale`; the Ahwassa no longer
+    draws a Commander nuke.
+  - AI bombers deal about 40 % less to surface targets (same number of sorties). Details,
+    before / after tables and open points in `docs/PLAN.md`.
+
+### rules v43 (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 260: team sharing that works like a team** (rules and protocol bump; replays of
+  rules 42 play in the archived build `c1d280a`).
+  - Two new commands: give an ally stored mass or energy now (`Gift`), and ask your allies
+    for mass or energy (`Ask`, withdrawn with 0). Selected units can now be given to any
+    ally from the share panel (Phase 70's rules: commanders stay, orders are cleared).
+  - The AIs from normal up share by need: each think, the team's spare goes to the allies
+    that run short, split by their shortfall. They answer asks, and ask themselves when a
+    shortfall goes unhelped. No fixed percentage, storage gate or cooldown is left. In
+    AI-only 4v4 games the mass shared per game rose from 2 649 to 27 171, and the mass
+    stall while a teammate floats fell from 1 728 s to 901 s per team. An ask is first
+    answered within 2–9 s on average (it used to go unanswered). Win rates did not move.
+  - Share panel: per ally, a line with what it stalls on and what it asks for, one-click
+    MASS / ENERGY gifts and UNITS; ASK buttons at the top; the badge turns amber while an
+    ally asks. Keys G / A / U while the panel is open.
+  - `hard52`, `hard19`, the stand-ins, the adaptive floor, Legacy and easy keep the Phase
+    195 rule; `pre260:LEVEL` plays it in `ai-tune`. Games without allies play as before.
+    Details in `docs/PLAN.md`.
+
+### rules v42 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 205: AI air war** (rules bump; AI only; replays of rules 41 play in the archived
   build `3fc4566`).
