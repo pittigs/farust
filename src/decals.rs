@@ -193,11 +193,19 @@ impl DecalTracker {
             // Phase 217: FA leaves no crater when a unit dies; its scalable explosion burns one
             // scorch on the `Land` layer, sized and timed by FA's rules.
             for wr in w.wrecks() {
-                if !self.wrecks_seen.insert(wr.id) || first || w.is_water_at((wr.pos.x, wr.pos.y)) {
+                if !self.wrecks_seen.insert(wr.id) || first {
                     continue;
                 }
                 let Some(t) = w.catalog().get(&wr.type_id) else { continue };
-                let size = t.size.map(|v| v as f32 / s);
+                // FA's `Land` layer only: no scorch for ships, nor where land units cannot
+                // stand (deep water: hover / seabed / sinking deaths). Shallow water is land.
+                let (cx, cz) = w.grid().world_to_cell(wr.pos.x, wr.pos.y);
+                if t.domain == crate::flowfield::NavDomain::Naval
+                    || (w.is_water_at((wr.pos.x, wr.pos.y)) && w.grid().is_blocked(cx, cz))
+                {
+                    continue;
+                }
+                let size = crate::death_fx::size_or_radius(t.size.map(|v| v as f32 / s), t.radius as f32 / s);
                 let m = crate::death_fx::scorch_mark(wr.id, size, t.role.is_structure());
                 let due = tick + (m.delay * 10.0).round() as u64;
                 let kind = DEATH_SCORCH_BASE + m.texture.min(DEATH_SCORCH_PATHS.len() - 1);

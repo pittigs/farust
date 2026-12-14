@@ -163,10 +163,22 @@ impl DeathSpec {
     /// The blueprint size, or one derived from the sim's collision radius (content units
     /// without `SizeX`).
     pub fn size(&self, radius: f32) -> [f32; 3] {
-        let d = (radius * 2.0).max(0.2);
-        let [x, y, z] = self.bp.size;
-        [if x > 0.0 { x } else { d }, if y > 0.0 { y } else { d * 0.6 }, if z > 0.0 { z } else { d }]
+        size_or_radius(self.bp.size, radius)
     }
+}
+
+/// `size` with its missing axes derived from a collision radius (m).
+pub fn size_or_radius(size: [f32; 3], radius: f32) -> [f32; 3] {
+    let d = (radius * 2.0).max(0.2);
+    let [x, y, z] = size;
+    let x = if x > 0.0 {
+        x
+    } else if z > 0.0 {
+        z
+    } else {
+        d
+    };
+    [x, if y > 0.0 { y } else { d * 0.6 }, if z > 0.0 { z } else { x }]
 }
 
 // ---------------------------------------------------------------------------------------------

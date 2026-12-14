@@ -310,6 +310,11 @@ pub fn measure(
         decals.observe(&w);
         frame(&w, &mut interp);
     }
+    // Only `unit` dies: units it spawned (XEB0204's pod) leave silently.
+    let others: Vec<u32> = w.units().map(|u| u.id).filter(|&id| id != me).collect();
+    for id in others {
+        w.script_destroy_unit(id);
+    }
     super::set_audit(true);
     kill(&mut w, me);
     let mut fired: Vec<Fired> = Vec::new();
