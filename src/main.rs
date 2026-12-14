@@ -138,6 +138,7 @@ mod nuke_fx;
 mod pack_lint;
 mod pad_input;
 mod pad_match;
+mod panel_blur;
 mod pathfinding;
 mod pending_orders;
 mod perf_budget;

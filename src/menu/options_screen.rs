@@ -1148,6 +1148,7 @@ impl MenuState {
                         settings::HudFinish::Solid => tr("ui.opt.finish_solid", "SOLID"),
                         settings::HudFinish::LiquidGlass => tr("ui.opt.finish_glass", "LIQUID GLASS"),
                         settings::HudFinish::FrostedIce => tr("ui.opt.finish_frost", "FROSTED ICE"),
+                        settings::HudFinish::Clean => tr("ui.opt.finish_clean", "CLEAN"),
                     },
                     OptRow::UiFont => match d.ui_font {
                         settings::UiFont::Noto => tr("ui.opt.font_noto", "NOTO SANS"),

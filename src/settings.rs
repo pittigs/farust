@@ -235,25 +235,28 @@ impl UiFont {
 }
 
 /// Phase 261: Modern HUD surface finish (`solid`, `liquid-glass` = default,
-/// `frosted-ice`). Classic theme always renders solid. Liquid glass is a
-/// deep-tinted translucent fill with an icy top edge (no backdrop-blur pass);
-/// see Phase 261 in `docs/PLAN.md`.
+/// `frosted-ice`). Phase 263 adds `clean`: the Clean design language's
+/// neutral tint (`data/ui/clean.toml`: `#17191C` at 0.78 over an 18 px
+/// backdrop blur, hairline edge, no top highlight). Classic theme always
+/// renders solid; see Phase 263 in `docs/PLAN.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudFinish {
     Solid,
     #[default]
     LiquidGlass,
     FrostedIce,
+    Clean,
 }
 
 impl HudFinish {
-    pub const ALL: [HudFinish; 3] = [Self::Solid, Self::LiquidGlass, Self::FrostedIce];
+    pub const ALL: [HudFinish; 4] = [Self::Solid, Self::LiquidGlass, Self::FrostedIce, Self::Clean];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Solid => "solid",
             Self::LiquidGlass => "liquid-glass",
             Self::FrostedIce => "frosted-ice",
+            Self::Clean => "clean",
         }
     }
 
@@ -262,8 +265,14 @@ impl HudFinish {
             "solid" => Some(Self::Solid),
             "liquid-glass" | "liquid" | "glass" => Some(Self::LiquidGlass),
             "frosted-ice" | "frosted" | "ice" => Some(Self::FrostedIce),
+            "clean" => Some(Self::Clean),
             _ => None,
         }
+    }
+
+    /// Whether this finish asks for the Phase 263 backdrop blur (Modern only).
+    pub fn uses_blur(self) -> bool {
+        matches!(self, Self::Clean | Self::LiquidGlass | Self::FrostedIce)
     }
 
     /// Panel fill / border / top-edge highlight for this finish.
@@ -272,7 +281,17 @@ impl HudFinish {
             Self::Solid => ([0.04, 0.06, 0.10, 0.86], [0.30, 0.44, 0.64, 0.95], [0.0, 0.0, 0.0, 0.0]),
             Self::LiquidGlass => ([0.03, 0.06, 0.09, 0.85], [0.72, 0.88, 1.0, 0.62], [1.0, 1.0, 1.0, 0.34]),
             Self::FrostedIce => ([0.05, 0.10, 0.14, 0.87], [0.82, 0.94, 1.0, 0.72], [1.0, 1.0, 1.0, 0.48]),
+            // Clean: neutral tint #17191C at 0.78, hairline white edge, no highlight.
+            Self::Clean => ([0.090, 0.098, 0.110, 0.78], [0.92, 0.93, 0.95, 0.35], [0.0, 0.0, 0.0, 0.0]),
         }
+    }
+
+    /// The same tint drawn solid (alpha 1) when blur cannot run; text
+    /// contrast then holds exactly as on the solid surface.
+    pub fn solid_fallback_colors(self) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        let (mut fill, brd, hi) = self.panel_colors();
+        fill[3] = 1.0;
+        (fill, brd, hi)
     }
 }
 
@@ -901,7 +920,7 @@ impl Settings {
             "ui_theme" => self.ui_theme = UiTheme::parse(v).ok_or_else(|| format!("'{v}' is not modern/classic"))?,
             "hud_finish" => {
                 self.hud_finish =
-                    HudFinish::parse(v).ok_or_else(|| format!("'{v}' is not solid/liquid-glass/frosted-ice"))?
+                    HudFinish::parse(v).ok_or_else(|| format!("'{v}' is not solid/liquid-glass/frosted-ice/clean"))?
             }
             "ui_font" => self.ui_font = UiFont::parse(v).ok_or_else(|| format!("'{v}' is not noto/fa"))?,
             "language" => self.language = validate_language(v)?,
@@ -1937,6 +1956,27 @@ pub fn ui_font() -> UiFont {
 /// Phase 261: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
 pub fn hud_finish() -> HudFinish {
     effective().hud_finish
+}
+
+/// Phase 263: set by the renderer once the adapter is known (whether the
+/// LDR target format is filterable). Defaults to supported; headless CPU
+/// paths never draw, so the default cannot change their behaviour.
+static PANEL_BLUR_SUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_panel_blur_supported(supported: bool) {
+    PANEL_BLUR_SUPPORTED.store(supported, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Phase 263: whether panel backdrop blur runs this frame (Modern only;
+/// solid fallback at the LOW/MINIMUM preset or without adapter support).
+pub fn panel_blur_active(classic: bool) -> bool {
+    let s = effective();
+    crate::panel_blur::blur_active(
+        s.hud_finish,
+        classic,
+        crate::first_run::GraphicsPreset::matching(&s),
+        PANEL_BLUR_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// Active localization language (`FARUST_LANG` env var overrides `settings.ini`, default `"us"`).

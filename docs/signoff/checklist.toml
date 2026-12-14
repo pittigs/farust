@@ -1959,3 +1959,15 @@ options = ["dark only until Phase 268 (recommended)", "light with Clean from the
 source = "Phase 262: light theme timing; tokens cover both either way."
 state = "open"
 note = ""
+
+[[item]]
+id = "p263-clean-blur"
+phase = 263
+faction = "all"
+area = "hud"
+kind = "look"
+look = "Check the clean finish in a match: panels show the blurred field behind them with the neutral tint and a hairline edge; text stays readable on the brightest and darkest maps."
+how = "Set Options -> Interface -> HUD Finish to CLEAN (or FARUST_HUD_FINISH=clean), play on a bright snow map and a dark map with a unit selected so the dock shows; compare with SOLID."
+source = "Phase 263: backdrop blur for clean/liquid-glass/frosted-ice (Modern only); solid fallback at LOW and on unsupported adapters."
+state = "open"
+note = ""

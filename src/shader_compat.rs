@@ -38,6 +38,7 @@ pub(crate) fn shipped_shaders() -> Vec<(String, String)> {
     push("tonemap", viewer::TONEMAP_SHADER_WGSL.to_string());
     push("fxaa", viewer::FXAA_SHADER_WGSL.to_string());
     push("hud", viewer::HUD_SHADER_WGSL.to_string());
+    push("panel blur", viewer::PANEL_BLUR_SHADER_WGSL.to_string());
     push("menus / ui_kit", crate::ui_kit::UI_SHADER.to_string());
     for shadows in [false, true] {
         let tag = if shadows { "shadows on" } else { "shadows off" };
@@ -401,7 +402,7 @@ mod tests {
             ("shadows.rs", 1),
             ("shield_fx.rs", 2),
             ("ui_kit.rs", 1),
-            ("viewer.rs", 13),
+            ("viewer.rs", 14),
             ("water.rs", 1),
         ]
         .iter()

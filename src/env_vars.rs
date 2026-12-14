@@ -46,7 +46,12 @@ pub const ENV_VARS: &[EnvVar] = &[
     // --- player-relevant: Options rows -------------------------------------------------
     player("FARUST_LANG", "language", ("fr", "fr"), "UI language code (us, de, fr, ...)"),
     player("FARUST_UI_THEME", "ui_theme", ("classic", "classic"), "modern or classic (FA console layout)"),
-    player("FARUST_HUD_FINISH", "hud_finish", ("solid", "solid"), "solid, liquid-glass or frosted-ice (Phase 261)"),
+    player(
+        "FARUST_HUD_FINISH",
+        "hud_finish",
+        ("solid", "solid"),
+        "solid, liquid-glass, frosted-ice or clean (Phase 261/263)",
+    ),
     player(
         "FARUST_UI_FONT",
         "ui_font",

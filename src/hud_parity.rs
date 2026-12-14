@@ -150,12 +150,29 @@ impl Draw<'_> {
                 self.outline([r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0], 1.0, p.border_inner);
             }
             None => {
-                // Phase 261: Modern finish (solid / liquid-glass / frosted-ice).
-                let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
-                self.bg(r, fill);
-                self.outline(r, 1.2, brd);
-                if hi[3] > 0.0 {
-                    self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                // Phase 261/263: Modern finish (see HudBufs::panel in hud.rs).
+                let finish = crate::settings::hud_finish();
+                if crate::settings::panel_blur_active(false) {
+                    let (fill, brd, hi) = finish.panel_colors();
+                    crate::hud::record_blur_panel(r, fill);
+                    self.outline(r, 1.2, brd);
+                    if hi[3] > 0.0 {
+                        self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                    }
+                } else if finish.uses_blur() {
+                    let (fill, brd, hi) = finish.solid_fallback_colors();
+                    self.bg(r, fill);
+                    self.outline(r, 1.2, brd);
+                    if hi[3] > 0.0 {
+                        self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                    }
+                } else {
+                    let (fill, brd, hi) = finish.panel_colors();
+                    self.bg(r, fill);
+                    self.outline(r, 1.2, brd);
+                    if hi[3] > 0.0 {
+                        self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                    }
                 }
             }
         }

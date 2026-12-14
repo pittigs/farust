@@ -35,6 +35,12 @@ pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Fl
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const BLOOM_MIPS: usize = 5;
 
+/// Phase 263: whether the adapter can filter the LDR target format (the
+/// only capability the panel backdrop blur needs beyond device creation).
+pub(crate) fn panel_blur_supported(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> bool {
+    adapter.get_texture_format_features(format).flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
+}
+
 /// Returns whether the adapter supports 4x MSAA + resolve on the `Rgba16Float` HDR target.
 pub(crate) fn hdr_msaa4_supported(adapter: &wgpu::Adapter) -> bool {
     let flags = adapter.get_texture_format_features(HDR_FORMAT).flags;
@@ -1028,6 +1034,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return tex * in.color;
 }
 
+// Phase 263: a panel fill over the blurred backdrop. `t_hud` is the blur
+// chain (target size / 4); the tint is the vertex colour, mixed at its alpha.
+@fragment
+fn fs_panel_blur(in: VsOut) -> @location(0) vec4<f32> {
+    let dims = max(vec2<f32>(textureDimensions(t_hud)), vec2<f32>(1.0));
+    let uv = clamp(in.clip_pos.xy / (dims * 4.0), vec2<f32>(0.0), vec2<f32>(1.0));
+    let blurred = textureSample(t_hud, s_hud, uv).rgb;
+    return vec4<f32>(mix(blurred, in.color.rgb, in.color.a), 1.0);
+}
+
 // Phase 141: FA strategic icons are greyscale; mid-grey stands for the army colour. Overlay
 // blend in display (gamma) space like FA's D3D9 path: black stays black, white stays white,
 // 0x80 becomes exactly the army colour (`in.color.rgb`, which the other HUD elements output
@@ -1693,6 +1709,72 @@ fn fs_fxaa(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Phase 263: panel backdrop blur. Downsample the tonemapped scene to
+/// quarter resolution, then a separable 9-tap Gaussian (sigma from
+/// `panel_blur::sigma_chain_px`); the HUD panel entry tints the result.
+pub(crate) const PANEL_BLUR_SHADER_WGSL: &str = r#"
+struct PostUniforms {
+    params0: vec4<f32>,
+    params1: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> p: PostUniforms;
+@group(0) @binding(1) var t_src: texture_2d<f32>;
+@group(0) @binding(2) var s_lin: sampler;
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> VsOut {
+    let x = f32(i32(vid & 1u) * 4 - 1);
+    let y = f32(i32((vid >> 1u) & 1u) * 4 - 1);
+    var out: VsOut;
+    out.clip_pos = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_copy(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(t_src, s_lin, in.uv);
+}
+
+@fragment
+fn fs_down(in: VsOut) -> @location(0) vec4<f32> {
+    let dims = max(vec2<f32>(textureDimensions(t_src)), vec2<f32>(1.0));
+    let tx = 1.0 / dims;
+    var c = textureSample(t_src, s_lin, in.uv + vec2<f32>(-0.5, -0.5) * tx).rgb;
+    c += textureSample(t_src, s_lin, in.uv + vec2<f32>(0.5, -0.5) * tx).rgb;
+    c += textureSample(t_src, s_lin, in.uv + vec2<f32>(-0.5, 0.5) * tx).rgb;
+    c += textureSample(t_src, s_lin, in.uv + vec2<f32>(0.5, 0.5) * tx).rgb;
+    return vec4<f32>(c * 0.25, 1.0);
+}
+
+fn gauss(uv: vec2<f32>, dir: vec2<f32>) -> vec3<f32> {
+    let dims = max(vec2<f32>(textureDimensions(t_src)), vec2<f32>(1.0));
+    let step = dir / dims;
+    var c = textureSample(t_src, s_lin, uv).rgb * 0.227027;
+    c += textureSample(t_src, s_lin, uv + step * 1.3846153).rgb * 0.3162162;
+    c += textureSample(t_src, s_lin, uv - step * 1.3846153).rgb * 0.3162162;
+    c += textureSample(t_src, s_lin, uv + step * 3.2307692).rgb * 0.0702703;
+    c += textureSample(t_src, s_lin, uv - step * 3.2307692).rgb * 0.0702703;
+    return c;
+}
+
+@fragment
+fn fs_blur_h(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(gauss(in.uv, vec2<f32>(1.0, 0.0)), 1.0);
+}
+
+@fragment
+fn fs_blur_v(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(gauss(in.uv, vec2<f32>(0.0, 1.0)), 1.0);
+}
+"#;
+
 /// Owned offscreen HDR, depth, bloom mip chain, and optional FXAA LDR render targets.
 struct PostTargets {
     width: u32,
@@ -1708,6 +1790,22 @@ struct PostTargets {
     tonemap_bg: wgpu::BindGroup,
     /// Present when `active_aa == AaMode::Fxaa`: `(ldr_srgb_luma_view, fxaa_sample_bg)`.
     fxaa: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// Phase 263: LDR scene copy + quarter-res blur ping-pong and their bind
+    /// groups `(down, blur_h, blur_v, copy)` plus the HUD panel bind group.
+    blur: BlurTargets,
+}
+
+/// Phase 263 targets (always allocated; the passes run only when a blur
+/// panel is drawn, so the cost is the texture memory alone).
+struct BlurTargets {
+    ldr_view: wgpu::TextureView,
+    blur_a_view: wgpu::TextureView,
+    blur_b_view: wgpu::TextureView,
+    down_bg: wgpu::BindGroup,
+    blur_h_bg: wgpu::BindGroup,
+    blur_v_bg: wgpu::BindGroup,
+    copy_bg: wgpu::BindGroup,
+    panel_bg: wgpu::BindGroup,
 }
 
 /// 3D HDR scene pipelines whose `multisample.count` depends on `AaMode` (`1` or `4`).
@@ -1901,6 +1999,13 @@ pub(crate) struct GpuSceneResources {
     tonemap_direct_pipeline: wgpu::RenderPipeline,
     tonemap_fxaa_prep_pipeline: wgpu::RenderPipeline,
     fxaa_pipeline: wgpu::RenderPipeline,
+    /// Phase 263: panel backdrop-blur pipelines.
+    blur_down_pipeline: wgpu::RenderPipeline,
+    blur_h_pipeline: wgpu::RenderPipeline,
+    blur_v_pipeline: wgpu::RenderPipeline,
+    ldr_copy_pipeline: wgpu::RenderPipeline,
+    panel_blur_pipeline: wgpu::RenderPipeline,
+    target_format: wgpu::TextureFormat,
 
     /// Saved layouts/shaders so switching `AaMode` (`1` <-> `4` MSAA) rebuilds only 3D pipelines.
     mat_pl: wgpu::PipelineLayout,
@@ -2070,6 +2175,8 @@ pub(crate) struct GpuSceneResources {
     hud_strat_icons: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     hud_minimap: Option<DynamicMeshBuf>,
     hud_bg: Option<DynamicMeshBuf>,
+    /// Phase 263: panel fills drawn over the blurred backdrop.
+    hud_blur: Option<DynamicMeshBuf>,
     hud_icons: Option<DynamicMeshBuf>,
     hud_text: Option<DynamicMeshBuf>,
     hud_ttf: Option<DynamicMeshBuf>,
@@ -2604,6 +2711,9 @@ fn create_post_targets(
     tonemap_bgl: &wgpu::BindGroupLayout,
     post_buf: &wgpu::Buffer,
     sampler_clamp: &wgpu::Sampler,
+    target_format: wgpu::TextureFormat,
+    hud_bgl: &wgpu::BindGroupLayout,
+    uniform_buf: &wgpu::Buffer,
 ) -> PostTargets {
     let w = width.max(1);
     let h = height.max(1);
@@ -2691,6 +2801,82 @@ fn create_post_targets(
         (ldr_view, bg)
     });
 
+    // Phase 263: LDR scene copy + quarter-resolution blur ping-pong.
+    let (_, ldr_view) = create_attachment(
+        device,
+        w,
+        h,
+        target_format,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        "panel_blur_ldr",
+    );
+    let (bw, bh) = crate::panel_blur::chain_size(w, h);
+    let (_, blur_a_view) = create_attachment(
+        device,
+        bw,
+        bh,
+        target_format,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        "panel_blur_a",
+    );
+    let (_, blur_b_view) = create_attachment(
+        device,
+        bw,
+        bh,
+        target_format,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        "panel_blur_b",
+    );
+    let blur = BlurTargets {
+        down_bg: create_post_single_bg(
+            device,
+            post_single_bgl,
+            post_buf,
+            &ldr_view,
+            sampler_clamp,
+            "panel_blur_down_bg",
+        ),
+        blur_h_bg: create_post_single_bg(
+            device,
+            post_single_bgl,
+            post_buf,
+            &blur_a_view,
+            sampler_clamp,
+            "panel_blur_h_bg",
+        ),
+        blur_v_bg: create_post_single_bg(
+            device,
+            post_single_bgl,
+            post_buf,
+            &blur_b_view,
+            sampler_clamp,
+            "panel_blur_v_bg",
+        ),
+        copy_bg: create_post_single_bg(
+            device,
+            post_single_bgl,
+            post_buf,
+            &ldr_view,
+            sampler_clamp,
+            "panel_blur_copy_bg",
+        ),
+        panel_bg: device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("panel_blur_panel_bg"),
+            layout: hud_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&blur_a_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler_clamp) },
+            ],
+        }),
+        ldr_view,
+        blur_a_view,
+        blur_b_view,
+    };
+
     PostTargets {
         width: w,
         height: h,
@@ -2702,6 +2888,7 @@ fn create_post_targets(
         bloom_src_bgs,
         tonemap_bg,
         fxaa,
+        blur,
     }
 }
 
@@ -4924,6 +5111,48 @@ impl GpuSceneResources {
             target_format,
             wgpu::BlendState::REPLACE,
         );
+        // Phase 263: panel backdrop-blur fullscreen pipelines.
+        let panel_blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("farust_panel_blur_shader"),
+            source: wgpu::ShaderSource::Wgsl(PANEL_BLUR_SHADER_WGSL.into()),
+        });
+        let blur_down_pipeline = create_fullscreen_pipeline(
+            device,
+            "panel_blur_down_pipeline",
+            &post_single_pl,
+            &panel_blur_shader,
+            "fs_down",
+            target_format,
+            wgpu::BlendState::REPLACE,
+        );
+        let blur_h_pipeline = create_fullscreen_pipeline(
+            device,
+            "panel_blur_h_pipeline",
+            &post_single_pl,
+            &panel_blur_shader,
+            "fs_blur_h",
+            target_format,
+            wgpu::BlendState::REPLACE,
+        );
+        let blur_v_pipeline = create_fullscreen_pipeline(
+            device,
+            "panel_blur_v_pipeline",
+            &post_single_pl,
+            &panel_blur_shader,
+            "fs_blur_v",
+            target_format,
+            wgpu::BlendState::REPLACE,
+        );
+        let ldr_copy_pipeline = create_fullscreen_pipeline(
+            device,
+            "panel_blur_copy_pipeline",
+            &post_single_pl,
+            &panel_blur_shader,
+            "fs_copy",
+            target_format,
+            wgpu::BlendState::REPLACE,
+        );
+
         let post = create_post_targets(
             device,
             width,
@@ -4933,6 +5162,9 @@ impl GpuSceneResources {
             &tonemap_bgl,
             &post_uniform_buf,
             &sampler_clamp,
+            target_format,
+            &bind_group_layout,
+            &uniform_buf,
         );
 
         // LDR 2D HUD pipeline (composited on top of tonemapped/anti-aliased output, 1x, no depth)
@@ -4955,6 +5187,32 @@ impl GpuSceneResources {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        // Phase 263: panel fills over the blurred backdrop (tints replace).
+        let panel_blur_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("panel_blur_pipeline"),
+            layout: Some(&decal_pl),
+            vertex: wgpu::VertexState {
+                module: &hud_shader,
+                entry_point: Some("vs_main"),
+                buffers: std::slice::from_ref(&hud_vertex_layout),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &hud_shader,
+                entry_point: Some("fs_panel_blur"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -5091,6 +5349,12 @@ impl GpuSceneResources {
             tonemap_direct_pipeline,
             tonemap_fxaa_prep_pipeline,
             fxaa_pipeline,
+            blur_down_pipeline,
+            blur_h_pipeline,
+            blur_v_pipeline,
+            ldr_copy_pipeline,
+            panel_blur_pipeline,
+            target_format,
             mat_pl,
             decal_pl,
             decal_shadow_pl,
@@ -5209,6 +5473,7 @@ impl GpuSceneResources {
             hud_strat_icons: None,
             hud_minimap: None,
             hud_bg: None,
+            hud_blur: None,
             hud_icons: None,
             hud_text: None,
             hud_ttf: None,
@@ -5814,6 +6079,11 @@ impl GpuSceneResources {
             img,
             "hud_font_tex",
         );
+    }
+
+    /// Phase 263: panel fills drawn over the blurred backdrop.
+    pub(crate) fn set_hud_blur(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {
+        DynamicMeshBuf::upload(&mut self.hud_blur, device, &self.queue, verts, indices, "hud_blur");
     }
 
     pub(crate) fn set_hud_ttf(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {
@@ -6570,6 +6840,9 @@ impl GpuSceneResources {
             &self.tonemap_bgl,
             &self.post_uniform_buf,
             &self.sampler_clamp,
+            self.target_format,
+            &self.bind_group_layout,
+            &self.uniform_buf,
         );
         if let Some(wg) = self.water2.as_mut() {
             let shared = crate::water::WaterShared {
@@ -6611,6 +6884,9 @@ impl GpuSceneResources {
                 &self.tonemap_bgl,
                 &self.post_uniform_buf,
                 &self.sampler_clamp,
+                self.target_format,
+                &self.bind_group_layout,
+                &self.uniform_buf,
             );
         }
     }
@@ -7328,6 +7604,9 @@ impl GpuSceneResources {
 
         // Pass 3: Bloom bright-pass -> downsampled mip chain -> additive tent upsample
         let run_bloom = self.bloom_strength > 0.0 && !self.post.bloom_views.is_empty();
+        let hud_blur_panels = self.hud_blur.as_ref().and_then(DynamicMeshBuf::active);
+        let run_panel_blur = hud_blur_panels.is_some();
+        let scene_view: &wgpu::TextureView = if run_panel_blur { &self.post.blur.ldr_view } else { target_view };
         let hud_minimap = self.hud_minimap.as_ref().and_then(DynamicMeshBuf::active);
         let hud_bg = self.hud_bg.as_ref().and_then(DynamicMeshBuf::active);
         let hud_icons = self.hud_icons.as_ref().and_then(DynamicMeshBuf::active);
@@ -7335,6 +7614,7 @@ impl GpuSceneResources {
         let hud_ttf = self.hud_ttf.as_ref().and_then(DynamicMeshBuf::active);
         let hud_glyph = self.hud_glyph.as_ref().and_then(DynamicMeshBuf::active);
         let has_hud = self.hud_strat_icons.is_some()
+            || hud_blur_panels.is_some()
             || hud_minimap.is_some()
             || hud_bg.is_some()
             || hud_icons.is_some()
@@ -7442,7 +7722,7 @@ impl GpuSceneResources {
                 let mut fpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("fxaa_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target_view,
+                        view: scene_view,
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -7461,7 +7741,7 @@ impl GpuSceneResources {
             let mut tpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tonemap_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
+                    view: scene_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -7475,6 +7755,39 @@ impl GpuSceneResources {
             tpass.set_pipeline(&self.tonemap_direct_pipeline);
             tpass.set_bind_group(0, &self.post.tonemap_bg, &[]);
             tpass.draw(0..3, 0..1);
+        }
+
+        // Phase 263: blur the LDR scene, then copy it to the target. The blur
+        // source is the scene only (no HUD), so panels never blur themselves.
+        if run_panel_blur {
+            let blur = &self.post.blur;
+            let pass = |encoder: &mut wgpu::CommandEncoder,
+                        label: &str,
+                        view: &wgpu::TextureView,
+                        pipe: &wgpu::RenderPipeline,
+                        bg: &wgpu::BindGroup| {
+                let mut bp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                bp.set_pipeline(pipe);
+                bp.set_bind_group(0, bg, &[]);
+                bp.draw(0..3, 0..1);
+            };
+            pass(encoder, "panel_blur_down", &blur.blur_a_view, &self.blur_down_pipeline, &blur.down_bg);
+            pass(encoder, "panel_blur_h", &blur.blur_b_view, &self.blur_h_pipeline, &blur.blur_h_bg);
+            pass(encoder, "panel_blur_v", &blur.blur_a_view, &self.blur_v_pipeline, &blur.blur_v_bg);
+            pass(encoder, "panel_blur_copy", target_view, &self.ldr_copy_pipeline, &blur.copy_bg);
         }
 
         // Pass 5: LDR 2D HUD Pass (composited crisp on top after tonemapping & FXAA)
@@ -7509,6 +7822,15 @@ impl GpuSceneResources {
                     st.add(n, 1);
                     hpass.draw_indexed(0..n, 0, 0..1);
                 }
+            }
+            if let Some((vb, ib, n)) = hud_blur_panels {
+                hpass.set_pipeline(&self.panel_blur_pipeline);
+                hpass.set_bind_group(0, &self.post.blur.panel_bg, &[]);
+                hpass.set_vertex_buffer(0, vb.slice(..));
+                hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(n, 1);
+                hpass.draw_indexed(0..n, 0, 0..1);
+                hpass.set_pipeline(&self.hud_pipeline);
             }
             if let Some((vb, ib, n)) = hud_bg {
                 hpass.set_bind_group(0, &self.overlay_bind_group, &[]);
