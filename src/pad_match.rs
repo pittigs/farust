@@ -633,11 +633,15 @@ pub fn draw_radial(d: &mut Draw, s: &PlaySession) {
         {
             d.text(rect[0] + 4.0, y + 12.0, 10.0, hot, &label, box_w - 8.0, [0.88, 0.91, 0.93, 1.0]);
         } else {
-            let lw = d.measure(&label, 11.5, true).min(box_w - 8.0);
+            // A long category name shrinks (to 9.5 px at most) before it is shortened.
+            let full = d.measure(&label, 11.5, true);
+            let px = if full > box_w - 8.0 { ((11.5 * (box_w - 8.0) / full) * 2.0).floor() / 2.0 } else { 11.5 };
+            let px = px.clamp(9.5, 11.5);
+            let lw = d.measure(&label, px, true).min(box_w - 8.0);
             d.text(
                 x - lw * 0.5,
-                y - 6.0,
-                11.5,
+                y - 6.0 + (11.5 - px) * 0.5,
+                px,
                 true,
                 &label,
                 box_w - 8.0,

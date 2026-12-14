@@ -886,6 +886,18 @@ struct MenuState {
 }
 
 impl MenuState {
+    /// Reloads the interface fonts when the active settings ask for another typeface
+    /// (`ui_font`, or the theme: Classic always asks for the FA fonts). `true` when they
+    /// were reloaded (the window then rebuilds its glyph atlas).
+    pub(crate) fn sync_fonts(&mut self) -> bool {
+        let want = settings::ui_font();
+        if self.fonts.requested() == want {
+            return false;
+        }
+        self.fonts = Fonts::load_with(&self.game_dir, want);
+        true
+    }
+
     fn new(game_dir: &Path, opts: &MenuOptions) -> Result<Self, String> {
         let mut timings = StartupTimings::default();
         let t_stage = Instant::now();
@@ -2885,9 +2897,9 @@ impl MenuState {
         out.push((f.footer_button(0, false, 150.0), Action::BackToMain));
         out.push((f.footer_button(1, false, 150.0), Action::RefreshReplays));
         if has_sel {
-            out.push((f.footer_button(2, true, 155.0), Action::VerifyReplay));
-            out.push((f.footer_button(1, true, 155.0), Action::AnalyzeReplay));
-            out.push((f.footer_button(0, true, 155.0), Action::WatchReplay));
+            out.push((f.footer_button(2, true, 190.0), Action::VerifyReplay));
+            out.push((f.footer_button(1, true, 190.0), Action::AnalyzeReplay));
+            out.push((f.footer_button(0, true, 190.0), Action::WatchReplay));
         }
         out
     }
@@ -5504,6 +5516,9 @@ impl ApplicationHandler for ShellApp {
             }
             WindowEvent::RedrawRequested => {
                 let t_frame = Instant::now();
+                if self.state.sync_fonts() {
+                    gpu.reload_fonts(&self.state.fonts);
+                }
                 let mut canvas =
                     Canvas::new_scaled(pw, ph, ui_scale, &self.state.fonts, &self.state.images, self.hover);
                 self.state.draw(&mut canvas);

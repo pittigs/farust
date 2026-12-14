@@ -110,11 +110,30 @@ pub fn draw_all(
     sizes: &[(u32, u32)],
     each: &mut dyn FnMut(Shot),
 ) -> Result<usize, String> {
-    let game_dir = PathBuf::from("/nonexistent");
+    draw_all_in(Path::new("/nonexistent"), Some(thumb_w), only, langs, sizes, each)
+}
+
+/// [`draw_all`] with the game folder `game_dir`; `thumb_w: None` hands over the full frame
+/// (`--review`, never compared or approved).
+pub fn draw_all_in(
+    game_dir: &Path,
+    thumb_w: Option<u32>,
+    only: &[String],
+    langs: &[String],
+    sizes: &[(u32, u32)],
+    each: &mut dyn FnMut(Shot),
+) -> Result<usize, String> {
+    let game_dir = game_dir.to_path_buf();
     let mut n = 0usize;
     let mut shoot = |state: String, lang: String, size: (u32, u32), img: RgbaImage| {
-        let (tw, th) = thumb_size(size, thumb_w);
-        each(Shot { state, lang, size, thumb: downscale(&img, tw, th) });
+        let thumb = match thumb_w {
+            Some(w) => {
+                let (tw, th) = thumb_size(size, w);
+                downscale(&img, tw, th)
+            }
+            None => img,
+        };
+        each(Shot { state, lang, size, thumb });
         n += 1;
     };
     crate::menu::audit_states(&game_dir, only, langs, sizes, &mut |st| {
@@ -184,8 +203,9 @@ pub fn cmd_ui_snapshots(args: &[String]) -> Result<(), String> {
     }
     let write = args.iter().any(|a| a == "--write-approved");
     let check = args.iter().any(|a| a == "--check");
-    if write == check {
-        return Err("usage: farust ui-snapshots --check|--write-approved [--dir DIR] [--out DIR] [--screens ID,..] [--lang us,de] [--size WxH,..] [--width PX]".into());
+    let review = flag(args, "--review").map(PathBuf::from);
+    if usize::from(write) + usize::from(check) + usize::from(review.is_some()) != 1 {
+        return Err("usage: farust ui-snapshots --check|--write-approved|--review DIR [--game-dir DIR] [--dir DIR] [--out DIR] [--screens ID,..] [--lang us,de] [--size WxH,..] [--width PX]".into());
     }
     let dir = PathBuf::from(flag(args, "--dir").unwrap_or(APPROVED_DIR));
     let out = PathBuf::from(flag(args, "--out").unwrap_or("target/ui-snapshots"));
@@ -213,6 +233,9 @@ pub fn cmd_ui_snapshots(args: &[String]) -> Result<(), String> {
         Some(v) => v.parse().map_err(|_| format!("invalid --width '{v}'"))?,
         None => THUMB_W,
     };
+    if let Some(review) = review {
+        return review_stills(&review, flag(args, "--game-dir"), &only, &langs, &sizes);
+    }
     let full =
         only.is_empty() && flag(args, "--lang").is_none() && flag(args, "--size").is_none() && thumb_w == THUMB_W;
     let t0 = std::time::Instant::now();
@@ -323,6 +346,29 @@ pub fn cmd_ui_snapshots(args: &[String]) -> Result<(), String> {
             failures.join("\n  ")
         ))
     }
+}
+
+/// `--review DIR`: full-size, lossless stills of the wanted states for a review (evidence for
+/// a look change), drawn with `game_dir` (default: no FA install, like the approved set).
+fn review_stills(
+    out: &Path,
+    game_dir: Option<&str>,
+    only: &[String],
+    langs: &[String],
+    sizes: &[(u32, u32)],
+) -> Result<(), String> {
+    let gd = PathBuf::from(game_dir.unwrap_or("/nonexistent"));
+    let mut err: Option<String> = None;
+    let n = draw_all_in(&gd, None, only, langs, sizes, &mut |shot| {
+        if let Err(e) = save_rgb_png(&shot.thumb, &out.join(shot.rel_path())) {
+            err.get_or_insert(e);
+        }
+    })?;
+    if let Some(e) = err {
+        return Err(e);
+    }
+    println!("ui-snapshots: {n} review stills written to {} (game folder {})", out.display(), gd.display());
+    Ok(())
 }
 
 #[cfg(test)]

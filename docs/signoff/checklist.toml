@@ -1875,6 +1875,20 @@ source = "Phase 274: the default limits ship in code; the owner may want other v
 state = "open"
 note = ""
 
+[[item]]
+id = "p262-ui-font-noto"
+phase = 262
+faction = "all"
+area = "menus"
+kind = "look"
+look = "The interface font is Noto Sans: menus, options, skirmish setup and the match HUD read clean and calm, nothing is cut or overlapping, numbers line up; Options Interface Font switches back to the FA fonts."
+how = "Start the game (Noto Sans is the new default); look at the main menu, Options, Skirmish, then play a skirmish and open the team share panel. Try Options Interface Font (Noto Sans / FA fonts) and UI Theme Classic (always FA fonts)."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+reference = "docs/ui-font-noto/main_us_1x_after.png"
+source = "Interface font (Noto Sans), done ahead of Phase 262 / Arc AM: the owner's look check; stills in docs/ui-font-noto/."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]

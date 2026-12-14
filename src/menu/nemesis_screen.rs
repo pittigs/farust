@@ -329,8 +329,8 @@ impl MenuState {
                 out.push((b[2], n(NemAct::Delete)));
             }
         }
-        out.push((Rect::new(right.right() - 120.0, right.y + 3.0, 52.0, 24.0), n(NemAct::Scroll(-page))));
-        out.push((Rect::new(right.right() - 62.0, right.y + 3.0, 52.0, 24.0), n(NemAct::Scroll(page))));
+        out.push((Rect::new(right.right() - 140.0, right.y + 3.0, 64.0, 24.0), n(NemAct::Scroll(-page))));
+        out.push((Rect::new(right.right() - 72.0, right.y + 3.0, 64.0, 24.0), n(NemAct::Scroll(page))));
         if matches!(self.nemesis.report, ReportState::Ready(_)) && self.last_replay_index().is_some() {
             out.push((f.footer_button(0, true, 220.0), Action::Shell(ShellAct::WatchLast)));
         }

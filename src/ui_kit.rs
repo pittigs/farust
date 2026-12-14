@@ -1,7 +1,9 @@
 //! Phase 20 front-end UI kit shared by the main menu, options, replay browser and lobbies.
 //!
-//! - [`Fonts`]: glyph atlas baked from the FA install's TrueType fonts (`fonts/ARIAL*.TTF`,
-//!   `fonts/zeroes_3.ttf`) with a fallback to the HUD 3x5 glyph font.
+//! - [`Fonts`]: glyph atlas baked from the interface fonts: the bundled Noto Sans (`ui_font=noto`,
+//!   the default) or the FA install's TrueType fonts (`ui_font=fa` and the Classic theme:
+//!   `fonts/ARIAL*.TTF`, `fonts/zeroes_3.ttf`; Noto Sans when the install has none).
+//!   [`Fonts::fallback`] is the HUD 3x5 glyph font (tests).
 //! - [`ImageStore`]: named RGBA images (FA menu textures from `textures.scd`, map previews).
 //! - [`Canvas`]: immediate-mode 2D draw list (rects, text, images, widgets) in window pixels,
 //!   batched per texture in painter's order.
@@ -357,6 +359,91 @@ pub struct Fonts {
     /// Phase 175b: measured text widths per (font, size, string), shared by every menu
     /// frame (cleared when full; menu strings repeat every frame).
     measure_cache: std::sync::Mutex<std::collections::HashMap<u64, (String, f32)>>,
+    /// The typeface that was asked for (`settings::ui_font` at load time; the menu reloads
+    /// when it changes) and the one that drew ([`FontFamily`]).
+    requested: crate::settings::UiFont,
+    family: FontFamily,
+}
+
+/// The typeface a [`Fonts`] draws with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontFamily {
+    /// The bundled Noto Sans (Regular body, Bold bold, Medium titles).
+    Noto,
+    /// The FA install's Arial / Arial Bold / zeroes_3.
+    Fa,
+    /// The 3x5 HUD glyph font ([`Fonts::fallback`]).
+    Fallback3x5,
+}
+
+impl FontFamily {
+    /// Label in `ui-audit` reports and baselines.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Noto => "noto",
+            Self::Fa => "fa",
+            Self::Fallback3x5 => "fallback",
+        }
+    }
+}
+
+/// Body / bold / title pixel sizes baked into the atlas. Phase 90: the larger faces serve UI
+/// scales up to 200 %.
+const BODY_PX: [f32; 8] = [11.0, 13.0, 15.0, 17.0, 20.0, 24.0, 30.0, 36.0];
+const BOLD_PX: [f32; 8] = [12.0, 14.0, 16.0, 19.0, 22.0, 26.0, 32.0, 40.0];
+const TITLE_PX: [f32; 7] = [16.0, 20.0, 26.0, 34.0, 46.0, 60.0, 72.0];
+/// Noto Sans bakes the sizes the screens and the HUD use most at UI scale 1, 1.5 and 2 exactly
+/// (body 10 / 12 / 13 / 14, bold 10 / 11 / 13 ...), so the common labels are drawn 1:1
+/// instead of resampled from a neighbouring size.
+const NOTO_BODY_PX: [f32; 15] =
+    [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 17.0, 18.0, 20.0, 21.0, 24.0, 26.0, 28.0, 30.0, 36.0];
+const NOTO_BOLD_PX: [f32; 15] =
+    [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 19.0, 21.0, 22.0, 24.0, 26.0, 28.0, 32.0, 40.0];
+
+/// Line box of the Noto Sans body and bold faces, in em: the layout boxes of every screen
+/// were tuned for a line with this ascent and descent (Noto's own 1.069 / 0.293 leaves room
+/// for stacked Vietnamese accents the interface never draws, and would push every label
+/// 0.16 em down). Cap heights match (0.714 em), so sizes stay comparable.
+const NOTO_BODY_LINE: (f32, f32) = (0.905, 0.212);
+/// Line box of the Noto Sans title face, in em (the title boxes were tuned for this).
+const NOTO_TITLE_LINE: (f32, f32) = (0.756, 0.195);
+
+/// A baked atlas: image, faces, white texel.
+type BakedAtlas = (RgbaImage, Vec<(FontKind, AtlasFace)>, [f32; 2]);
+
+fn bake(specs: &[(FontKind, &Font, f32)]) -> BakedAtlas {
+    let atlas_specs: Vec<(&Font, f32)> = specs.iter().map(|(_, f, px)| (*f, *px)).collect();
+    let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 2048);
+    (atlas, specs.iter().map(|(k, _, _)| *k).zip(faces).collect(), white_uv)
+}
+
+fn face_specs<'f>(
+    (body_f, body_px): (&'f Font, &[f32]),
+    (bold_f, bold_px): (&'f Font, &[f32]),
+    title_f: &'f Font,
+) -> Vec<(FontKind, &'f Font, f32)> {
+    let mut specs: Vec<(FontKind, &Font, f32)> = Vec::new();
+    specs.extend(body_px.iter().map(|px| (FontKind::Body, body_f, *px)));
+    specs.extend(bold_px.iter().map(|px| (FontKind::Bold, bold_f, *px)));
+    specs.extend(TITLE_PX.iter().map(|px| (FontKind::Title, title_f, *px)));
+    specs
+}
+
+/// The Noto Sans atlas, baked once per process (it never changes).
+fn noto_atlas() -> Option<&'static BakedAtlas> {
+    static ATLAS: std::sync::OnceLock<Option<BakedAtlas>> = std::sync::OnceLock::new();
+    ATLAS
+        .get_or_init(|| {
+            let (mut regular, mut medium, mut bold) = glyphs::noto_ui_faces()?;
+            for (f, (asc, desc)) in
+                [(&mut regular, NOTO_BODY_LINE), (&mut bold, NOTO_BODY_LINE), (&mut medium, NOTO_TITLE_LINE)]
+            {
+                f.ascender = asc * f.units_per_em;
+                f.descender = -desc * f.units_per_em;
+            }
+            Some(bake(&face_specs((&regular, &NOTO_BODY_PX), (&bold, &NOTO_BOLD_PX), &medium)))
+        })
+        .as_ref()
 }
 
 /// Where a character's glyph comes from.
@@ -384,11 +471,61 @@ impl Fonts {
             supplements: glyphs::fallback_fonts(),
             glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
             measure_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            requested: crate::settings::UiFont::Noto,
+            family: FontFamily::Fallback3x5,
         }
     }
 
-    /// Bakes the FA install's fonts; falls back to the glyph font when they are missing.
+    fn from_baked(
+        (atlas, faces, white_uv): BakedAtlas,
+        requested: crate::settings::UiFont,
+        family: FontFamily,
+    ) -> Self {
+        Self {
+            atlas,
+            faces,
+            white_uv,
+            raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            fit_log: std::sync::Mutex::new(None),
+            supplements: glyphs::fallback_fonts(),
+            glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
+            measure_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            requested,
+            family,
+        }
+    }
+
+    /// The interface fonts the settings ask for ([`crate::settings::ui_font`]).
     pub fn load(game_dir: &Path) -> Self {
+        Self::load_with(game_dir, crate::settings::ui_font())
+    }
+
+    /// `noto`: the bundled Noto Sans. `fa`: the FA install's fonts, or Noto Sans when the
+    /// install has none (the 3x5 glyph font only if the bundled faces failed to parse).
+    pub fn load_with(game_dir: &Path, want: crate::settings::UiFont) -> Self {
+        if want == crate::settings::UiFont::Fa
+            && let Some(baked) = Self::bake_fa(game_dir)
+        {
+            return Self::from_baked(baked, want, FontFamily::Fa);
+        }
+        match noto_atlas() {
+            Some(baked) => Self::from_baked(baked.clone(), want, FontFamily::Noto),
+            None => Self { requested: want, ..Self::fallback() },
+        }
+    }
+
+    /// The typeface that was asked for when these fonts were loaded.
+    pub fn requested(&self) -> crate::settings::UiFont {
+        self.requested
+    }
+
+    /// The typeface that draws.
+    pub fn family(&self) -> FontFamily {
+        self.family
+    }
+
+    /// Bakes the FA install's fonts (`None` without `fonts/ARIAL.TTF`).
+    fn bake_fa(game_dir: &Path) -> Option<BakedAtlas> {
         let dir = game_dir.join("fonts");
         let files: Vec<_> =
             std::fs::read_dir(&dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
@@ -397,36 +534,12 @@ impl Fonts {
                 files.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name)))?;
             Font::parse(std::fs::read(p).ok()?).ok()
         };
-        let Some(body_f) = load("ARIAL.TTF") else {
-            return Self::fallback();
-        };
+        let body_f = load("ARIAL.TTF")?;
         let bold_f = load("ARIALBD.TTF");
         let title_f = load("zeroes_3.ttf");
         let bold_ref = bold_f.as_ref().unwrap_or(&body_f);
         let title_ref = title_f.as_ref().unwrap_or(bold_ref);
-        let mut specs: Vec<(FontKind, &Font, f32)> = Vec::new();
-        // Phase 90: the larger faces serve UI scales up to 200 %.
-        for px in [11.0, 13.0, 15.0, 17.0, 20.0, 24.0, 30.0, 36.0] {
-            specs.push((FontKind::Body, &body_f, px));
-        }
-        for px in [12.0, 14.0, 16.0, 19.0, 22.0, 26.0, 32.0, 40.0] {
-            specs.push((FontKind::Bold, bold_ref, px));
-        }
-        for px in [16.0, 20.0, 26.0, 34.0, 46.0, 60.0, 72.0] {
-            specs.push((FontKind::Title, title_ref, px));
-        }
-        let atlas_specs: Vec<(&Font, f32)> = specs.iter().map(|(_, f, px)| (*f, *px)).collect();
-        let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 2048);
-        Self {
-            atlas,
-            faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(),
-            white_uv,
-            raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
-            fit_log: std::sync::Mutex::new(None),
-            supplements: glyphs::fallback_fonts(),
-            glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
-            measure_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
-        }
+        Some(bake(&face_specs((&body_f, &BODY_PX), (bold_ref, &BOLD_PX), title_ref)))
     }
 
     pub fn white_uv(&self) -> [f32; 2] {
@@ -738,11 +851,6 @@ impl Fonts {
     /// Phase 168: the full string `shown` was truncated from, while the fit log is on.
     pub fn fitted_from(&self, shown: &str) -> Option<String> {
         self.fit_log.lock().ok()?.as_ref()?.get(shown).cloned()
-    }
-
-    /// Whether the TrueType faces are loaded (`false`: the 3x5 HUD glyph fallback).
-    pub fn is_fallback(&self) -> bool {
-        self.faces.is_empty()
     }
 }
 
@@ -2678,6 +2786,40 @@ mod tests {
                 .all(|b| b.idx.len() % 6 == 0 && b.verts.iter().all(|v| v.pos.iter().all(|p| p.is_finite())))
         );
         assert_eq!(fonts.measure(body(14.0), "ABC"), 3.0 * 4.0 * 2.0);
+    }
+
+    #[test]
+    fn noto_draws_without_the_fa_install() {
+        let t0 = std::time::Instant::now();
+        let nowhere = Path::new("/nonexistent");
+        for want in crate::settings::UiFont::ALL {
+            let f = Fonts::load_with(nowhere, want);
+            assert_eq!((f.family(), f.requested()), (FontFamily::Noto, want), "no install: Noto for {want:?}");
+            assert!(!f.faces.is_empty());
+        }
+        let f = Fonts::load_with(nowhere, crate::settings::UiFont::Noto);
+        let used = (0..f.atlas.height as usize)
+            .rev()
+            .find(|y| {
+                (0..f.atlas.width as usize).any(|x| f.atlas.pixels[(y * f.atlas.width as usize + x) * 4 + 3] != 0)
+            })
+            .unwrap_or(0);
+        eprintln!("noto atlas {}x{} ({used} rows used) in {:?}", f.atlas.width, f.atlas.height, t0.elapsed());
+        assert!(f.atlas.width <= 2048 && f.atlas.height <= 4096, "{}x{}", f.atlas.width, f.atlas.height);
+        // Every face draws Latin, German, Polish, Czech and Russian letters itself.
+        for st in [body(13.0), bold(13.0), title(34.0)] {
+            assert!(f.missing_glyphs(st, "Größe ŁÓDŹ Příliš Шрифт €").is_empty());
+            let face = f.face(st.font, st.px).expect("face");
+            assert!("AäłřЖ€".chars().all(|c| face.has(c)), "{st:?}");
+        }
+        // Tabular figures: the economy bar's numbers line up.
+        let w0 = f.measure(body(14.0), "0");
+        assert!("123456789".chars().all(|c| (f.measure(body(14.0), &c.to_string()) - w0).abs() < 1e-3));
+        // The layout line box (cap height as before, baseline at 0.905 em).
+        assert!((f.line_height(body(13.0)) - 13.0 * (0.905 + 0.212)).abs() < 0.01);
+        // Bold is heavier and a little wider; CJK still comes from the fallback subset.
+        assert!(f.measure(bold(14.0), "Interface") > f.measure(body(14.0), "Interface"));
+        assert!(f.missing_glyphs(body(14.0), "设置 설정").is_empty());
     }
 }
 

@@ -22,7 +22,9 @@ Severity: **S1** blocks a task, **S2** hard to read or use, **S3** polish. Statu
 
 ## Baseline (CI gate)
 
-`docs/ui-audit/baseline.json`, fallback font (`FA_PATH=/nonexistent`, as on CI), all
+`docs/ui-audit/baseline.json`, no FA install (`FA_PATH=/nonexistent`, as on CI): since the
+interface font change (2026-12-14) that draws with the bundled Noto Sans (`fonts=noto`), the
+same font players see by default; before it was the 3×5 fallback font (`fonts=fallback`). All
 languages, all sizes (three since Phase 176), pseudo on. CI fails when a count goes **up**; a phase that fixes
 findings lowers the baseline with `--write-baseline`. `untranslated_content` is reported
 but not gated (it grows with every content phase; see U-25).
@@ -114,6 +116,7 @@ ru 682, cn / tw / kr 681 each.
 | U-36 | HUD (spectate / replay with F1 or the pad overlay) | The caster score graph, the 3×5 observer panel and the PiP drew half beside the F1 hotkey overlay and the gamepad overlay, so they looked as if they were on top of it | `farust play --snapshot` with `FARUST_SNAPSHOT_PAD=overlay`, by eye | z-order: modal overlays hide what they touch | S2 | fixed (Phase 176: panels that touch an open modal overlay are not drawn; `hud::tests::hotkey_overlay_hides_observer_panels_it_touches`; new audit state `HUD/*/ObserverHotkeys`) |
 | U-37 | Keys (Gamepad tab) | Header read "0 of 130 actions" on the Gamepad tab (it counted keyboard actions bound to pad buttons) | by eye | the tab shows pad buttons | S2 | fixed (Phase 176: "N GAMEPAD BUTTONS - M BOUND", `ui.keys.pad_summary` in 11 languages; `pad_menu::tests::gamepad_tab_header_counts_pad_buttons`) |
 | U-38 | All menu screens and the HUD | No pixel regression check for the UI: a layout change could move or clip things without any test failing | - | Phase 147 tolerance | S2 | fixed (Phase 176: `farust ui-snapshots --check` compares every menu state and every HUD state at 1920×1080, 2560×1440 and 1280×800 in us and de with `docs/ui-snapshots/`; CI step in `cli-perf`) |
+| U-40 | All menus and the HUD | The owner did not like the interface font (FA Arial / zeroes_3); without an FA install the interface fell back to the 3×5 glyph font. With Arial the audit counted clipped 115, overlap 9, pseudo_overflow 116 | owner play check 2026-12-14; `docs/ui-font-noto/*_before.png` | ui-audit with the FA install | S2 | fixed (interface font, 2026-12-14: bundled Noto Sans Regular / Bold / Medium is the default `ui_font=noto`, also without an install; `fa` keeps Arial, Classic always uses it; clipped / overlap / pseudo_overflow / untranslated 0 in every language; stills `docs/ui-font-noto/`) |
 | U-39 | HUD (`HUD/*/ObserverHotkeys`) | Observer panel column header (`ARMY MASS ENERGY UNITS VALUE APM T1 T2 T3 EXP`) was English in every language (found when Phase 176 added the spectate + hotkey overlay state) | `target/ui-audit/report.json` | ui-audit `untranslated` (60) | S3 | fixed (Phase 176: `hud.obs.*` titles in 11 languages; the 3×5 header line is built from them with the rows' column widths, the English titles give the old line exactly) |
 
 ## Owner menu walkthrough (about 15 minutes)

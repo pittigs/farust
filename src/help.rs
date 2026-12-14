@@ -205,7 +205,7 @@ pub fn draw_overlay(d: &mut crate::hud_parity::Draw, ov: &HotkeyOverlay) {
             OverlayRow::Entry { label, keys, conflict, .. } => {
                 let key_w = (col_w * 0.42).min(d.measure(keys, 11.5, true) + 4.0).max(24.0);
                 let kc = if *conflict { [1.0, 0.55, 0.50, 1.0] } else { [0.62, 0.90, 1.0, 1.0] };
-                d.text(x + 6.0, y + 2.0, 11.5, false, label, col_w - key_w - 14.0, [0.92, 0.94, 0.98, 1.0]);
+                d.text_shrink(x + 6.0, y + 2.0, 11.5, 9.5, false, label, col_w - key_w - 14.0, [0.92, 0.94, 0.98, 1.0]);
                 d.text(x + col_w - key_w, y + 2.0, 11.5, true, keys, key_w, kc);
             }
         }

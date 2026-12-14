@@ -28,6 +28,14 @@ of every phase are in `docs/PLAN.md`.
   `farust server-load-check --addr 127.0.0.1:PORT` measures idle and slow connections, lobby
   and queue churn, replay upload floods and UDP reply size against a local server, and
   refuses any non-loopback target. Findings and numbers in `docs/THREAT-MODEL.md`.
+- **Interface font: Noto Sans** (presentation only). The interface draws with the bundled
+  Noto Sans (Regular, Bold, Medium titles) by default, also without an FA install (before: the
+  3×5 glyph font). Options → Interface → Font (`ui_font`, `FARUST_UI_FONT`) switches back to
+  the FA fonts; the Classic theme always uses them. Common sizes are baked exactly, so small
+  HUD text is sharper; numbers use tabular figures. Text-fit audit at 0 clipped / overlapping
+  / pseudo-overflowing in all 11 languages (with Arial: 115 clipped, 9 overlapping). Stills in
+  `docs/ui-font-noto/`. Crash Reports moved from Options → Interface to Network, next to the
+  telemetry rows, so Interface stays within its 17-row page.
 - **Phase 259: bombs fall like bombs** (rules bump; replays of rules 43 play in the archived
   build `50b8728`).
   - Bombs leave the bomber at its height, keep its speed and fall under FA gravity onto the

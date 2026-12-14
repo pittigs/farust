@@ -205,6 +205,35 @@ impl UiTheme {
     }
 }
 
+/// Interface typeface (`noto` = default: the bundled Noto Sans; `fa` = the Forged Alliance
+/// install's Arial / zeroes_3, the look before). The Classic theme always draws with the FA
+/// fonts when the install has them ([`ui_font`]); without them every choice draws Noto Sans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiFont {
+    #[default]
+    Noto,
+    Fa,
+}
+
+impl UiFont {
+    pub const ALL: [UiFont; 2] = [Self::Noto, Self::Fa];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Noto => "noto",
+            Self::Fa => "fa",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "noto" | "noto-sans" | "notosans" => Some(Self::Noto),
+            "fa" | "arial" | "classic" => Some(Self::Fa),
+            _ => None,
+        }
+    }
+}
+
 /// Phase 261: Modern HUD surface finish (`solid`, `liquid-glass` = default,
 /// `frosted-ice`). Classic theme always renders solid. Liquid glass is a
 /// deep-tinted translucent fill with an icy top edge (no backdrop-blur pass);
@@ -272,6 +301,8 @@ pub struct Settings {
     pub ui_theme: UiTheme,
     /// Phase 261: Modern HUD surface finish (`solid`/`liquid-glass`/`frosted-ice`).
     pub hud_finish: HudFinish,
+    /// Interface typeface (`noto` or `fa`); Classic always uses the FA fonts.
+    pub ui_font: UiFont,
     /// Phase 37: localization language code (`us`, `de`, `fr`, ...).
     pub language: String,
     /// Phase 26: lightweight TCP rendezvous + relay server (`HOST:PORT`).
@@ -505,6 +536,7 @@ impl Default for Settings {
             card_hotkeys: false,
             ui_theme: UiTheme::Modern,
             hud_finish: HudFinish::LiquidGlass,
+            ui_font: UiFont::Noto,
             language: "us".to_string(),
             rendezvous_server: crate::rendezvous::DEFAULT_ADDR.to_string(),
             colorblind: false,
@@ -643,7 +675,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 70] = [
+pub const KEYS: [&str; 71] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -662,6 +694,7 @@ pub const KEYS: [&str; 70] = [
     "card_hotkeys",
     "ui_theme",
     "hud_finish",
+    "ui_font",
     "language",
     "rendezvous_server",
     "colorblind",
@@ -870,6 +903,7 @@ impl Settings {
                 self.hud_finish =
                     HudFinish::parse(v).ok_or_else(|| format!("'{v}' is not solid/liquid-glass/frosted-ice"))?
             }
+            "ui_font" => self.ui_font = UiFont::parse(v).ok_or_else(|| format!("'{v}' is not noto/fa"))?,
             "language" => self.language = validate_language(v)?,
             "rendezvous_server" => self.rendezvous_server = validate_host_addr(v)?,
             "colorblind" => self.colorblind = parse_bool(v)?,
@@ -981,6 +1015,7 @@ impl Settings {
             "card_hotkeys" => b(self.card_hotkeys),
             "ui_theme" => self.ui_theme.key().to_string(),
             "hud_finish" => self.hud_finish.key().to_string(),
+            "ui_font" => self.ui_font.key().to_string(),
             "language" => self.language.clone(),
             "rendezvous_server" => self.rendezvous_server.clone(),
             "colorblind" => b(self.colorblind),
@@ -1305,6 +1340,7 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_LANG", &mut |v| validate_language(v).map(|c| s.language = c).is_ok());
     env("FARUST_UI_THEME", &mut |v| UiTheme::parse(v).map(|t| s.ui_theme = t).is_some());
     env("FARUST_HUD_FINISH", &mut |v| HudFinish::parse(v).map(|t| s.hud_finish = t).is_some());
+    env("FARUST_UI_FONT", &mut |v| UiFont::parse(v).map(|t| s.ui_font = t).is_some());
     env("FARUST_UI_SCALE", &mut |v| UiScale::parse(v).map(|u| s.ui_scale = u).is_some());
     env("FARUST_SHADOWS", &mut |v| ShadowQuality::parse(v).map(|q| s.shadow_quality = q).is_some());
     env("FARUST_WATER", &mut |v| WaterQuality::parse(v).map(|q| s.water_quality = q).is_some());
@@ -1891,6 +1927,13 @@ pub fn ui_theme() -> UiTheme {
     if hud_settings_flags() & 2 != 0 { UiTheme::Classic } else { UiTheme::Modern }
 }
 
+/// The interface typeface to load: the `ui_font` setting (`FARUST_UI_FONT`), except that the
+/// Classic theme always asks for the FA fonts ("Classic stays exactly as it is").
+pub fn ui_font() -> UiFont {
+    let s = effective();
+    if s.ui_theme == UiTheme::Classic { UiFont::Fa } else { s.ui_font }
+}
+
 /// Phase 261: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
 pub fn hud_finish() -> HudFinish {
     effective().hud_finish
@@ -1956,6 +1999,7 @@ mod tests {
             card_hotkeys: true,
             ui_theme: UiTheme::Classic,
             hud_finish: HudFinish::FrostedIce,
+            ui_font: UiFont::Fa,
             language: "de".into(),
             rendezvous_server: "relay.example.org:15050".into(),
             colorblind: true,
@@ -2269,6 +2313,14 @@ mod tests {
         assert_eq!(c.get("ui_theme").as_deref(), Some("classic"));
         assert_eq!(c.get("language").as_deref(), Some("de"));
         assert_eq!(c.get("rendezvous_server").as_deref(), Some("10.0.0.5:15050"));
+
+        assert_eq!(Settings::default().ui_font, UiFont::Noto);
+        assert_eq!(UiFont::parse("FA"), Some(UiFont::Fa));
+        assert_eq!(UiFont::parse("noto"), Some(UiFont::Noto));
+        assert_eq!(UiFont::parse("comic"), None);
+        let (f, fw) = Settings::parse("ui_font=fa\n");
+        assert!(fw.is_empty(), "{fw:?}");
+        assert_eq!((f.ui_font, f.get("ui_font").as_deref()), (UiFont::Fa, Some("fa")));
 
         let (bad, bw) = Settings::parse("language=123!!\n");
         assert_eq!(bad.language, "us");
