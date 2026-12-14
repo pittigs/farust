@@ -19754,3 +19754,50 @@ Measure first, as always: Phase 273 produces the numbers the other phases are ju
 
 Phases 229–236 (AI), 222–226 (rules sweeps), 237–239 (balance) and 240–249 (platforms and
 release) keep their place in the 210–249 roadmap.
+
+## Phase 273 — Threat model and load numbers (done 2026-12-14; audit, no behaviour change)
+
+Full results in `docs/THREAT-MODEL.md`. Measured on loopback servers started for the audit
+(load average 8–24 on 20 cores; other agents were building and playing AI games, so every
+number is noisy). A new loopback-only probe, `farust server-load-check`, refuses any target
+that does not resolve to a loopback address.
+
+What was measured:
+
+- Server-info latency on an idle server: p50 20.09 ms — the accept loop's 20 ms poll sleep.
+- Idle connections: 6 000 held at 35.4 MiB RSS with queries still answered; 28 225 held at
+  211 MiB RSS, stopped by the client's ephemeral ports, not by the server. The 512 MiB point
+  was not reached from one client.
+- Slow senders: 1 000 connections that send 2 bytes and stop were held without effort; each
+  holds a thread for the 15 s first-frame timeout.
+- Lobby churn: 300/300 register-and-close in 6.03 s at a raised limit; at the default limit
+  10 pass and the rest are refused. Queue churn: 300/300 in 6.04 s; at the default limit
+  30/30 still pass because the queue limit is per name and each probe used a fresh name.
+- Replay flood: 3 invalid 8 MiB uploads answered in 0.01–0.02 s each, nothing written.
+- UDP: 23 bytes in, 19 bytes out per rendezvous registration datagram (×0.83, no
+  amplification; every datagram still earns a reply and a 60 s map entry).
+- Relay: `relay-bench --matches 10 --ticks 300` — added p50 +0.038 ms, p95 +0.267 ms;
+  80 431 bytes forwarded; all matches ended on the direct hash.
+- Fuzz: `rv.msg`, `rv.frame`, `rv.profile`, `rv.server`, `udp.datagram`, `udp.channel` and
+  `lobby.msg` re-run at 20 000 cases each — 140 233 cases, 0 failures.
+
+Ranked findings, in short (details, locations and fix directions in `docs/THREAT-MODEL.md`;
+nothing is fixed in this phase):
+
+- **High:** no connection cap and one thread per connection on the rendezvous; broadcast
+  buffering can reach 64 × 96 MiB; the in-rendezvous relay splice has no tunnel, idle or
+  byte limit; most message classes have no rate limit, and replay and mod quotas cap disk
+  but not the parse CPU spent under a global lock.
+- **Medium:** host control and queue sessions have no idle limit; the 15 s first-frame
+  timeout applies to every message class; invite codes and room tokens come from a
+  time-based generator while relay secrets already use OS randomness; global locks are held
+  across parse and disk work; per-name rate limits fall to fresh names; UDP client
+  registrations have no map cap; list and query replies are large for tiny requests.
+- **Low:** the 20 ms accept poll taxes every one-shot request; admin requests (loopback
+  only) have no attempt limit; the known build-coupling and IPv6 points stay with Phase 276.
+  `docs/RENDEZVOUS-DATA.md` also says replays are deleted oldest-first past the quota while
+  the code refuses the upload — one of them needs correcting.
+
+Open points: the 512 MiB idle point needs more client addresses than one loopback client
+has ports; valid replay and mod upload fill rates were not measured (invalid uploads were);
+relay bulk throughput has no byte limit to measure against; no remote host was contacted.
