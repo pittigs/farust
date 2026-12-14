@@ -125,6 +125,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_P138_HARD_ONLY` | Phase 138 probe: set to play only the plain hard learner |
 | `FARUST_P138_THREADS` | Phase 138 probe and exit test: worker threads (6) |
 | `FARUST_GOLDEN_OUT` | golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh) |
+| `FARUST_SHADER_TABLE` | `shader_compat` test prints the shader x backend translation table (SPIR-V / HLSL / MSL / GLSL) |
 
 ### Rendezvous server process (env-only)
 

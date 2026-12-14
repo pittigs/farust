@@ -284,6 +284,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         Class::Test,
         "golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh)",
     ),
+    env(
+        "FARUST_SHADER_TABLE",
+        Class::Test,
+        "`shader_compat` test prints the shader x backend translation table (SPIR-V / HLSL / MSL / GLSL)",
+    ),
     // --- rendezvous server --------------------------------------------------------------
     env("FARUST_RENDEZVOUS_MODS_DIR", Class::Server, "server: hosted mod archives"),
     env("FARUST_RENDEZVOUS_REPLAY_DIR", Class::Server, "server: shared replay store"),

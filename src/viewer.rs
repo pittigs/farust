@@ -306,7 +306,7 @@ pub(crate) struct GpuMeshTemplate {
     pub alpha_cutout: bool,
 }
 
-const SHADER_WGSL: &str = r#"
+pub(crate) const SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -387,7 +387,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
 }
 "#;
 
-const SKY_SHADER_WGSL: &str = r#"
+pub(crate) const SKY_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -684,7 +684,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const WATER_SHADER_WGSL: &str = r#"
+pub(crate) const WATER_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -985,7 +985,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
 }
 "#;
 
-const HUD_SHADER_WGSL: &str = r#"
+pub(crate) const HUD_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1115,7 +1115,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const SHIELD_SHADER_WGSL: &str = r#"
+pub(crate) const SHIELD_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1199,7 +1199,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const VFX_SHADER_WGSL: &str = r#"
+pub(crate) const VFX_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1218,6 +1218,11 @@ struct Uniforms {
 // Follow-up to Phase 217: sprite layers 256.. live in a second array page (an adapter only
 // guarantees 256 layers per array).
 @group(0) @binding(4) var t_vfx_hi: texture_2d_array<f32>;
+// The same two pages again, sampled only with the repeat sampler: GLSL pairs each texture with
+// one sampler (combined image samplers), so a page read through both samplers would not
+// translate for wgpu's GL backend. Bindings 5 / 6 hold the views of 1 / 4.
+@group(0) @binding(5) var t_vfx_rep: texture_2d_array<f32>;
+@group(0) @binding(6) var t_vfx_hi_rep: texture_2d_array<f32>;
 
 fn vfx_sample_clamp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
     if (layer >= 256u) {
@@ -1228,9 +1233,9 @@ fn vfx_sample_clamp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
 
 fn vfx_sample_repeat(uv: vec2<f32>, layer: u32) -> vec4<f32> {
     if (layer >= 256u) {
-        return textureSampleLevel(t_vfx_hi, s_vfx_repeat, uv, i32(layer - 256u), 0.0);
+        return textureSampleLevel(t_vfx_hi_rep, s_vfx_repeat, uv, i32(layer - 256u), 0.0);
     }
-    return textureSampleLevel(t_vfx, s_vfx_repeat, uv, i32(layer), 0.0);
+    return textureSampleLevel(t_vfx_rep, s_vfx_repeat, uv, i32(layer), 0.0);
 }
 
 struct VsIn {
@@ -1381,7 +1386,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const BLOOM_SHADER_WGSL: &str = r#"
+pub(crate) const BLOOM_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>,
     params1: vec4<f32>,
@@ -1483,7 +1488,7 @@ fn fs_upsample(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const TONEMAP_SHADER_WGSL: &str = r#"
+pub(crate) const TONEMAP_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>, // exposure, bloom_strength, inv_gamma, direct_encode_srgb
     params1: vec4<f32>, // threshold, knee, fxaa_decode_srgb, 0
@@ -1550,7 +1555,7 @@ fn fs_tonemap_fxaa_prep(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const FXAA_SHADER_WGSL: &str = r#"
+pub(crate) const FXAA_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>,
     params1: vec4<f32>, // z = 1.0 when target_format is sRGB (convert sRGB -> linear)
@@ -2730,8 +2735,24 @@ fn create_vfx_array_bind_group(
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler_clamp) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler_repeat) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view_hi) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&view_lo) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&view_hi) },
         ],
     })
+}
+
+/// A fragment-stage `texture_2d_array<f32>` entry of the VFX bind group layout (a sprite page).
+fn vfx_page_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            multisampled: false,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        },
+        count: None,
+    }
 }
 
 /// One VFX sprite array page holding `layers` (at least one layer; a layer of the wrong size
@@ -4679,16 +4700,7 @@ impl GpuSceneResources {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    },
-                    count: None,
-                },
+                vfx_page_entry(1),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -4702,16 +4714,11 @@ impl GpuSceneResources {
                     count: None,
                 },
                 // Follow-up to Phase 217: the second sprite array page (layers 256..).
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    },
-                    count: None,
-                },
+                vfx_page_entry(4),
+                // Both pages again for the repeat sampler (one sampler per texture binding, so
+                // the shader translates to GLSL).
+                vfx_page_entry(5),
+                vfx_page_entry(6),
             ],
         });
         let vfx_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
