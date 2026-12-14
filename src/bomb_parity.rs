@@ -175,6 +175,9 @@ fn bench(cat: &Catalog, bomber: &str, centre: (i64, i64)) -> Option<Skirmish> {
     Some(w)
 }
 
+/// A ground point (milli).
+type P = (i64, i64);
+
 /// A bomber at cruise speed 150 m short of a [`TARGET`] dummy, attack order on it.
 pub fn measure_run(cat: &Catalog, bomber: &str, moving: bool) -> Option<RunStats> {
     let tp0 = if moving { (226 * SCALE, 256 * SCALE) } else { (256 * SCALE, 256 * SCALE) };
@@ -199,9 +202,9 @@ pub fn measure_run(cat: &Catalog, bomber: &str, moving: bool) -> Option<RunStats
     let hp0 = w.unit(t)?.hp;
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     // (tick, bomber pos, bomber vel, target pos, release height)
-    let mut releases: Vec<(u64, (i64, i64), (i64, i64), (i64, i64), i64)> = Vec::new();
+    let mut releases: Vec<(u64, P, P, P, i64)> = Vec::new();
     // (tick, impact pos, target pos)
-    let mut impacts: Vec<(u64, (i64, i64), (i64, i64))> = Vec::new();
+    let mut impacts: Vec<(u64, P, P)> = Vec::new();
     let mut hp_at: BTreeMap<u64, i64> = BTreeMap::new();
     for _ in 0..1_200u32 {
         w.step();

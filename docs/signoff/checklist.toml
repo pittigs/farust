@@ -1342,6 +1342,51 @@ source = "Phase 205, open points for the owner (2)."
 state = "open"
 note = ""
 
+# ---------------------------------------------------------------- bombs (Phase 259)
+
+[[item]]
+id = "p259-bombs-look"
+phase = 259
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Bombs now leave the bomber at its height, keep moving forward as they fall and land on the target (T1 and Janus strings as a line of bursts along the flight path), with the bomb's own FA impact. Before they rose from the ground like mortar shells. Do they fall like FA's bombs?"
+how = "Play a skirmish with a T1 bomber and an Ambassador or Ahwassa against tanks, or look at the strips from `farust weapon-fire bomb-snapshot --units UEA0103,URA0103,UAA0103,XSA0103,DEA0202,UEA0304,XSA0402 --out DIR`."
+scene = ""
+scratch = "/tmp/claude-1000/-home-bas-pit--t3-worktrees-farust-t3-f8abbdfa-93b4d61655325fd8/6aaccbd1-c93b-4b1d-86f8-e74160e43b55/scratchpad/after/uea0103_after.png"
+tool = "farust weapon-fire bomb-snapshot"
+source = "Phase 259, owner report (\"sometimes the bombs look off by design\"); what a player should see."
+state = "open"
+note = ""
+
+[[item]]
+id = "p259-string-centre"
+phase = 259
+faction = "all"
+area = "combat"
+kind = "decision"
+look = "A bomb string is released so that its middle lands on the target (FA's engine rule is not readable; it may start the string at the target). Janus strings fall 4.5 m apart instead of FA's 3.75 m (0.25 s salvo delay rounded to 3 ticks), so a still tank takes 150 per pass against FA's 300. Keep both, or change the rounding for bombs (a rules change)?"
+how = "No scene: see the before / after table in the Phase 259 section (farust weapon-fire bombs)."
+scene = ""
+options = ["keep as is", "start strings at the target", "round bomb salvo delays down"]
+source = "Phase 259, open points for the owner (1, 2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p259-ai-bomber-damage"
+phase = 259
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "With real falling bombs the AI's bombers deal about 40 % less damage to surface targets at the same number of sorties, the level gaps narrowed (fortress vs hard 58 → 46 %), and Lattice bombers cannot bomb outside their field. Accept, or re-tune the AI's bomber targets (and Lattice's field rule) in the air-war rewrite?"
+how = "No scene: see the AI table in the Phase 259 section (farust ai-tune air) and tests/ai-matrix/rules-43.txt."
+scene = ""
+options = ["accept", "re-tune AI bomber targets", "let Lattice bombers overfly outside the field"]
+source = "Phase 259, open points for the owner (3, 4)."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- shields
 
 [[item]]

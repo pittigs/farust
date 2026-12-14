@@ -8,7 +8,27 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v42 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v43 — current (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 259: bombs fall like bombs** (rules bump; replays of rules 42 play in the archived
+  build `c1d280a`).
+  - Bombs leave the bomber at its height, keep its speed and fall under FA gravity onto the
+    target, a throw ahead of the release point (27 m for T1 bombers, 49 m for T3, 64 m for
+    the Ahwassa). The release is computed from the drop and the bomb's
+    `BombDropThreshold`, not from `MaxRadius`. Strings (Scorcher, Zeus, Janus) fall as a line
+    of bursts along the flight path, centred on the target. Bombers fly over the target and
+    come round for another pass.
+  - Before, a bomb was a mortar shell lobbed from the ground under the bomber. It was
+    released 40–90 m out and homed on the target's position, so still targets took up to
+    3.5 times FA's damage per pass and moving targets took none. Now every FA bomber deals
+    FA's string damage per pass on still and on moving tanks. The exception is the Janus on
+    a still tank: half, because its salvo delay rounds to 3 ticks.
+  - The impact is the bomb's own FA effect at FA's `FxLandHitScale`; the Ahwassa no longer
+    draws a Commander nuke.
+  - AI bombers deal about 40 % less to surface targets (same number of sorties). Details,
+    before / after tables and open points in `docs/PLAN.md`.
+
+### rules v42 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 205: AI air war** (rules bump; AI only; replays of rules 41 play in the archived
   build `3fc4566`).
