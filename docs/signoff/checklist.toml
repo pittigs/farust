@@ -1867,3 +1867,68 @@ note = ""
 [[exempt]]
 phase = 248
 reason = "Phase 248 is this checklist; its open part is the owner's session over the rows above."
+
+[[item]]
+id = "p262-accent"
+phase = 262
+faction = "all"
+area = "hud"
+kind = "decision"
+look = "Pick the one accent colour for the Clean theme: A Signal blue or B Lagoon teal."
+how = "Open docs/ui-mockups/clean/index.html and switch Accent A / Accent B at the top; read the trade-off in docs/ui-mockups/clean/README.md."
+options = ["accent A - Signal blue #4C9AFF (recommended)", "accent B - Lagoon teal #2FB8A6"]
+source = "Phase 262: one accent colour, owner picks A or B; the other is deleted from data/ui/clean.toml."
+state = "open"
+note = ""
+
+[[item]]
+id = "p262-finish"
+phase = 262
+faction = "all"
+area = "hud"
+kind = "decision"
+look = "Pick the Clean finish: translucent panels (needs the Phase 263 blur pass) as the target, or solid panels as the design."
+how = "Open docs/ui-mockups/clean/index.html and switch Finish Translucent / Solid on the HUD and team screens."
+options = ["translucent as target, solid as fallback and LOW (recommended)", "solid as the design, translucency only for popovers"]
+source = "Phase 262: finish variant; elements needing real blur are marked on the mockup page."
+state = "open"
+note = ""
+
+[[item]]
+id = "p262-dock"
+phase = 262
+faction = "all"
+area = "hud"
+kind = "decision"
+look = "Pick the HUD dock shape: the merged centre dock in the mockup, or today's split corners restyled in Clean."
+how = "Compare screen 1 in docs/ui-mockups/clean/index.html with today's screenshot beside it."
+options = ["merged centre dock (as mocked)", "split corners restyled in Clean"]
+source = "Phase 262: dock shape choice for Phase 264."
+state = "open"
+note = ""
+
+[[item]]
+id = "p262-team-strip"
+phase = 262
+faction = "all"
+area = "hud"
+kind = "decision"
+look = "Pick when the ally strip shows: always in team games, or only when an ally stalls or asks."
+how = "Look at screen 2 in docs/ui-mockups/clean/index.html (strip, popover, incoming ask)."
+options = ["always visible in team games (as mocked)", "only when an ally stalls or asks"]
+source = "Phase 262 / 266: team panel II strip visibility."
+state = "open"
+note = ""
+
+[[item]]
+id = "p262-light-theme"
+phase = 262
+faction = "all"
+area = "menus"
+kind = "decision"
+look = "Pick whether the light Clean theme is built with Clean from the start, or dark only until the Phase 268 sign-off."
+how = "Read the Dark first, light second part of docs/ui-mockups/clean/README.md; the token file data/ui/clean.toml already carries both."
+options = ["dark only until Phase 268 (recommended)", "light with Clean from the start"]
+source = "Phase 262: light theme timing; tokens cover both either way."
+state = "open"
+note = ""

@@ -19568,6 +19568,25 @@ product; "like macOS" names the feel (calm, consistent, translucent where it hel
 - Exit: the owner has picked; the tokens load as theme `clean`; an audit counts literal
   colours and sizes in `hud.rs` and `menu/` that bypass tokens (the number to bring to 0).
 
+**Phase 262 as delivered (mockups only, no game code changed).** Looked at: today's stills
+(`docs/phase179/modern_dock_glass_1280x720.png`, `docs/ui-snapshots/us/1280x800/`), the
+Phase 261 finishes, `src/hud.rs`, `src/team_share_ui.rs`, `src/menu/`, the Modern token
+consts in `src/ui_kit.rs` (`pub mod theme`), the audited palettes in `src/colorblind.rs`, and
+the existing mockup page. The design language is in `docs/ui-mockups/clean/README.md`:
+4 px grid, radii 10 / 6, Noto Sans at 15 / 13 / 11 px in weights 400 / 600, a neutral
+surface scale, one accent, state colours with a shape and a word each, two shadows, one
+18 px blur level, one icon style, sentence case; dark first, light by flipping the surface
+scale only. The token proposal is `data/ui/clean.toml` (theme `clean`, not loaded yet).
+Mockups for the five screens, each beside today, are in `docs/ui-mockups/clean/index.html`,
+with two choices to pick: accent A "Signal blue" `#4C9AFF` against accent B "Lagoon teal"
+`#2FB8A6`, and translucent (target, needs the Phase 263 blur pass; marked on the page)
+against solid (fallback and LOW). Recommendation: accent A and translucent-where-proven.
+**Audit: 651 literals bypass the tokens — 301 colours and 350 text sizes** (`src/hud.rs`
+283, `src/menu/` 368), counted by `docs/ui-mockups/clean/audit_tokens.py`; Phases 264 and
+265 bring their areas to 0. Choices open for the owner are rows `p262-*` in
+`docs/signoff/checklist.toml`: the accent, the finish, the dock shape, the team strip, and
+the light theme. Still open: the owner's picks, then 263 builds the blur these mockups mark.
+
 #### Phase 263 — Real translucency: blur behind panels (planned; render)
 - A backdrop blur pass for panels (downsampled, two-pass), with a tint and a hairline edge;
   solid fallback at LOW and on adapters without the features (Phase "shader backend
