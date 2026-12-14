@@ -16185,6 +16185,213 @@ No still of a firebase: `play --snapshot` has no camera target for it.
 6. The Fortress' knowledge of the enemy base is still old (about 17 min at 30 min, against
    8 for `hard`), probably because its scouts skip cells with enemy defences.
 
+#### Phase 206b — turtle and adaptation (2026-12-14, branch `t3/phase-206b-fortress-turtle`; AI only; rules stay 43; awaits the owner)
+
+**Report (owner, 2026-12-14, after the first pass).** "your changes look quite nice now, but
+still I don't see any fortress or turtle tactic there. Furthermore they don't play really
+adaptive; right now I see artillery all the time and that's it."
+
+**Measured first** (`fortress-report --mix`, new; SCMP_023 / 007 / 013, seeds 1–4, four FA
+factions, 48 games per row unless stated; the first-pass Fortress is `pre206b:fortress`).
+
+*Why "artillery all the time".*
+- The shared land mix (`land_choice`, every level) weights the top-tier line unit 45, older
+  lines 20, **T1 artillery 16 and +30 once more than 250 mass of enemy defences was seen**,
+  fast units 8. On these maps the bonus is active from the first scout trip on, so T1
+  artillery is 15–33 % of land production all game, for `hard` and Fortress alike.
+- On top of that the first-pass Fortress had a 15 % artillery support share, firebases led by
+  two T2 artillery pieces, and heavy artillery from 180 mass/s (`arty = 1`).
+- Mobile artillery also wins the games. The sim credits no unit for splash damage, so the
+  report now matches shell impacts to deaths (3 ticks, splash + 2 m). Measured that way,
+  mobile artillery makes **42 % of the first-pass Fortress's kills** (`hard`: 60 %) while it is
+  5–8 % of the mass built. Every AI converges on it because it works against AIs.
+
+*Why "not a turtle"* (first pass vs `hard`):
+- 3 / 13 / 26 defences standing in the base at 10 / 20 / 30 min (hard: 2 / 5 / 8);
+- shield cover of key structures 1 % at 20 min, 9 % at 30;
+- defence mass 7.6 % of all mass built by 10 min;
+- outposts went to lone extractors;
+- the army still streamed out on the brain's timer.
+- The core shield never stood: the defence cap (1 during factory upgrades) and the budget
+  starved it, and its site search failed next to the packed factories.
+
+*Why "not adaptive".* Against scripted opponents (`script:…`, new) the first pass built
+almost the same mix whatever it faced:
+- mobile anti-air 4.6 % of mass against an air player, 3.3 % against land spam;
+- mobile shields 1.3 % against artillery, 1.4 % against air;
+- defence 9–11 % in every case.
+
+**Reference** (FA's `lua/ai` turtle files, read only; nothing copied):
+- the turtle builder lists base defences by tier and response builders (air → anti-air,
+  artillery → TMD / shields, structures → T2 artillery);
+- T2 shields near energy, an early anti-nuke near the factories, firebases;
+- its endgame is T3 / experimental artillery, nukes and satellites;
+- it does not expand;
+- its commander builds base defences.
+
+**Changes** (Fortress only, `intel > 0`; `pre206b:fortress` plays the first pass):
+- *Turtle template and order*:
+  - extra core T1 PD ×2, AA, TMD, T2 AA, T2 PD and a T3 shield step;
+  - more inner PD, T2 PD and three wall sections;
+  - outer T2 PD, outpost T2 AA, firebase T2 AA and PD;
+  - perimeter first (outer and inner T1 PD / AA), then core shields, T2 PD, TMD, walls and
+    firebase guns; attacked slots move up.
+- *Answers scaled to what it saw*, every minute:
+  - AA by enemy air seen (1 per 300 mass, up to 8; core / main by turns, tier by engineer
+    tier);
+  - torpedo defence and T2 PD at the shore by fleet power (1 per 500);
+  - PD on the approach that was hit (1 per 400 peak damage, up to 6);
+  - T2 shields by enemy artillery fire (1 per 60 dps, up to 3).
+- *Core TMD* from 8 min or on a seen launcher. *Defence cap* 2 + income / 10 (before
+  1 + income / 15).
+- *Saving*: cheaper slots wait up to 3 min for an unaffordable higher-priority one.
+- *Outposts* only on clusters of two or more extractors in the near fifth of the way to the
+  enemy. *Firebases* from 24 mass/s (before 40).
+- *Army mix*:
+  - no +30 artillery bonus;
+  - weight 4 for line units two tiers below the top (T1 tanks once T3 stands);
+  - fast units 2 from T2 on;
+  - support shares follow scouting: AA 10 % + enemy air / 60 (≤ 30 %; 4 % if none seen),
+    shields +8 % against artillery, artillery 25 / 15 / 6 / 0 % by enemy defences seen.
+- *Endgame finisher*, picked once T3 stands, from weighted scouting (re-checked every 3 min
+  if blocked):
+  - experimentals;
+  - nukes (more weight against shields and static defence, none once an enemy anti-nuke is
+    seen);
+  - heavy artillery (only with a site in range);
+  - T3 land (more weight against little static defence or much AA).
+- *Tools*:
+  - `fortress-report --mix`: defences by kind and tier at 10 / 20 / 30 min, shield cover,
+    mass split, kills by killer class with splash attribution, first answer per threat
+    and its mass, game-ending tools per game;
+  - contestants `pre206b:LEVEL` (also in `ai-tune`) and
+    `script:air|navy|land|arty|tml|turtle` (`hard` committed to one plan).
+
+**Tried and dropped** (48-game ablations against `pre206b:fortress`, ±14 points noise; full
+turtle 6 % → control 38 %):
+
+| feature | what it cost |
+|---|---|
+| core shield / TMD lane outside the cap | the largest single cost (+ lane removal alone 8 → 50 % with the rest off) |
+| early anti-nuke from 60 mass/s once T3 is seen | part of a 15 → 27 % step with hold and launch |
+| factory hold while defences wait (before 15 min) | same step |
+| no timer launch (army leaves only on power or Fortress triggers) | first big wave 16–19 min instead of 9–10; same step |
+| larger crew (+1, one per 8 mass/s, from 4 min) | 15 → 33 %; opening income 19 instead of 31 mass/s at 10 min |
+| commander helping the crew at home | SCMP_016: 50 → 62 % vs hard, 54 → 67 % vs normal |
+| turtle T1 artillery weight 2 | Seraphim Fortress lost 6 of 6 to `easy` on SCMP_016 (it kills with Zthuee) |
+| allowance + early budget share 22 % | small; dropped with the crew |
+
+**After** (final build, same games; first pass in brackets; `hard` as subject for reference).
+
+Defences standing in the base, mean per game, vs `hard`:
+
+| min | all | T1 PD | T2 PD | T1 AA | T2 AA | T3 AA | shield | TMD | walls | outposts | shield cover |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 10 | **4** (3; hard 2) | 2.9 (2.1) | – | 1.2 (1.0) | – | – | – | – | – | – | 0 (0) |
+| 20 | **18** (13; hard 5) | 5.6 (3.6) | 0.8 (0.7) | 3.9 (2.9) | 1.1 (1.6) | 0.4 (0.3) | 0.2 (0.1) | – | 3.4 (1.8) | 2.0 (1.6) | 4 % (1 %) |
+| 30 | **35** (26; hard 8) | 6.5 (4.5) | 4.0 (2.2) | 4.7 (4.2) | 4.5 (3.5) | 1.5 (1.7) | 1.3 (1.7) | 0.4 (0.5) | 7.4 (4.0) | 4.1 (3.8) | 13 % (9 %) |
+
+Mass built by class, vs `hard`:
+
+| | defence | siege | land | mobile arty | mobile AA | exp |
+|---|---|---|---|---|---|---|
+| by 10 min | 10.1 % (7.6; hard 4.1) | 0 | 14.0 (12.4) | 4.5 (5.3; hard 6.7) | 0.9 (1.6) | 0 |
+| by 20 min | 12.5 (10.3; hard 3.0) | 0 | 13.8 (11.5) | 5.2 (7.6; hard 8.8) | 4.4 (4.4) | 0 |
+| whole game | 13.7 (10.3; hard 2.9) | 1.0 (8.4) | 11.6 (9.5) | 4.6 (5.5; hard 7.9) | 6.1 (4.9) | 0.6 (4.2) |
+
+Kills by killer class, vs `hard`, % of enemy mass killed:
+- point defence 21.7 (12.0);
+- mobile artillery 25.0 (42.3; hard 59.6);
+- line and fast land 32.3 (17.1);
+- air 13.7 (13.3);
+- experimentals 0.1 (7.4).
+
+Adaptation per scripted opponent (48 games each; water maps SCMP_008 / 035 seeds 1–2,
+16 games):
+
+| opponent | Fortress win % (first pass; hard) | what changes in the build | first answer after the threat (first pass; hard) |
+|---|---|---|---|
+| air | 90 (96; 83) | AA 30.5 % of counter mass (18.0 against land spam) | 17 s (16; 113) |
+| artillery | 12 (17; 44) | shields 8.3 % of counter mass (4.1 against air), defence 14.1 % of mass | 169 s (166; 168) |
+| land spam | 42 (35; 56) | AA lowest (18 %), line 35 % | – |
+| TML | 21 (35; 65) | core TMD from 8 min; launcher answered in 6 of 13 games that saw one, 113 s mean | – (the first-pass report had no launcher column) |
+| turtle | 50 (69; 77) | finisher picks nukes / experimentals against static defence | – |
+| navy (water) | 38 W / 38 L (44 / 38; 50 / 38) | anti-navy 13.6 % of counter mass (10.2 against hard on the same maps) | 203 s (173; 116) |
+
+Game-ending tools fielded (vs hard, normal and the first pass, 144 games):
+
+| | experimentals | nukes | heavy artillery | T3 land | TML |
+|---|---|---|---|---|---|
+| final | 6 | 12 | 0 | 39 | 13 |
+| first pass (vs hard and normal, 96 games) | 6 | 4 | 6 | 22 | 14 |
+
+Most games end at 25–30 min, so the endgame is reached in about a third of the games. No
+measured game picked heavy artillery as its finisher.
+
+**Win rates.**
+
+| | first pass | final |
+|---|---|---|
+| vs hard, three land maps (48) | 29 % | 19 % (33 % on the build before the commander change) |
+| vs normal, three land maps (48) | 58 % | 60 % |
+| vs first pass, three land maps (48) | control 38 % | 33 % |
+| vs hard, water maps (16) | 12 % W, 44 % L | 0 % W, 44 % L (56 % time limit) |
+
+Level matrix (`ai-tune matrix --diff`, SCMP_016, 960 games; Fortress row; stored as the new
+`tests/ai-matrix/rules-43.txt`):
+
+| Fortress vs | easy | normal | hard | Nemesis |
+|---|---|---|---|---|
+| before | 87.5 | 74.0 | 52.1 | 49.5 |
+| after | 81.2 | 63.0 | 44.8 | 42.2 |
+
+No other level pair moved (all non-Fortress pools +0.0), so `easy`, `normal`, `hard` and
+Nemesis behave as before. 47 of 160 faction pairings changed, all with Fortress.
+
+**What a player sees.**
+- *By 10 min*: about three T1 point defences and an AA gun at the edge of the base, built
+  before the core (hard: one or two). It is not yet a fortress.
+- *By 15–20 min*: 18 defences (first pass 13), half again as many T1 PD, T2 PD and AA,
+  three or four wall sections, and outposts only at extractor clusters near home. AA appears
+  within 20–30 s of the first enemy aircraft (hard: about 1.5–2 min). Its land army has less T1
+  artillery and no T1 tanks once T3 stands.
+- *By 30 min*: 35 defences, T2 / T3 AA rings, about 13 % of the key structures under
+  shields, then a finisher chosen from what it scouted.
+- What is not there: a full shield dome early (that variant lost 80–95 % of its games), and
+  heavy artillery (no game picked it).
+
+**Tests and checks.**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: 1 689 passed, 1 failed, 26 ignored. The failure is
+  the known band `phase124.bloom_cocoon_samples_fa` (reads 0, needs ≥ 1), as on the first
+  pass; it is not re-pinned (`p206-bloom-cocoon-band`).
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `farust signoff check`: 133 rows, every waiting phase covered.
+- Perf gate (`taskset -c 0`, two runs): PASS. `sim_battle` frame 1.133 / 1.137 ms (baseline
+  1.140). Every scene reports "hash changed", and so does the first-pass build.
+- Tracker cost: `--mix` samples every tick and is off by default.
+
+**Not verified.**
+- No live match; no stills of the new base.
+- The content factions (Bloom, Lattice, Rustborn) are covered only by the existing Fortress
+  tests, not by `--mix` reports.
+- The scripted TML player built launchers in only 13 of 48 games, so the TMD answer has few
+  samples.
+- The first-pass "first answer" for launchers was not measured (the report's launcher
+  detection was fixed afterwards).
+
+**Open points for the owner.**
+1. *Turtle look against strength* (`p206-turtle-strength`). Every step towards a visible
+   fortress cost win rate against these AIs, because their mobile artillery outranges T1
+   point defence. The light turtle shipped here is 7–11 points weaker in the matrix than the
+   first pass. Keep it, go back to the first pass, or play the strong turtle (6 / 17 / 33
+   defences, shields over 12–32 % of key structures by 20 min, 4–21 % wins)?
+2. *Artillery in the shared land mix* (`p206-shared-artillery`). The +30 artillery bonus
+   is in the mix every level uses; Fortress no longer takes it. Dropping it for `hard` and
+   the others would change every level (not done here).
+3. Fortress against scripted artillery players wins 12 % (hard 44 %). Its shields come too
+   late (T2 engineers) to answer T1 artillery; a counter-artillery army was not built.
+
 ### Phase 207 — Nuke that looks like one (done in code; owner look check open; presentation only)
 
 **Report (owner, 2026-12-13).** "nukes are also underwhellming", with a screenshot: a pale

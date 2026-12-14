@@ -29,6 +29,21 @@ of every phase are in `docs/PLAN.md`.
   - Each level against its pre-change self (240 games): normal 48.1 %, hard 53.8 %, Fortress
     52.5 %, Nemesis 51.9 %. Fortress still loses to normal more often than hard does. Details
     and open points in `docs/PLAN.md`.
+- **Phase 206b: Fortress plays a turtle** (AI only; no rules bump).
+  - Fortress fortifies its perimeter first and keeps building: 4 / 18 / 35 defences in its
+    base at 10 / 20 / 30 minutes against hard (before 3 / 13 / 26; hard 2 / 5 / 8), with
+    walls, T2 point defence and anti-air rings and core shields later.
+  - It answers what it scouted: anti-air by enemy air seen (within about 20 s of the first
+    aircraft), torpedo defence by enemy fleet size, point defence where it was hit, shields
+    against artillery fire, missile defence from 8 minutes or once a launcher is seen.
+  - Its army takes less T1 artillery (no bonus once enemy defences are seen) and drops T1
+    tanks once T3 stands. Its endgame (experimentals, nukes, heavy artillery or a T3 army)
+    is picked from what it scouted.
+  - Outposts only at extractor clusters near home; firebases from 24 mass/s.
+  - It is weaker than before against the other AIs (matrix: easy 87.5 → 81.2 %, normal
+    74.0 → 63.0 %, hard 52.1 → 44.8 %); the trade-off is an open owner decision.
+  - Tools: `fortress-report --mix`, contestants `pre206b:fortress` (the previous Fortress)
+    and scripted opponents `script:air|navy|land|arty|tml|turtle`.
 
 ### rules v42 (protocol v34, replay header v11, save v3, settings schema 20)
 

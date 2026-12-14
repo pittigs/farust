@@ -1627,6 +1627,48 @@ state = "open"
 note = ""
 
 [[item]]
+id = "p206-turtle-play"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Does Fortress now read as a turtle by minute 15-20: point defence and anti-air at the edge of its base first, walls, T2 defences, outposts only near home, anti-air soon after you fly, missile defence once you build a launcher, and a shield over its core later? Is its army no longer mostly artillery?"
+how = "Play a land map (e.g. SCMP_023) against Fortress for 25 minutes; fly a few aircraft at minute 8 and build a tactical launcher at minute 12. Compare with pre206b:fortress (the first pass) via farust fortress-report --mix if wanted."
+scene = "map SCMP_023; armies uef cybran; skirmish; ai fortress"
+tool = "farust fortress-report --mix"
+source = "Phase 206b, owner report 2026-12-14 (\"I don't see any fortress or turtle tactic ... artillery all the time\")."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-turtle-strength"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Every step towards a visible fortress cost Fortress win rate against the other AIs (their mobile artillery outranges T1 point defence). The light turtle on this branch is 7-11 points weaker in the level matrix than the first pass (easy 87.5 -> 81.2 %, normal 74.0 -> 63.0 %, hard 52.1 -> 44.8 %). A stronger turtle (core shields early, factory hold, no timer launch) won only 4-21 % of its games. Which one should Fortress be?"
+how = "No scene: see the Phase 206b part of the Phase 206 section (win-rate tables and the dropped-feature table)."
+scene = ""
+options = ["keep the light turtle", "back to the first pass (pre206b)", "the strong turtle, weaker but clearer", "decide after playing it"]
+source = "Phase 206b, open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-shared-artillery"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The land unit mix every AI level shares gives T1 artillery a +30 bonus once 250 mass of enemy defences was seen, so artillery is 15-33 % of production all game for hard and the others, and it makes 60 % of hard's kills. Fortress no longer takes the bonus. Drop or scale it for the other levels too (changes every level and the matrix), or leave them?"
+how = "No scene: see 'Why artillery all the time' in the Phase 206b part of the Phase 206 section."
+scene = ""
+options = ["leave the other levels", "follow-up phase for all levels"]
+source = "Phase 206b, open points for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
 id = "p203-produce-hole"
 phase = 203
 faction = "all"
