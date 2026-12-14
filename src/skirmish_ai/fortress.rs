@@ -569,6 +569,10 @@ pub struct Group {
     /// Tick the group was planned and how it came about (for the base report).
     pub tick: u64,
     pub why: &'static str,
+    /// Phase 206 (write-only): tick its first gun (point defence or artillery) stood, and
+    /// defences it lost before that.
+    pub guns_at: u64,
+    pub lost_early: u32,
 }
 
 /// One planned defence.
@@ -589,6 +593,8 @@ pub struct Slot {
     pub rebuild: bool,
     /// Not retried before this tick (its last order was abandoned: builder killed or fled).
     pub retry: u64,
+    /// Phase 206: added in answer to a sighting (built ahead of the template's order).
+    pub react: bool,
 }
 
 /// One launched push.
@@ -618,6 +624,11 @@ pub struct Stats {
     /// Mass committed to defence (whole units).
     pub def_spent: i64,
     pub approaches_learned: u32,
+    /// Phase 206: firebases whose first gun stood, firebases given up before any gun stood,
+    /// defences answering sightings planned.
+    pub fb_guns_up: u32,
+    pub fb_lost_before_guns: u32,
+    pub react_slots: u32,
 }
 
 /// Fortress state of one army.
@@ -646,6 +657,8 @@ pub struct Fortress {
     pub tech_event: bool,
     pub last_firebase: u64,
     pub repairing: BTreeMap<UnitId, UnitId>,
+    /// Phase 206: sightings already answered (bits over `intel::SEEN_*`, bit 7 = heavy air).
+    pub reacted: u8,
     pub stats: Stats,
     pub log: Vec<String>,
 }
@@ -695,11 +708,36 @@ impl Fortress {
                     lost: 0,
                     rebuild: false,
                     retry: 0,
+                    react: false,
                 });
             }
         }
         self.groups.push(g);
         i
+    }
+
+    /// Phase 206: `n` more slots of `def` in group `gi`, answering a sighting.
+    fn add_react_slots(&mut self, gi: usize, def: Def, n: u8) {
+        let k0 = self.slots.iter().filter(|s| s.group == gi && s.def == def).count() as u8;
+        for k in 0..n {
+            self.slots.push(Slot {
+                group: gi,
+                def,
+                k: k0 + k,
+                ty: String::new(),
+                site: None,
+                unit: None,
+                issued: 0,
+                builder: None,
+                cost: 0,
+                built: 0,
+                lost: 0,
+                rebuild: false,
+                retry: 0,
+                react: true,
+            });
+            self.stats.react_slots += 1;
+        }
     }
 
     /// Readable plan and state: ring by ring, what stands where.
@@ -911,6 +949,9 @@ impl Smart {
         self.fort_outposts(v, &mut f, &c);
         self.fort_firebase(v, &mut f, &c);
         self.fort_track(v, &mut f);
+        if v.p.intel > 0 {
+            self.fort_react(v, &mut f);
+        }
         // Tech events: a new T3 factory or a new experimental.
         let t3 = v.factories.iter().filter(|x| x.tier >= 3).count() as u32;
         let exps = v.have[Role::Experimental.code() as usize];
@@ -985,6 +1026,7 @@ impl Smart {
         v.want.aa = 0;
         v.want.shield = 0;
         v.want.tml = 0;
+        v.want.tmd = 0;
         // Rally behind the walls, or at the newest firebase (its standing escort).
         let rally = match f.frontline() {
             Some(fi) => {
@@ -1022,6 +1064,8 @@ impl Smart {
             dead: false,
             tick: v.tick,
             why: "core",
+            guns_at: 0,
+            lost_early: 0,
         });
         let grid = w.domain_grid(NavDomain::Land);
         let mut enemies = v.enemy_starts.clone();
@@ -1076,6 +1120,8 @@ impl Smart {
             dead: false,
             tick: v.tick,
             why,
+            guns_at: 0,
+            lost_early: 0,
         });
         if !f.groups.iter().any(|g| g.ring == Ring::Inner && d2(g.center, ip) <= sq(c.approach_merge * U / 2)) {
             f.add_group(Group {
@@ -1088,6 +1134,8 @@ impl Smart {
                 dead: false,
                 tick: v.tick,
                 why,
+                guns_at: 0,
+                lost_early: 0,
             });
         }
         f.note(v.tick, format!("{why}: outer at ({}, {}), inner at ({}, {})", op.0 / U, op.1 / U, ip.0 / U, ip.1 / U));
@@ -1137,6 +1185,130 @@ impl Smart {
         }
     }
 
+    /// Phase 206: the rings answer what the scouts saw, once per kind of sighting (the
+    /// answers are slots that go ahead of the template's later slots):
+    /// - aircraft: anti-air in the core (T1, two T2, T3) and T2 flak at every inner gate; a
+    ///   big air force (power 600) adds T3 anti-air to the core and the main approach;
+    /// - navy (on a map with a sea lane): a shore group at the naval home with torpedo
+    ///   defence, sonar and point defence;
+    /// - artillery structures: shields over the core and on the main approach, and a
+    ///   second artillery piece there for counter-battery;
+    /// - tactical missile launchers: two TMD in the core, one more on every approach,
+    ///   firebase and big outpost;
+    /// - experimentals: T3 point defence on the main approach and two T2 in the core.
+    ///
+    /// Strategic launchers are answered by the anti-nuke of the strategic layer, which
+    /// already builds one on sight.
+    fn fort_react(&self, v: &View, f: &mut Fortress) {
+        use super::intel::{SEEN_AIR, SEEN_ARTY, SEEN_EXP, SEEN_NAVY, SEEN_TML};
+        let tick = v.tick;
+        let core = f.groups.iter().position(|g| g.ring == Ring::Core);
+        let main = f.main_group();
+        let fresh = |f: &Fortress, k: usize| self.intel.seen(k) && f.reacted & (1 << k) == 0;
+        if fresh(f, SEEN_AIR) {
+            f.reacted |= 1 << SEEN_AIR;
+            if let Some(ci) = core {
+                f.add_react_slots(ci, Def::Aa1, 1);
+                f.add_react_slots(ci, Def::Aa2, 2);
+                f.add_react_slots(ci, Def::Aa3, 1);
+            }
+            let inners: Vec<usize> =
+                f.groups.iter().enumerate().filter(|(_, g)| g.ring == Ring::Inner && !g.dead).map(|(i, _)| i).collect();
+            for gi in inners {
+                f.add_react_slots(gi, Def::Aa2, 1);
+            }
+            f.note(tick, "enemy aircraft seen: anti-air added to the core and the inner gates".into());
+        }
+        if self.enemy_air_seen >= 600 && f.reacted & 0x80 == 0 && self.intel.seen(SEEN_AIR) {
+            f.reacted |= 0x80;
+            if let Some(ci) = core {
+                f.add_react_slots(ci, Def::Aa3, 1);
+            }
+            if let Some(mi) = main {
+                f.add_react_slots(mi, Def::Aa3, 1);
+            }
+            f.note(tick, format!("enemy air force of power {} seen: more T3 anti-air", self.enemy_air_seen));
+        }
+        if fresh(f, SEEN_NAVY) {
+            f.reacted |= 1 << SEEN_NAVY;
+            if let Some(home) = self.naval_home {
+                let gi = f.add_group(Group {
+                    ring: Ring::Outpost,
+                    center: home,
+                    dir: dir(home, self.intel.at[SEEN_NAVY]),
+                    weight: 1,
+                    wet: Some(home),
+                    mexes: 0,
+                    dead: false,
+                    tick,
+                    why: "shore defence (navy seen)",
+                    guns_at: 0,
+                    lost_early: 0,
+                });
+                f.add_react_slots(gi, Def::Torpedo, 1);
+                f.add_react_slots(gi, Def::Sonar, 1);
+                for s in f.slots.iter_mut().filter(|s| s.group == gi) {
+                    s.react = true;
+                }
+                f.note(tick, format!("enemy navy seen: shore defence at ({}, {})", home.0 / U, home.1 / U));
+            }
+        }
+        if fresh(f, SEEN_ARTY) {
+            f.reacted |= 1 << SEEN_ARTY;
+            if let Some(ci) = core {
+                f.add_react_slots(ci, Def::Shield2, 1);
+            }
+            if let Some(mi) = main {
+                f.add_react_slots(mi, Def::Shield2, 1);
+                f.add_react_slots(mi, Def::Arty2, 1);
+            }
+            let at = self.intel.at[SEEN_ARTY];
+            f.note(tick, format!("enemy artillery seen at ({}, {}): shields and counter-battery", at.0 / U, at.1 / U));
+        }
+        if fresh(f, SEEN_TML) {
+            f.reacted |= 1 << SEEN_TML;
+            if let Some(ci) = core {
+                f.add_react_slots(ci, Def::Tmd, 2);
+            }
+            let others: Vec<usize> = f
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| !g.dead && (matches!(g.ring, Ring::Outer | Ring::Firebase) || g.mexes >= 3))
+                .map(|(i, _)| i)
+                .collect();
+            for gi in others {
+                f.add_react_slots(gi, Def::Tmd, 1);
+            }
+            f.note(tick, "enemy tactical missile launcher seen: TMD in the core and on every front".into());
+        }
+        if fresh(f, SEEN_EXP) {
+            f.reacted |= 1 << SEEN_EXP;
+            if let Some(mi) = main {
+                f.add_react_slots(mi, Def::Pd3, 1);
+            }
+            if let Some(ci) = core {
+                f.add_react_slots(ci, Def::Pd2, 2);
+            }
+            f.note(tick, "enemy experimental seen: heavier point defence".into());
+        }
+        // A firebase planned after a launcher was seen gets its TMD too.
+        if f.reacted & (1 << SEEN_TML) != 0 {
+            let bare: Vec<usize> = f
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(i, g)| {
+                    g.ring == Ring::Firebase && !g.dead && !f.slots.iter().any(|s| s.group == *i && s.def == Def::Tmd)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            for gi in bare {
+                f.add_react_slots(gi, Def::Tmd, 1);
+            }
+        }
+    }
+
     /// Outposts for extractor clusters away from the base.
     fn fort_outposts(&self, v: &View, f: &mut Fortress, c: &Cfg) {
         if v.inc_m_s() < c.outpost_income {
@@ -1165,6 +1337,8 @@ impl Smart {
                 dead: false,
                 tick: v.tick,
                 why: "extractor outpost",
+                guns_at: 0,
+                lost_early: 0,
             });
             f.note(v.tick, format!("outpost for {n} extractor(s) at ({}, {})", m.0 / U, m.1 / U));
         }
@@ -1183,6 +1357,9 @@ impl Smart {
             let standing = slots.iter().any(|s| s.unit.is_some());
             if lost >= 3 && !standing {
                 f.groups[gi].dead = true;
+                if f.groups[gi].guns_at == 0 {
+                    f.stats.fb_lost_before_guns += 1;
+                }
                 f.note(tick, format!("firebase {gi} given up after {lost} losses"));
             }
         }
@@ -1254,6 +1431,8 @@ impl Smart {
             dead: false,
             tick,
             why: "siege firebase",
+            guns_at: 0,
+            lost_early: 0,
         });
         f.note(
             tick,
@@ -1331,6 +1510,9 @@ impl Smart {
         for (i, ty) in lost_now {
             f.stats.def_lost += 1;
             let g = f.slots[i].group;
+            if f.groups[g].ring == Ring::Firebase && f.groups[g].guns_at == 0 {
+                f.groups[g].lost_early += 1;
+            }
             f.note(tick, format!("lost {} ({ty}) of {} group {g}", f.slots[i].def.name(), f.groups[g].ring.name()));
         }
         for (i, rebuilt) in built_now {
@@ -1340,6 +1522,14 @@ impl Smart {
             }
             let s = &f.slots[i];
             let g = s.group;
+            if f.groups[g].ring == Ring::Firebase
+                && f.groups[g].guns_at == 0
+                && matches!(s.def, Def::Pd2 | Def::Arty2 | Def::Pd3)
+            {
+                f.groups[g].guns_at = tick;
+                f.stats.fb_guns_up += 1;
+            }
+            let s = &f.slots[i];
             if f.log.len() < LOG_MAX / 2 || rebuilt {
                 let site = s.site.unwrap_or_default();
                 let line = format!(
@@ -1376,7 +1566,9 @@ impl Smart {
             Def::Torpedo | Def::Sonar => g.wet.is_some(),
             Def::Aa3 => self.enemy_air_seen > 0 || v.tick >= 9_000,
             Def::Tmd => {
-                v.tick >= 7_200 || self.strat.structs.values().any(|x| x.role == Role::MissileSilo && x.tier <= 2)
+                v.tick >= 7_200
+                    || self.strat.structs.values().any(|x| x.role == Role::MissileSilo && x.tier <= 2)
+                    || (v.p.intel > 0 && self.intel.seen(super::intel::SEEN_TML))
             }
             Def::Wall => {
                 // Walls go in front of standing point defences only.
@@ -1483,6 +1675,13 @@ impl Smart {
             cap = 0;
         }
         let mut pending = f.slots.iter().filter(|s| s.issued > 0 && s.unit.is_none() && !s.rebuild).count();
+        // Phase 206: a firebase without a gun yet has its own lane — one of its slots under
+        // construction at a time, outside the cap (which a T3 upgrade holds at zero for
+        // minutes) — so its guns stand before the enemy finds it.
+        let fb_open = |f: &Fortress, s: &Slot| {
+            p.intel > 0 && f.groups[s.group].ring == Ring::Firebase && f.groups[s.group].guns_at == 0 && !s.rebuild
+        };
+        let mut fb_pending = f.slots.iter().any(|s| fb_open(&f, s) && s.issued > 0 && s.unit.is_none());
         let mut order: Vec<(u32, std::cmp::Reverse<i64>, usize)> = f
             .slots
             .iter()
@@ -1491,7 +1690,23 @@ impl Smart {
             .map(|(i, s)| {
                 let g = &f.groups[s.group];
                 let main = Some(s.group) == f.main_group() || g.ring != Ring::Outer;
-                (priority(g.ring, s.def, main, s.rebuild, attacked), std::cmp::Reverse(g.weight), i)
+                let mut pr = priority(g.ring, s.def, main, s.rebuild, attacked);
+                if p.intel > 0 && !s.rebuild {
+                    // Phase 206: answers to sightings come before the template's later slots,
+                    // and a firebase raises its guns before its shield and artillery.
+                    if s.react {
+                        pr = pr.min(16);
+                    }
+                    if g.ring == Ring::Firebase {
+                        pr = match s.def {
+                            Def::Pd2 => 17,
+                            Def::Shield2 => 24,
+                            Def::Arty2 => 25,
+                            _ => pr,
+                        };
+                    }
+                }
+                (pr, std::cmp::Reverse(g.weight), i)
             })
             .collect();
         order.sort();
@@ -1522,10 +1737,14 @@ impl Smart {
                 }
                 let cost = (t.cost_mass / SCALE).max(1);
                 let rebuild = prio == 0;
-                if !rebuild && pending >= cap {
+                // Phase 206: one answer to a sighting may start even while the tech hold
+                // keeps the cap at zero.
+                let react_ok = p.intel > 0 && s.react && pending < cap.max(1);
+                let fb_lane = fb_open(&f, s) && !fb_pending;
+                if !rebuild && pending >= cap && !react_ok && !fb_lane {
                     continue;
                 }
-                let credit = if rebuild { c.allowance } else { 0 };
+                let credit = if rebuild || (p.intel > 0 && s.react) || fb_lane { c.allowance } else { 0 };
                 if f.stats.def_spent + cost > f.budget(&c, tick) + credit {
                     continue;
                 }
@@ -1555,7 +1774,9 @@ impl Smart {
                 s.builder = Some(e.id);
                 s.cost = cost;
                 f.stats.def_spent += cost;
-                if !rebuild {
+                if fb_lane {
+                    fb_pending = true;
+                } else if !rebuild {
                     pending += 1;
                 }
                 issued = true;
@@ -2094,17 +2315,23 @@ mod tests {
 
     /// End to end on the small CI map (no FA data, two mass points at home, no start
     /// markers, so the rings come from the first attack): the fortress builds defences on
-    /// them and has sent its banked army out by the twenty-minute mark.
+    /// them and has sent its banked army out by the twenty-minute mark. Phase 206: against
+    /// the scouting `normal` the Fortress's push of 8:26 wins the game at about ten minutes
+    /// (so does the rules-42 Fortress), with two defences standing; against the rules-42
+    /// `normal` the game runs on and the third stands at 11:40.
     #[test]
     fn fortress_builds_defences_and_pushes_on_a_small_map() {
         let (w, ai) = play_small(7, 12_000);
         let f = ai.fortress().expect("fortress state");
         assert!(f.planned && f.groups.len() >= 2, "{:?}", f.groups);
         let standing = f.slots.iter().filter(|s| s.unit.is_some_and(|u| w.unit(u).is_some_and(|u| u.alive))).count();
+        let won = matches!(w.result(), Some(crate::skirmish::GameResult::Victory(0)));
+        let need = if won { 2 } else { 3 };
         assert!(
-            f.stats.def_built >= 3 && standing >= 3,
-            "built {} (standing {standing})\n{}",
+            f.stats.def_built >= need && standing >= need as usize,
+            "built {} (standing {standing}, result {:?})\n{}",
             f.stats.def_built,
+            w.result(),
             f.report(&w)
         );
         assert!(f.stats.def_spent > 0);

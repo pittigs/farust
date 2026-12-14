@@ -26,6 +26,13 @@ smd_tick = 15000
 # Experimentals as the spearhead of a push, with a bigger escort.
 exp_income = 90
 exp_escort = 10
+# Phase 206: a fortress lives on knowing what comes: the most scouting of any level (three
+# land scouts in a 1v1, two air scouts and a third late, replaced soonest), radar early and
+# upgraded to omni from 60 mass/s, shields upgraded step by step (the Cybran chain), and its
+# rings answer what was seen (anti-air, shore torpedo defence and sonar, shields and
+# counter-artillery, TMD, point defence against experimentals); new firebases raise their
+# guns in their own build lane.
+intel = 3
 
 # --- fortress knobs ------------------------------------------------------------------------
 # Ring radii (world units): inner gate and outer firebase on each approach path.

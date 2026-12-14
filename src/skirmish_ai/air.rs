@@ -556,7 +556,7 @@ impl Smart {
         units
     }
 
-    fn air_scouts<'a>(&self, v: &View<'a>) -> Vec<&'a Unit> {
+    pub(super) fn air_scouts<'a>(&self, v: &View<'a>) -> Vec<&'a Unit> {
         let cat = v.w.catalog();
         v.w.units()
             .filter(|u| {
@@ -573,7 +573,18 @@ impl Smart {
 
     /// Phase 205: the air scout type to build now, if one is due.
     fn air_scout_pick(&self, v: &View, fac: &Unit) -> Option<String> {
-        if !self.air_scouts(v).is_empty() || (self.air.scout_lost > 0 && v.tick < self.air.scout_lost + AIR_SCOUT_WAIT)
+        // Phase 206: more air scouts by intel level, replaced sooner.
+        let lvl = v.p.intel;
+        let (want, wait) = if lvl > 0 {
+            let late = v.tick >= 12_000 || v.factories.iter().any(|f| f.tier >= 3);
+            (intel::air_scouts_wanted(lvl, late), intel::replace_wait(lvl, true))
+        } else {
+            (1, AIR_SCOUT_WAIT)
+        };
+        let lost = if lvl > 0 { self.intel.air_lost } else { self.air.scout_lost };
+        if self.air_scouts(v).len() >= want
+            || (lost > 0 && v.tick < lost + wait)
+            || (lvl > 0 && self.intel.built_air.len() >= intel::scout_budget(lvl, true))
         {
             return None;
         }
@@ -613,6 +624,13 @@ impl Smart {
         }
         let scouts = self.air_scouts(v);
         let Some(s) = scouts.iter().filter(|u| u.carried_by.is_none()).min_by_key(|u| u.id) else { return };
+        // Phase 206: the first air scout keeps the route over the enemy's start and
+        // expansions (what the air war's bomber targets come from); the extra ones work the
+        // interest list.
+        if v.p.intel > 0 {
+            let rest: Vec<&Unit> = scouts.iter().copied().filter(|u| u.carried_by.is_none() && u.id != s.id).collect();
+            self.plan_intel_air_scouts(v, &rest, out);
+        }
         self.air.scout = Some(s.id);
         if self.air.route_idx >= self.air.route.len() {
             let mut route: Vec<(i64, i64)> = Vec::new();
