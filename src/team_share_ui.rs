@@ -7,9 +7,18 @@
 //! 25 / 50, `−` / `+` 5) with the resulting flow per second; a summary shows gross income,
 //! what goes out and comes in, and net income. Observers and replays see every army's
 //! shares read-only. Every change is a lockstep [`Command::SetShare`].
+//!
+//! Phase 260: per ally a third line says who stalls and on what and shows the ally's open ask,
+//! with one-click gifts ([`Command::Gift`]: what the ally lacks, else half of what the viewer
+//! stores, at most what fits) and a button handing the selected units to that ally
+//! ([`Command::GiveUnits`]); under the summary the viewer asks for mass or energy
+//! ([`Command::Ask`], click again to withdraw) and sees its own open asks. Keys: `G` gives the
+//! focused resource to the focused ally, `A` asks for it (or withdraws), `U` gives the
+//! selected units.
 
 use crate::skirmish::team_share::{SHARE_ENERGY, SHARE_MASS};
-use crate::skirmish::{ArmyId, Command, Skirmish};
+use crate::skirmish::{ArmyId, Command, EFF_FULL, Skirmish};
+use crate::skirmish_ai::team_share::{Eco, need_with_ask};
 
 /// Ticks per second of the sim (flows are milli-units per tick).
 const TICKS_PER_S: f32 = 10.0;
@@ -36,6 +45,21 @@ pub fn fmt_rate(v: f32) -> String {
     if v.abs() >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") }
 }
 
+/// Phase 260: an amount in milli as `"350"`, `"1.2k"` or `"45k"`.
+pub fn fmt_amount(milli: i64) -> String {
+    let v = milli.max(0) as f64 / 1000.0;
+    if v >= 10_000.0 {
+        format!("{:.0}k", v / 1000.0)
+    } else if v >= 1000.0 {
+        format!("{:.1}k", v / 1000.0)
+    } else {
+        format!("{v:.0}")
+    }
+}
+
+/// Phase 260: the horizon (ticks) the panel's need and gift amounts look at: one second.
+const PANEL_H: i64 = 10;
+
 /// One ally (or, for observers, one army) in the panel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShareRow {
@@ -50,6 +74,12 @@ pub struct ShareRow {
     /// Last tick's flows per second: viewer → this army, this army → viewer.
     pub out_s: [f32; 2],
     pub in_s: [f32; 2],
+    /// Phase 260: efficiency in percent per resource while this army stalls.
+    pub stall: [Option<u8>; 2],
+    /// Phase 260: this army's open ask per resource `(amount, got)` (milli).
+    pub ask: [Option<(i64, i64)>; 2],
+    /// Phase 260: what a one-click gift of the viewer gives this ally now (milli; 0 = nothing).
+    pub gift: [i64; 2],
 }
 
 /// Everything the panel and the badge show.
@@ -64,6 +94,10 @@ pub struct ShareView {
     pub rows: Vec<ShareRow>,
     /// Every active share `(from, to, [mass %, energy %], [mass/s, energy/s])` (observers).
     pub pairs: Vec<(ArmyId, ArmyId, [u8; 2], [f32; 2])>,
+    /// Phase 260: the viewer's open asks `(amount, got)` and what an ask would ask for now
+    /// (milli: what it lacks, else the room in its storage).
+    pub my_ask: [Option<(i64, i64)>; 2],
+    pub ask_amount: [i64; 2],
 }
 
 fn faction_name(w: &Skirmish, army: ArmyId) -> String {
@@ -85,6 +119,7 @@ impl ShareView {
         let res = |f: &dyn Fn(u8) -> f32| [f(SHARE_MASS), f(SHARE_ENERGY)];
         let pairs =
             ts.pct.iter().map(|(&(f, t), &p)| (f, t, p, res(&|r| per_s(ts.flow_of(f, t, r))))).collect::<Vec<_>>();
+        let viewer_eco = viewer.map(|me| Eco::read(w, me));
         let row = |a: &crate::skirmish::Army| {
             let (pct, headroom, out_s, in_s) = match viewer {
                 Some(me) => (
@@ -100,6 +135,21 @@ impl ShareView {
                     res(&|r| per_s(ts.flow_out_in(a.id, r).1)),
                 ),
             };
+            let eff = [a.eff_mass_ppm, a.eff_energy_ppm];
+            let stall = eff.map(|e| (e < EFF_FULL).then(|| (e.max(0) * 100 / EFF_FULL) as u8));
+            let ask = [SHARE_MASS, SHARE_ENERGY].map(|r| ts.ask_of(a.id, r).map(|k| (k.amount, k.got)));
+            let gift = match &viewer_eco {
+                Some(mine) => {
+                    let theirs = Eco::read(w, a.id);
+                    [0usize, 1].map(|r| {
+                        let (m, t) = (&mine[r], &theirs[r]);
+                        let need = need_with_ask(w, a.id, t, r as u8, PANEL_H);
+                        let want = if need > 0 { need } else { m.stock / 2 };
+                        want.min(m.stock).min((t.cap - t.stock).max(0)).max(0)
+                    })
+                }
+                None => [0, 0],
+            };
             ShareRow {
                 army: a.id,
                 name: a.name.clone(),
@@ -109,6 +159,9 @@ impl ShareView {
                 headroom,
                 out_s,
                 in_s,
+                stall,
+                ask,
+                gift,
             }
         };
         let rows: Vec<ShareRow> = match viewer {
@@ -124,7 +177,47 @@ impl ShareView {
             ),
             None => ([0.0; 2], [0.0; 2], [0.0; 2], [0.0; 2]),
         };
-        Self { viewer, gross_s, out_s, in_s, net_s, rows, pairs }
+        let (my_ask, ask_amount) = match (viewer, &viewer_eco) {
+            (Some(me), Some(e)) => (
+                [SHARE_MASS, SHARE_ENERGY].map(|r| ts.ask_of(me, r).map(|k| (k.amount, k.got))),
+                [0usize, 1].map(|r| {
+                    let need = e[r].need(PANEL_H);
+                    if need > 0 { need } else { (e[r].cap - e[r].stock).max(0) }
+                }),
+            ),
+            _ => ([None, None], [0, 0]),
+        };
+        Self { viewer, gross_s, out_s, in_s, net_s, rows, pairs, my_ask, ask_amount }
+    }
+
+    /// Phase 260: allies (observers: armies) with an open ask.
+    pub fn askers(&self) -> usize {
+        self.rows.iter().filter(|r| r.ask.iter().any(Option::is_some)).count()
+    }
+
+    /// Phase 260: the third line of an ally — who stalls on what, and its open asks.
+    pub fn status_line(row: &ShareRow) -> String {
+        let tr = crate::loc::tr;
+        let res = [tr("hud.econ.mass", "Mass"), tr("hud.econ.energy", "Energy")];
+        let mut parts = Vec::new();
+        let stalls: Vec<String> = (0..2).filter_map(|r| row.stall[r].map(|p| format!("{} {p} %", res[r]))).collect();
+        if !stalls.is_empty() {
+            parts.push(tr("share.stalling", "Stalling: {list}").replace("{list}", &stalls.join(", ")));
+        }
+        for r in 0..2 {
+            if let Some((n, g)) = row.ask[r] {
+                parts.push(
+                    tr("share.asks", "asks for {n} {res} (got {g})")
+                        .replace("{n}", &fmt_amount(n))
+                        .replace("{res}", &res[r])
+                        .replace("{g}", &fmt_amount(g)),
+                );
+            }
+        }
+        if parts.is_empty() {
+            return tr("share.no_stall", "no stall");
+        }
+        parts.join("  ·  ")
     }
 
     pub fn editable(&self) -> bool {
@@ -137,6 +230,26 @@ impl ShareView {
             Some(me) => self.pairs.iter().any(|&(f, t, _, _)| f == me || t == me),
             None => !self.pairs.is_empty(),
         }
+    }
+
+    /// Phase 260: badge tooltip lines for open asks (the viewer's allies; observers: all).
+    pub fn ask_lines(&self) -> Vec<String> {
+        let tr = crate::loc::tr;
+        let res = [tr("hud.econ.mass", "Mass"), tr("hud.econ.energy", "Energy")];
+        let mut v = Vec::new();
+        for row in &self.rows {
+            for r in 0..2 {
+                if let Some((n, g)) = row.ask[r] {
+                    v.push(
+                        tr("share.asked_by", "{name} asks for {n} {res}")
+                            .replace("{name}", &row.name)
+                            .replace("{n}", &fmt_amount((n - g).max(0)))
+                            .replace("{res}", &res[r]),
+                    );
+                }
+            }
+        }
+        v
     }
 
     /// Tooltip / summary lines listing the flows (`to` and `from` whom).
@@ -191,9 +304,12 @@ impl ShareCellLayout {
     }
 }
 
-/// Rows: header line (name, faction) then one line per resource.
-pub const ROW_H: f32 = 76.0;
+/// Rows: header line (name, faction), one line per resource, then (Phase 260) the status and
+/// action line.
+pub const ROW_H: f32 = 102.0;
 pub const SUMMARY_H: f32 = 64.0;
+/// Phase 260: the ask bar under the summary (players only).
+pub const ASK_H: f32 = 34.0;
 /// Room kept for the `-out/s +in/s` flow text after the buttons.
 pub const FLOW_W: f32 = 104.0;
 
@@ -201,14 +317,14 @@ pub const FLOW_W: f32 = 104.0;
 pub fn layout(view: &ShareView, w: f32, h: f32) -> ([f32; 4], Vec<ShareCellLayout>) {
     let rows = view.rows.len().max(1);
     let pw = (w - 40.0).min(760.0);
-    let body = if view.editable() { rows as f32 * ROW_H } else { 26.0 + rows as f32 * 22.0 + 28.0 };
+    let body = if view.editable() { ASK_H + rows as f32 * ROW_H } else { 26.0 + rows as f32 * 22.0 + 28.0 };
     let ph = (52.0 + SUMMARY_H + body + 56.0).min(h - 40.0);
     let (px, py) = ((w - pw) * 0.5, (h - ph) * 0.5);
     let mut cells = Vec::new();
     if !view.editable() {
         return ([px, py, pw, ph], cells);
     }
-    let y0 = py + 52.0 + SUMMARY_H;
+    let y0 = py + 52.0 + SUMMARY_H + ASK_H;
     for (k, row) in view.rows.iter().enumerate() {
         for r in 0..2u8 {
             let y = y0 + k as f32 * ROW_H + 22.0 + r as f32 * 27.0;
@@ -247,6 +363,47 @@ pub fn layout(view: &ShareView, w: f32, h: f32) -> ([f32; 4], Vec<ShareCellLayou
     ([px, py, pw, ph], cells)
 }
 
+/// Phase 260: the buttons outside the slider cells.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShareExtras {
+    /// Ask / withdraw per resource (players).
+    pub asks: Vec<([f32; 4], u8)>,
+    /// Per ally: mass gift, energy gift, give selected units.
+    pub rows: Vec<(ArmyId, [[f32; 4]; 3])>,
+    /// Per ally: where the status text goes `(x, y, max width)`.
+    pub status: Vec<(f32, f32, f32)>,
+}
+
+/// Gift buttons and the units button on an ally's third line.
+pub const GIFT_W: f32 = 104.0;
+pub const UNITS_W: f32 = 108.0;
+/// Ask buttons under the summary.
+pub const ASK_W: f32 = 150.0;
+
+/// Phase 260: the ask bar and each ally's third line in the panel `panel` (from [`layout`]).
+pub fn extras(view: &ShareView, panel: [f32; 4]) -> ShareExtras {
+    let [px, py, pw, _] = panel;
+    let mut out = ShareExtras { asks: Vec::new(), rows: Vec::new(), status: Vec::new() };
+    if !view.editable() {
+        return out;
+    }
+    let ay = py + 52.0 + SUMMARY_H + 4.0;
+    for r in 0..2u8 {
+        out.asks.push(([px + 14.0 + r as f32 * (ASK_W + 8.0), ay, ASK_W, 24.0], r));
+    }
+    let y0 = py + 52.0 + SUMMARY_H + ASK_H;
+    for (k, row) in view.rows.iter().enumerate() {
+        let y = y0 + k as f32 * ROW_H + 22.0 + 2.0 * 27.0;
+        let right = px + pw - 20.0;
+        let units = [right - UNITS_W, y, UNITS_W, 24.0];
+        let energy = [units[0] - 6.0 - GIFT_W, y, GIFT_W, 24.0];
+        let mass = [energy[0] - 6.0 - GIFT_W, y, GIFT_W, 24.0];
+        out.rows.push((row.army, [mass, energy, units]));
+        out.status.push((px + 24.0, y + 4.0, (mass[0] - 8.0 - (px + 24.0)).max(40.0)));
+    }
+    out
+}
+
 /// Slider value at logical x (rounded to whole percent).
 pub fn slider_pct(track: [f32; 4], x: f32) -> u8 {
     (((x - track[0]) / track[2].max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u8
@@ -265,6 +422,13 @@ pub enum ShareKey {
     Digit(u8),
     Backspace,
     Enter,
+    /// Phase 260: `G` — one-click gift of the focused resource to the focused ally.
+    Gift,
+    /// Phase 260: `A` — ask for the focused resource, or withdraw the open ask.
+    Ask,
+    /// Phase 260: `U` — give the selected units to the focused ally (the caller fills in the
+    /// selection: the command comes back with an empty unit list).
+    Units,
 }
 
 /// Applies `key` to the open panel; returns the command to issue, if any.
@@ -311,7 +475,38 @@ pub fn on_key(panel: &mut SharePanel, view: &ShareView, key: ShareKey) -> Option
             let v = panel.typed.take()?.parse::<u32>().ok()?;
             set(v.min(100) as u8)
         }
+        ShareKey::Gift => {
+            panel.typed = None;
+            gift_command(row, r)
+        }
+        ShareKey::Ask => {
+            panel.typed = None;
+            ask_command(view, r)
+        }
+        ShareKey::Units => {
+            panel.typed = None;
+            Some(Command::GiveUnits { units: Vec::new(), to: row.army })
+        }
     }
+}
+
+/// Phase 260: the one-click gift of `resource` to `row`'s army (`None` when nothing to give).
+pub fn gift_command(row: &ShareRow, resource: u8) -> Option<Command> {
+    let n = row.gift[(resource & 1) as usize];
+    (n > 0).then(|| {
+        let (mass, energy) = if resource == SHARE_MASS { (n, 0) } else { (0, n) };
+        Command::Gift { to: row.army, mass, energy }
+    })
+}
+
+/// Phase 260: the ask button of `resource`: withdraw the open ask, else ask for what the
+/// viewer lacks (`None` when there is nothing to ask for).
+pub fn ask_command(view: &ShareView, resource: u8) -> Option<Command> {
+    let r = (resource & 1) as usize;
+    if view.my_ask[r].is_some() {
+        return Some(Command::Ask { resource, amount: 0 });
+    }
+    (view.ask_amount[r] > 0).then_some(Command::Ask { resource, amount: view.ask_amount[r] })
 }
 
 #[cfg(test)]
@@ -392,5 +587,66 @@ mod tests {
                 assert_eq!(c.buttons.len() == 6, minus_plus, "{lw}");
             }
         }
+    }
+
+    /// Phase 260: stall and ask lines, one-click gifts by need, the ask button and the keys.
+    #[test]
+    fn gifts_asks_and_status_follow_the_economy() {
+        let mut w = world();
+        for _ in 0..5 {
+            w.step();
+        }
+        // Bob asks for 2 000 mass and stalls on energy.
+        w.issue(1, Command::Ask { resource: 0, amount: 2_000_000 });
+        w.step();
+        w.armies_mut()[1].eff_energy_ppm = 620_000;
+        let v = ShareView::compute(&w, Some(0));
+        let bob = &v.rows[0];
+        assert_eq!(bob.ask[0], Some((2_000_000, 0)));
+        assert_eq!(bob.stall, [None, Some(62)]);
+        let line = ShareView::status_line(bob);
+        assert!(line.contains("62 %") && line.contains("2.0k"), "{line}");
+        assert_eq!(v.askers(), 1);
+        assert_eq!(v.ask_lines().len(), 1);
+        // The mass gift is what Bob still lacks (his ask), within Ann's stock.
+        let ann = w.army(0).unwrap().mass;
+        assert_eq!(bob.gift[0], 2_000_000.min(ann));
+        assert_eq!(
+            gift_command(bob, 0),
+            Some(Command::Gift { to: 1, mass: bob.gift[0], energy: 0 }),
+            "one click gives that amount"
+        );
+        // Ann asks: what she lacks, else her free room; a second press withdraws.
+        let ask = ask_command(&v, 1).expect("ask");
+        assert!(matches!(ask, Command::Ask { resource: 1, amount } if amount > 0));
+        w.issue(0, ask);
+        w.step();
+        let v = ShareView::compute(&w, Some(0));
+        assert!(v.my_ask[1].is_some());
+        assert_eq!(ask_command(&v, 1), Some(Command::Ask { resource: 1, amount: 0 }));
+        // Keys: G gives the focused cell's resource, A asks, U hands the selection over.
+        let mut p = SharePanel { focus: 0, typed: None };
+        assert!(matches!(on_key(&mut p, &v, ShareKey::Gift), Some(Command::Gift { to: 1, .. })));
+        assert!(matches!(on_key(&mut p, &v, ShareKey::Ask), Some(Command::Ask { resource: 0, .. })));
+        assert_eq!(on_key(&mut p, &v, ShareKey::Units), Some(Command::GiveUnits { units: vec![], to: 1 }));
+        // The third line's buttons fit inside the row at every panel width.
+        for (lw, lh) in [(1920.0, 1080.0), (1280.0, 720.0), (640.0, 360.0)] {
+            let (panel, cells) = layout(&v, lw, lh);
+            let ex = extras(&v, panel);
+            assert_eq!(ex.asks.len(), 2);
+            for (_, rects) in &ex.rows {
+                for r in rects {
+                    assert!(r[0] >= panel[0] + 12.0 && r[0] + r[2] <= panel[0] + panel[2] - 12.0, "{lw}: {r:?}");
+                    assert!(r[3] >= 24.0, "targets stay at least 24 px");
+                    for c in &cells {
+                        assert!(r[1] >= c.field[1] + c.field[3], "below the sliders");
+                    }
+                }
+            }
+        }
+        // Observers get no actions.
+        let o = ShareView::compute(&w, None);
+        let (panel, _) = layout(&o, 1280.0, 720.0);
+        assert!(extras(&o, panel).rows.is_empty());
     }
 }
