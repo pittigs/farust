@@ -957,6 +957,8 @@ struct PendingMatch {
     resolved: Option<(MatchResolution, Instant)>,
     /// Phase 84: faction key per army from the (agreeing) v2 reports.
     factions: Option<Vec<String>>,
+    /// Reports waiting for the setup to complete (see [`Matchmaker::report`]).
+    held_reports: u32,
 }
 
 impl PendingMatch {
@@ -1270,6 +1272,7 @@ impl Matchmaker {
             first_report: None,
             resolved: None,
             factions: None,
+            held_reports: 0,
         };
         let public: Vec<MatchSeat> = m
             .seats
@@ -1473,6 +1476,8 @@ impl Matchmaker {
         m.since = Instant::now();
         if m.running() {
             println!("matchmaking: match {match_id:016x} started ({})", m.names());
+            // Wakes a report that arrived before this confirmation (see `report`).
+            self.cond.notify_all();
         } else {
             self.release_code(m, match_id);
         }
@@ -1517,6 +1522,32 @@ impl Matchmaker {
         factions: Vec<String>,
     ) -> Result<MatchResolution, String> {
         let mut inner = self.lock();
+        // A report travels on its own connection, the joiners' `MatchJoined` on their queue
+        // streams, and each connection has its own server thread: a report can be handled
+        // before a join confirmation that was sent earlier (a joiner confirms before it plays
+        // its first turn, but nothing orders two connections here). So a report that arrives
+        // while the setup is still in progress waits for the match to start; it never counts
+        // for a match that does not start (the setup timeout in [`Self::tick`] voids it, and a
+        // report still waiting at its own deadline voids it as before).
+        let setup_deadline = Instant::now() + self.cfg.setup_timeout;
+        let mut held = false;
+        while let Some(m) = inner.matches.get_mut(&match_id) {
+            if !m.seats.iter().any(|s| s.ticket == ticket) {
+                break;
+            }
+            let now = Instant::now();
+            if m.resolved.is_some() || m.running() || now >= setup_deadline {
+                if held {
+                    m.held_reports -= 1;
+                }
+                break;
+            }
+            if !held {
+                m.held_reports += 1;
+                held = true;
+            }
+            inner = self.cond.wait_timeout(inner, setup_deadline - now).unwrap_or_else(|p| p.into_inner()).0;
+        }
         {
             let Some(m) = inner.matches.get_mut(&match_id) else {
                 return Err(format!("unknown ranked match {match_id:016x}"));
@@ -2313,6 +2344,81 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A report can reach the server (own connection) before a joiner's `MatchJoined` (queue
+    /// stream): it is held until the setup completes and then counts, the joiner's own report
+    /// as well as the host's; a match whose setup never completes still rates nobody.
+    #[test]
+    fn a_report_overtaking_the_join_confirmation_waits_for_the_match_start() {
+        let (srv, dir) = test_server("early", |_| {});
+        check_early_reports(&srv);
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+        // The joiner never confirms: the setup times out (3 s leaves the matching and the host's
+        // registration room on a loaded machine).
+        let (srv, dir) = test_server("early_void", |c| c.setup_timeout = Duration::from_secs(3));
+        check_report_before_a_start_that_never_comes(&srv);
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Both seats queued, matched, the host registered and the joiner holding the code.
+    fn seat_up(rv: &str, a: &str, b: &str) -> (MatchAssignment, QueueSession, MatchAssignment, QueueSession) {
+        let (mut qa, _) = QueueSession::join(rv, QueueMode::OneVsOne, a, 1, None).unwrap();
+        let (mut qb, _) = QueueSession::join(rv, QueueMode::OneVsOne, b, 2, Some(1)).unwrap();
+        let ma = qa.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        let mb = qb.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        let (host, mut host_q, join, mut join_q) = if ma.is_host() { (ma, qa, mb, qb) } else { (mb, qb, ma, qa) };
+        host_q.send_hosted(&host, "ABCD-EFGH").unwrap();
+        assert_eq!(join_q.wait_code(&join, Duration::from_secs(5)).unwrap(), "ABCD-EFGH");
+        (host, host_q, join, join_q)
+    }
+
+    fn early_rep(army: u8) -> MatchReport {
+        MatchReport { army, outcome: MatchOutcome::Team(0), final_tick: 300, final_hash: 0x5a5a }
+    }
+
+    /// Waits (no fixed sleep) until `n` reports of `match_id` are held on the server.
+    fn wait_held(srv: &RendezvousServer, match_id: u64, n: u32) {
+        let held = || srv.state.matchmaker.lock().matches.get(&match_id).map_or(0, |m| m.held_reports);
+        let t0 = Instant::now();
+        while held() != n {
+            assert!(t0.elapsed() < Duration::from_secs(20), "{} of {n} early reports reached the server", held());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn check_early_reports(srv: &RendezvousServer) {
+        let rv = srv.local_addr().to_string();
+        let spawn_report = |a: &MatchAssignment, r: MatchReport| {
+            let (rv, a) = (rv.clone(), a.clone());
+            std::thread::spawn(move || report_result(&rv, &a, r, Duration::from_secs(20)).unwrap())
+        };
+        // Both reports arrive before the joiner's confirmation is handled.
+        let (host, host_q, join, mut join_q) = seat_up(&rv, "Ann", "Ben");
+        let early = [spawn_report(&host, early_rep(0)), spawn_report(&join, early_rep(1))];
+        wait_held(srv, host.match_id, 2);
+        join_q.send_joined(&join, join.army).unwrap();
+        join_q.leave();
+        host_q.leave();
+        let [a, b] = early.map(|h| h.join().unwrap());
+        assert!(a.rated && a == b, "{a:?} / {b:?}");
+        wait_held(srv, host.match_id, 0);
+    }
+
+    fn check_report_before_a_start_that_never_comes(srv: &RendezvousServer) {
+        let rv = srv.local_addr().to_string();
+        let (_host, host_q, join, join_q) = seat_up(&rv, "Cid", "Dee");
+        let res = report_result(&rv, &join, early_rep(1), Duration::from_secs(20)).unwrap();
+        assert!(!res.rated, "{res:?}");
+        assert!(
+            res.reason.ends_with("did not join in time") || res.reason.ends_with("reported before the match started"),
+            "{res:?}"
+        );
+        assert!(query_ratings(&rv, None, "Cid", 10).unwrap().is_empty(), "a match that never started rates nobody");
+        join_q.leave();
+        host_q.leave();
+    }
+
     /// `matches.log` lines: `TIME key=value ...` with the keys declared for their status.
     fn assert_log_declared(log: &str) {
         for line in log.lines() {
@@ -2558,8 +2664,15 @@ mod tests {
         assert!(QueueSession::join(&rv, QueueMode::TwoVsTwo, "cara", 11, None).is_err(), "already queued");
         assert!(QueueSession::join(&rv, QueueMode::OneVsOne, "Dan Smith", 1, None).is_err(), "invalid name");
         q1.leave();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(QueueSession::join(&rv, QueueMode::OneVsOne, "CARA", 12, None).is_err(), "wrong key for the name");
+        // Wait for the server to handle the leave (no fixed sleep), so the refusal below is the
+        // key check and not "already queued".
+        let t0 = Instant::now();
+        while srv.queued(QueueMode::OneVsOne) != 0 {
+            assert!(t0.elapsed() < Duration::from_secs(20), "the leave never reached the server");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let e = QueueSession::join(&rv, QueueMode::OneVsOne, "CARA", 12, None).err().expect("wrong key for the name");
+        assert!(e.contains("another player key"), "{e}");
 
         // A strong and a new player: too far apart at first, matched once the window widened.
         {

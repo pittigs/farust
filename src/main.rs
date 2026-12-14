@@ -203,6 +203,8 @@ mod telemetry_server;
 mod templates;
 mod terrain;
 mod terrain_audit;
+#[cfg(test)]
+mod test_support;
 mod tournament;
 mod tournament_cmd;
 mod transmission;

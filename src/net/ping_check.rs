@@ -564,11 +564,22 @@ mod tests {
     use super::*;
 
     fn check(link: CheckLink, players: usize, turn_ms: u64, delay_ms: u64, slow_peer_ms: u64) -> Vec<PeerReport> {
+        check_turns(link, players, turn_ms, delay_ms, slow_peer_ms, 14)
+    }
+
+    fn check_turns(
+        link: CheckLink,
+        players: usize,
+        turn_ms: u64,
+        delay_ms: u64,
+        slow_peer_ms: u64,
+        turns: u64,
+    ) -> Vec<PeerReport> {
         let cfg = CheckConfig {
             link,
             players,
             turn: Duration::from_millis(turn_ms),
-            turns: 14,
+            turns,
             delay_ms,
             slow_peer_ms,
             frame: Duration::from_millis(16),
@@ -584,43 +595,61 @@ mod tests {
         r
     }
 
+    // How these tests stay independent of machine load: a busy machine adds scheduling delay
+    // to every echo (tens of ms seen under parallel builds), so each functional bound is tied
+    // to what the test injects (a peer starting late, a delay proxy) with that much room, and
+    // the loopback figures themselves are budgets ([`wall_clock_budget`]). The smoothed RTT
+    // takes its first sample whole and then moves 1/8 per sample (one ping a second), so a
+    // single stall at link start (~200 ms seen at load 100+) lingers: the late-peer checks
+    // run 30 turns (9 s, ~9 samples) so that it has decayed below their bound.
+    use crate::test_support::wall_clock_budget;
+    const LATE_PEER_TURNS: u64 = 30;
+
     /// The owner's report: two games on one machine showed ~100 ms. A loopback pair whose
-    /// second peer starts its turn clock 150 ms late now shows a ping of a few ms, while the
-    /// old submit→bundle value (now `TURN`) still holds the 150 ms turn wait on the host.
+    /// second peer starts its turn clock 250 ms late now shows a ping well under that wait
+    /// (a few ms on an idle machine), while the old submit→bundle value (now `TURN`) still
+    /// holds the turn wait on the host.
     #[test]
     fn loopback_ping_is_small_while_the_turn_waits_for_a_late_peer() {
-        let r = check(CheckLink::Tcp, 2, 300, 0, 150);
+        let slow = 250.0;
+        let r = check_turns(CheckLink::Tcp, 2, 300, 0, slow as u64, LATE_PEER_TURNS);
         for p in &r {
             let ping = p.ping_ms.expect("every peer measured a round trip");
-            assert!(ping < 15.0, "loopback ping {ping:.2} ms (army {})", p.army);
+            assert!(ping < slow * 0.5, "the late peer's wait entered the ping: {ping:.2} ms (army {})", p.army);
+            wall_clock_budget(ping < 15.0, || format!("loopback ping {ping:.2} ms (army {})", p.army));
         }
         let host = &r[0];
         assert!(host.turn_ms > 100.0, "the old value contained the turn wait: {:.1} ms", host.turn_ms);
         assert!(host.wait_ms > 100.0, "and the wait explains it: {:.1} ms", host.wait_ms);
     }
 
-    /// One-way delay D each way → ping ≈ 2·D, whatever the turn length.
+    /// One-way delay D each way → ping ≈ 2·D, whatever the turn length. The delay proxy makes
+    /// 2·D a hard floor; above it only scheduling adds, so the ceiling (3·D: not one-way, not
+    /// counted twice) and the spread between turn lengths get D of room.
     #[test]
     fn injected_delay_doubles_into_the_ping_independent_of_turn_length() {
-        let d = 30.0;
+        let d = 60.0;
         let mut seen = Vec::new();
         for turn_ms in [100, 300] {
             for p in check(CheckLink::Tcp, 2, turn_ms, d as u64, 0) {
                 let ping = p.ping_ms.unwrap();
-                assert!((2.0 * d - 5.0..2.0 * d + 30.0).contains(&ping), "tcp ping {ping:.1} ms for D = {d} ms");
+                assert!((2.0 * d - 5.0..3.0 * d).contains(&ping), "tcp ping {ping:.1} ms for D = {d} ms");
+                wall_clock_budget(ping < 2.0 * d + 30.0, || format!("tcp ping {ping:.1} ms for D = {d} ms"));
                 seen.push(ping);
             }
         }
         let spread = seen.iter().cloned().fold(f64::MIN, f64::max) - seen.iter().cloned().fold(f64::MAX, f64::min);
-        assert!(spread < 20.0, "turn length moved the ping: {seen:?}");
+        assert!(spread < d, "turn length moved the ping: {seen:?}");
+        wall_clock_budget(spread < 20.0, || format!("ping spread over turn lengths: {seen:?}"));
     }
 
     #[test]
     fn udp_ping_reuses_the_channel_rtt_and_sees_the_delay() {
-        let d = 30.0;
+        let d = 60.0;
         for p in check(CheckLink::Udp, 2, 200, d as u64, 0) {
             let ping = p.ping_ms.unwrap();
-            assert!((2.0 * d - 5.0..2.0 * d + 40.0).contains(&ping), "udp ping {ping:.1} ms for D = {d} ms");
+            assert!((2.0 * d - 5.0..3.0 * d).contains(&ping), "udp ping {ping:.1} ms for D = {d} ms");
+            wall_clock_budget(ping < 2.0 * d + 40.0, || format!("udp ping {ping:.1} ms for D = {d} ms"));
         }
     }
 
@@ -628,10 +657,13 @@ mod tests {
     /// client through the host.
     #[test]
     fn a_slow_third_peer_does_not_inflate_the_ping() {
-        let r = check(CheckLink::Tcp, 3, 300, 0, 250);
+        let slow = 250.0;
+        let r = check_turns(CheckLink::Tcp, 3, 300, 0, slow as u64, LATE_PEER_TURNS);
         for p in &r {
             assert_eq!(p.players.len(), 2, "army {} sees both other players: {:?}", p.army, p.players);
-            assert!(p.ping_ms.unwrap() < 15.0, "army {}: {:?}", p.army, p.ping_ms);
+            let ping = p.ping_ms.unwrap();
+            assert!(ping < slow * 0.5, "army {}: the slow peer's wait entered the ping: {ping:.2} ms", p.army);
+            wall_clock_budget(ping < 15.0, || format!("army {}: loopback ping {ping:.2} ms", p.army));
         }
         assert!(r[0].turn_ms > 150.0, "the host's turn waits for the slow peer: {:.1}", r[0].turn_ms);
     }
@@ -641,7 +673,9 @@ mod tests {
     fn relayed_links_measure_the_end_to_end_round_trip() {
         for p in check(CheckLink::Relay, 2, 200, 0, 0) {
             let ping = p.ping_ms.expect("relayed link measured");
-            assert!(ping < 15.0, "relayed loopback ping {ping:.2} ms");
+            // A round trip, not a turn latency: under half the 200 ms turn even on a busy machine.
+            assert!(ping > 0.0 && ping < 100.0, "relayed loopback ping {ping:.2} ms");
+            wall_clock_budget(ping < 15.0, || format!("relayed loopback ping {ping:.2} ms"));
         }
     }
 }
