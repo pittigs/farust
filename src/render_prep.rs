@@ -10925,6 +10925,72 @@ mod tests {
         assert!(ser_alphas.iter().all(|&a| (0.25..=1.0).contains(&a)));
     }
 
+    /// Phase 213: a unit under construction is drawn as a ghost at its rest pose: no bone
+    /// palette (FA starts idle threads, `AnimationPermOpen`, the active animation and
+    /// movement effects in `OnStopBeingBuilt`), for a structure site and a factory build.
+    #[test]
+    fn phase213_construction_ghosts_carry_no_pose() {
+        use crate::sim::SCALE;
+        use crate::skirmish::{ArmySetup, Command, Skirmish};
+        let cat = crate::skirmish::tests::test_catalog();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(48, 48, 4 * SCALE),
+            (192 * SCALE, 192 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+                ArmySetup { name: "ARMY_2".into(), faction: 1, start: (150 * SCALE, 150 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .expect("skirmish");
+        let eng = w.spawn_unit(0, "RENG", (60 * SCALE, 60 * SCALE)).unwrap();
+        let fac = w.spawn_unit(0, "RF", (100 * SCALE, 60 * SCALE)).unwrap();
+        w.issue(0, Command::Build { builder: eng, unit_type: "RP".into(), x: 64 * SCALE, y: 60 * SCALE, queue: false });
+        w.issue(0, Command::Produce { factory: fac, unit_type: "RT".into(), count: 1 });
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let living = LivingBattlefield::load(None, w.catalog());
+        let mut interp = crate::interp::RenderInterp::default();
+        let mut seen = [0usize; 2];
+        for _ in 0..3000 {
+            w.bench_set_resources(0, 10_000 * SCALE, 100_000 * SCALE);
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            living.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+            let builders: Vec<usize> = (0..alive.len()).filter(|&i| alive[i].build.is_some()).collect();
+            let mut batches = crate::gpu_cull::UnitDrawList::default();
+            living.append_frame_instances(
+                &w,
+                &alive,
+                &interp,
+                &builders,
+                &scmap,
+                None,
+                1.0,
+                false,
+                &mut batches,
+                &|_| false,
+            );
+            for (k, key) in ["RP", "RT"].iter().enumerate() {
+                if let Some(b) = batches.batch_index(key) {
+                    for r in batches.records.iter().filter(|r| r.lod[0] == b) {
+                        assert!(r.inst.extra[0] <= 0.0, "{key}: a ghost has no bone palette ({})", r.inst.extra[0]);
+                        assert!((0.0..=1.0).contains(&r.inst.extra[3]), "{key}: build fraction");
+                        seen[k] += 1;
+                    }
+                }
+            }
+            if seen.iter().all(|&n| n > 3) && alive.iter().all(|u| u.build.is_none()) {
+                break;
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 3), "ghosts seen {seen:?}");
+    }
+
     #[test]
     fn phase159_aeon_builds_draw_the_mercury_pool() {
         use crate::sim::SCALE;
