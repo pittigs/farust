@@ -1297,6 +1297,51 @@ source = "Phase 204, decisions for the owner (5)."
 state = "open"
 note = ""
 
+# ---------------------------------------------------------------- AI air war (Phase 205)
+
+[[item]]
+id = "p205-ai-air-war"
+phase = 205
+faction = "all"
+area = "ai"
+kind = "play"
+look = "The AI now flies on land maps too: an air scout once its air factory stands, bombers and gunships in pairs against extractors, engineers and lone structures away from its flak, interceptors and mobile anti-air once you fly. Does it fight in the air, and does its land opening still hold?"
+how = "Play a land map (e.g. SCMP_016) against a normal and a hard AI for 20 minutes; fly a few bombers at its extractors around minute 8 to 12. Or look at the stills under /tmp/p205-stills if they still exist."
+scene = ""
+scratch = "/tmp/p205-stills/uef-base-anti-air-09m48.png"
+tool = "farust ai-tune air"
+source = "Phase 205, owner report 2026-12-13 (\"they dont fight with aircrafts\"); open point 1 (the proposed exit numbers)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p205-exit-numbers"
+phase = 205
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Proposed exit numbers for the air war (land maps, four FA factions pooled): at 10 min at least 60 % of normal-and-up armies fly with sorties and air damage above zero; at 20 min at least 80 % fly, 5 sorties, 2 000 damage dealt by air and 2 enemy aircraft shot down per army. Accept them?"
+how = "No scene: see the before / after tables in the Phase 205 section (farust ai-tune air)."
+scene = ""
+options = ["accept", "raise them", "lower them"]
+source = "Phase 205, open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p205-level-gaps"
+phase = 205
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The air war made every level from normal up stronger against its pre-change self (55 to 73 % score). In the level matrix normal gained 5 to 6 points against hard, fortress and nemesis (now 23 to 31 %), and fortress moved 6.7 points further ahead of hard. normal already plays a lighter air war (half the share, no queue jump for the first air factory, its full first land wave first), which gave back half of what the full air war cost. Keep, or give normal less air to restore the old gaps?"
+how = "No scene: a tuning decision. See the matrix in the Phase 205 section."
+scene = ""
+options = ["keep the levels as they are now", "give normal less air", "give normal no strike planes"]
+source = "Phase 205, open points for the owner (2)."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- shields
 
 [[item]]
