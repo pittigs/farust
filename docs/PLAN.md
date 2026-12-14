@@ -19503,15 +19503,16 @@ Left: a real client that leaves the queue and rejoins from a new connection with
 milliseconds can still be refused "already queued" (same cross-connection ordering; human
 re-queueing is far slower, so left as is).
 
-### Phase 250 — In-match HUD IV: Center Dock + Liquid Glass (implemented 2026-12-14; owner play check open)
+### Phase 261 — In-match HUD IV: Center Dock + Liquid Glass (implemented 2026-12-14; owner play check open)
 Owner picked mockup **A + Liquid Glass** (`docs/ui-mockups/index.html`, variants A–E) over
 keeping the FA corners. Originally landed as "Phase 179" on the Phase 178 base and renumbered
-to 250 when integrated onto the Phase 205/248 `main` (upstream 179 is Living structures).
+to 261 when integrated onto the Phase 260 `main` (upstream 179 is Living structures, 250 is
+the need model).
 UI/input only: `RULES_VERSION`, protocol and the sim hash are unchanged by this work.
 - *Center Dock (Modern only).* `HudLayout::compute_scaled` centres the command cluster
   (unit view | build card | orders, queue/enh above the card) in the space left of a smaller
   minimap (120–160 px); the unit view is the dock's left segment, bottom-aligned. Too-narrow
-  windows fall back to the pre-250 Modern corners. Classic keeps the Phase 142 FA layout
+  windows fall back to the pre-261 Modern corners. Classic keeps the Phase 142 FA layout
   exactly. Empty dock corners no longer swallow world clicks (`over_hud` test updated).
 - *Liquid Glass finish.* New `settings::HudFinish` (`solid`/`liquid-glass` default/
   `frosted-ice`; `hud_finish` in `settings.ini`, `FARUST_HUD_FINISH`, Options → Interface →

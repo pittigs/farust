@@ -1393,7 +1393,7 @@ pub struct HudLayout {
     /// Phase 90 UI scale.
     pub scale: f32,
     pub classic: bool,
-    /// Phase 250: Modern surface finish (Classic always `Solid`).
+    /// Phase 261: Modern surface finish (Classic always `Solid`).
     #[allow(dead_code)] // consumed by layout tests / audit; draw path reads `settings::hud_finish`
     pub finish: crate::settings::HudFinish,
     /// Additional chrome panels (used in `UiTheme::Classic` top-left econ & top-right clock pods).
@@ -1481,7 +1481,7 @@ impl HudLayout {
         let clock = [(w - cw - 6.0).max(econ[0] + econ[2] + 8.0), 6.0, cw, clock_h];
         let top_panels = vec![econ, clock];
 
-        // Phase 250: Modern is a centred bottom dock (unit view | build card |
+        // Phase 261: Modern is a centred bottom dock (unit view | build card |
         // orders) in the space left of a smaller minimap; Classic keeps the
         // Phase 142 FA corners exactly.
         let full_w = CARD_W + MARGIN + ORD_W;
@@ -1508,7 +1508,7 @@ impl HudLayout {
                 let cx = if has_uv { dx + crate::hud_parity::UV_W + MARGIN } else { dx };
                 (mm, dx, cx + CARD_W + MARGIN, cx)
             } else {
-                // Too narrow for the dock: fall back to the pre-250 Modern corners.
+                // Too narrow for the dock: fall back to the pre-261 Modern corners.
                 (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN)
             }
         };
@@ -1592,7 +1592,7 @@ impl HudLayout {
         });
 
         let uv_rect = if has_uv {
-            // Phase 250: unit view is the dock's left segment, bottom-aligned.
+            // Phase 261: unit view is the dock's left segment, bottom-aligned.
             [dock_x, h - MARGIN - crate::hud_parity::UV_H, crate::hud_parity::UV_W, crate::hud_parity::UV_H]
         } else {
             crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]))
@@ -3827,7 +3827,7 @@ impl HudBufs<'_> {
                 self.outline(r, 1.5, p.border_outer);
             }
         } else {
-            // Phase 250: Modern finish (solid / liquid-glass / frosted-ice).
+            // Phase 261: Modern finish (solid / liquid-glass / frosted-ice).
             let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
             self.bg(r, fill);
             self.outline(r, 1.2, brd);
@@ -6682,12 +6682,12 @@ mod tests {
         assert_eq!(layout.hit_test_button(t1[0] + 2.0, t1[1] + 2.0), Some(HudAction::CardTab(1)));
         let (t2, _) = layout.card.tabs[1];
         assert_eq!(layout.hit_test_button(t2[0] + 2.0, t2[1] + 2.0), None, "empty tab is inert");
-        // Phase 250: the dock's top-left corner above the unit view is empty
+        // Phase 261: the dock's top-left corner above the unit view is empty
         // chrome and must not swallow clicks; the card panel itself does.
         assert!(layout.over_hud(layout.card.panel[0] + 2.0, layout.card.panel[1] + 2.0));
         assert!(!layout.over_hud(layout.cluster[0] + 2.0, layout.cluster[1] + 2.0));
         assert!(!layout.over_hud(640.0, 300.0));
-        // Phase 250 dock: unit view is left of the card, finish is glass (Modern).
+        // Phase 261 dock: unit view is left of the card, finish is glass (Modern).
         let uv = layout.unit_view.as_ref().expect("ACU unit view in dock");
         assert!(uv.panel[0] + uv.panel[2] <= layout.card.panel[0] + 0.5);
         assert_eq!(layout.finish, crate::settings::HudFinish::LiquidGlass);
@@ -7328,7 +7328,7 @@ mod tests {
                         };
                         if *name == "player" {
                             // Classic: in a replay the unit view sits above the timeline.
-                            // Phase 250 Modern: the unit view stays in the dock (already
+                            // Phase 261 Modern: the unit view stays in the dock (already
                             // in `panels`) and the timeline sits above the dock.
                             if l.classic && l.unit_view.is_some() {
                                 panels.retain(|(n, _)| n != "unit view");

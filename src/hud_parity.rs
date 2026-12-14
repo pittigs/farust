@@ -150,7 +150,7 @@ impl Draw<'_> {
                 self.outline([r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0], 1.0, p.border_inner);
             }
             None => {
-                // Phase 250: Modern finish (solid / liquid-glass / frosted-ice).
+                // Phase 261: Modern finish (solid / liquid-glass / frosted-ice).
                 let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
                 self.bg(r, fill);
                 self.outline(r, 1.2, brd);

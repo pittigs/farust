@@ -219,7 +219,7 @@ pub enum OptRow {
     ReducedMotion,
     MenuBackdrop,
     UiTheme,
-    /// Phase 250: Modern HUD surface finish.
+    /// Phase 261: Modern HUD surface finish.
     HudFinish,
     Language,
     DefaultFaction,

@@ -205,10 +205,10 @@ impl UiTheme {
     }
 }
 
-/// Phase 250: Modern HUD surface finish (`solid`, `liquid-glass` = default,
+/// Phase 261: Modern HUD surface finish (`solid`, `liquid-glass` = default,
 /// `frosted-ice`). Classic theme always renders solid. Liquid glass is a
 /// deep-tinted translucent fill with an icy top edge (no backdrop-blur pass);
-/// see Phase 250 in `docs/PLAN.md`.
+/// see Phase 261 in `docs/PLAN.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudFinish {
     Solid,
@@ -270,7 +270,7 @@ pub struct Settings {
     pub card_hotkeys: bool,
     /// Phase 27: UI layout & skin theme (`modern` or `classic`).
     pub ui_theme: UiTheme,
-    /// Phase 250: Modern HUD surface finish (`solid`/`liquid-glass`/`frosted-ice`).
+    /// Phase 261: Modern HUD surface finish (`solid`/`liquid-glass`/`frosted-ice`).
     pub hud_finish: HudFinish,
     /// Phase 37: localization language code (`us`, `de`, `fr`, ...).
     pub language: String,
@@ -1891,7 +1891,7 @@ pub fn ui_theme() -> UiTheme {
     if hud_settings_flags() & 2 != 0 { UiTheme::Classic } else { UiTheme::Modern }
 }
 
-/// Phase 250: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
+/// Phase 261: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
 pub fn hud_finish() -> HudFinish {
     effective().hud_finish
 }
