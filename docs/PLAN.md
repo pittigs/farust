@@ -18637,3 +18637,38 @@ seraphim 69 / 69; `death-fx parity --check` 372 / 372; `shield-fx parity --check
 4 alternating pairs at load 93–107: branch PASS 4 / 4, trunk 3 / 4 (sim_battle load +28 %);
 frame ms means trunk → branch sim_battle 1.167 → 1.160, render_crowd 1.108 → 1.103,
 content_factions 0.927 → 0.928, menu_shell 4.521 → 4.548.
+
+### Test reliability under load (done 2026-12-14)
+
+`cargo test --release --no-fail-fast` was green on a quiet machine but lost a few tests at
+random at load 20–70. Each cause below was reproduced or read from a failing log, then fixed
+without weakening what the test proves; wall-clock budgets inside unit tests now go through
+`test_support::wall_clock_budget` (enforced with `FARUST_STRICT_PERF=1`, which a new nightly
+step sets while it runs those tests one at a time; the `hud-profile` / `menu-profile --gate` CLI
+steps keep enforcing the HUD/menu budgets on every CI run).
+
+| test | cause | fix |
+| --- | --- | --- |
+| `rendezvous::matchmaking` `mismatching_or_missing_reports…`, `profiles_are_opt_in…` | **server race**: a report (own connection) handled before the joiner's `MatchJoined` (queue stream) voided the match "reported before the match started" | server holds a report during setup until the match starts (bounded by the setup timeout; a match that never starts still rates nobody); new test `a_report_overtaking_the_join_confirmation…`; no protocol change |
+| `rendezvous::moderation` `queue_join_flood_is_rate_limited` (+ `queue_rejects_name_theft…`) | `QueueLeave` on the old connection, next join on a new one: "already queued" | wait until the server's queue is empty (the second test slept 300 ms and accepted any refusal; it now checks the key refusal) |
+| `hud::tests::phase175_panels_slide…` | economy storage-full marker blinks on the wall UI clock (0.3 s steps); builds spread by load differ in alpha (reproduced with a 330 ms sleep). Not settings: no unit test changes HUD-relevant global settings | `ui_clock_secs` is stopped (0.0) in unit tests unless pinned; also fixes `hud_motion` `panels_slide_in_and_out…` |
+| `net::ping_check` (4 tests), `net::tests::link_frames…`, `…lockstep_stays_in_sync…` | absolute loopback RTT bounds (15 / 50 ms; 67 and 151 ms seen); one stall at link start dominates the smoothed RTT of a 4 s run | bounds from what the test injects: late peer 250 ms → ping < 125 ms over 30 turns; delay proxy D = 60 ms → [2D − 5, 3D); RTT ≤ wall time the test observed. Idle figures are budgets |
+| `net::broadcast::tests::twenty_relay_observers…` | late watchers joined at turn 263–265 < 266: test waited on the uploader's count, watchers join at the server's | wait on `list_broadcasts`' released count; the relay/no-relay p50 ratio (two runs at different load) is a budget |
+| `perf_cmds` `hud_inputs_show_feedback…`, `menu_profile_covers…`, `latency_probe_passes…`; `pick_tests::move_order_feedback…`; `pending_orders` `latency_probe_records…` | wall-clock budgets (50 ms, 16.7 ms p95) in unit tests ("econ_toggle_back: 81 ms") | next-frame / one-frame feedback stays asserted; the ms verdicts are budgets |
+
+**Stress loop** (what verified it): N busy loops per core, then the suite, repeated.
+
+```sh
+for i in $(seq $(( $(nproc) * 2 ))); do ( while :; do :; done ) & done
+for r in $(seq 10); do cargo test --release --no-fail-fast -- --test-threads 32 2>&1 \
+  | grep -E '^test .* FAILED$|^test result: .*[0-9]+ passed'; done
+kill $(jobs -p)
+```
+
+Result: 10 of 10 runs green (1640 passed, load 49–59, 7–11 min each); before the last
+fixes, 3 discovery runs at 3 loops per core and 40 threads (load 77–130) found the broadcast,
+queue-flood and late-peer cases above. Product change: the rendezvous report hold only;
+`RULES_VERSION` 40, protocol and `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2` unchanged.
+Left: a real client that leaves the queue and rejoins from a new connection within
+milliseconds can still be refused "already queued" (same cross-connection ordering; human
+re-queueing is far slower, so left as is).

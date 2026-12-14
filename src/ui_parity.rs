@@ -577,6 +577,9 @@ pub fn set_fixed_ui_clock(secs: Option<f32>) {
 
 /// Seconds since the first call (HUD animations such as the stall flash), or the pinned game
 /// clock when [`set_fixed_ui_clock`] / [`set_thread_ui_clock`] is active.
+///
+/// Unit tests see a stopped clock (`0.0`) unless they pin one: HUD tests compare builds made
+/// a moment apart, and on a loaded machine that moment can cross a 0.3 s blink step.
 pub fn ui_clock_secs() -> f32 {
     if let Some(t) = THREAD_UI_CLOCK.with(|c| c.get()) {
         return t;
@@ -584,6 +587,9 @@ pub fn ui_clock_secs() -> f32 {
     let bits = FIXED_UI_CLOCK_BITS.load(std::sync::atomic::Ordering::Relaxed);
     if bits != u32::MAX {
         return f32::from_bits(bits);
+    }
+    if cfg!(test) {
+        return 0.0;
     }
     static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()

@@ -5796,8 +5796,13 @@ pub(crate) mod tests {
         assert_eq!(hh, ch, "peers out of sync with pings flowing");
         let (h_ping, c_ping) = (hb.worst(0, 2), cb.worst(1, 2));
         eprintln!("phase 200 in-sync match: host ping {h_ping:?} ms, client ping {c_ping:?} ms");
-        assert!(h_ping.is_some_and(|p| p < 15.0), "host measured {h_ping:?}");
-        assert!(c_ping.is_some_and(|p| p < 15.0), "client measured {c_ping:?}");
+        // A round trip measured during the match cannot exceed the match's own wall time (this
+        // holds on a loaded machine too and catches a wrong unit); "small" is a budget.
+        let elapsed_ms = epoch.elapsed().as_secs_f64() * 1000.0;
+        for (who, ping) in [("host", h_ping), ("client", c_ping)] {
+            assert!(ping.is_some_and(|p| p > 0.0 && p <= elapsed_ms), "{who} measured {ping:?} in {elapsed_ms:.0} ms");
+            crate::test_support::wall_clock_budget(ping.is_some_and(|p| p < 15.0), || format!("{who} ping {ping:?}"));
+        }
     }
 
     /// The pinged link keeps turn frames in order, answers echo requests by itself and
@@ -5812,6 +5817,7 @@ pub(crate) mod tests {
         // `a` is a client's link to the host; `b` (the "host") stays a plain stream.
         let board = PingBoard::default();
         let mut pa = PeerStream::Tcp(a);
+        let pings_from = Instant::now();
         pa.start_pings(&board, HOST_ARMY);
         assert!(matches!(pa, PeerStream::Pinged(_)));
         let mut pb = PeerStream::Tcp(b);
@@ -5834,7 +5840,11 @@ pub(crate) mod tests {
         }
         let p = board.player_pings(2, 3);
         let up = p.get(&HOST_ARMY).expect("round trip to the host measured").srtt_ms;
-        assert!(up < 50.0, "loopback round trip {up:.2} ms");
+        // The echo went out after `start_pings` and came back before now: a hard bound on any
+        // machine (and a wrong unit would break it); the loopback figure is a budget.
+        let waited_ms = pings_from.elapsed().as_secs_f64() * 1000.0;
+        assert!(up > 0.0 && up <= waited_ms, "loopback round trip {up:.2} ms within {waited_ms:.1} ms");
+        crate::test_support::wall_clock_budget(up < 50.0, || format!("loopback round trip {up:.2} ms"));
         let far = p.get(&1).expect("army 1 through the host's table").srtt_ms;
         assert!((far - up - 12.0).abs() < 0.01, "far = up + host's 12 ms: {far} vs {up}");
         drop(pa);
