@@ -16301,7 +16301,7 @@ noise. The content package hash changes (sha256 `abffe795…`): only the faction
 - Mods: content-art mod units that relied on the name rules (a `wheel` that rolled by its
   name) now stand still until they declare `Wheels` / rotators; `art-audit` LINT lists them.
 
-### Phase 213 — What an unfinished unit may do (planned; may need a rules bump)
+### Phase 213 — What an unfinished unit may do (measured 2026-12-14 on `t3/phase-213-unfinished-units`; presentation done; 4 sim deltas wait for a rules bump)
 - Source: the owner's shot of a T2 shield under construction with a bubble around it
   (not yet checked: it may be a neighbour's).
 - Table of every per-unit system against "is being built": shield, intel, weapons, upkeep
@@ -16313,6 +16313,121 @@ noise. The content package hash changes (sha256 `abffe795…`): only the faction
   construction is a ghost, not a unit; test
   `phase220_half_built_down_and_personal_shields_on_fa_data`), so the bubble in the shot was
   a neighbour's, or the old unit's during a Cybran shield upgrade, which FA keeps up too.
+
+**How each side models a unit under construction.**
+- FA (read from the install, `lua.scd`: `lua/sim/Unit.lua`, `lua/defaultunits.lua`,
+  `lua/victory.lua`, `lua/aibrain.lua`): the builder creates a real unit at once
+  (`OnCreate`, then `OnStartBeingBuilt`). `IsBeingBuilt()` is true until
+  `OnStopBeingBuilt`, which switches on intel, the shield, idle effects, `ActiveLoop`,
+  `AnimationPermOpen`, the active animation and movement effects. Line numbers below are
+  `Unit.lua` unless `du` (`defaultunits.lua`).
+- farust: a unit under construction is a `BuildJob` on its builder, not a unit, until it
+  completes (`spawn_unit` then). This holds for all four cases:
+  - structures: the job is on the engineer, and the site blocks like the structure
+    (Phase 190);
+  - units from factories: the job is on the factory;
+  - experimentals built in the field: the job is on the engineer, exactly like a structure;
+  - upgrades: the job is on the old unit, which stands, keeps its type and keeps working
+    until the new type replaces it in place (Phase 218 hides the ghost behind the upgrade
+    clip).
+- So every "may not do" row is right by construction. The deltas are the rows where FA's
+  unfinished unit *does* something because it is a unit: vision, being shot, outliving its
+  builder, leaving a wreck.
+
+**Table** (S = structure, F = factory-built unit, X = field experimental, U = upgrade).
+
+| System | FA | farust S / F / X | farust U (old unit) | Verdict | Test |
+|---|---|---|---|---|---|
+| Existence | a unit from `OnCreate`; `IsBeingBuilt()` until `OnStopBeingBuilt` (1503–1528) | a job, no unit | stands, keeps its type | model differs; basis of deltas 1–3 | `phase213_a_half_built_unit_is_a_site_not_a_unit` |
+| Shield | created in `OnStopBeingBuilt` (1567–1578) | none | keeps its shield (FA too, Phase 220) | ~~delta~~ right | `phase213_shield_only_after_completion`, Phase 220 test |
+| Radar, sonar, omni | `SetupIntel()` in `OnStopBeingBuilt` (1532) | none | keeps its intel | ~~delta~~ right | `phase213_radar_only_after_completion` |
+| Vision | `OnCreate` sets `Intel.VisionRadius` (182–187), i.e. from the start | none; only the builder sees | keeps its vision | **sim delta 4** | ignored `phase213_sim_delta_half_built_unit_has_its_vision` |
+| Weapons, silo missiles | nothing arms before `OnStopBeingBuilt`; no death weapon while being built (957) | none | keeps firing | ~~delta~~ right | `phase213_weapons_only_after_completion` |
+| Production | engine; extractors and fabricators start upkeep in `OnStopBeingBuilt` (du 792–796) | none | keeps producing (FA: `UpgradingState` does not stop it) | ~~delta~~ right | `phase213_production_only_after_completion` |
+| Upkeep | `SetMaintenanceConsumptionActive` in each class's `OnStopBeingBuilt` (du 704–707, 792–796) | none | keeps paying | ~~delta~~ right | `phase213_upkeep_only_after_completion` |
+| Storage | `ESRegisterUnit…Storage` in `OnStopBeingBuilt` (du 441–444, 736–741) | none | keeps it | ~~delta~~ right | `phase213_storage_only_after_completion` |
+| Adjacency | `OnAdjacentTo` returns if either side `IsBeingBuilt` (du 358–359) | none | keeps its bonus | ~~delta~~ right | `phase213_adjacency_only_after_completion` |
+| Collision, paths | the frame stands from the start (Phase 190); an upgrade target has `DisallowCollisions` (1692) | S / X site blocks; F inside the factory | its own footprint | ~~delta~~ right | Phase 190 pins |
+| Blocks building | as above | `site_is_free` refuses | — | ~~delta~~ right | `phase213_started_site_blocks_building` |
+| Targeting, health | a unit; health follows the fraction (1515–1517 read `GetHealthPercent()` as build progress) | cannot be targeted, has no health | the old unit is the target | **sim delta 1** | ignored `phase213_sim_delta_half_built_unit_can_be_shot` |
+| Builder stops or dies; repair resumes | the unit stands at its fraction; `OnStartBuild` with `order == 'Repair'` inherits it (1680–1682) | the job and what was paid into it vanish (`cancel_build`, builder death) | cancel: old unit stays (FA `OnFailedToBuild`, same) | **sim delta 2** | ignored `phase213_sim_delta_site_outlives_its_builder` |
+| Wreck at a fraction | `CreateWreckageProp` scales mass by `GetFractionComplete()` (1116–1117); no death clip (920); a dying factory kills its build (914–916) | no wreck | the old unit's own wreck | **sim delta 3** | ignored `phase213_sim_delta_half_built_unit_leaves_a_fraction_wreck` |
+| Pause | `OnPaused` on the builder (395) | builder / factory paused holds the fraction | upgrade paused | ~~delta~~ right | `phase213_paused_builder_holds_the_fraction` |
+| Unit cap | engine count; a started build is a unit | counted (`job_spawns_unit`) | not counted twice | ~~delta~~ right | `phase213_started_site_counts_for_the_unit_cap` |
+| Score | `Units_History` (aibrain 173–223), an engine stat | `units_built` at completion | — | not judged (engine) | `phase213_score_counts_at_completion` (pins farust) |
+| Victory | `victory.lua` 4–13 `GetCurrentUnits(category)`, an engine count | a site keeps no army alive | — | not judged (engine); matters once delta 2 lands | `phase213_annihilation_does_not_count_a_site` (pins farust) |
+| Reclaim | engine (known play: a half-built structure can be reclaimed) | a reclaim order takes nothing from a site | — | not judged; follows delta 2 | `phase213_reclaim_on_a_site_takes_nothing` (pins farust) |
+| Capture | engine | farust has no capture | — | n/a | — |
+| Selection, orders (load a half-built transport, queue in a half-built factory, silo) | engine UI, not readable | no unit to select or order | old unit selectable | not judged; follows delta 1 | existence test |
+| Idle life, active / PermOpen clips, idle effects, blinking lights, movement effects (presentation) | all in `OnStopBeingBuilt` (1566, 1580, 1586; du 59, 441–452) | ghost at rest pose, no bone palette, no idle state (Phase 179 runs on live units only) | Phase 218 upgrade clip | ~~delta~~ right | `render_prep::phase213_construction_ghosts_carry_no_pose` |
+| Shield bubble (presentation) | — | none | old unit's bubble | ~~delta~~ right (Phase 220) | Phase 220 test |
+| Hum `ActiveLoop` (presentation) | starts in `OnStopBeingBuilt` (1553); `OnStartBuild` (1679–1690) and `UpgradingState` (du 228–277) never stop it; each key has its own sound entity (2778–2801) | site silent | **was muted while upgrading** | presentation delta, **fixed** | `audio_play::phase213_structures_hum_only_when_finished_and_keep_humming_while_upgrading_on_fa_data` |
+| `DoneBeingBuilt` (presentation) | at completion (1551) | at completion (Phase 221) | — | ~~delta~~ right | Phase 221 coverage gate |
+| Health bar, selection ring, strategic icon over a site (presentation) | engine UI draws them for the unit being built (not readable) | none (no unit) | old unit's | not judged; follows delta 1 | — |
+
+**Presentation fix.** `audio_play::update_loops` played a structure's `ActiveLoop` only while
+the unit had no job of its own (`finished = !building`). An extractor or fabricator went
+silent for its whole upgrade. FA keeps it humming. Every live unit is now "finished", because
+a unit under construction is a site with no sound of its own. FA factories have no
+`ActiveLoop`, so for them nothing changes. A factory or engineer that is building still plays
+`ConstructLoop`: the loop book keeps one loop per unit and `ConstructLoop` comes first.
+Content structures that upgrade now keep their `ambient` too. The test fails with the old gate.
+
+**Sim deltas, in order of impact on play** (each test asserts FA's behaviour and is
+`#[ignore]`d; none was changed here):
+1. *A half-built unit can be shot.* farust's site cannot be targeted, so an enemy can only
+   stop a construction by killing the builder. In FA a half-built experimental, factory or
+   firebase is the first target (health = fraction × max). This changes raids and
+   experimental timing most.
+2. *A site outlives its builder.* farust drops the job and the resources paid into it when
+   the engineer dies or gets another order. In FA the frame stands at its fraction, any
+   engineer resumes it by repairing it, and it can be reclaimed. This changes the cost of
+   sniping engineers, and it makes "build, leave, finish later" possible at all. With 1 it
+   also makes victory, reclaim and selection of a half-built unit real questions.
+3. *A unit killed half built leaves a wreck worth its fraction* (`BuildCostMass ×
+   Wreckage.MassMult × fraction`). This includes the unit inside a factory that dies. It
+   matters once 1 and 2 make sites killable; today only the factory case exists.
+4. *Vision from the start.* A half-built unit sees its `Intel.VisionRadius`. The builder
+   stands next to the site, so this matters only for sites whose vision is much larger than
+   the builder's (the test needs a T2 point defence, 28 m, against a T2 engineer, 20 m). It
+   is the smallest delta.
+Deltas 1–3 are one change, units under construction become units (or sites with health,
+an owner and a fraction), so they belong in one rules phase together.
+
+**Checks** (2026-12-14, foreground, base `fbc17ad3`; other sessions loading the machine, load
+average about 80):
+- `cargo fmt --check`: clean. `cargo clippy --release -- -D warnings`: clean.
+- `cargo clippy --release --all-targets -- -D warnings` fails on the base too, with
+  `items_after_test_module` in `render_prep.rs`. With that lint allowed it is clean.
+- `cargo build --release`: ok.
+- `cargo test --release --no-fail-fast`: **1 664 passed, 0 failed, 26 ignored** (325 s). The
+  4 new ignored tests are the sim deltas; run with `--ignored`, each fails where FA and
+  farust differ.
+- `RULES_VERSION` 40, protocol and golden pins untouched; `farust sim-run --ticks 10000
+  --hash` = `35db8f2bd7a6faf2` on the base and the branch.
+- Perf gate (`taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`),
+  base and branch binaries alternated, two pairs: all four runs **PASS**. Frame against the
+  baseline, base → branch: sim_battle +0.9 / +2.3 % → +1.8 / +1.2 %, render_crowd −10.7 /
+  −8.7 % → −10.8 / −8.6 %, content_factions −4.0 / −5.9 % → −6.9 / −6.7 %, menu_shell −2.6 /
+  −0.9 % → −3.6 / −3.3 %. The "hash changed" note appears on both binaries (the baseline
+  file is older).
+- New tests: 14 sim rows in `src/skirmish/unfinished213_tests.rs`, all on the FA install
+  (skipped without one), plus the audio and render tests named in the table.
+
+**Not verified.**
+- FA's engine rules behind the rows marked "engine": production and weapons of a unit being
+  built, unit cap, `GetCurrentUnits` in victory, `Units_History`, reclaim, selection and
+  the health bar of a unit being built. The Lua was read; the engine was not. The verdicts
+  "right" for production, weapons and unit cap rest on that Lua plus known play.
+- That FA's engine applies the vision radius set in `OnCreate` before completion (the Lua
+  sets it, and known play agrees; the engine was not read).
+- No match was watched or listened to. The hum fix is from the Lua and a test, not heard.
+- Out of scope, not changed: Phase 179 stops an upgrading structure's gated idle life
+  (`!is_upgrading`); FA's per-unit scripts were not re-read for that.
+
+**Open points for the owner.**
+- Decide whether deltas 1–3 (and 4) go into the next rules phase, as one change.
+- Listen to an extractor upgrading to T2: it should keep humming.
 
 ### Phase 214 — UEF weapon fire against FA (done 2026-12-13 on `t3/phase-214-uef-weapon-fire`; presentation only; owner look check open)
 
