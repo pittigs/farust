@@ -296,14 +296,24 @@ pub struct StrategicIconAtlas {
 impl StrategicIconAtlas {
     /// Rect of `name` in `state` (falls back to the rest state, then the default icon).
     pub fn rect(&self, name: &str, state: crate::strategic_icons::IconState) -> IconRect {
-        let base = normalize_icon_base_name(name);
-        if let Some(&r) = self.rects.get(&format!("{base}:{}", state.key())) {
-            return r;
+        thread_local! {
+            /// Perf: the `"{base}:{state}"` lookup key, rebuilt in place (asked per icon per frame).
+            static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
         }
-        if let Some(&r) = self.rects.get(&format!("{base}:rest")) {
-            return r;
-        }
-        self.default_rect
+        KEY.with(|k| {
+            let mut k = k.borrow_mut();
+            k.clear();
+            push_icon_base_name(&mut k, name);
+            let base_len = k.len();
+            k.push(':');
+            k.push_str(state.key());
+            if let Some(&r) = self.rects.get(k.as_str()) {
+                return r;
+            }
+            k.truncate(base_len);
+            k.push_str(":rest");
+            self.rects.get(k.as_str()).copied().unwrap_or(self.default_rect)
+        })
     }
 
     /// Uv rect of `name` (rest or selected).
@@ -2237,6 +2247,21 @@ const CORE_STRATEGIC_ICONS: &[&str] = &[
     "icon_experimental_generic",
 ];
 
+/// [`normalize_icon_base_name`] appended to `out` without allocating: the leaf after the last
+/// slash or backslash (the normaliser turns backslashes into slashes first), minus the same
+/// suffixes, lowercased.
+fn push_icon_base_name(out: &mut String, raw: &str) {
+    let s = raw.trim();
+    let leaf = s.rsplit(['/', '\\']).next().unwrap_or(s);
+    let no_ext = strip_suffix_ci(leaf, ".dds").unwrap_or(leaf);
+    let base = strip_suffix_ci(no_ext, "_rest")
+        .or_else(|| strip_suffix_ci(no_ext, "_selectedover"))
+        .or_else(|| strip_suffix_ci(no_ext, "_selected"))
+        .or_else(|| strip_suffix_ci(no_ext, "_over"))
+        .unwrap_or(no_ext);
+    out.extend(base.chars().map(|c| c.to_ascii_lowercase()));
+}
+
 #[allow(dead_code)]
 fn normalize_icon_base_name(raw: &str) -> String {
     let s = raw.trim().replace('\\', "/");
@@ -2743,6 +2768,31 @@ mod tests {
 
         buf.resize(buf.len() + 1024, 0u8);
         buf
+    }
+
+    #[test]
+    fn icon_base_name_without_allocating_matches_the_normaliser() {
+        for raw in [
+            "",
+            "  ",
+            "icon_land1_directfire",
+            "ICON_LAND1_DirectFire_rest.dds",
+            "/textures/ui/common/game/strategicicons/icon_bot2_engineer_selected.dds",
+            "textures\\ui\\icon_structure1_antiair_SELECTEDOVER.DDS",
+            "mixed/path\\icon_ship3_antinavy_over",
+            "  icon_commander_generic_rest  ",
+            "trailing/",
+            "trailing\\",
+            "_rest",
+            ".dds",
+            "x.dds_rest",
+            "icon_experimental_generic_selected_rest",
+            "ünïcode/ÄBC_Selected.dds",
+        ] {
+            let mut out = String::from("prefix");
+            push_icon_base_name(&mut out, raw);
+            assert_eq!(out, format!("prefix{}", normalize_icon_base_name(raw)), "{raw:?}");
+        }
     }
 
     #[test]
