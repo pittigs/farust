@@ -95,8 +95,8 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(39, "cd2c97f6f317eb13fc3e63aaf57aff1d4d9271ac", "Phase 190 construction sites + Phases 201-228 (rules 39)"),
     lb(
         40,
-        "417472e3152d7018bc4be2feb21b447f8e844b03",
-        "Phase 203 builders build only what their blueprint allows (rules 40)",
+        "8dc0e3bdb8294d1154357a0ffe888842e4dc71e4",
+        "Phase 203 builders build only what their blueprint allows + Phases 213-221 (rules 40)",
     ),
 ];
 
