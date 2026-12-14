@@ -621,11 +621,14 @@ pub(super) mod tests {
             fmt(&bhs),
             fmt(&bcs)
         );
-        // Loose bounds: the in-process run shares the CPU with the relay and its watchers
-        // (and with other tests); the relay adds no wait on the turn path.
+        // The relay adds no wait on the turn path. The two matches run one after the other, so
+        // on a machine whose load changes in between (other tests, other builds) their
+        // latencies are not comparable: the comparison is a wall-clock budget.
         for (with, without) in [(&bhs, &base_hs), (&bcs, &base_cs)] {
             let (w50, b50) = (percentile(with, 0.5), percentile(without, 0.5));
-            assert!(w50 <= b50 * 3.0 + 1.0, "turn latency p50 {w50:.3} ms with relay vs {b50:.3} ms without");
+            crate::test_support::wall_clock_budget(w50 <= b50 * 3.0 + 1.0, || {
+                format!("turn latency p50 {w50:.3} ms with relay vs {b50:.3} ms without")
+            });
         }
     }
 
