@@ -1,0 +1,12 @@
+-- Permanent while the Overdrive enhancement is installed.
+BuffBlueprint {
+    Name = 'BannerOverdrive',
+    BuffType = 'BANNEROVERDRIVE',
+    Stacks = 'REPLACE',
+    Duration = -1,
+    Affects = {
+        Damage = { Mult = 1.5, Weapons = { 'Cannon' } },
+        RateOfFire = { Mult = 0.5, Weapons = { 'Cannon' } },
+        MaxHealth = { Add = 300 },
+    },
+}

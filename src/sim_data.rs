@@ -21,19 +21,63 @@ use std::time::SystemTime;
 
 use crate::replay::{read_str, read_u8, read_u64, write_str};
 
-/// `gamedata/` archives the simulation depends on (blueprints, scripts, projectiles, unit
-/// names, engine data, hooks, FA's bundled mods and `env.scd`, which holds the map props).
-pub const SIM_ARCHIVES: [&str; 9] = [
+/// `gamedata/` archives the simulation depends on (blueprints, scripts, projectiles, engine
+/// data, hooks, FA's bundled mods and `env.scd`, which holds the map props).
+///
+/// Phase 177: the language archive (`loc_US.scd`, `loc_DE.scd`, ...) is not one of them. The
+/// sim reads nothing from it (map scripts' `LOC()` / `LOCF()` return their argument; only the
+/// UI and lint reports load FA's string tables), and a German install has `loc_DE.scd` and no
+/// `loc_US.scd`, which refused a German player joining an English host.
+pub const SIM_ARCHIVES: [&str; 8] =
+    ["units.scd", "lua.scd", "projectiles.scd", "mohodata.scd", "moholua.scd", "schook.scd", "mods.scd", "env.scd"];
+
+/// Phase 177: the language entry that still travels in the fingerprint (its hash, 0 when the
+/// install has no `loc_US.scd`). Pre-177 builds compare it, so keeping the old list (same
+/// names, same order) means an old and a new build with the same install still agree, and an
+/// old build refuses exactly what it refused before. New builds never compare language
+/// archives ([`is_language_archive`]), whatever a peer lists.
+pub const LEGACY_LOC_ENTRY: &str = "loc_US.scd";
+
+/// The wire order of [`fingerprint`]: the pre-177 list ([`SIM_ARCHIVES`] with
+/// [`LEGACY_LOC_ENTRY`] at its old place).
+const WIRE_ARCHIVES: [&str; 9] = [
     "units.scd",
     "lua.scd",
     "projectiles.scd",
-    "loc_US.scd",
+    LEGACY_LOC_ENTRY,
     "mohodata.scd",
     "moholua.scd",
     "schook.scd",
     "mods.scd",
     "env.scd",
 ];
+
+/// `loc_<LANG>.scd`: FA's text in one language (never part of the compared data).
+pub fn is_language_archive(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.len() > "loc_.scd".len() && n.starts_with("loc_") && n.ends_with(".scd")
+}
+
+/// The language archives of the install at `game_dir` (`loc_DE.scd`, ...), sorted, with their
+/// content hashes (informational: `farust data-fingerprint` lists them).
+pub fn language_archives(game_dir: &Path) -> Vec<ArchiveHash> {
+    let Some(gamedata) = child_ci(game_dir, "gamedata") else {
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(&gamedata) else {
+        return Vec::new();
+    };
+    let mut out: Vec<ArchiveHash> = rd
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            is_language_archive(&name).then(|| ArchiveHash { hash: archive_hash(&e.path()).unwrap_or(0), name })
+        })
+        .collect();
+    out.sort_by_key(|a| a.name.to_ascii_lowercase());
+    out
+}
 
 /// Most archives a fingerprint may list on the wire.
 const MAX_WIRE_ENTRIES: usize = 32;
@@ -92,11 +136,12 @@ fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
         .map(|e| e.path())
 }
 
-/// The fingerprint of the install at `game_dir`: one entry per [`SIM_ARCHIVES`] name, in
-/// that order, with hash 0 for an archive that is missing or unreadable.
+/// The fingerprint of the install at `game_dir`: one entry per [`SIM_ARCHIVES`] name plus
+/// [`LEGACY_LOC_ENTRY`] (wire order: [`WIRE_ARCHIVES`]), with hash 0 for an archive that is
+/// missing or unreadable. [`compare`] skips the language entry.
 pub fn fingerprint(game_dir: &Path) -> Vec<ArchiveHash> {
     let gamedata = child_ci(game_dir, "gamedata");
-    SIM_ARCHIVES
+    WIRE_ARCHIVES
         .iter()
         .map(|name| {
             let hash = gamedata
@@ -219,6 +264,7 @@ fn raw_hash(path: &Path) -> Result<u64, String> {
 
 /// Differences of `local` against the `host` fingerprint, in the host's order (then names
 /// only the local side lists). An empty host fingerprint means "not identified": no check.
+/// Language archives (`loc_*.scd`) are never compared (Phase 177, see [`SIM_ARCHIVES`]).
 pub fn compare(host: &[ArchiveHash], local: &[ArchiveHash]) -> Vec<DataDiff> {
     if host.is_empty() {
         return Vec::new();
@@ -227,7 +273,7 @@ pub fn compare(host: &[ArchiveHash], local: &[ArchiveHash]) -> Vec<DataDiff> {
         list.iter().find(|a| a.name.eq_ignore_ascii_case(name)).map(|a| a.hash).unwrap_or(0)
     };
     let mut out = Vec::new();
-    for a in host {
+    for a in host.iter().filter(|a| !is_language_archive(&a.name)) {
         match (a.hash, find(local, &a.name)) {
             (h, l) if h == l => {}
             (0, _) => out.push(DataDiff::MissingOnHost(a.name.clone())),
@@ -235,7 +281,7 @@ pub fn compare(host: &[ArchiveHash], local: &[ArchiveHash]) -> Vec<DataDiff> {
             _ => out.push(DataDiff::Differs(a.name.clone())),
         }
     }
-    for a in local {
+    for a in local.iter().filter(|a| !is_language_archive(&a.name)) {
         if a.hash != 0 && !host.iter().any(|h| h.name.eq_ignore_ascii_case(&a.name)) {
             out.push(DataDiff::MissingOnHost(a.name.clone()));
         }
@@ -289,10 +335,20 @@ pub fn cmd_data_fingerprint(args: &[String]) -> Result<(), String> {
     let dir =
         args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
     println!("sim data of {}", dir.display());
-    for a in fingerprint(&dir) {
+    for a in fingerprint(&dir).iter().filter(|a| !is_language_archive(&a.name)) {
         if a.hash == 0 {
             println!("  {:<16} missing", a.name);
         } else {
+            println!("  {:<16} {:016x}", a.name, a.hash);
+        }
+    }
+    // Phase 177: the game text is listed but never compared (any language joins any host).
+    let langs = language_archives(&dir);
+    if langs.is_empty() {
+        println!("game text (not compared): no loc_*.scd");
+    } else {
+        println!("game text (not compared):");
+        for a in langs {
             println!("  {:<16} {:016x}", a.name, a.hash);
         }
     }
@@ -327,8 +383,8 @@ pub(crate) mod tests {
         let a = sim_install(&t.0.join("a"));
         let b = sim_install(&t.0.join("b"));
         let fa = fingerprint(&a);
-        assert_eq!(fa.len(), SIM_ARCHIVES.len());
-        assert!(fa.iter().all(|x| x.hash != 0), "{fa:?}");
+        assert_eq!(fa.len(), SIM_ARCHIVES.len() + 1);
+        assert!(fa.iter().filter(|x| !is_language_archive(&x.name)).all(|x| x.hash != 0), "{fa:?}");
         // Same content written at another time / place: same fingerprint.
         assert_eq!(fa, fingerprint(&b));
         assert!(compare(&fa, &fingerprint(&b)).is_empty());
@@ -372,6 +428,43 @@ pub(crate) mod tests {
         assert!(back.contains(&DataDiff::MissingOnHost("mohodata.scd".into())), "{back:?}");
         // An unidentified host (empty fingerprint) checks nothing.
         assert!(compare(&[], &fingerprint(&peer)).is_empty());
+    }
+
+    /// Phase 177: a German install (`loc_DE.scd`, no `loc_US.scd`) matches an English one; the
+    /// wire list keeps the pre-177 names and order (old builds compare it unchanged), and a
+    /// language entry from any peer is never compared.
+    #[test]
+    fn language_archives_are_listed_but_never_compared() {
+        let t = tmp("lang");
+        let en = sim_install(&t.0.join("en"));
+        let de = sim_install(&t.0.join("de"));
+        zip_with(&en.join("gamedata").join("loc_US.scd"), &["loc/us/strings_db.lua"]);
+        zip_with(&de.join("gamedata").join("loc_DE.scd"), &["loc/de/strings_db.lua"]);
+        let (fen, fde) = (fingerprint(&en), fingerprint(&de));
+        let names: Vec<&str> = fen.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, WIRE_ARCHIVES, "wire order changed (pre-177 peers compare it)");
+        assert_ne!(fen.iter().find(|a| a.name == LEGACY_LOC_ENTRY).unwrap().hash, 0);
+        assert_eq!(fde.iter().find(|a| a.name == LEGACY_LOC_ENTRY).unwrap().hash, 0);
+        assert!(compare(&fen, &fde).is_empty(), "{:?}", compare(&fen, &fde));
+        assert!(compare(&fde, &fen).is_empty());
+        // A peer listing other language archives (or a different loc_US) is not refused either.
+        let mut odd = fde.clone();
+        odd.push(ArchiveHash { name: "loc_FR.scd".into(), hash: 99 });
+        odd.iter_mut().find(|a| a.name == LEGACY_LOC_ENTRY).unwrap().hash = 12345;
+        assert!(compare(&fen, &odd).is_empty() && compare(&odd, &fen).is_empty());
+        // But the sim archives still are.
+        odd.iter_mut().find(|a| a.name == "units.scd").unwrap().hash ^= 1;
+        assert_eq!(compare(&fen, &odd), vec![DataDiff::Differs("units.scd".into())]);
+        // `data-fingerprint` lists the language archive that is there.
+        let langs = language_archives(&de);
+        assert_eq!(langs.len(), 1);
+        assert_eq!(langs[0].name, "loc_DE.scd");
+        assert_ne!(langs[0].hash, 0);
+        assert!(language_archives(&t.0.join("nowhere")).is_empty());
+        assert!(
+            is_language_archive("LOC_us.SCD") && !is_language_archive("loc_.scd") && !is_language_archive("lua.scd")
+        );
+        assert!(!SIM_ARCHIVES.iter().any(|n| is_language_archive(n)));
     }
 
     #[test]

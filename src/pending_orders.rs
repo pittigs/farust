@@ -103,6 +103,29 @@ impl OrderFeedbackKind {
     pub fn is_hostile(self) -> bool {
         matches!(self, Self::Attack | Self::AttackMove | Self::AttackGround | Self::Overcharge | Self::LaunchMissile)
     }
+
+    /// Phase 173: per-order marker shape (colour alone is not enough).
+    pub fn marker_shape(self) -> MarkerShape {
+        match self {
+            Self::Attack | Self::AttackMove | Self::AttackGround | Self::Overcharge | Self::LaunchMissile => {
+                MarkerShape::Cross
+            }
+            Self::Patrol => MarkerShape::Diamond,
+            Self::Build | Self::Upgrade | Self::Enhance => MarkerShape::Square,
+            Self::Stop => MarkerShape::Bar,
+            _ => MarkerShape::Ring,
+        }
+    }
+}
+
+/// Phase 173: marker silhouette per order type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerShape {
+    Ring,
+    Cross,
+    Diamond,
+    Square,
+    Bar,
 }
 
 /// Animated world-space marker spawned immediately when an order is issued.
@@ -1389,13 +1412,20 @@ pub fn append_pending_overlays(
     let interp = session.interp.borrow();
     let now = session.ui.peek_now_secs();
 
-    // 1. Queued-order paths for selected units (strided to at most MAX_PATH_UNITS for O(1) cost).
-    let sel_len = session.selected.len();
+    // 1. Queued-order paths (Phase 173: all own queues while Shift+faf toggle).
+    let visible = crate::interaction173::queue_visible_units(
+        world,
+        session.human_army,
+        &session.selected,
+        session.ui.shift_held,
+        crate::settings::faf_all_queues_shift(),
+    );
+    let sel_len = visible.len();
     if sel_len > 0 {
         let stride = (sel_len / MAX_PATH_UNITS).max(1);
         let mut path_buf: Vec<((f32, f32), [f32; 4])> = Vec::with_capacity(8);
         let mut drawn_nodes: BTreeSet<(i32, i32)> = BTreeSet::new();
-        for &uid in session.selected.iter().step_by(stride).take(MAX_PATH_UNITS) {
+        for &uid in visible.iter().step_by(stride).take(MAX_PATH_UNITS) {
             let Some(u) = world.unit(uid) else { continue };
             if !u.alive {
                 continue;
@@ -1470,7 +1500,13 @@ pub fn append_pending_overlays(
         let cy = sample_terrain_y(scmap, cx, cz) + 0.32;
         let fade = (1.0 - frac).clamp(0.0, 1.0);
         let base_col = m.kind.color();
-        let col = [base_col[0], base_col[1], base_col[2], base_col[3] * (0.35 + 0.65 * fade)];
+        let _hostile = m.kind.is_hostile();
+        let col = [
+            base_col[0],
+            base_col[1],
+            base_col[2],
+            base_col[3] * (0.35 + 0.65 * fade) * if _hostile { 1.0 } else { 0.9 },
+        ];
 
         // Outer ring contracts sharply toward the clicked point (classic RTS confirmation pulse).
         let ease = 1.0 - (1.0 - frac) * (1.0 - frac);
@@ -1481,18 +1517,32 @@ pub fn append_pending_overlays(
         let inner_r = (0.55 + 0.25 * (1.0 - ease)) * zb_sqrt;
         append_ring(verts, indices, [cx, cy + 0.04, cz], inner_r, 0.22 * zb_sqrt, col, 8);
 
-        // Four directional crosshair ticks (rotated 45 deg for hostile attack orders).
+        // Phase 173: ticks per marker shape (Cross hostile, Diamond patrol, Square build, Bar stop).
         let arm_in = outer_r * 0.55;
         let arm_out = outer_r * 1.15;
-        let rot = if m.kind.is_hostile() { std::f32::consts::FRAC_PI_4 } else { 0.0 };
+        let (rot, ticks) = match m.kind.marker_shape() {
+            MarkerShape::Cross => (std::f32::consts::FRAC_PI_4, 4),
+            MarkerShape::Diamond => (std::f32::consts::FRAC_PI_8, 4),
+            MarkerShape::Square => (0.0, 4),
+            MarkerShape::Bar => (0.0, 2),
+            MarkerShape::Ring => (0.0, 4),
+        };
         let tick_w = 0.14 * zb_sqrt;
-        for k in 0..4 {
+        for k in 0..ticks {
             let ang = rot + (k as f32) * std::f32::consts::FRAC_PI_2;
             let (s, c) = ang.sin_cos();
             let a = [cx + c * arm_in, cy + 0.05, cz + s * arm_in];
             let b = [cx + c * arm_out, cy + 0.05, cz + s * arm_out];
             append_beam(verts, indices, a, b, tick_w, col);
         }
+    }
+
+    // Phase 173: Alt-held reclaim value labels as rings over wreck/prop fields
+    // (values via `PlaySession::reclaim_labels` / tooltip text).
+    for ((x, y), _label) in session.reclaim_labels(session.ui.alt_held) {
+        let (lx, lz) = (x as f32 / scale, y as f32 / scale);
+        let ly = sample_terrain_y(scmap, lx, lz) + 0.4;
+        append_ring(verts, indices, [lx, ly, lz], 1.2 * zb_sqrt, 0.2 * zb_sqrt, [0.26, 0.92, 0.78, 0.5], 10);
     }
 }
 

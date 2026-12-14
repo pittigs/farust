@@ -91,6 +91,9 @@ pub enum Action {
     CasterPip,
     CasterFollow,
     CasterFollowNext,
+    /// Phase 107: next caster overlay preset / save the current overlay as a preset.
+    CasterPreset,
+    CasterPresetSave,
     /// Phase 100: Tab-style selection sub-group cycling, economy overlay, ping wheel.
     CycleSubgroup,
     EconomyOverlay,
@@ -108,6 +111,13 @@ pub enum Action {
     SelectLand,
     SelectIdleAll,
     GotoCommander,
+    /// Phase 173: factory-group recall `Ctrl+Shift+digit`.
+    FactoryGroup(u8),
+    /// Phase 173: copy / paste build & factory queues (FAF toggle).
+    CopyQueue,
+    PasteQueue,
+    /// Phase 172: jump camera to the most recent alert (FA Space-style; Alt+Space because Space pauses).
+    JumpLastAlert,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -248,6 +258,8 @@ fn build_table() -> Vec<ActionInfo> {
         (A::CasterPip, "caster_pip", "Observer: toggle overview minimap (PiP)", Exact, "Alt+M"),
         (A::CasterFollow, "caster_follow", "Follow camera: hovered / selected unit", Exact, "Ctrl+F"),
         (A::CasterFollowNext, "caster_follow_next", "Follow camera: next commander", Exact, "Ctrl+Shift+F"),
+        (A::CasterPreset, "caster_preset", "Observer: next overlay preset", Exact, "Alt+P"),
+        (A::CasterPresetSave, "caster_preset_save", "Observer: save overlay as preset", Exact, "Alt+Shift+P"),
         (A::CycleSubgroup, "cycle_subgroup", "Cycle selection sub-groups (Shift: back)", Shift, "Ctrl+Tab"),
         (A::EconomyOverlay, "econ_overlay", "Toggle economy overlay", Exact, "Ctrl+Shift+E"),
         (A::RangeOverlay, "range_overlay", "Toggle range rings (all units)", Exact, "Ctrl+Shift+R"),
@@ -261,6 +273,9 @@ fn build_table() -> Vec<ActionInfo> {
         (A::SelectLand, "select_land", "Select all land units", Shift, "Ctrl+Shift+L"),
         (A::SelectIdleAll, "select_idle_all", "Select all idle engineers", Shift, "Alt+Period"),
         (A::GotoCommander, "goto_commander", "Go to commander", Shift, "Comma"),
+        (A::CopyQueue, "copy_queue", "Copy factory / build queue", Exact, "Ctrl+Shift+C"),
+        (A::PasteQueue, "paste_queue", "Paste factory / build queue", Exact, "Ctrl+Shift+V"),
+        (A::JumpLastAlert, "jump_last_alert", "Go to last alert", Exact, "Alt+Space"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -281,6 +296,19 @@ fn build_table() -> Vec<ActionInfo> {
             ctx: Ctx::Global,
             flex: Any,
             defaults: vec![KeyChord::plain(parse_key_name(&format!("Digit{d}")).unwrap())],
+        });
+        out.push(ActionInfo {
+            action: A::FactoryGroup(d),
+            id: format!("factory_group_{d}"),
+            label: format!("Factory group {d} (Ctrl+Shift recall)"),
+            ctx: Ctx::Global,
+            flex: Exact,
+            defaults: vec![KeyChord {
+                ctrl: true,
+                shift: true,
+                alt: false,
+                ..KeyChord::plain(parse_key_name(&format!("Digit{d}")).unwrap())
+            }],
         });
     }
     for (i, k) in BOOKMARK_KEYS.iter().enumerate() {
@@ -320,6 +348,7 @@ fn build_table() -> Vec<ActionInfo> {
 pub fn label_key(info: &ActionInfo) -> String {
     match info.action {
         Action::Group(_) => "key.group".to_string(),
+        Action::FactoryGroup(_) => "key.factory_group".to_string(),
         Action::BookmarkSave(_) => "key.bookmark_save".to_string(),
         Action::BookmarkRecall(_) => "key.bookmark".to_string(),
         Action::CardSlot(_) => "key.card_slot".to_string(),
@@ -331,6 +360,7 @@ pub fn label_key(info: &ActionInfo) -> String {
 pub fn localized_label_lang(info: &ActionInfo, lang: &str) -> String {
     let fallback = match info.action {
         Action::Group(_) => "Control group {n} (Ctrl assign)",
+        Action::FactoryGroup(_) => "Factory group {n} (Ctrl+Shift recall)",
         Action::BookmarkSave(_) => "Save camera bookmark {n}",
         Action::BookmarkRecall(_) => "Recall camera bookmark {n}",
         Action::CardSlot(_) => "Card slot {n} (row {r}, col {c})",
@@ -338,7 +368,7 @@ pub fn localized_label_lang(info: &ActionInfo, lang: &str) -> String {
     };
     let t = crate::loc::tr_lang(lang, &label_key(info), fallback);
     match info.action {
-        Action::Group(d) => t.replace("{n}", &d.to_string()),
+        Action::Group(d) | Action::FactoryGroup(d) => t.replace("{n}", &d.to_string()),
         Action::BookmarkSave(i) | Action::BookmarkRecall(i) => t.replace("{n}", &(i + 1).to_string()),
         Action::CardSlot(i) => t
             .replace("{n}", &(i + 1).to_string())
@@ -545,6 +575,74 @@ pub fn chords_to_string(v: &[KeyChord]) -> String {
     v.iter().map(chord_to_string).collect::<Vec<_>>().join(",")
 }
 
+/// Localized display name of one key in `lang` (letters, digits and F-keys stay as-is).
+pub fn key_display_name_lang(key: KeyCode, lang: &str) -> String {
+    let name = key_name(key).unwrap_or("?");
+    if let Some(d) = name.strip_prefix("Digit") {
+        return d.to_string();
+    }
+    let loc_key = match name {
+        "Space" => Some("key.name.space"),
+        "Escape" => Some("key.name.escape"),
+        "Enter" => Some("key.name.enter"),
+        "Tab" => Some("key.name.tab"),
+        "Backspace" => Some("key.name.backspace"),
+        "Delete" => Some("key.name.delete"),
+        "Insert" => Some("key.name.insert"),
+        "Home" => Some("key.name.home"),
+        "End" => Some("key.name.end"),
+        "PageUp" => Some("key.name.page_up"),
+        "PageDown" => Some("key.name.page_down"),
+        "ArrowUp" => Some("key.name.arrow_up"),
+        "ArrowDown" => Some("key.name.arrow_down"),
+        "ArrowLeft" => Some("key.name.arrow_left"),
+        "ArrowRight" => Some("key.name.arrow_right"),
+        "Period" => Some("key.name.period"),
+        "Comma" => Some("key.name.comma"),
+        "Slash" => Some("key.name.slash"),
+        "Backslash" => Some("key.name.backslash"),
+        "Semicolon" => Some("key.name.semicolon"),
+        "Quote" => Some("key.name.quote"),
+        "Backquote" => Some("key.name.backquote"),
+        "BracketLeft" => Some("key.name.bracket_left"),
+        "BracketRight" => Some("key.name.bracket_right"),
+        "Minus" => Some("key.name.minus"),
+        "Equal" => Some("key.name.equal"),
+        "NumpadAdd" => Some("key.name.numpad_add"),
+        "NumpadSubtract" => Some("key.name.numpad_subtract"),
+        "NumpadMultiply" => Some("key.name.numpad_multiply"),
+        "NumpadDivide" => Some("key.name.numpad_divide"),
+        "NumpadEnter" => Some("key.name.numpad_enter"),
+        "NumpadDecimal" => Some("key.name.numpad_decimal"),
+        _ => None,
+    };
+    match loc_key {
+        Some(k) => crate::loc::tr_lang(lang, k, name),
+        None => name.to_string(),
+    }
+}
+
+/// Localized display name of a chord in `lang`, e.g. `Alt+Space` (us) / `Alt+Leertaste` (de).
+pub fn chord_display_lang(c: &KeyChord, lang: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if c.ctrl {
+        parts.push(crate::loc::tr_lang(lang, "key.mod.ctrl", "Ctrl"));
+    }
+    if c.shift {
+        parts.push(crate::loc::tr_lang(lang, "key.mod.shift", "Shift"));
+    }
+    if c.alt {
+        parts.push(crate::loc::tr_lang(lang, "key.mod.alt", "Alt"));
+    }
+    parts.push(key_display_name_lang(c.key, lang));
+    parts.join("+")
+}
+
+/// Localized display name of a chord in the active language.
+pub fn chord_display(c: &KeyChord) -> String {
+    chord_display_lang(c, &crate::loc::active_language())
+}
+
 /// Short HUD label of a chord (`^` = Ctrl, `+` = Shift prefix kept readable).
 pub fn short_label(c: &KeyChord) -> String {
     let base = match key_name(c.key).unwrap_or("?") {
@@ -634,6 +732,11 @@ impl KeyMap {
     /// First chord of `action` as a short HUD label.
     pub fn label(&self, action: Action) -> Option<String> {
         self.get(action).first().map(short_label)
+    }
+
+    /// First chord of `action` as a localized display name (keycap pills, tooltips).
+    pub fn display_label(&self, action: Action) -> Option<String> {
+        self.get(action).first().map(chord_display)
     }
 
     /// Resolves a key press. `card_active` enables the [`Ctx::Card`] slot bindings, which
@@ -762,8 +865,8 @@ mod tests {
         assert_eq!(m.lookup(KeyCode::KeyK, false, true, false, false), Some(Action::EnhanceCycle));
         assert_eq!(m.lookup(KeyCode::KeyK, false, false, false, false), Some(Action::Enhance));
         assert_eq!(m.lookup(KeyCode::Enter, false, true, false, false), Some(Action::ChatAllies));
-        // Control groups ignore Ctrl/Shift.
-        assert_eq!(m.lookup(KeyCode::Digit3, true, true, false, false), Some(Action::Group(3)));
+        // Phase 173: Ctrl+Shift+digit is the factory group; plain/Ctrl digits stay control groups.
+        assert_eq!(m.lookup(KeyCode::Digit3, true, true, false, false), Some(Action::FactoryGroup(3)));
         assert_eq!(m.lookup(KeyCode::Digit0, false, false, false, false), Some(Action::Group(0)));
         // Exact actions do not fire with extra modifiers.
         assert_eq!(m.lookup(KeyCode::F1, false, true, false, false), None);
@@ -774,6 +877,23 @@ mod tests {
         assert_eq!(m.lookup(KeyCode::KeyQ, false, false, false, false), Some(Action::OrbitLeft));
         // Non-card keys still work with the card active.
         assert_eq!(m.lookup(KeyCode::KeyM, false, false, false, true), Some(Action::BuildExtractor));
+    }
+
+    #[test]
+    fn chord_display_is_localized_in_every_language() {
+        let alt_space = parse_chord("Alt+Space").unwrap();
+        assert_eq!(chord_display_lang(&alt_space, "us"), "Alt+Space");
+        assert_eq!(chord_display_lang(&alt_space, "de"), "Alt+Leertaste");
+        for lang in crate::loc::FA_LANGUAGES {
+            let shown = chord_display_lang(&alt_space, lang);
+            assert_ne!(shown, "A-SPC", "{lang}");
+            assert!(!shown.is_empty(), "{lang}");
+            if lang != "us" {
+                assert_ne!(shown, "Alt+Space", "{lang} keeps the English key name");
+            }
+            let ctrl_shift_k = chord_display_lang(&parse_chord("Ctrl+Shift+K").unwrap(), lang);
+            assert!(ctrl_shift_k.ends_with("+K"), "{lang}: {ctrl_shift_k}");
+        }
     }
 
     #[test]
@@ -884,6 +1004,8 @@ mod tests {
             A::CasterPip,
             A::CasterFollow,
             A::CasterFollowNext,
+            A::CasterPreset,
+            A::CasterPresetSave,
             A::CycleSubgroup,
             A::EconomyOverlay,
             A::RangeOverlay,
@@ -897,8 +1019,12 @@ mod tests {
             A::SelectLand,
             A::SelectIdleAll,
             A::GotoCommander,
+            A::CopyQueue,
+            A::PasteQueue,
+            A::JumpLastAlert,
         ];
         v.extend((0..=9).map(A::Group));
+        v.extend((0..=9).map(A::FactoryGroup));
         v.extend((0..BOOKMARKS as u8).map(A::BookmarkSave));
         v.extend((0..BOOKMARKS as u8).map(A::BookmarkRecall));
         v.extend((0..CARD_SLOTS as u8).map(A::CardSlot));
@@ -921,9 +1047,11 @@ mod tests {
                 A::TemplateCycle | A::CasterGraphs | A::CasterGraphSeries | A::CasterPip | A::CasterFollow => {}
                 A::CasterFollowNext | A::Group(_) | A::BookmarkSave(_) | A::BookmarkRecall(_) | A::CardSlot(_) => {}
                 A::CycleSubgroup | A::EconomyOverlay | A::PingWheel | A::TransmissionLog => {}
-                A::RangeOverlay => {}
+                A::RangeOverlay | A::CasterPreset | A::CasterPresetSave => {}
                 A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
                 A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
+                A::FactoryGroup(_) | A::CopyQueue | A::PasteQueue => {}
+                A::JumpLastAlert => {}
             }
         }
         v

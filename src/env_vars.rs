@@ -46,6 +46,7 @@ pub const ENV_VARS: &[EnvVar] = &[
     // --- player-relevant: Options rows -------------------------------------------------
     player("FARUST_LANG", "language", ("fr", "fr"), "UI language code (us, de, fr, ...)"),
     player("FARUST_UI_THEME", "ui_theme", ("classic", "classic"), "modern or classic (FA console layout)"),
+    player("FARUST_HUD_FINISH", "hud_finish", ("solid", "solid"), "solid, liquid-glass or frosted-ice (Phase 179)"),
     player("FARUST_UI_SCALE", "ui_scale", ("150", "150"), "auto or 75..200 percent"),
     player("FARUST_SHADOWS", "shadow_quality", ("low", "low"), "off, low or high"),
     player("FARUST_WATER", "water_quality", ("off", "off"), "off, low or high"),
@@ -116,7 +117,21 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_PROFILE_EXIT", Class::Dev, "print the profiler span table on exit"),
     env("FARUST_DUMP_TYPES", Class::Dev, "`skirmish` prints each army's living units by type at the end"),
     env("FARUST_MOTION_TRACE", Class::Dev, "`motion-audit` prints every frame of each scripted course"),
-    env("FARUST_PARTICLES", Class::Dev, "=cpu forces the CPU particle fallback"),
+    env(
+        "FARUST_PARTICLES",
+        Class::Dev,
+        "=cpu forces the CPU particle fallback; =gpu-unchecked keeps the compute pool even if its startup self-test fails",
+    ),
+    env(
+        "FARUST_CONTENT_DIR",
+        Class::Dev,
+        "folder of the bundled farust-content package (default: next to the executable, ../share/farust, the app bundle's Resources, ./content)",
+    ),
+    env(
+        "FARUST_NO_SYSTEM_FONTS",
+        Class::Dev,
+        "do not look for an installed CJK font; draw CJK text with the bundled subset only (Phase 170)",
+    ),
     env("FARUST_CPU_PARTICLES", Class::Dev, "slot budget of the CPU particle fallback"),
     env("FARUST_CULL", Class::Dev, "=cpu forces CPU frustum culling"),
     env("FARUST_STRICT_PERF", Class::Dev, "enforce the latency-probe frame budget in debug builds"),
@@ -156,6 +171,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         "FARUST_PLAYTHROUGH_PROFILE",
         Class::Test,
         "set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156)",
+    ),
+    env(
+        "FARUST_SWEEP134",
+        Class::Test,
+        "Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...`",
     ),
     env(
         "FARUST_GOLDEN_OUT",

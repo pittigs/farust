@@ -90,13 +90,27 @@ impl OptTab {
             ],
             Self::Audio => &[R::Master, R::Music, R::Sfx, R::Voice, R::Ambient, R::UiSound],
             Self::Camera => &[R::ScrollSpeed, R::ZoomSpeed, R::EdgeScroll],
-            Self::Controls => &[R::KeyBindings, R::CardHotkeys, R::Gamepad, R::PadDeadzone, R::PadSpeed, R::PadInvert],
-            Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId],
+            Self::Controls => &[
+                R::KeyBindings,
+                R::CardHotkeys,
+                R::Gamepad,
+                R::PadDeadzone,
+                R::PadSpeed,
+                R::PadInvert,
+                R::FafSmartSelect,
+                R::FafAllQueues,
+                R::FafReclaimLabels,
+                R::FafAreaOrders,
+                R::FafCopyPaste,
+                R::FafOrderFeedback,
+            ],
+            Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId, R::ChatFilter],
             Self::Accessibility => &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap],
             Self::Interface => &[
                 R::PanelSymbols,
                 R::BattlefieldSymbols,
                 R::UiTheme,
+                R::HudFinish,
                 R::Language,
                 R::DefaultFaction,
                 R::RecordReplays,
@@ -146,6 +160,13 @@ pub enum OptRow {
     EdgeScroll,
     KeyBindings,
     CardHotkeys,
+    /// Phase 173 FAF-era interaction toggles (default off = FA behaviour).
+    FafSmartSelect,
+    FafAllQueues,
+    FafReclaimLabels,
+    FafAreaOrders,
+    FafCopyPaste,
+    FafOrderFeedback,
     Gamepad,
     PadDeadzone,
     PadSpeed,
@@ -156,6 +177,8 @@ pub enum OptRow {
     ForceRelay,
     /// Phase 86: Steam App ID of `steam` builds (480 / off / a custom id from the file).
     SteamAppId,
+    /// Phase 110: opt-in chat word filter.
+    ChatFilter,
     Colorblind,
     /// Phase 149: symbols in the panels / on the battlefield.
     PanelSymbols,
@@ -166,6 +189,8 @@ pub enum OptRow {
     UiScale,
     MouseSwap,
     UiTheme,
+    /// Phase 179: Modern HUD surface finish.
+    HudFinish,
     Language,
     DefaultFaction,
     RecordReplays,
@@ -231,6 +256,12 @@ impl OptRow {
             R::ZoomSpeed => "zoom_speed",
             R::EdgeScroll => "edge_scroll",
             R::CardHotkeys => "card_hotkeys",
+            R::FafSmartSelect => "faf_smart_select",
+            R::FafAllQueues => "faf_all_queues_shift",
+            R::FafReclaimLabels => "faf_reclaim_labels",
+            R::FafAreaOrders => "faf_area_orders",
+            R::FafCopyPaste => "faf_copy_paste",
+            R::FafOrderFeedback => "faf_order_feedback",
             R::Gamepad => "gamepad",
             R::PadDeadzone => "pad_deadzone",
             R::PadSpeed => "pad_speed",
@@ -240,6 +271,7 @@ impl OptRow {
             R::Rendezvous => "rendezvous_server",
             R::ForceRelay => "force_relay",
             R::SteamAppId => "steam_app_id",
+            R::ChatFilter => "chat_filter",
             R::Colorblind => "colorblind",
             R::UnitOutline => "unit_outline",
             R::PanelSymbols => "panel_symbols",
@@ -248,6 +280,7 @@ impl OptRow {
             R::UiScale => "ui_scale",
             R::MouseSwap => "mouse_swap",
             R::UiTheme => "ui_theme",
+            R::HudFinish => "hud_finish",
             R::Language => "language",
             R::DefaultFaction => "default_faction",
             R::RecordReplays => "record_replays",
@@ -270,9 +303,16 @@ impl OptRow {
             | R::PerfOverlay
             | R::EdgeScroll
             | R::CardHotkeys
+            | R::FafSmartSelect
+            | R::FafAllQueues
+            | R::FafReclaimLabels
+            | R::FafAreaOrders
+            | R::FafCopyPaste
+            | R::FafOrderFeedback
             | R::Gamepad
             | R::PadInvert
             | R::ForceRelay
+            | R::ChatFilter
             | R::Colorblind
             | R::UnitOutline
             | R::PanelSymbols
@@ -292,6 +332,7 @@ impl OptRow {
             | R::SteamAppId
             | R::UiScale
             | R::UiTheme
+            | R::HudFinish
             | R::Language
             | R::DefaultFaction => RowKind::Cycle,
             R::Gamma => RowKind::Slider(settings::GAMMA_MIN_X100, settings::GAMMA_MAX_X100, 1),
@@ -363,6 +404,12 @@ impl OptRow {
             R::EdgeScroll => ("ui.edge_scroll", "Edge Scroll"),
             R::KeyBindings => ("ui.key_bindings", "Key Bindings"),
             R::CardHotkeys => ("ui.card_hotkeys", "Card Grid Keys"),
+            R::FafSmartSelect => ("ui.opt.faf_smart", "FAF Smart Selection"),
+            R::FafAllQueues => ("ui.opt.faf_queues", "FAF All Queues on Shift"),
+            R::FafReclaimLabels => ("ui.opt.faf_reclaim", "FAF Reclaim Value Labels"),
+            R::FafAreaOrders => ("ui.opt.faf_area", "FAF Area Orders"),
+            R::FafCopyPaste => ("ui.opt.faf_copy", "FAF Queue Copy/Paste"),
+            R::FafOrderFeedback => ("ui.opt.faf_feedback", "FAF Order Sounds"),
             R::Gamepad => ("ui.gamepad", "Gamepad"),
             R::PadDeadzone => ("ui.pad_deadzone", "Stick Deadzone"),
             R::PadSpeed => ("ui.pad_speed", "Gamepad Speed"),
@@ -372,6 +419,7 @@ impl OptRow {
             R::Rendezvous => ("ui.opt.rendezvous", "Rendezvous Server"),
             R::ForceRelay => ("ui.opt.force_relay", "Always Use Relay"),
             R::SteamAppId => ("ui.opt.steam_app_id", "Steam App ID"),
+            R::ChatFilter => ("ui.opt.chat_filter", "Chat Word Filter"),
             R::Colorblind => ("ui.colorblind", "Colour-blind Mode"),
             R::UnitOutline => ("ui.opt.unit_outline", "Unit Outline"),
             R::PanelSymbols => ("ui.opt.panel_symbols", "Symbols instead of unit pictures"),
@@ -380,6 +428,7 @@ impl OptRow {
             R::UiScale => ("ui.ui_scale", "UI Scale"),
             R::MouseSwap => ("ui.mouse_swap", "Swap Mouse Buttons"),
             R::UiTheme => ("ui.ui_theme", "UI Theme"),
+            R::HudFinish => ("ui.hud_finish", "HUD Finish"),
             R::Language => ("ui.language", "Language"),
             R::DefaultFaction => ("ui.default_faction", "Default Faction"),
             R::RecordReplays => ("ui.opt.record_replays", "Record Replays"),
@@ -434,7 +483,6 @@ impl OptionsState {
 
 /// Row geometry of the Options body.
 struct OptLayout {
-    tabs: Vec<(Rect, OptTab)>,
     panel: Rect,
     label_w: f32,
     ctrl_x: f32,
@@ -449,17 +497,8 @@ impl OptLayout {
     fn new(w: f32, h: f32) -> Self {
         let f = Frame::new(w, h);
         let c = f.content;
-        let n = OptTab::ALL.len() as f32;
+        // The tab bar above the panel (`MenuState::opt_tab_rects`).
         let tab_h = 36.0;
-        let gap = 6.0;
-        let tab_w = ((c.w - gap * (n - 1.0)) / n).min(220.0);
-        let tabs_w = tab_w * n + gap * (n - 1.0);
-        let tx = c.x + (c.w - tabs_w) * 0.5;
-        let tabs = OptTab::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (Rect::new(tx + i as f32 * (tab_w + gap), c.y, tab_w, tab_h), *t))
-            .collect();
         let panel = Rect::new(c.x, c.y + tab_h + 10.0, c.w, c.h - tab_h - 10.0);
         let inner_w = (panel.w - 48.0).min(1100.0);
         let ix = panel.x + (panel.w - inner_w) * 0.5;
@@ -470,8 +509,9 @@ impl OptLayout {
         let top = panel.y + 44.0;
         // Phase 94: 16 Graphics rows fit a 720p window with a 26 px pitch.
         let step = ((panel.h - 56.0) / MAX_ROWS as f32).clamp(26.0, 44.0);
-        let row_h = (step - 8.0).clamp(22.0, 32.0);
-        Self { tabs, panel, label_w, ctrl_x, ctrl_w, tag_x: ctrl_x + ctrl_w + 14.0, top, step, row_h }
+        // Phase 170: rows are at least 24 px (touch / pointer target).
+        let row_h = (step - 2.0).clamp(24.0, 34.0);
+        Self { panel, label_w, ctrl_x, ctrl_w, tag_x: ctrl_x + ctrl_w + 14.0, top, step, row_h }
     }
 
     fn row_rect(&self, i: usize) -> Rect {
@@ -489,10 +529,34 @@ impl MenuState {
         }
     }
 
+    /// Phase 170: the tab bar (each tab as wide as its label, centred; equal shares when the
+    /// labels do not fit).
+    fn opt_tab_rects(fonts: &Fonts, w: f32, h: f32, lang: &str) -> Vec<(Rect, OptTab)> {
+        let c = Frame::new(w, h).content;
+        let labels = Self::opt_tab_labels(lang);
+        let rs = crate::ui_kit::tab_rects(fonts, Rect::new(c.x, c.y, c.w, 36.0), &labels, 15.0);
+        let used = rs.last().map_or(0.0, |r| r.right() - c.x);
+        let dx = ((c.w - used) * 0.5).max(0.0).floor();
+        rs.into_iter().zip(OptTab::ALL).map(|(r, t)| (Rect::new(r.x + dx, r.y, r.w, r.h), t)).collect()
+    }
+
+    fn opt_tab_labels(lang: &str) -> Vec<String> {
+        OptTab::ALL
+            .iter()
+            .map(|t| {
+                let (k, fb) = t.label_key();
+                crate::loc::tr_lang(lang, k, fb)
+            })
+            .collect()
+    }
+
     pub(super) fn options_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let f = Frame::new(w, h);
         let l = OptLayout::new(w, h);
-        let mut out: Vec<(Rect, Action)> = l.tabs.iter().map(|(r, t)| (*r, Action::OptTab(*t))).collect();
+        let mut out: Vec<(Rect, Action)> = Self::opt_tab_rects(&self.fonts, w, h, &self.preview_lang())
+            .into_iter()
+            .map(|(r, t)| (r, Action::OptTab(t)))
+            .collect();
         for (i, row) in self.options.tab.rows().iter().enumerate() {
             out.push((l.row_rect(i), Self::opt_action(*row)));
         }
@@ -560,10 +624,32 @@ impl MenuState {
         }
     }
 
+    /// Phase 168: keyboard step on a focused slider row (`dir` -1 / +1, a twentieth of the
+    /// range, at least the row's step). `false` for other rows.
+    pub(super) fn options_slider_step(&mut self, row: OptRow, dir: i32) -> bool {
+        let RowKind::Slider(lo, hi, step) = row.kind() else { return false };
+        let big = ((hi - lo) / 20).max(step).max(1);
+        let big = big.div_ceil(step) * step;
+        let v = i32::from(self.slider_value(row)) + dir * i32::from(big);
+        self.set_slider_value(row, v.clamp(i32::from(lo), i32::from(hi)) as u16);
+        self.option_changed(row);
+        true
+    }
+
+    /// Phase 170: a number typed on a slider (clamped to the row's range, snapped to its step).
+    pub(super) fn set_slider_number(&mut self, row: OptRow, v: u32) {
+        let RowKind::Slider(lo, hi, step) = row.kind() else { return };
+        let v = v.clamp(u32::from(lo), u32::from(hi)) as u16;
+        let step = step.max(1);
+        let v = (lo + (v - lo + step / 2) / step * step).min(hi);
+        self.set_slider_value(row, v);
+        self.option_changed(row);
+    }
+
     /// Slider value at pointer `px` over the row widget `r` (snapped to the row's step).
     fn slider_at(row: OptRow, r: Rect, px: f32) -> Option<u16> {
         let RowKind::Slider(lo, hi, step) = row.kind() else { return None };
-        let track_w = (r.w - 56.0).max(20.0);
+        let track_w = (r.w - 64.0).max(20.0);
         let frac = ((px - r.x) / track_w).clamp(0.0, 1.0);
         let raw = f32::from(lo) + frac * f32::from(hi - lo);
         let snapped = ((raw / f32::from(step)).round() * f32::from(step)) as u16;
@@ -623,6 +709,7 @@ impl MenuState {
             OptRow::PadInvert => d.pad_invert_y = !d.pad_invert_y,
             OptRow::ForceRelay => d.force_relay = !d.force_relay,
             OptRow::SteamAppId => d.steam_app_id = crate::steam_net::next_app_id_choice(d.steam_app_id),
+            OptRow::ChatFilter => d.chat_filter = !d.chat_filter,
             OptRow::Colorblind => d.colorblind = !d.colorblind,
             OptRow::UnitOutline => d.unit_outline = !d.unit_outline,
             OptRow::PanelSymbols => d.panel_symbols = !d.panel_symbols,
@@ -657,6 +744,10 @@ impl MenuState {
                 let i = UiTheme::ALL.iter().position(|t| *t == d.ui_theme).unwrap_or(0);
                 d.ui_theme = UiTheme::ALL[(i + 1) % UiTheme::ALL.len()];
             }
+            OptRow::HudFinish => {
+                let i = settings::HudFinish::ALL.iter().position(|t| *t == d.hud_finish).unwrap_or(0);
+                d.hud_finish = settings::HudFinish::ALL[(i + 1) % settings::HudFinish::ALL.len()];
+            }
             OptRow::Language => {
                 let langs = crate::loc::available_languages();
                 let i = langs.iter().position(|(c, _)| c == &d.language).unwrap_or(0);
@@ -685,7 +776,7 @@ impl MenuState {
     }
 
     /// After a draft change: live preview and a status line saying when it takes effect.
-    fn option_changed(&mut self, row: OptRow) {
+    pub(super) fn option_changed(&mut self, row: OptRow) {
         self.publish_preview();
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
@@ -806,18 +897,21 @@ impl MenuState {
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let f = Frame::new(c.w, c.h);
         let path_lbl =
-            settings::settings_path().map(|p| p.display().to_string()).unwrap_or_else(|| "settings.ini".to_string());
+            self.settings_file.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "settings.ini".to_string());
         c.chrome(&f, &tr("ui.options", "OPTIONS"), &path_lbl);
         let l = OptLayout::new(c.w, c.h);
         let tab = self.options.tab;
         let (tk, tfb) = tab.label_key();
         c.titled_panel(l.panel, &tr(tk, tfb));
 
+        let tabs = Self::opt_tab_rects(c.fonts, c.w, c.h, &lang);
+        if let (Some((a, _)), Some((b, _))) = (tabs.first(), tabs.last()) {
+            let active = OptTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+            c.tabs(Rect::new(a.x, a.y, b.right() - a.x, a.h), &Self::opt_tab_labels(&lang), active);
+        }
         for (r, act) in self.options_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
-            if let Action::OptTab(t) = act {
-                let (k, fb) = t.label_key();
-                c.button(r, &tr(k, fb), WState { active: t == tab, primary: t == tab, ..st });
+            if let Action::OptTab(_) = act {
                 continue;
             }
             match act {
@@ -830,14 +924,8 @@ impl MenuState {
             }
             let Some(row) = Self::row_of(act) else { continue };
             let (k, fb) = row.label_key();
-            let lbl = c.fonts.fit(bold(14.0), &tr(k, fb), l.label_w - 8.0);
-            c.text_in(
-                Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h),
-                bold(14.0),
-                &lbl,
-                theme::DIM,
-                Align::Left,
-            );
+            let (ls, lbl) = c.fonts.fit_shrink(bold(14.0), &tr(k, fb), l.label_w - 8.0, 10.5);
+            c.text_in(Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h), ls, &lbl, theme::DIM, Align::Left);
             self.draw_row(c, row, r, st, &lang);
             // An environment variable wins over the row (it is shown, not hidden); else when
             // the change takes effect (rows that are not live in the menu).
@@ -853,7 +941,7 @@ impl MenuState {
             {
                 let tw = (c.measure(bold(12.0), &tag) + 14.0).min(l.panel.right() - 12.0 - l.tag_x);
                 let tr_ = Rect::new(l.tag_x, r.y + (r.h - 20.0) * 0.5, tw, 20.0);
-                c.rect(tr_, [0.95, 0.82, 0.48, 0.14]);
+                c.rect(tr_, [0.95, 0.82, 0.48, 0.07]);
                 let tag = c.fonts.fit(bold(12.0), &tag, tw - 6.0);
                 c.text_in(tr_, bold(12.0), &tag, theme::GOLD, Align::Center);
             }
@@ -879,6 +967,7 @@ impl MenuState {
             OptRow::Gamepad => d.gamepad,
             OptRow::PadInvert => d.pad_invert_y,
             OptRow::ForceRelay => d.force_relay,
+            OptRow::ChatFilter => d.chat_filter,
             OptRow::Colorblind => d.colorblind,
             OptRow::UnitOutline => d.unit_outline,
             OptRow::PanelSymbols => d.panel_symbols,
@@ -891,22 +980,31 @@ impl MenuState {
             _ => false,
         };
         match row.kind() {
-            RowKind::Toggle => c.checkbox(r, toggle(row), st),
+            RowKind::Toggle => c.toggle(r, toggle(row), st),
             RowKind::Slider(lo, hi, _) => {
                 let v = self.slider_value(row);
                 let frac = f32::from(v.saturating_sub(lo)) / f32::from((hi - lo).max(1));
-                c.slider(r, frac.clamp(0.0, 1.0), &self.slider_text(row), st);
+                let entry = self.kit.num_entry.as_ref().filter(|(n, _, _)| *n == row).map(|(_, t, e)| (t.as_str(), e));
+                c.slider_entry(r, frac.clamp(0.0, 1.0), &self.slider_text(row), entry, st);
             }
             RowKind::Cycle => {
+                let quality = |k: &str| match k {
+                    "off" => tr("ui.off", "OFF"),
+                    "low" => tr("ui.fr.preset_low", "LOW"),
+                    _ => tr("ui.fr.preset_high", "HIGH"),
+                };
                 let txt = match row {
                     OptRow::Preset => match GraphicsPreset::matching(d) {
                         Some(p) => p.label(lang),
                         None => tr("ui.opt.custom", "CUSTOM"),
                     },
                     OptRow::Resolution => format!("{}x{}", d.resolution.0, d.resolution.1),
-                    OptRow::Shadows => d.shadow_quality.key().to_string(),
-                    OptRow::Water => d.water_quality.key().to_string(),
-                    OptRow::Aa => d.aa.label().to_string(),
+                    OptRow::Shadows => quality(d.shadow_quality.key()),
+                    OptRow::Water => quality(d.water_quality.key()),
+                    OptRow::Aa => match d.aa {
+                        settings::AaMode::Off => tr("ui.off", "OFF"),
+                        a => a.label().to_string(),
+                    },
                     OptRow::RenderScale => match d.render_scale {
                         settings::RenderScale::Auto => tr("ui.opt.render_scale_auto", "AUTO (DYNAMIC)"),
                         p => p.label(),
@@ -922,7 +1020,15 @@ impl MenuState {
                         }
                         id => id.to_string(),
                     },
-                    OptRow::UiTheme => d.ui_theme.label().to_string(),
+                    OptRow::UiTheme => match d.ui_theme {
+                        settings::UiTheme::Modern => tr("ui.opt.theme_modern", "MODERN"),
+                        settings::UiTheme::Classic => tr("ui.opt.theme_classic", "CLASSIC"),
+                    },
+                    OptRow::HudFinish => match d.hud_finish {
+                        settings::HudFinish::Solid => tr("ui.opt.finish_solid", "SOLID"),
+                        settings::HudFinish::LiquidGlass => tr("ui.opt.finish_glass", "LIQUID GLASS"),
+                        settings::HudFinish::FrostedIce => tr("ui.opt.finish_frost", "FROSTED ICE"),
+                    },
                     OptRow::Language => crate::loc::language_display_name(lang),
                     OptRow::DefaultFaction => faction_label(d.default_faction),
                     OptRow::UiScale => {
@@ -940,7 +1046,16 @@ impl MenuState {
                     }
                     _ => String::new(),
                 };
-                c.cycler(r, &txt, st);
+                // Phase 170: more than three values open a dropdown.
+                if self.option_values(row).is_some() {
+                    c.dropdown(r, &txt, self.dropdown_open(Action::Opt(row)), st);
+                } else {
+                    let n = match row {
+                        OptRow::SteamAppId | OptRow::UiTheme => 2,
+                        _ => 3,
+                    };
+                    c.cycler(r, &txt, n, st);
+                }
             }
             RowKind::Text(field) => {
                 let (text, placeholder) = match row {
@@ -950,7 +1065,7 @@ impl MenuState {
                     OptRow::MapsDir => (&d.maps_dir, tr("ui.opt.default_folder", "(default)")),
                     _ => (&d.mods_dir, crate::mods::default_mods_dir().display().to_string()),
                 };
-                c.text_field(r, text, self.focus == field, &placeholder, st);
+                self.field(c, r, text, field, &placeholder, st);
             }
             RowKind::Button => {
                 let txt = match row {
@@ -1042,7 +1157,7 @@ mod tests {
         // the folder of the game is picked by the setup wizard, `first_run_done` is internal).
         let rows = rows_by_setting_key();
         for k in crate::settings::KEYS {
-            if ["game_dir", "first_run_done"].contains(&k) {
+            if ["game_dir", "first_run_done", "table_sort"].contains(&k) {
                 continue;
             }
             assert!(rows.contains(&k), "settings key '{k}' has no Options row");
@@ -1061,7 +1176,7 @@ mod tests {
 
     #[test]
     fn sliders_snap_to_their_range_and_step() {
-        let r = Rect::new(100.0, 0.0, 356.0, 30.0); // track 300 px
+        let r = Rect::new(100.0, 0.0, 364.0, 30.0); // track 300 px
         assert_eq!(MenuState::slider_at(OptRow::EffectDensity, r, 100.0), Some(25));
         assert_eq!(MenuState::slider_at(OptRow::EffectDensity, r, 400.0), Some(200));
         assert_eq!(MenuState::slider_at(OptRow::EffectDensity, r, 9999.0), Some(200));

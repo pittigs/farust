@@ -449,7 +449,9 @@ fn salvage_state_matches_on_1_and_n_threads_mid_game() {
         [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Hard)],
     ];
     let (mut held, mut hauled) = (false, false);
-    for t in 0..9_000u64 {
+    // Phase 152 (rules 31): under FA's proportional stall the first hauler carries at tick
+    // 9 630 (was before 9 000).
+    for t in 0..12_000u64 {
         for (w, ai) in [(&mut a, 0usize), (&mut b, 1)] {
             for x in &mut ais[ai] {
                 x.think(w);

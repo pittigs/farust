@@ -16,6 +16,7 @@ mod campaign_screens;
 mod challenge_screens;
 mod faction_select_screen;
 mod first_run_screens;
+mod focus_audit;
 mod friends_screen;
 mod lobby_ii_screens;
 mod mod_browser_screen;
@@ -26,8 +27,11 @@ mod playthrough;
 mod profile_screen;
 mod steam_screen;
 mod tournament_screen;
+mod watch_live_screen;
+mod widget_glue;
 
 pub use playthrough::cmd_playthrough;
+use widget_glue::ai_level_label;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,17 +56,22 @@ use crate::settings::{
 use crate::skirmish::{Catalog, GameOptions, MapContext};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
 use crate::ui_kit::{
-    Align, Canvas, ClassicPalette, Fonts, Frame, ImageStore, Rect, WState, WindowGpu, body, bold, render_png, theme,
-    title,
+    Align, Canvas, ClassicPalette, EditInput, Fonts, Frame, ImageStore, ListKey, Rect, WState, WindowGpu, body, bold,
+    render_png, theme, title,
 };
 use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 pub use first_run_screens::FirstRunStep;
+#[cfg(test)]
+pub use focus_audit::FocusWalk;
+pub use focus_audit::{AuditState, audit_states};
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 
 /// Phase 104: main menu entries and their vertical pitch.
 const MAIN_ENTRIES: usize = 10;
 const MAIN_PITCH: f32 = 44.0;
+/// Phase 166: side of the main-menu emblem (logical px; 192 px source covers UI scale 200 %).
+const MENU_EMBLEM_SIZE: f32 = 96.0;
 
 /// Phase 103: display name of a unit cap (`0` = unlimited).
 pub(crate) fn unit_cap_label(cap: u32) -> String {
@@ -200,6 +209,8 @@ pub enum ScreenId {
     Factions,
     /// Phase 106: friends, presence, party and game invites (rendezvous social session).
     Friends,
+    /// Phase 107: live broadcasts on the rendezvous (MULTIPLAYER -> WATCH LIVE).
+    WatchLive,
     /// Phase 108: tournaments and brackets on the rendezvous.
     Tournaments,
 }
@@ -237,13 +248,23 @@ impl FromStr for ScreenId {
             "playtest" | "reports" => Ok(ScreenId::Playtest),
             "factions" | "faction" | "faction-select" => Ok(ScreenId::Factions),
             "friends" | "party" => Ok(ScreenId::Friends),
+            "watch-live" | "watch" | "live" | "broadcasts" => Ok(ScreenId::WatchLive),
             "tournaments" | "tournament" => Ok(ScreenId::Tournaments),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live)"
             )),
         }
     }
 }
+
+/// Phase 107: the hub's WATCH LIVE footer button, left of FRIENDS and TOURNAMENTS.
+fn watch_live_button(f: &Frame) -> Rect {
+    let t = f.footer_button(1, true, 220.0);
+    Rect::new(t.x - 12.0 - 170.0, t.y, 170.0, t.h)
+}
+
+/// Phase 107: minimum broadcast delays a hub host can pick (seconds; 0 = server default).
+const BROADCAST_MIN_DELAYS: [u64; 6] = [0, 30, 60, 120, 300, 600];
 
 #[derive(Debug, Clone, Default)]
 pub struct MenuOptions {
@@ -259,6 +280,10 @@ pub struct MenuOptions {
     pub options_tab: Option<options_screen::OptTab>,
     /// Phase 105: optional replay file to analyze immediately (`--screen analysis --replay FILE`).
     pub replay: Option<PathBuf>,
+    /// Phase 170: snapshot with text typed into the screen's first text field (`--type`)
+    /// and an IME composition after it (`--preedit`).
+    pub type_text: Option<String>,
+    pub preedit: Option<String>,
 }
 
 /// Phase 93: parses an Options tab name (`--tab`).
@@ -278,6 +303,10 @@ pub fn options_rows_by_setting_key() -> Vec<&'static str> {
 pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
     // Phase 88: lobby map sync looks for the host's map in this install.
     crate::map_pack::set_game_dir(game_dir);
+    // Phase 170: the game window may also draw CJK text with an installed system font.
+    if opts.snapshot.is_none() {
+        crate::ui_kit::glyphs::enable_system_fallback();
+    }
     let mut state = MenuState::new(game_dir, &opts)?;
     // Phase 92: clean profile -> first-run wizard; unusable game folder -> folder check.
     if opts.snapshot.is_none() && opts.screen == ScreenId::Main && opts.connect_lobby.is_none() {
@@ -286,6 +315,14 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
 
     if let Some(ref out_path) = opts.snapshot {
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
+        if opts.type_text.is_some() || opts.preedit.is_some() {
+            state.snapshot_type(
+                w as f32,
+                h as f32,
+                opts.type_text.as_deref().unwrap_or(""),
+                opts.preedit.as_deref(),
+            )?;
+        }
         let adapter = render_png(w, h, out_path, &state.fonts, &state.images, |c| state.draw(c))?;
         println!("menu snapshot ({:?}) {}x{} on {} -> {}", state.screen, w, h, adapter, out_path.display());
         return Ok(());
@@ -318,6 +355,9 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         audio: MenuAudioSlot::Uninit,
         hover_widget: None,
         match_presence: crate::rendezvous::Presence::Playing,
+        ime_on: false,
+        last_typed: None,
+        tip_wait: false,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
@@ -377,6 +417,8 @@ pub(crate) enum FocusField {
     ModSearch,
     /// Phase 106: name typed into ADD FRIEND.
     FriendName,
+    /// Phase 107: broadcast code typed on WATCH LIVE.
+    WatchCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -444,6 +486,8 @@ enum Action {
     MpHostBan(u8),
     MpHostSilence(u8),
     MpMutePeer(u8),
+    /// Phase 110: open the report line for this peer.
+    MpReportPeer(u8),
     MpVoteMap,
     MpVoteMod(usize),
     MpBalance,
@@ -521,6 +565,11 @@ enum Action {
     KeysScroll(i32),
     /// Phase 106: FRIENDS page clicks.
     Friends(friends_screen::FriendAct),
+    /// Phase 107: WATCH LIVE page clicks.
+    Watch(watch_live_screen::WatchAct),
+    /// Phase 107: hub host panel: broadcast the hosted match / its minimum broadcast delay.
+    ToggleMpBroadcast,
+    CycleMpBroadcastMinDelay,
     /// Phase 108: TOURNAMENTS page clicks.
     Tournaments(tournament_screen::TournAct),
     // Phase 84 profile page
@@ -548,6 +597,11 @@ enum Action {
     FrSkirmish,
     FrCampaign,
     FrMainMenu,
+    /// Phase 170: row `i` of the open dropdown, button `i` of the open dialog, a Replays
+    /// table header column.
+    DropItem(usize),
+    DialogButton(usize),
+    ReplaySort(usize),
 }
 
 struct MenuState {
@@ -603,6 +657,12 @@ struct MenuState {
     profile: profile_screen::ProfilePage,
     /// Phase 106: friends / party session (stays signed in across screens).
     friends: friends_screen::FriendsPage,
+    /// Phase 107: WATCH LIVE list and the feed being opened.
+    watch: watch_live_screen::WatchLivePage,
+    /// Phase 107: hosting from the hub broadcasts the match (listed, handoff on migration).
+    mp_broadcast: bool,
+    /// Phase 107: index into [`BROADCAST_MIN_DELAYS`] (the hosted match's minimum delay).
+    mp_broadcast_min: usize,
     /// Phase 108: tournaments listing (fetched from the rendezvous on a worker thread).
     tournaments: tournament_screen::TournamentsPage,
     /// Phase 85: lobby password typed on the hub / browser.
@@ -632,6 +692,12 @@ struct MenuState {
     playtest_selected: usize,
     /// Phase 128: faction select screen state.
     factions: faction_select_screen::FactionSelectPage,
+    /// Phase 168: keyboard focus ring over [`MenuState::widgets`] (Tab / arrows / Enter).
+    kb_focus: crate::ui_kit::Focus<Action>,
+    /// Phase 168: F9 playtest note box in the menus (`Some` while it is open).
+    menu_report: crate::playtest::PlaytestState,
+    /// Phase 170: dropdown, dialog, text editing, tooltip and table sort state.
+    kit: widget_glue::KitState,
 }
 
 impl MenuState {
@@ -700,7 +766,7 @@ impl MenuState {
             status_err: false,
             map_count,
             campaign: crate::campaign::CampaignFlow::new(
-                // Phase 88/129: Forged Alliance + Frontier Rift campaigns (+ custom missions outside tests).
+                // Phase 88/129: Forged Alliance + Convergence campaigns (+ custom missions outside tests).
                 if cfg!(test) { crate::campaign::all_builtin_operations() } else { crate::campaign::all_operations() },
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
@@ -708,6 +774,9 @@ impl MenuState {
             campaign_view: None,
             profile: profile_screen::ProfilePage::new(&settings.player_name),
             friends: friends_screen::FriendsPage::new(),
+            watch: watch_live_screen::WatchLivePage::new(),
+            mp_broadcast: false,
+            mp_broadcast_min: 2,
             tournaments: tournament_screen::TournamentsPage::new(),
             mp_password: String::new(),
             mutes: if cfg!(test) {
@@ -731,6 +800,9 @@ impl MenuState {
             playtest_reports: crate::playtest::list_reports(&crate::playtest::playtest_dir()),
             playtest_selected: 0,
             factions: faction_select_screen::FactionSelectPage::new(),
+            kb_focus: Default::default(),
+            menu_report: Default::default(),
+            kit: Default::default(),
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
@@ -792,6 +864,18 @@ impl MenuState {
                 st.navigate(ScreenId::Options);
                 if let Some(t) = opts.options_tab {
                     st.options.tab = t;
+                }
+            }
+            ScreenId::WatchLive => {
+                st.navigate(ScreenId::WatchLive);
+                // A snapshot has no event loop: wait for the list (bounded by its timeouts).
+                let t0 = Instant::now();
+                while st.snapshot_mode && st.watch.busy() && t0.elapsed() < Duration::from_secs(15) {
+                    st.poll_watch();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if st.snapshot_mode && !st.watch.rows.is_empty() {
+                    st.watch_click(watch_live_screen::WatchAct::Row(0));
                 }
             }
             ScreenId::ModBrowser => {
@@ -1027,6 +1111,9 @@ impl MenuState {
             game_opt,
             vault::SyncOptions { run_sim: full_index, generate_thumbs: full_index, force_rebuild: false },
         );
+        self.kit.replay_sort = crate::ui_kit::SortSpec::load(&self.settings.table_sort, "replays")
+            .filter(|s| s.column < widget_glue::REPLAY_COLUMNS)
+            .unwrap_or(self.kit.replay_sort);
         self.apply_replay_filter();
         if full_index {
             self.ensure_replay_thumbnails();
@@ -1055,6 +1142,8 @@ impl MenuState {
         }
         let max_scroll = self.replays.len().saturating_sub(1);
         self.replay_scroll = self.replay_scroll.min(max_scroll);
+        // Phase 170: in the order of the table's sort column.
+        self.sort_replays();
     }
 
     fn ensure_replay_thumbnails(&mut self) {
@@ -1303,6 +1392,7 @@ impl MenuState {
                 );
             }
             ScreenId::Friends => self.friends_entered(),
+            ScreenId::WatchLive => self.watch_entered(),
             ScreenId::Tournaments => {
                 self.set_status(crate::loc::tr("ui.tournaments.loading", "Loading tournaments..."), false);
                 #[cfg(not(test))]
@@ -1399,6 +1489,9 @@ impl MenuState {
     }
 
     fn preview_lang(&self) -> String {
+        if let Some(code) = crate::loc::thread_language() {
+            return code;
+        }
         if let Ok(v) = std::env::var("FARUST_LANG")
             && let Ok(code) = settings::validate_language(&v)
         {
@@ -1449,6 +1542,7 @@ impl MenuState {
             ScreenId::Debrief => self.draw_debrief(c),
             ScreenId::Profile => self.draw_profile(c),
             ScreenId::Friends => self.draw_friends(c),
+            ScreenId::WatchLive => self.draw_watch(c),
             ScreenId::Tournaments => self.draw_tournaments(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
@@ -1462,9 +1556,34 @@ impl MenuState {
             ScreenId::Playtest => self.draw_playtest(c),
             ScreenId::Factions => self.draw_factions(c),
         }
+        // Phase 168: keyboard focus ring and the F9 note box on top of every screen.
+        if self.kit.dropdown.is_none()
+            && self.kit.dialog.is_none()
+            && let Some((r, _)) = self.kb_focus.get(&self.widgets(c.w, c.h))
+        {
+            c.focus_ring(r);
+        }
+        // Phase 170: dropdown list, dialog, tooltip, toasts.
+        self.draw_kit_overlays(c);
+        self.draw_menu_report(c);
     }
 
+    /// Interactive widgets: the open dialog's buttons or dropdown's rows (focus trap), else
+    /// the screen's widgets.
     fn widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
+        if let Some((d, _)) = &self.kit.dialog {
+            let (_, btns) = d.layout(&self.fonts, w, h);
+            return btns.into_iter().enumerate().map(|(i, r)| (r, Action::DialogButton(i))).collect();
+        }
+        if let Some((act, rect, dd)) = &self.kit.dropdown {
+            let anchor = self.screen_widgets(w, h).into_iter().find(|(_, a)| a == act).map_or(*rect, |(r, _)| r);
+            return dd.rows(anchor, h).into_iter().map(|(r, i)| (r, Action::DropItem(i))).collect();
+        }
+        self.screen_widgets(w, h)
+    }
+
+    /// The current screen's own widgets.
+    fn screen_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         match self.screen {
             ScreenId::Main => self.main_widgets(w, h),
             ScreenId::Skirmish => self.skirmish_widgets(w, h),
@@ -1479,6 +1598,7 @@ impl MenuState {
             ScreenId::Debrief => self.debrief_widgets(w, h),
             ScreenId::Profile => self.profile_widgets(w, h),
             ScreenId::Friends => self.friends_widgets(w, h),
+            ScreenId::WatchLive => self.watch_widgets(w, h),
             ScreenId::Tournaments => self.tournaments_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
@@ -1560,18 +1680,19 @@ impl MenuState {
         let (w, h) = (c.w, c.h);
         c.backdrop(0.70);
         let bx = (w * 0.08).max(48.0);
-        if c.has_image("logo") {
-            c.image("logo", Rect::new(bx, 34.0, 420.0, 108.0), [1.0; 4]);
-        } else {
-            c.text(bx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FORGED ALLIANCE"), theme::GOLD);
-        }
-        c.text(
-            bx + 4.0,
-            148.0,
-            bold(16.0),
-            &crate::loc::tr("ui.menu.tagline", "FARUST DETERMINISTIC RTS ENGINE"),
-            theme::ACCENT,
-        );
+        // Phase 165: the game's own title as text (never the Supreme Commander logo from the FA
+        // data) and a neutral tagline; the engine name is credited in `farust version` and docs.
+        // Phase 166: the Frontier Rift emblem to the left of both, like the horizontal logo
+        // (the text stays text, so it is translated and sharp at every UI scale).
+        let tx =
+            if c.image(crate::branding::MENU_EMBLEM, Rect::new(bx, 30.0, MENU_EMBLEM_SIZE, MENU_EMBLEM_SIZE), [1.0; 4])
+            {
+                bx + MENU_EMBLEM_SIZE + 18.0
+            } else {
+                bx
+            };
+        c.text(tx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
+        c.text(tx + 4.0, 104.0, bold(16.0), &crate::loc::tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
 
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
@@ -1762,26 +1883,31 @@ impl MenuState {
                         theme::DIM,
                         Align::Left,
                     );
-                    c.cycler(r, self.ai_difficulty.name(), st);
+                    c.dropdown(r, &ai_level_label(self.ai_difficulty), self.dropdown_open(act), st);
                 }
                 Action::CycleMode => {
                     let lbl = crate::loc::tr("ui.mode", "MODE");
                     c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
-                    c.cycler(r, &self.game_mode.label(), st);
+                    c.dropdown(r, &self.game_mode.label(), self.dropdown_open(act), st);
                 }
                 Action::CycleUnitCap => {
                     let lbl = crate::loc::tr("ui.unit_cap", "UNIT CAP");
                     c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
-                    c.cycler(r, &unit_cap_label(self.game_options.unit_cap), st);
+                    c.dropdown(r, &unit_cap_label(self.game_options.unit_cap), self.dropdown_open(act), st);
                 }
                 Action::CycleShare => {
                     let lbl = crate::loc::tr("ui.share", "SHARE");
                     if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
                         // Beside the unit cap: the label goes into the cycler.
-                        c.cycler(r, &format!("{lbl}: {}", share_label(self.game_options.share)), st);
+                        c.dropdown(
+                            r,
+                            &format!("{lbl}: {}", share_label(self.game_options.share)),
+                            self.dropdown_open(act),
+                            st,
+                        );
                     } else {
                         c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
-                        c.cycler(r, &share_label(self.game_options.share), st);
+                        c.dropdown(r, &share_label(self.game_options.share), self.dropdown_open(act), st);
                     }
                 }
                 _ => {}
@@ -1827,6 +1953,9 @@ impl MenuState {
             (Rect::new(left_x + 24.0, top + 56.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpHostAddr)),
             (Rect::new(left_x + 204.0, top + 98.0, (col_w - 228.0).max(96.0), 26.0), Action::ToggleMpUseCode),
             (Rect::new(left_x + 24.0, top + 154.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpRendezvous)),
+            // Phase 107: broadcast the hosted match; its minimum broadcast delay (anti-ghosting).
+            (Rect::new(left_x + 150.0, top + 204.0, 80.0, 26.0), Action::ToggleMpBroadcast),
+            (Rect::new(left_x + 236.0, top + 204.0, col_w - 260.0, 26.0), Action::CycleMpBroadcastMinDelay),
             (Rect::new(left_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::HostLobby),
             (Rect::new(right_x + 24.0, top + 56.0, col_w - 48.0, 34.0), Action::Focus(FocusField::MpJoinAddr)),
             // Phase 85: lobby password (host sets / join presents) and the lobby browser.
@@ -1838,6 +1967,8 @@ impl MenuState {
             (f.footer_button(0, true, 220.0), Action::Go(ScreenId::Friends)),
             // Phase 108: tournaments and brackets.
             (f.footer_button(1, true, 220.0), Action::Go(ScreenId::Tournaments)),
+            // Phase 107: live broadcasts (left of TOURNAMENTS).
+            (watch_live_button(&f), Action::Go(ScreenId::WatchLive)),
         ]
         .into_iter()
         // Phase 86: STEAM only in steam builds with Steam running.
@@ -1892,6 +2023,7 @@ impl MenuState {
             &crate::loc::tr("ui.menu.rendezvous", "RENDEZVOUS SERVER (HOST:PORT)"),
             theme::DIM,
         );
+        c.text(lin.x + 12.0, lin.y + 208.0, bold(13.0), &crate::loc::tr("ui.mp.broadcast", "BROADCAST"), theme::DIM);
 
         let right_r = Rect::new(right_x, py, col_w, ph);
         let rin = c.titled_panel(right_r, &crate::loc::tr("ui.menu.join_game", "JOIN GAME"));
@@ -1935,14 +2067,25 @@ impl MenuState {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
                 Action::Focus(FocusField::MpHostAddr) => {
-                    c.text_field(r, &self.mp_host_addr, self.focus == FocusField::MpHostAddr, "0.0.0.0:15000", st);
+                    self.field(c, r, &self.mp_host_addr, FocusField::MpHostAddr, "0.0.0.0:15000", st);
                 }
                 Action::ToggleMpUseCode => c.checkbox(r, self.mp_use_code, st),
+                Action::ToggleMpBroadcast => c.checkbox(r, self.mp_broadcast, st),
+                Action::CycleMpBroadcastMinDelay => {
+                    let secs = BROADCAST_MIN_DELAYS[self.mp_broadcast_min];
+                    let label = if secs == 0 {
+                        crate::loc::tr("ui.mp.min_delay_off", "MIN DELAY: SERVER DEFAULT")
+                    } else {
+                        crate::loc::tr("ui.mp.min_delay", "MIN DELAY: {secs} S").replace("{secs}", &secs.to_string())
+                    };
+                    c.dropdown(r, &label, self.dropdown_open(act), st)
+                }
                 Action::Focus(FocusField::MpRendezvous) => {
-                    c.text_field(
+                    self.field(
+                        c,
                         r,
                         &self.mp_rendezvous,
-                        self.focus == FocusField::MpRendezvous,
+                        FocusField::MpRendezvous,
                         crate::rendezvous::DEFAULT_ADDR,
                         st,
                     );
@@ -1953,20 +2096,21 @@ impl MenuState {
                     WState { primary: true, ..st },
                 ),
                 Action::Focus(FocusField::MpJoinAddr) => {
-                    c.text_field(
-                        r,
-                        &self.mp_join_addr,
-                        self.focus == FocusField::MpJoinAddr,
-                        "XXXX-XXXX or 127.0.0.1:15000",
-                        st,
-                    );
+                    self.field(c, r, &self.mp_join_addr, FocusField::MpJoinAddr, "XXXX-XXXX or 127.0.0.1:15000", st);
                 }
                 Action::JoinLobby => {
                     c.button(r, &crate::loc::tr("ui.menu.connect", "CONNECT TO HOST"), WState { primary: true, ..st })
                 }
                 Action::Focus(FocusField::MpPassword) => {
                     let shown = "*".repeat(self.mp_password.chars().count());
-                    c.text_field(r, &shown, self.focus == FocusField::MpPassword, "no password", st);
+                    self.field(
+                        c,
+                        r,
+                        &shown,
+                        FocusField::MpPassword,
+                        &crate::loc::tr("ui.menu.no_password", "no password"),
+                        st,
+                    );
                 }
                 Action::Go(ScreenId::LobbyBrowser) => {
                     c.button(r, &crate::loc::tr("ui.menu.browse", "BROWSE PUBLIC LOBBIES"), st)
@@ -1986,6 +2130,7 @@ impl MenuState {
                     c.button(r, &label, st)
                 }
                 Action::BackToMain => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
+                Action::Go(ScreenId::WatchLive) => c.button(r, &crate::loc::tr("ui.mp.watch_live", "WATCH LIVE"), st),
                 _ => {}
             }
         }
@@ -2199,7 +2344,7 @@ impl MenuState {
                     _ => "",
                 };
                 let shown = format!("{}{}{rating}{marks}", p.name, relay_tag);
-                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 352.0 };
+                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 408.0 };
                 c.text(
                     right_x + 168.0,
                     py,
@@ -2238,8 +2383,9 @@ impl MenuState {
         let lines = visible.into_iter().rev().take(7).collect::<Vec<_>>();
         for (idx, line) in lines.into_iter().rev().enumerate() {
             let y = cin.y + idx as f32 * 20.0;
-            let text =
-                if line.from.is_empty() { format!("* {}", line.text) } else { format!("{}: {}", line.from, line.text) };
+            // Phase 110: the opt-in word filter (blocked players are hidden by `visible`).
+            let shown = crate::chat_filter::filter_text(&line.text);
+            let text = if line.from.is_empty() { format!("* {shown}") } else { format!("{}: {shown}", line.from) };
             let col = if line.from.is_empty() { theme::GOLD } else { theme::TEXT };
             let fit = c.fonts.fit(body(13.0), &text, cin.w);
             c.text(cin.x, y, body(13.0), &fit, col);
@@ -2258,22 +2404,27 @@ impl MenuState {
                 }
                 Action::MpHostNextMap => {
                     let lbl = lobby_state.map(|s| format!("Map: {}", s.map_name)).unwrap_or_default();
-                    c.cycler(r, &lbl, st);
+                    c.dropdown(r, &lbl, self.dropdown_open(act), st);
                 }
                 Action::MpHostSeedRandom => c.button(r, &crate::loc::tr("ui.menu.new_seed", "NEW SEED"), st),
                 Action::MpHostCycleMode => {
                     if let Some(ls) = lobby_state {
-                        c.cycler(r, &mode_label(&ls.mode_id, &ls.mode_name), st);
+                        c.dropdown(r, &mode_label(&ls.mode_id, &ls.mode_name), self.dropdown_open(act), st);
                     }
                 }
                 Action::MpHostCycleUnitCap => {
                     if let Some(ls) = lobby_state {
-                        c.cycler(r, &format!("CAP {}", unit_cap_label(ls.options.unit_cap)), st);
+                        c.dropdown(
+                            r,
+                            &format!("CAP {}", unit_cap_label(ls.options.unit_cap)),
+                            self.dropdown_open(act),
+                            st,
+                        );
                     }
                 }
                 Action::MpHostCycleShare => {
                     if let Some(ls) = lobby_state {
-                        c.cycler(r, &share_label(ls.options.share), st);
+                        c.dropdown(r, &share_label(ls.options.share), self.dropdown_open(act), st);
                     }
                 }
                 Action::MpHostCycleKind(i) => {
@@ -2288,17 +2439,23 @@ impl MenuState {
                                 format!("{}{}", p.map(|x| x.name.as_str()).unwrap_or("Peer"), ready)
                             }
                         };
-                        c.cycler(r, &lbl, st);
+                        c.cycler(r, &lbl, 3, st);
                     }
                 }
                 Action::MpHostCycleFaction(i) => {
                     if let Some(ls) = lobby_state {
-                        c.cycler(r, &faction_label(ls.slots[i].faction as usize), st);
+                        c.dropdown(r, &faction_label(ls.slots[i].faction as usize), self.dropdown_open(act), st);
                     }
                 }
                 Action::MpHostCycleTeam(i) => {
                     if let Some(ls) = lobby_state {
-                        c.cycler(r, &format!("T{}", ls.slots[i].team + 1), st);
+                        let n = ls.slots.len().max(2);
+                        let t = format!("T{}", ls.slots[i].team + 1);
+                        if n > 3 {
+                            c.dropdown(r, &t, self.dropdown_open(act), st);
+                        } else {
+                            c.cycler(r, &t, n, st);
+                        }
                     }
                 }
                 Action::MpHostMoveSlot(_) => c.button(r, &crate::loc::tr("ui.menu.move", "MOVE"), st),
@@ -2319,7 +2476,7 @@ impl MenuState {
                             .unwrap_or(self.settings.default_faction as u8),
                         _ => 0,
                     };
-                    c.cycler(r, &faction_label(fidx as usize), st);
+                    c.dropdown(r, &faction_label(fidx as usize), self.dropdown_open(act), st);
                 }
                 Action::MpClientToggleReady => {
                     let rdy = match &self.mp_session {
@@ -2337,7 +2494,14 @@ impl MenuState {
                     );
                 }
                 Action::Focus(FocusField::MpChat) => {
-                    c.text_field(r, &self.mp_chat_input, self.focus == FocusField::MpChat, "Type chat & Enter...", st);
+                    self.field(
+                        c,
+                        r,
+                        &self.mp_chat_input,
+                        FocusField::MpChat,
+                        &crate::loc::tr("ui.menu.chat_hint", "Type chat & Enter..."),
+                        st,
+                    );
                 }
                 Action::MpSendChat => c.button(r, &crate::loc::tr("ui.menu.send", "SEND"), st),
                 other => {
@@ -2408,8 +2572,15 @@ impl MenuState {
             out.push((Rect::new(c.x + 12.0 + search_w + 6.0, search_y, clear_w, 28.0), Action::ClearReplaySearch));
         }
 
-        // Scrollable replay rows (each 56px tall with 48x48 thumbnail).
-        let row_y0 = search_y + 36.0;
+        // Phase 170: sortable table header (map / date / length).
+        if !self.replays.is_empty() {
+            for (i, r) in replay_header_cells(c.x, search_y, list_w).into_iter().enumerate() {
+                out.push((r, Action::ReplaySort(i)));
+            }
+        }
+
+        // Scrollable replay rows (each 56px tall with 48x48 thumbnail; scrollbar at the right).
+        let row_y0 = search_y + 64.0;
         let row_step = 60.0;
         let max_rows = ((c.bottom() - 10.0 - row_y0) / row_step).floor().max(1.0) as usize;
         for r in 0..max_rows {
@@ -2421,7 +2592,7 @@ impl MenuState {
             if ry + 56.0 > c.bottom() - 6.0 {
                 break;
             }
-            out.push((Rect::new(c.x + 12.0, ry, list_w - 24.0, 56.0), Action::SelectReplay(idx)));
+            out.push((Rect::new(c.x + 12.0, ry, list_w - 38.0, 56.0), Action::SelectReplay(idx)));
         }
 
         // Right panel: bookmark buttons + bottom Share / Download bar.
@@ -2475,6 +2646,17 @@ impl MenuState {
     }
 
     fn draw_replays(&self, c: &mut Canvas) {
+        self.draw_replays_inner(c);
+        if let Some((l, area)) = self.screen_list(c.w, c.h) {
+            let l = match &self.kit.list_drag {
+                Some((d, _)) => *d,
+                None => l,
+            };
+            c.scrollbar(&l, area);
+        }
+    }
+
+    fn draw_replays_inner(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
         let total = self.vault_index.entries.len().max(self.replays.len());
         let subtitle = if self.replay_search.is_empty() {
@@ -2632,13 +2814,19 @@ impl MenuState {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
                 Action::Focus(FocusField::ReplaySearch) => {
-                    c.text_field(
-                        r,
-                        &self.replay_search,
-                        self.focus == FocusField::ReplaySearch,
-                        "Search map, player, faction, winner, from:YYYY-MM-DD...",
-                        st,
-                    );
+                    let ph =
+                        crate::loc::tr("ui.replays.search", "Search map, player, faction, winner, from:YYYY-MM-DD");
+                    let f = FocusField::ReplaySearch;
+                    let edit = (self.focus == f && self.kit.edit_field == f).then_some(&self.kit.edit);
+                    c.search_field(r, &self.replay_search, edit, &ph, st);
+                }
+                Action::ReplaySort(0) => {
+                    let cells = replay_header_cells(r.x - 12.0, r.y - 34.0, list_w);
+                    let hdr = Rect::new(cells[0].x, r.y, cells[2].right() - cells[0].x, r.h);
+                    let labels = Self::replay_column_labels();
+                    let cols: Vec<(String, f32, f32)> =
+                        labels.into_iter().zip(cells).map(|(l, cr)| (l, cr.x, cr.w)).collect();
+                    c.table_header(hdr, &cols, self.kit.replay_sort);
                 }
                 Action::ClearReplaySearch => c.button(r, &crate::loc::tr("ui.menu.clr", "CLR"), st),
                 Action::SelectReplay(idx) => {
@@ -2709,13 +2897,8 @@ impl MenuState {
                 Action::ShareReplay => c.button(r, &crate::loc::tr("ui.menu.share_btn", "SHARE"), st),
                 Action::CreateClipLink => c.button(r, &crate::loc::tr("ui.menu.clip_btn", "CLIP"), st),
                 Action::Focus(FocusField::ReplayDownloadCode) => {
-                    c.text_field(
-                        r,
-                        &self.replay_download_code,
-                        self.focus == FocusField::ReplayDownloadCode,
-                        "Code (XXXX-XXXX) or farust://clip/...",
-                        st,
-                    );
+                    let ph = crate::loc::tr("ui.replays.code", "Code (XXXX-XXXX) or farust://clip/...");
+                    self.field(c, r, &self.replay_download_code, FocusField::ReplayDownloadCode, &ph, st);
                 }
                 Action::DownloadReplay => c.button(r, &crate::loc::tr("ui.menu.download", "DOWNLOAD"), st),
                 Action::BackToMain => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
@@ -2764,10 +2947,11 @@ impl MenuState {
                 break;
             }
             let row_x = c.x + 12.0;
-            let row_w = list_w - 24.0;
-            // Click row body to select; click left ON/OFF button to toggle.
+            // Phase 170: room for the scrollbar at the right.
+            let row_w = list_w - 38.0;
+            // Click row body to select; click the switch at the left to toggle.
             out.push((Rect::new(row_x, ry, row_w, 56.0), Action::SelectMod(idx)));
-            out.push((Rect::new(row_x + 6.0, ry + 14.0, 52.0, 28.0), Action::ToggleMod(idx)));
+            out.push((Rect::new(row_x + 8.0, ry + 14.0, 46.0, 28.0), Action::ToggleMod(idx)));
         }
 
         out.push((f.footer_button(0, false, 150.0), Action::BackToMain));
@@ -2802,6 +2986,17 @@ impl MenuState {
     }
 
     fn draw_mods(&self, c: &mut Canvas) {
+        self.draw_mods_inner(c);
+        if let Some((l, area)) = self.screen_list(c.w, c.h) {
+            let l = match &self.kit.list_drag {
+                Some((d, _)) => *d,
+                None => l,
+            };
+            c.scrollbar(&l, area);
+        }
+    }
+
+    fn draw_mods_inner(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
         let enabled_n = self.mods_items.iter().filter(|m| m.enabled).count();
         let conflict_n = self.mods_conflicts.len();
@@ -3025,16 +3220,13 @@ impl MenuState {
                     );
                     if !bot.is_empty() {
                         let fit_bot = c.fonts.fit(body(11.5), &bot, tw);
-                        c.text(tx, r.y + 38.0, body(11.5), &fit_bot, theme::FAINT);
+                        c.text(tx, r.y + 38.0, body(11.5), &fit_bot, theme::DIM);
                     }
                 }
                 Action::ToggleMod(idx) => {
-                    let on = self.mods_items[idx].enabled;
-                    c.button(
-                        r,
-                        &if on { crate::loc::tr("ui.on", "ON") } else { crate::loc::tr("ui.off", "OFF") },
-                        WState { primary: on, active: on, ..st },
-                    );
+                    // Phase 170: a switch (the state word is the tooltip and the ENABLE / DISABLE
+                    // button; a 52 px button shortened `ВЫКЛ` to `В...`).
+                    c.toggle(Rect::new(r.x + 4.0, r.y, 38.0, r.h), self.mods_items[idx].enabled, st);
                 }
                 Action::BackToMain => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
                 Action::RefreshMods => c.button(r, &crate::loc::tr("ui.lobby2.refresh", "REFRESH"), st),
@@ -3061,16 +3253,80 @@ impl MenuState {
 
     fn click(&mut self, w: f32, h: f32, px: f32, py: f32) -> MenuEvent {
         let ws = self.widgets(w, h);
+        // Phase 168: the mouse hides the keyboard focus ring.
+        self.kb_focus.clear();
         let Some((rect, act)) = ws.iter().rev().find(|(r, _)| r.contains(px, py)).cloned() else {
-            self.focus = FocusField::None;
+            // Phase 170: a click outside an open dropdown closes it; a dialog stays.
+            if self.kit.dropdown.take().is_none() && self.kit.dialog.is_none() {
+                self.focus = FocusField::None;
+                // The list's scrollbar.
+                if let Some((mut l, area)) = self.screen_list(w, h)
+                    && l.press(area, px, py)
+                {
+                    self.set_list_offset(l.offset);
+                    self.kit.list_drag = Some((l, area));
+                }
+            }
             return MenuEvent::None;
         };
+        let ev = self.activate(h, rect, act, px);
+        // Phase 170: a click in a text field puts the caret there.
+        if let Action::Focus(f) = act
+            && self.focus == f
+        {
+            self.sync_edit();
+            let text = self.active_field_mut().map(|s| s.clone()).unwrap_or_default();
+            let fonts = &self.fonts;
+            self.kit.edit.click(fonts, rect, &text, px, false);
+        }
+        ev
+    }
+
+    /// Phase 168: what a click on widget `(rect, act)` at `px` does (window height `h` in
+    /// logical px); the keyboard focus model activates the focused widget through the same
+    /// path (`px` = its centre).
+    fn activate(&mut self, h: f32, rect: Rect, act: Action, px: f32) -> MenuEvent {
+        // Phase 170: dialog buttons, dropdown rows, dropdown fields and confirmations.
+        match act {
+            Action::DialogButton(i) => return self.dialog_choose(h, i),
+            Action::DropItem(i) => return self.dropdown_pick(h, Some(i)),
+            Action::ReplaySort(col) => {
+                self.replay_sort_click(col);
+                return MenuEvent::None;
+            }
+            _ => {}
+        }
+        if self.open_dropdown(act, rect) {
+            self.focus = FocusField::None;
+            return MenuEvent::None;
+        }
+        if !self.kit.confirmed
+            && let Some(d) = self.confirmation(act)
+        {
+            self.kit.dialog = Some((d, act));
+            self.kit.dialog_focus = 0;
+            self.kb_focus.current = Some(Action::DialogButton(0));
+            return MenuEvent::None;
+        }
+        self.activate_inner(h, rect, act, px)
+    }
+
+    /// What a widget does once dropdowns and confirmations are handled (dropdown picks step
+    /// fields through this).
+    fn activate_inner(&mut self, h: f32, rect: Rect, act: Action, px: f32) -> MenuEvent {
         if !matches!(act, Action::Focus(_)) {
             self.focus = FocusField::None;
         }
         match act {
             Action::Go(s) => self.navigate(s),
             Action::Friends(a) => self.friends_click(a),
+            Action::Watch(a) => self.watch_click(a),
+            // Handled by `activate` (widget kit).
+            Action::DropItem(_) | Action::DialogButton(_) | Action::ReplaySort(_) => {}
+            Action::ToggleMpBroadcast => self.mp_broadcast = !self.mp_broadcast,
+            Action::CycleMpBroadcastMinDelay => {
+                self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
+            }
             Action::Tournaments(a) => self.tournaments_click(a),
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
@@ -3078,6 +3334,7 @@ impl MenuState {
             Action::MpHostBan(_)
             | Action::MpHostSilence(_)
             | Action::MpMutePeer(_)
+            | Action::MpReportPeer(_)
             | Action::MpVoteMap
             | Action::MpVoteMod(_)
             | Action::MpBalance
@@ -3544,9 +3801,14 @@ impl MenuState {
             }
             Action::SaveOptions => {
                 if let Err(e) = self.save_options() {
+                    crate::ui_kit::toast(&e, crate::ui_kit::ToastKind::Bad);
                     self.set_status(e, true);
                 } else {
                     self.set_status("Settings saved and applied", false);
+                    crate::ui_kit::toast(
+                        &crate::loc::tr("ui.toast.saved", "Settings saved and applied"),
+                        crate::ui_kit::ToastKind::Good,
+                    );
                     // Phase 96: turning the update check on starts it now.
                     self.update.start(settings::with_env(self.settings.clone()).update_check);
                     return MenuEvent::SettingsChanged;
@@ -3773,6 +4035,32 @@ impl MenuState {
 
     fn submit_mp_chat(&mut self) {
         let txt = std::mem::take(&mut self.mp_chat_input);
+        // Phase 110: `/report NAME [category] [note]` and `/block NAME` run locally.
+        if let Some(cmd) = crate::moderation::parse_chat_command(&txt) {
+            match cmd {
+                Ok(cmd) => {
+                    let chat: &[crate::net_lobby::ChatLine] = match &self.mp_session {
+                        MpSession::Host(h) => &h.chat,
+                        MpSession::Client(cl) => &cl.chat,
+                        MpSession::None => &[],
+                    };
+                    let excerpt = chat.iter().filter(|l| !l.from.is_empty()).map(|l| format!("{}: {}", l.from, l.text));
+                    crate::moderation::run_chat_command_notice(
+                        cmd,
+                        self.settings.player_name.clone(),
+                        crate::rendezvous::ReportContext::Lobby,
+                        excerpt.collect(),
+                        0,
+                    );
+                    self.set_status(
+                        crate::loc::tr("ui.lobby.moderation_sending", "Sending to the rendezvous..."),
+                        false,
+                    );
+                }
+                Err(usage) => self.set_status(usage, true),
+            }
+            return;
+        }
         match &mut self.mp_session {
             MpSession::Host(h) => h.send_chat(&txt),
             MpSession::Client(cl) => cl.send_chat(&txt),
@@ -3905,9 +4193,18 @@ impl MenuState {
             FocusField::BrowserMap => Some(&mut self.browser.filter.map),
             FocusField::ModSearch => Some(&mut self.mod_browser.query.text),
             FocusField::FriendName => Some(&mut self.friends.add_name),
+            FocusField::WatchCode => Some(&mut self.watch.code),
             FocusField::None => None,
         }
     }
+}
+
+/// Phase 170: the Replays table header cells (map, date, length) above the list rows.
+fn replay_header_cells(x: f32, search_y: f32, list_w: f32) -> [Rect; 3] {
+    let (x0, w) = (x + 12.0, list_w - 38.0);
+    let y = search_y + 34.0;
+    let (a, b) = ((w * 0.5).floor(), (w * 0.27).floor());
+    [Rect::new(x0, y, a, 24.0), Rect::new(x0 + a, y, b, 24.0), Rect::new(x0 + a + b, y, w - a - b, 24.0)]
 }
 
 fn cnt_right_x(cx: f32, list_w: f32) -> f32 {
@@ -3920,22 +4217,17 @@ fn replay_bookmarks_top(cnt_y: f32, e: &VaultEntry) -> f32 {
     det_top + 162.0 + 20.0 + army_rows as f32 * 20.0 + 10.0
 }
 
+/// Copies to the system clipboard; a toast says so (Phase 170).
 fn copy_to_clipboard(text: &str) -> bool {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..]), ("xsel", &["-b"][..])] {
-        if let Ok(mut child) =
-            Command::new(bin).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            if child.wait().is_ok_and(|s| s.success()) {
-                return true;
-            }
-        }
+    use crate::ui_kit::Clipboard;
+    let ok = !cfg!(test) && crate::ui_kit::SystemClipboard::default().set(text);
+    if ok {
+        crate::ui_kit::toast(
+            &crate::loc::tr("ui.toast.copied", "Copied to the clipboard"),
+            crate::ui_kit::ToastKind::Info,
+        );
     }
-    false
+    ok
 }
 
 enum MenuEvent {
@@ -3993,6 +4285,13 @@ struct ShellApp {
     hover_widget: Option<Rect>,
     /// Phase 106: presence shown to friends while a match window runs (playing / watching).
     match_presence: crate::rendezvous::Presence,
+    /// Phase 170: IME input is allowed (a text field has focus).
+    ime_on: bool,
+    /// Phase 170: the last text a key event typed and when (an IME commit of the same text
+    /// right after it is the same key press, not a second one).
+    last_typed: Option<(String, Instant)>,
+    /// Phase 170: a tooltip was pending at the last idle tick (redraw once it shows).
+    tip_wait: bool,
 }
 
 /// Phase 100: lazily started menu audio.
@@ -4101,7 +4400,7 @@ impl ShellApp {
     }
 
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let gpu = WindowGpu::create(event_loop, "FARust — Forged Alliance", self.size, &self.state.fonts)?;
+        let gpu = WindowGpu::create(event_loop, crate::GAME_NAME, self.size, &self.state.fonts)?;
         settings::set_ui_dpi(gpu.window.scale_factor());
         gpu.window.request_redraw();
         self.active = ActiveMode::Menu(Some(gpu));
@@ -4253,6 +4552,12 @@ impl ShellApp {
 
     fn poll_mp(&mut self, event_loop: &ActiveEventLoop) -> bool {
         let mut dirty = false;
+        // Phase 110: results of `/report` / `/block` from the lobby chat.
+        for notice in crate::moderation::take_notices() {
+            let failed = notice.contains("failed");
+            self.state.set_status(notice, failed);
+            dirty = true;
+        }
         let mut host_launch = None;
         let mut client_launch = None;
         let mut fail_msg = None;
@@ -4313,7 +4618,13 @@ impl ShellApp {
                 },
                 None => None,
             };
-            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings) {
+            let secs = BROADCAST_MIN_DELAYS[self.state.mp_broadcast_min];
+            let bcast = HostBroadcast {
+                rendezvous: settings::effective_rendezvous(Some(&self.state.settings)),
+                broadcast: self.state.mp_broadcast,
+                min_delay: (secs > 0).then(|| std::time::Duration::from_secs(secs)),
+            };
+            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings, bcast) {
                 Ok((sess, map, meshes)) => {
                     self.enter_match(event_loop, sess, map, meshes);
                     if let Some(l) = coop {
@@ -4385,6 +4696,18 @@ impl ApplicationHandler for ShellApp {
         let profile_dirty = self.state.poll_profile();
         let tournaments_dirty = self.state.poll_tournaments();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
+        // Phase 107: WATCH LIVE list / feed; a connected feed opens the match window.
+        let watch_dirty = self.state.poll_watch();
+        if let Some((obs, hs, preset)) = self.state.watch.take_ready() {
+            match watch_live_screen::start_watch_match(&self.state.game_dir, obs, hs, &preset, &self.state.settings) {
+                Ok((sess, map, meshes)) => {
+                    self.enter_match(event_loop, sess, map, meshes);
+                    self.match_presence = crate::rendezvous::Presence::Watching;
+                    return;
+                }
+                Err(e) => self.state.set_status(format!("Watch error: {e}"), true),
+            }
+        }
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
         let (first_run_dirty, ev) = self.state.poll_first_run();
@@ -4403,6 +4726,7 @@ impl ApplicationHandler for ShellApp {
                 || profile_dirty
                 || tournaments_dirty
                 || friends_dirty
+                || watch_dirty
                 || browser_dirty
                 || mod_browser_dirty
                 || first_run_dirty
@@ -4410,6 +4734,16 @@ impl ApplicationHandler for ShellApp {
                 || update_dirty
                 || analysis_dirty
             {
+                gpu.window.request_redraw();
+            }
+            // Phase 170: a tooltip about to show, toasts fading.
+            let now = crate::ui_kit::ui_now();
+            let tip_pending = self.state.kit.tooltip.pending(now).is_some();
+            let toasts = crate::ui_kit::toasts().lock().is_ok_and(|mut q| {
+                q.expire(now);
+                !q.is_empty()
+            });
+            if tip_pending || toasts || std::mem::replace(&mut self.tip_wait, tip_pending) {
                 gpu.window.request_redraw();
             }
             let idle = matches!(self.state.mp_session, MpSession::None)
@@ -4474,6 +4808,7 @@ impl ApplicationHandler for ShellApp {
                 self.hover = Some(p);
                 // Phase 100: menu rollover sound when the cursor enters another widget.
                 let under = self.state.widgets(w, h).iter().rev().find(|(r, _)| r.contains(p.0, p.1)).map(|(r, _)| *r);
+                self.state.kit.tooltip.hover(under, crate::ui_kit::ui_now());
                 if under != self.hover_widget {
                     self.hover_widget = under;
                     if under.is_some()
@@ -4483,7 +4818,15 @@ impl ApplicationHandler for ShellApp {
                     }
                 }
                 if self.lmb_down {
-                    self.state.drag_slider(w, h, p.0, p.1);
+                    // Phase 170: a list scrollbar drag, else a slider drag.
+                    if let Some((mut l, area)) = self.state.kit.list_drag.take() {
+                        if l.drag_to(area, p.1) {
+                            self.state.set_list_offset(l.offset);
+                        }
+                        self.state.kit.list_drag = Some((l, area));
+                    } else {
+                        self.state.drag_slider(w, h, p.0, p.1);
+                    }
                 }
                 redraw = true;
             }
@@ -4492,7 +4835,12 @@ impl ApplicationHandler for ShellApp {
                     MouseScrollDelta::LineDelta(_, y) => -y.round() as i32,
                     MouseScrollDelta::PixelDelta(p) => -(p.y / 24.0).round() as i32,
                 };
-                if d != 0 {
+                if d != 0
+                    && let Some((_, _, dd)) = self.state.kit.dropdown.as_mut()
+                {
+                    dd.wheel(d);
+                    redraw = true;
+                } else if d != 0 {
                     match self.state.screen {
                         ScreenId::Skirmish => {
                             if let Some(ref mut lob) = self.state.lobby {
@@ -4533,6 +4881,9 @@ impl ApplicationHandler for ShellApp {
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let pressed = state == ElementState::Pressed;
                 self.lmb_down = pressed;
+                if !pressed {
+                    self.state.kit.list_drag = None;
+                }
                 self.state.shift_held = self.modifiers.shift_key();
                 if pressed && let Some((px, py)) = self.hover {
                     // Phase 100: click sound on any widget.
@@ -4547,6 +4898,50 @@ impl ApplicationHandler for ShellApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // Phase 168: F9 files a playtest report from the menus too (note box first).
+                if self.state.menu_report.typing() {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) => self.state.menu_report.cancel(),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                            if let Some(note) = self.state.menu_report.submit() {
+                                let (pwu, phu) = (pw as u32, ph as u32);
+                                let cursor = self.hover;
+                                let input = self.state.menu_capture_input(w, h, note, cursor, (pwu, phu));
+                                let st = &self.state;
+                                let shot = crate::ui_kit::render_rgba(pwu, phu, &st.fonts, &st.images, |c| st.draw(c))
+                                    .and_then(|(img, _)| {
+                                        crate::playtest::encode_png(img.width, img.height, &img.pixels)
+                                    });
+                                let res = shot.and_then(|png| {
+                                    self.state.save_menu_report(&crate::playtest::playtest_dir(), &input, &png)
+                                });
+                                match res {
+                                    Ok(r) => self.state.set_status(
+                                        format!("{} {}", crate::loc::tr("playtest.saved", "REPORT SAVED"), r.id),
+                                        false,
+                                    ),
+                                    Err(e) => self.state.set_status(
+                                        format!("{}: {e}", crate::loc::tr("playtest.failed", "REPORT FAILED")),
+                                        true,
+                                    ),
+                                }
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::Backspace) => self.state.menu_report.backspace(),
+                        _ => {
+                            if let Some(t) = &event.text {
+                                self.state.menu_report.type_text(t);
+                            }
+                        }
+                    }
+                    gpu.window.request_redraw();
+                    return;
+                }
+                if event.physical_key == PhysicalKey::Code(KeyCode::F9) && self.state.keys_capture.is_none() {
+                    self.state.menu_report.open();
+                    gpu.window.request_redraw();
+                    return;
+                }
                 if self.state.screen == ScreenId::Keys
                     && let PhysicalKey::Code(code) = event.physical_key
                     && self.state.capture_key(code, self.modifiers)
@@ -4554,8 +4949,76 @@ impl ApplicationHandler for ShellApp {
                     gpu.window.request_redraw();
                     return;
                 }
+                let code = match event.physical_key {
+                    PhysicalKey::Code(c) => Some(c),
+                    _ => None,
+                };
+                // Phase 170: modal dialog (Esc cancels; Tab / arrows / Enter below), open
+                // dropdown, numeric slider entry.
+                if code == Some(KeyCode::Escape)
+                    && let Some((d, _)) = &self.state.kit.dialog
+                {
+                    let cancel = d.cancel();
+                    self.state.dialog_choose(h, cancel);
+                    gpu.window.request_redraw();
+                    return;
+                }
+                if self.state.kit.dropdown.is_some() {
+                    let list = code.and_then(ListKey::from_code);
+                    if code == Some(KeyCode::Escape) {
+                        self.state.kit.dropdown = None;
+                    } else if let Some(k) = list.filter(|k| !matches!(k, ListKey::Up | ListKey::Down)) {
+                        self.state.list_key(w, h, k);
+                    } else if let Some(c) = code
+                        && let Some(fk) = focus_audit::focus_key_for(c, self.modifiers.shift_key())
+                    {
+                        if let Some(ev) = self.state.focus_key(w, h, fk) {
+                            self.handle_menu_event(event_loop, ev);
+                        }
+                    } else if let Some(t) = &event.text
+                        && let Some((_, _, dd)) = self.state.kit.dropdown.as_mut()
+                    {
+                        for ch in t.chars().filter(|c| !c.is_control()) {
+                            dd.type_char(ch, crate::ui_kit::ui_now());
+                        }
+                    }
+                    if let ActiveMode::Menu(Some(ref g)) = self.active {
+                        g.window.request_redraw();
+                    }
+                    return;
+                }
+                if self.state.kit.num_entry.is_some() {
+                    match code {
+                        Some(KeyCode::Enter | KeyCode::NumpadEnter) => self.state.num_entry_input(None, Some(true)),
+                        Some(KeyCode::Escape) => self.state.num_entry_input(None, Some(false)),
+                        Some(KeyCode::Tab) => {
+                            self.state.num_entry_input(None, Some(true));
+                            if let Some(fk) = focus_audit::focus_key_for(KeyCode::Tab, self.modifiers.shift_key()) {
+                                self.state.focus_key(w, h, fk);
+                            }
+                        }
+                        Some(c) if crate::ui_kit::edit_input_for(c, self.modifiers).is_some() => {
+                            self.state.num_entry_input(crate::ui_kit::edit_input_for(c, self.modifiers), None)
+                        }
+                        _ => {
+                            if let Some(t) = &event.text {
+                                self.state.num_entry_input(Some(EditInput::Insert(t.to_string())), None);
+                            }
+                        }
+                    }
+                    gpu.window.request_redraw();
+                    return;
+                }
                 if self.state.focus != FocusField::None {
                     match event.physical_key {
+                        // Phase 168: Tab leaves the text field for the next widget.
+                        PhysicalKey::Code(KeyCode::Tab) => {
+                            let fk = focus_audit::focus_key_for(KeyCode::Tab, self.modifiers.shift_key());
+                            if let Some(fk) = fk {
+                                self.state.focus_key(w, h, fk);
+                            }
+                            redraw = true;
+                        }
                         PhysicalKey::Code(KeyCode::Escape) => {
                             self.state.focus = FocusField::None;
                             redraw = true;
@@ -4573,6 +5036,9 @@ impl ApplicationHandler for ShellApp {
                             } else if self.state.focus == FocusField::FriendName {
                                 self.state.focus = FocusField::None;
                                 self.state.friends_click(friends_screen::FriendAct::Add);
+                            } else if self.state.focus == FocusField::WatchCode {
+                                self.state.focus = FocusField::None;
+                                self.state.watch_click(watch_live_screen::WatchAct::WatchCode);
                             } else if self.state.focus == FocusField::BrowserMap {
                                 self.state.focus = FocusField::None;
                                 self.state.browser_click(Action::BrowserRefresh);
@@ -4585,46 +5051,46 @@ impl ApplicationHandler for ShellApp {
                             }
                             redraw = true;
                         }
-                        PhysicalKey::Code(KeyCode::Backspace) => {
-                            let is_search = self.state.focus == FocusField::ReplaySearch;
-                            if let Some(f) = self.state.active_field_mut() {
-                                f.pop();
-                            }
-                            if is_search {
-                                self.state.apply_replay_filter();
+                        // Phase 170: caret, selection, word jumps, clipboard, undo.
+                        PhysicalKey::Code(c) if crate::ui_kit::edit_input_for(c, self.modifiers).is_some() => {
+                            if let Some(inp) = crate::ui_kit::edit_input_for(c, self.modifiers) {
+                                self.state.edit_input(inp);
                             }
                             redraw = true;
                         }
                         _ => {
-                            if let Some(t) = &event.text {
-                                let is_search = self.state.focus == FocusField::ReplaySearch;
-                                // Phase 93: folder fields take long, non-ASCII paths.
-                                let is_path = matches!(
-                                    self.state.focus,
-                                    FocusField::OptMapsDir | FocusField::OptModsDir | FocusField::ReplayDownloadCode
-                                );
-                                if let Some(f) = self.state.active_field_mut() {
-                                    for ch in t.chars() {
-                                        let ok = if is_path {
-                                            !ch.is_control() && f.len() < 1024
-                                        } else {
-                                            (ch.is_ascii_graphic() || ch == ' ') && f.len() < 48
-                                        };
-                                        if ok {
-                                            f.push(ch);
-                                        }
-                                    }
-                                    if is_search {
-                                        self.state.apply_replay_filter();
-                                    }
-                                    redraw = true;
-                                }
+                            let cmd = self.modifiers.control_key() || self.modifiers.super_key();
+                            if let Some(t) = event.text.as_ref().filter(|_| !cmd) {
+                                self.last_typed = Some((t.to_string(), Instant::now()));
+                                self.state.edit_input(EditInput::Insert(t.to_string()));
+                                redraw = true;
                             }
                         }
                     }
+                } else if let Some(k) = code
+                    .and_then(ListKey::from_code)
+                    .filter(|k| matches!(k, ListKey::PageUp | ListKey::PageDown | ListKey::Home | ListKey::End))
+                    && self.state.list_key(w, h, k)
+                {
+                    // Phase 170: PageUp / PageDown / Home / End page the screen's list.
+                    redraw = true;
+                } else if let Some(t) = event.text.as_ref().filter(|t| t.chars().all(|c| c.is_ascii_digit()))
+                    && let Some(Action::Opt(row)) = self.state.kb_focus.current
+                    && self.state.start_num_entry(row, t)
+                {
+                    // Phase 170: typing a number on a focused slider edits its value.
+                    redraw = true;
+                } else if let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(fk) = focus_audit::focus_key_for(code, self.modifiers.shift_key())
+                    && let Some(ev) = self.state.focus_key(w, h, fk)
+                {
+                    // Phase 168: keyboard focus (Tab / arrows / Enter on the focused widget).
+                    self.handle_menu_event(event_loop, ev);
+                    redraw = true;
                 } else {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {
+                            self.state.kb_focus.clear();
                             match self.state.screen {
                                 ScreenId::Main => {
                                     event_loop.exit();
@@ -4635,7 +5101,7 @@ impl ApplicationHandler for ShellApp {
                                     self.state.navigate(ScreenId::Multiplayer);
                                 }
                                 ScreenId::Keys => self.state.navigate(ScreenId::Options),
-                                ScreenId::LobbyBrowser | ScreenId::Friends => {
+                                ScreenId::LobbyBrowser | ScreenId::Friends | ScreenId::WatchLive => {
                                     self.state.navigate(ScreenId::Multiplayer)
                                 }
                                 ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
@@ -4685,6 +5151,32 @@ impl ApplicationHandler for ShellApp {
                     }
                 }
             }
+            // Phase 170: IME composition (Chinese, Japanese, Korean input methods).
+            WindowEvent::Ime(ime) => {
+                match ime {
+                    winit::event::Ime::Preedit(text, cursor) => {
+                        if self.state.focus != FocusField::None {
+                            self.state.edit_input(EditInput::Preedit(text, cursor));
+                        }
+                    }
+                    winit::event::Ime::Commit(text) => {
+                        // A key event may already have typed the same text (no IME running).
+                        let dup = self
+                            .last_typed
+                            .take()
+                            .is_some_and(|(t, at)| t == text && at.elapsed() < Duration::from_millis(60));
+                        if !dup {
+                            if self.state.menu_report.typing() {
+                                self.state.menu_report.type_text(&text);
+                            } else if self.state.focus != FocusField::None {
+                                self.state.edit_input(EditInput::Insert(text));
+                            }
+                        }
+                    }
+                    winit::event::Ime::Enabled | winit::event::Ime::Disabled => {}
+                }
+                redraw = true;
+            }
             WindowEvent::RedrawRequested => {
                 let mut canvas =
                     Canvas::new_scaled(pw, ph, ui_scale, &self.state.fonts, &self.state.images, self.hover);
@@ -4694,8 +5186,25 @@ impl ApplicationHandler for ShellApp {
             _ => {}
         }
 
-        if redraw && let ActiveMode::Menu(Some(ref g)) = self.active {
-            g.window.request_redraw();
+        // Phase 170: IME on while a text field has focus, its candidate window at the field.
+        if let ActiveMode::Menu(Some(ref g)) = self.active {
+            let want = self.state.focus != FocusField::None || self.state.menu_report.typing();
+            if want != self.ime_on {
+                g.window.set_ime_allowed(want);
+                self.ime_on = want;
+            }
+            if want
+                && let Some((r, _)) =
+                    self.state.widgets(w, h).into_iter().find(|(_, a)| *a == Action::Focus(self.state.focus))
+            {
+                g.window.set_ime_cursor_area(
+                    winit::dpi::LogicalPosition::new(f64::from(r.x * ui_scale), f64::from(r.bottom() * ui_scale)),
+                    winit::dpi::LogicalSize::new(f64::from(r.w * ui_scale), f64::from(r.h * ui_scale)),
+                );
+            }
+            if redraw {
+                g.window.request_redraw();
+            }
         }
     }
 }
@@ -5074,12 +5583,22 @@ fn build_replay_from_menu(
     Ok((session, map, meshes))
 }
 
+/// Phase 107: what the hub's host panel asked for: broadcast the match, minimum delay.
+struct HostBroadcast {
+    rendezvous: String,
+    broadcast: bool,
+    min_delay: Option<std::time::Duration>,
+}
+
 fn start_net_host_match(
     game_dir: &Path,
-    launch: crate::net_lobby::NetHostLaunch,
+    mut launch: crate::net_lobby::NetHostLaunch,
     coop: Option<&crate::campaign::Launch>,
     settings: &Settings,
+    bcast: HostBroadcast,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+    // Phase 107: the minimum delay is registered before the handshake leaves the host.
+    launch.broadcast_policy = bcast.min_delay.map(|d| (bcast.rendezvous.clone(), d));
     // Phase 85: the lobby's voted mods are the match's mods (the catalog loads the active set).
     let voted: Vec<crate::mods::ModIdentity> = launch.mods.iter().map(crate::mods::Mod::identity).collect();
     if voted != crate::mods::active_identities() {
@@ -5104,7 +5623,21 @@ fn start_net_host_match(
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, 0, false, 1);
     session.muted = settings.master_volume == 0;
-    NetHandle::start(&session.world, &hs, Box::new(host))?.attach(&mut session);
+    let transport: Box<dyn crate::net::TurnTransport> = if bcast.broadcast {
+        match crate::net::Broadcaster::start(&bcast.rendezvous, &hs, crate::net::DEFAULT_BROADCAST_DELAY) {
+            Ok(up) => {
+                session.status_banner = format!("Broadcasting: code {} ({} s delay)", up.code(), up.delay().as_secs());
+                Box::new(crate::net::Broadcasting::new(host, up))
+            }
+            Err(e) => {
+                session.status_banner = format!("Broadcast failed: {e}");
+                Box::new(host)
+            }
+        }
+    } else {
+        Box::new(host)
+    };
+    NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -5121,7 +5654,12 @@ fn start_net_client_match(
     let mut session = PlaySession::new(world, hs.assigned_army, false, 1);
     session.muted = settings.master_volume == 0;
     // Phase 65: survive the loss of the host (lowest remaining player takes over).
-    let client = crate::net::MigratingClient::new(client, &hs, crate::net::MigrationConfig::default());
+    // Phase 107: as the new host, continue the lost host's broadcast.
+    let cfg = crate::net::MigrationConfig {
+        broadcast_handoff: Some(settings::effective_rendezvous(Some(settings))),
+        ..crate::net::MigrationConfig::default()
+    };
+    let client = crate::net::MigratingClient::new(client, &hs, cfg);
     NetHandle::start(&session.world, &hs, Box::new(client))?.attach(&mut session);
     Ok((session, map, meshes))
 }
@@ -5253,6 +5791,7 @@ mod tests {
             ScreenId::Analysis,
             ScreenId::Factions,
             ScreenId::Friends,
+            ScreenId::WatchLive,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -5279,6 +5818,7 @@ mod tests {
         let (rx, ry) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Resolution)));
         let before = st.draft.resolution;
         st.click(1280.0, 800.0, rx, ry);
+        st.pick_next(800.0);
         assert_ne!(st.draft.resolution, before);
 
         let (vx, vy) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Vsync)));
@@ -5299,10 +5839,12 @@ mod tests {
         let (dx, dy) = sws.iter().find(|(_, a)| matches!(a, Action::CycleAiDiff)).unwrap().0.center();
         let d0 = st.ai_difficulty;
         st.click(1280.0, 800.0, dx, dy);
+        st.pick_next(800.0);
         assert_ne!(st.ai_difficulty, d0);
         let (wx, wy) = sws.iter().find(|(_, a)| matches!(a, Action::CycleMode)).unwrap().0.center();
         let v0 = st.game_options.victory;
         st.click(1280.0, 800.0, wx, wy);
+        st.pick_next(800.0);
         assert_ne!(st.game_options.victory, v0);
         let _ = ReplayHeader {
             map_id: "A".into(),
@@ -5316,6 +5858,7 @@ mod tests {
             mode: None,
             session: Default::default(),
             perspective: None,
+            nemesis: Vec::new(),
         };
     }
 
@@ -5430,6 +5973,7 @@ mod tests {
         let (cx, cy) =
             ws.iter().find(|(_, a)| matches!(a, Action::Opt(options_screen::OptRow::Language))).unwrap().0.center();
         st.click(1280.0, 800.0, cx, cy);
+        st.pick_next(800.0);
         assert_eq!(st.draft.language, "de");
         let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
         st.draw(&mut c);
@@ -5510,8 +6054,8 @@ mod tests {
         click(&mut st, Action::CampaignBack);
         assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
         assert_eq!(st.campaign.op_progress(0).victories, 1);
-        // Phase 129: switching to the Frontier Rift tab exposes FC_001 unlocked immediately.
-        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::FrontierRift));
+        // Phase 129: switching to the Convergence tab exposes FC_001 unlocked immediately.
+        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::Convergence));
         assert_eq!(st.campaign.op().unwrap().id, "FC_001");
         let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
         st.draw(&mut c);
@@ -5766,6 +6310,7 @@ mod tests {
             ScreenId::Analysis,
             ScreenId::Factions,
             ScreenId::Friends,
+            ScreenId::WatchLive,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),
@@ -5937,10 +6482,13 @@ mod tests {
         assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::High));
         let r = at(&st, &|a| *a == Action::Opt(OptRow::Preset));
         st.click(size.0, size.1, r.center().0, r.center().1);
+        st.pick_next(size.1);
         assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Ultra));
         st.click(size.0, size.1, r.center().0, r.center().1);
+        st.pick_next(size.1);
         assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Min));
         st.click(size.0, size.1, r.center().0, r.center().1);
+        st.pick_next(size.1);
         assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Low));
         let r = at(&st, &|a| *a == Action::Opt(OptRow::Bloom));
         st.click(size.0, size.1, r.center().0, r.center().1);
@@ -5957,6 +6505,9 @@ mod tests {
         st.draft.game_dir = "/games/fa".into();
         st.draft.first_run_done = true;
         st.click(size.0, size.1, Frame::new(size.0, size.1).footer_button(1, false, 160.0).center().0, size.1 - 32.0);
+        // Phase 170: DEFAULTS asks first.
+        assert!(st.kit.dialog.is_some(), "DEFAULTS opens a confirmation");
+        st.dialog_choose(size.1, 0);
         assert_eq!(st.draft.game_dir, "/games/fa");
         assert!(st.draft.first_run_done);
         assert_eq!(st.draft.voice_volume, 100);

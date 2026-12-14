@@ -619,7 +619,7 @@ struct Inner {
 
 /// Effects of a change the caller applies after releasing the social lock.
 #[derive(Default)]
-struct Effects {
+pub(super) struct Effects {
     /// Parties whose queue streams must be cancelled in the matchmaker.
     cancel: Vec<u64>,
     /// Close the session after answering (opt-out).
@@ -1053,6 +1053,48 @@ impl Social {
         Ok(())
     }
 
+    /// Phase 110: `a` blocked `b`: ends their friendship, requests and invites both ways, and
+    /// `a` leaves a party they share.
+    pub(super) fn sever(&self, a: &str, b: &str) -> Effects {
+        let mut inner = self.lock();
+        let mut fx = Effects::default();
+        let st = &mut inner.store;
+        let changed = st.friends.remove(&pair(a, b))
+            | st.requests.remove(&(a.to_string(), b.to_string()))
+            | st.requests.remove(&(b.to_string(), a.to_string()));
+        if changed && let Err(e) = self.save(&inner) {
+            eprintln!("social: {e}");
+        }
+        let between = |x: &str, y: &str| (x == a && y == b) || (x == b && y == a);
+        inner.game_invites.retain(|i| !between(&i.to, &i.from));
+        inner.party_invites.retain(|i| !between(&i.to, &i.leader));
+        let mut touched = vec![a.to_string(), b.to_string()];
+        if inner.party_of.get(a).is_some_and(|p| inner.party_of.get(b) == Some(p)) {
+            touched.extend(Self::leave_party(&mut inner, a, &mut fx));
+        }
+        Self::notify(&mut inner, &touched);
+        fx
+    }
+
+    /// Phase 110: closes `l`'s session (ban / cleared name) with `reason`.
+    pub(super) fn kick(&self, l: &str, reason: &str) {
+        let inner = self.lock();
+        if let Some(s) = inner.sessions.get(l) {
+            let _ = s.tx.send(RvMsg::Social(SoMsg::Refused { server_version: SOCIAL_VERSION, reason: reason.into() }));
+        }
+    }
+
+    /// Phase 110 admin `clear-name`: deletes every line naming `l` (as an opt-out does).
+    pub(super) fn forget(&self, l: &str) -> Effects {
+        let mut inner = self.lock();
+        let mut fx = Effects::default();
+        if let Err(e) = self.apply(&mut inner, l, SocialReq::OptOut, None, &mut fx) {
+            eprintln!("social: {e}");
+        }
+        fx.close = false;
+        fx
+    }
+
     /// Size of `party` when `l` may join its queue for `mode`.
     fn party_for_queue(&self, l: &str, party: u64, mode: QueueMode) -> Result<usize, String> {
         let inner = self.lock();
@@ -1118,7 +1160,10 @@ fn serve_session(mut stream: TcpStream, state: &ServerState, version: u16, body:
     if !valid_name(&hello.name) {
         return refuse(&mut stream, format!("invalid name '{}'", hello.name));
     }
-    if let Err(e) = state.matchmaker.claim_name(&hello.name, hello.key) {
+    // Phase 110: banned / cleared names cannot sign in.
+    if let Err(e) =
+        state.moderation.check_name(&hello.name).and_then(|()| state.matchmaker.claim_name(&hello.name, hello.key))
+    {
         return refuse(&mut stream, e);
     }
     let (tx, rx) = mpsc::channel::<RvMsg>();
@@ -1151,7 +1196,10 @@ fn serve_session(mut stream: TcpStream, state: &ServerState, version: u16, body:
                     }),
                     _ => None,
                 };
-                let (res, fx) = state.social.handle(&l, req, room);
+                let (res, fx) = match moderate(state, &l, &req) {
+                    Ok(()) => state.social.handle(&l, req, room),
+                    Err(e) => (Err(e), Effects::default()),
+                };
                 let close = fx.close;
                 apply_effects(state, fx);
                 let error = res.err().unwrap_or_default();
@@ -1183,7 +1231,35 @@ fn serve_session(mut stream: TcpStream, state: &ServerState, version: u16, body:
     apply_effects(state, fx);
 }
 
-fn apply_effects(state: &ServerState, fx: Effects) {
+/// Phase 110: rate limits and blocks in front of a session request (`l` = the sender).
+fn moderate(state: &ServerState, l: &str, req: &SocialReq) -> Result<(), String> {
+    let md = &state.moderation;
+    match req {
+        SocialReq::AddFriend(t) => {
+            md.limit(super::moderation::Action::FriendRequest, l)?;
+            if md.blocks(l, t) {
+                return Err(format!("you blocked '{t}' (unblock them first)"));
+            }
+            if md.blocks(t, l) {
+                // Same answer as an unknown or not-opted-in name: a block is not revealed.
+                return Err(format!("{NOT_ACCEPTING} '{t}' accepts friend requests"));
+            }
+        }
+        SocialReq::PartyInvite(t) | SocialReq::GameInvite { to: t, .. } => {
+            md.limit(super::moderation::Action::Invite, l)?;
+            if md.blocks(l, t) || md.blocks(t, l) {
+                return Err(format!("'{t}' is not your friend"));
+            }
+        }
+        SocialReq::PartyAccept(t) if md.blocks(l, t) || md.blocks(t, l) => {
+            return Err(format!("no party invite from '{t}'"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) fn apply_effects(state: &ServerState, fx: Effects) {
     for id in fx.cancel {
         state.matchmaker.cancel_party(id, "the party queue was cancelled (party changed or unqueued)");
     }
@@ -1200,6 +1276,10 @@ fn serve_party_queue(
 ) {
     if !valid_name(&name) {
         let _ = send_msg(&mut stream, &RvMsg::Error(format!("invalid name '{name}'")));
+        return;
+    }
+    if let Err(e) = state.admit(&name, super::moderation::Action::QueueJoin) {
+        let _ = send_msg(&mut stream, &RvMsg::Error(e));
         return;
     }
     if let Err(e) = state.matchmaker.claim_name(&name, key) {
@@ -1565,6 +1645,8 @@ mod tests {
         assert_eq!(Store::load(&dir).unwrap(), s);
         let text = fs::read_to_string(dir.join(STORE_FILE)).unwrap();
         assert_eq!(text, "FARSO1\no Ash\no Birch\nf ash birch\nr ash cedar\n");
+        let seen = super::super::assert_lines_declared(STORE_FILE, text.strip_prefix("FARSO1\n").unwrap());
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec!["f", "o", "r"]);
         fs::write(dir.join(STORE_FILE), "FARSO1\nf ash ../etc\n").unwrap();
         assert!(Store::load(&dir).is_err());
         let _ = fs::remove_dir_all(&dir);

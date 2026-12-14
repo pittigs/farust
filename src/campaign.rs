@@ -41,26 +41,32 @@ use crate::sim::TICK_HZ;
 use crate::skirmish::{ArmyId, GameResult, Skirmish};
 
 /// Phase 129: campaign track — each track has its own sequential unlock chain so the original
-/// Frontier Rift mini-campaign is immediately playable alongside Forged Alliance.
+/// Convergence mini-campaign is immediately playable alongside Forged Alliance.
+///
+/// Phase 165: the original track was called "Frontier Rift" until that became the name of the
+/// game; it is now "Convergence". Progress is keyed by operation id (`FC_001`…), never by the
+/// track name, so existing progress files keep working.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CampaignTrack {
     #[default]
     ForgedAlliance,
-    FrontierRift,
+    Convergence,
 }
 
 impl CampaignTrack {
-    pub fn label(self) -> &'static str {
+    /// Display name in the current UI language ("Forged Alliance" is a proper name).
+    pub fn label(self) -> String {
         match self {
-            Self::ForgedAlliance => "Forged Alliance",
-            Self::FrontierRift => "Frontier Rift",
+            Self::ForgedAlliance => crate::loc::tr("ui.camp.track_fa", "Forged Alliance"),
+            Self::Convergence => crate::loc::tr("ui.camp.track_convergence", "Convergence"),
         }
     }
 
-    pub fn tab_label(self) -> &'static str {
+    /// Upper-case label of the track's tab on the Campaign screen.
+    pub fn tab_label(self) -> String {
         match self {
-            Self::ForgedAlliance => "FORGED ALLIANCE",
-            Self::FrontierRift => "FRONTIER RIFT",
+            Self::ForgedAlliance => crate::loc::tr("ui.camp.tab_fa", "FORGED ALLIANCE"),
+            Self::Convergence => crate::loc::tr("ui.camp.tab_convergence", "CONVERGENCE"),
         }
     }
 }
@@ -68,7 +74,7 @@ impl CampaignTrack {
 /// One campaign operation (a mission script plus its parsed form).
 #[derive(Debug, Clone)]
 pub struct Operation {
-    /// Progress key (the map id for FA operations, e.g. `X1CA_001`, or `FC_001` for Frontier Rift).
+    /// Progress key (the map id for FA operations, e.g. `X1CA_001`, or `FC_001` for Convergence).
     pub id: String,
     pub source: String,
     pub mission: Mission,
@@ -125,7 +131,7 @@ impl Operation {
     }
 }
 
-/// Phase 88/129: all built-in campaign operations (Forged Alliance + Frontier Rift) followed by
+/// Phase 88/129: all built-in campaign operations (Forged Alliance + Convergence) followed by
 /// the enabled mods' and the user's missions.
 pub fn all_operations() -> Vec<Operation> {
     let mut ops = all_builtin_operations();
@@ -146,13 +152,13 @@ pub fn builtin_operations() -> Vec<Operation> {
         .collect()
 }
 
-/// Phase 129: the original three-operation Frontier Rift faction mini-campaign (Verdant Bloom,
+/// Phase 129: the original three-operation Convergence faction mini-campaign (Verdant Bloom,
 /// Rustborn Salvage Fleets, The Lattice).
 pub fn faction_campaign_operations() -> Vec<Operation> {
     use crate::mission::{FACTION_OP1, FACTION_OP2, FACTION_OP3};
     [("FC_001", FACTION_OP1), ("FC_002", FACTION_OP2), ("FC_003", FACTION_OP3)]
         .into_iter()
-        .map(|(id, src)| Operation::with_id(id, src, CampaignTrack::FrontierRift).expect("faction operation parses"))
+        .map(|(id, src)| Operation::with_id(id, src, CampaignTrack::Convergence).expect("faction operation parses"))
         .collect()
 }
 
@@ -1085,7 +1091,7 @@ mod tests {
         }
     }
 
-    /// Phase 129: the Frontier Rift mini-campaign has three operations (one playable per original
+    /// Phase 129: the Convergence mini-campaign has three operations (one playable per original
     /// faction) with its own unlock chain independent of Forged Alliance completion.
     #[test]
     fn phase129_faction_mini_campaign_tracks_and_unlocks_independently() {
@@ -1097,7 +1103,7 @@ mod tests {
         assert_eq!(ids, ["FC_001", "FC_002", "FC_003"]);
         assert_eq!(facs, ["bloom", "rustborn", "lattice"]);
         for op in &fops {
-            assert_eq!(op.track, CampaignTrack::FrontierRift);
+            assert_eq!(op.track, CampaignTrack::Convergence);
             assert!(op.mission.needs_content_pack());
             assert!(!op.mission.briefing.is_empty() && op.mission.briefing.iter().any(|b| b.voice.is_some()));
             assert!(op.mission.debrief_win.is_some() && op.mission.debrief_lose.is_some());
@@ -1108,10 +1114,10 @@ mod tests {
         // Both X1CA_001 (index 0) and FC_001 (index 6) are unlocked from the start; later ops stay locked.
         assert!(flow.unlocked(0) && !flow.unlocked(1));
         assert!(flow.unlocked(6) && !flow.unlocked(7) && !flow.unlocked(8));
-        assert_eq!(flow.first_open_in(CampaignTrack::FrontierRift), Some(6));
+        assert_eq!(flow.first_open_in(CampaignTrack::Convergence), Some(6));
         flow.progress.ops.entry("FC_001".into()).or_default().completed = Some(MissionDifficulty::Normal);
         assert!(flow.unlocked(7) && !flow.unlocked(8));
-        assert_eq!(flow.first_open_in(CampaignTrack::FrontierRift), Some(7));
+        assert_eq!(flow.first_open_in(CampaignTrack::Convergence), Some(7));
         flow.progress.ops.entry("FC_002".into()).or_default().completed = Some(MissionDifficulty::Hard);
         assert!(flow.unlocked(8));
     }

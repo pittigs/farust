@@ -1,6 +1,6 @@
 # Changelog
 
-farust has not published a tagged release yet; everything below ships as **0.1.0**. The
+Frontier Rift (built on the farust engine) has not published a tagged release yet; everything below ships as **0.1.0**. The
 history is grouped by **sim rules version** — the number replays and saves record. A replay
 recorded under older rules plays in the archived build of its rules version
 (`farust legacy play FILE`, or WATCH / VERIFY (LEGACY BUILD) on the Replays screen). Details
@@ -10,6 +10,58 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 170: menu widgets II** (no rules or protocol change). Chinese and Korean menus no
+  longer show `???`: the game ships small Noto Sans subsets (Latin, CJK and Arabic, SIL OFL)
+  and draws every character its main font lacks from them, and text fields take input
+  methods (IME composition is shown underlined at the caret). Text fields now have a caret
+  you can click, selection, word jumps (Ctrl+arrows), copy / cut / paste, undo / redo and
+  right-to-left Arabic. Every option with more than three values is a dropdown (type to
+  jump, wheel, arrows, Enter); Left / Right still step a focused field. The skirmish and
+  multiplayer lobby fields (AI level, mode, unit cap, sharing, factions, teams over three)
+  are dropdowns too. Replays and Mods scroll with the keyboard (arrows, Page Up / Down,
+  Home / End) and have a draggable scrollbar; the Replays list has MAP / DATE / LENGTH
+  headers that sort and remember the order. Options sliders take a typed number (start
+  typing on a focused slider), switches replace the ON / OFF buttons, rows are taller, tabs
+  size to their labels, and DEFAULTS / deleting a playtest report ask first. Tooltips appear
+  after 400 ms under the widget with its hotkey; short notices ("Copied to the clipboard",
+  "Settings saved") pop up bottom right in the menus and in a match. Primary buttons,
+  selected rows and tabs have stronger contrast, and the Analysis screen wraps its findings
+  instead of cutting them off.
+- **Phase 177: Windows hardening** (no rules or protocol change). From the first native run
+  on a Snapdragon X Elite laptop: Windows now renders through DX12 by default
+  (`WGPU_BACKEND` still overrides), and a one-time startup check falls back to CPU particles
+  if a driver miscounts the compute particles (Qualcomm's Vulkan driver did). A German (or
+  any non-English) Forged Alliance install can join an English host: the game text archives
+  (`loc_*.scd`) are no longer part of the multiplayer data check or of
+  `install-check --headless` (`data-fingerprint` still lists them). The original factions
+  (Bloom, Lattice, Rustborn) now ship in every download (zip, tar.gz, MSI, AppImage,
+  Flatpak). The Start menu entry no longer opens a console window next to the game (new
+  launcher `frontier-rift.exe`; `farust.exe` keeps the command line). Fixed a race where a
+  peer that took over a broadcast after a host migration could report no broadcast code.
+  Tests no longer write into your real settings / data / cache folders.
+- **Phase 168: menu keyboard navigation and UI audit** (no rules change). Every menu screen
+  works with the keyboard alone: Tab / Shift+Tab and the arrow keys move a gold focus ring,
+  Enter or Space activates, Esc clears it. F9 now files a playtest report from the menus
+  too (screen, focused widget and a screenshot). The skirmish lobby, playtest, friends and
+  transmission-log screens are fully translated. For developers: `farust ui-audit` checks
+  every menu screen in all languages (CI keeps the counts from rising) and the issue list is
+  in `docs/UI-ISSUES.md`.
+- **Phase 167: Windows installer** (no rules change). Windows downloads are now an MSI
+  installer for x64 and Windows on ARM (`frontier-rift-<version>-windows-<x64|arm64>.msi`):
+  installs into Program Files, adds a Start menu entry and an optional desktop shortcut,
+  appears in Settings → Apps and upgrades in place. The zip stays as a portable download.
+  Not code-signed yet: SmartScreen asks for "More info → Run anyway".
+- **Phase 166: the Frontier Rift logo** (no rules change). The main menu shows the emblem
+  next to the title; every game window uses it as its icon, and Linux windows carry the app
+  id `eu.frontierrift.FrontierRift` (Wayland app_id / X11 WM_CLASS) so the desktop matches
+  them to the installed launcher; `farust.exe` has the icon and version details; the
+  AppImage and Flatpak install the emblem in all icon sizes. New download: Windows on ARM
+  (`frontier-rift-<version>-windows-aarch64.zip`).
+- **Phase 165: the game is now called Frontier Rift** (no rules change). Window titles,
+  the main-menu title (with the tagline "Real-time strategy"), the desktop / AppStream /
+  Flatpak packaging (app id `eu.frontierrift.FrontierRift`) and the download names carry
+  the new name; the command is still `farust`. The original three-operation mini-campaign
+  is renamed **Convergence** (campaign progress carries over).
 - **Phase 156: campaign & skirmish playthrough** (no rules change; save format v2, v1 saves
   still load). New `farust playthrough`: every flow — first-run wizard, tutorial, the six
   campaign operations on three difficulties, a custom mission, the 15 challenges, the ten

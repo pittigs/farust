@@ -113,6 +113,7 @@ fn idle_engineer_energy_stall_and_eco_behind_are_detected() {
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
+        nemesis: Vec::new(),
     };
     let mut rec = ReplayRecorder::new(&map.map_id, 888, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
@@ -188,10 +189,14 @@ fn idle_engineer_energy_stall_and_eco_behind_are_detected() {
     let p0 = report.player(0).unwrap();
     let (eid, estart) = frozen_eng.expect("engineer spawned");
     let eend = eng_end.unwrap_or(rep.final_tick);
+    // The engineer may idle again later in the game (Phase 152: with the synthetic economy's
+    // FA-ratio energy it does again at ticks 2900-3600); judge the finding for the
+    // frozen window.
     let eng_f = p0
         .findings
         .iter()
-        .find(|f| f.kind == FindingKind::IdleEngineer && f.unit_id == Some(eid))
+        .filter(|f| f.kind == FindingKind::IdleEngineer && f.unit_id == Some(eid))
+        .min_by_key(|f| f.start_tick.abs_diff(estart))
         .expect("idle engineer finding flagged");
     assert!(
         eng_f.start_tick.abs_diff(estart) <= TIMING_TOLERANCE_TICKS
@@ -232,6 +237,7 @@ fn bad_army_trade_engagement_is_clustered_and_flagged() {
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
+        nemesis: Vec::new(),
     };
     let mut rec = ReplayRecorder::new(&map.map_id, 901, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));

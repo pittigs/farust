@@ -313,6 +313,16 @@ pub fn army_econ(world: &Skirmish, army: crate::skirmish::ArmyId) -> UnitEcon {
 
 static FIXED_UI_CLOCK_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
+thread_local! {
+    static THREAD_UI_CLOCK: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pins [`ui_clock_secs`] on the current thread only (used by `ui-audit` for deterministic HUD
+/// draws without affecting parallel tests).
+pub fn set_thread_ui_clock(secs: Option<f32>) {
+    THREAD_UI_CLOCK.with(|c| c.set(secs.filter(|t| t.is_finite())));
+}
+
 /// Phase 109: pins [`ui_clock_secs`] to deterministic game time during offline clip rendering
 /// (`None` restores the live wall clock).
 pub fn set_fixed_ui_clock(secs: Option<f32>) {
@@ -327,8 +337,11 @@ pub fn set_fixed_ui_clock(secs: Option<f32>) {
 }
 
 /// Seconds since the first call (HUD animations such as the stall flash), or the pinned game
-/// clock when [`set_fixed_ui_clock`] is active.
+/// clock when [`set_fixed_ui_clock`] / [`set_thread_ui_clock`] is active.
 pub fn ui_clock_secs() -> f32 {
+    if let Some(t) = THREAD_UI_CLOCK.with(|c| c.get()) {
+        return t;
+    }
     let bits = FIXED_UI_CLOCK_BITS.load(std::sync::atomic::Ordering::Relaxed);
     if bits != u32::MAX {
         return f32::from_bits(bits);
@@ -448,11 +461,20 @@ pub enum ProgressKind {
 }
 
 impl ProgressKind {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Build => "BUILDING",
             Self::Upgrade => "UPGRADING",
             Self::Enhance => "ENHANCING",
+        }
+    }
+
+    pub fn localized_label(self) -> String {
+        match self {
+            Self::Build => crate::loc::tr("hud.prog.building", "BUILDING"),
+            Self::Upgrade => crate::loc::tr("hud.prog.upgrading", "UPGRADING"),
+            Self::Enhance => crate::loc::tr("hud.prog.enhancing", "ENHANCING"),
         }
     }
 }
@@ -687,7 +709,7 @@ impl UnitView {
         }
     }
 
-    /// Stat line texts (`DPS 120 / AA 40  RNG 26  SPD 3.2`), plain ASCII.
+    /// Stat line texts (`DPS 120 / AA 40  RNG 26  SPD 3.2`), localized labels.
     pub fn stat_line(&self) -> String {
         let mut parts = Vec::new();
         if self.dps_surface > 0.0 {
@@ -697,10 +719,10 @@ impl UnitView {
             parts.push(format!("AA {:.0}", self.dps_air));
         }
         if self.range > 0.0 {
-            parts.push(format!("RNG {:.0}", self.range));
+            parts.push(format!("{} {:.0}", crate::loc::tr("hud.uv.rng", "RNG"), self.range));
         }
         if self.speed > 0.0 {
-            parts.push(format!("SPD {:.1}", self.speed));
+            parts.push(format!("{} {:.1}", crate::loc::tr("hud.uv.spd", "SPD"), self.speed));
         }
         parts.join("  ")
     }
@@ -1051,12 +1073,22 @@ impl WheelItem {
     /// Clockwise from the top.
     pub const ALL: [WheelItem; 4] = [WheelItem::Alert, WheelItem::Move, WheelItem::Attack, WheelItem::Marker];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Alert => "ALERT",
             Self::Move => "MOVE",
             Self::Attack => "ATTACK",
             Self::Marker => "MARKER",
+        }
+    }
+
+    pub fn localized_label(self) -> String {
+        match self {
+            Self::Alert => crate::loc::tr("hud.ping.alert", "ALERT"),
+            Self::Move => crate::loc::tr("hud.ping.move", "MOVE"),
+            Self::Attack => crate::loc::tr("hud.ping.attack", "ATTACK"),
+            Self::Marker => crate::loc::tr("hud.ping.marker", "MARKER"),
         }
     }
 

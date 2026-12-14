@@ -400,7 +400,12 @@ pub(super) fn serve(mut stream: TcpStream, state: &ServerState, m: MdMsg) {
             if !valid_name(&publisher) {
                 RvMsg::Error(format!("invalid publisher name '{publisher}' (1-24 letters, digits, '_', '-', '.')"))
             } else {
-                match state.matchmaker.claim_name(&publisher, key) {
+                // Phase 110: banned / cleared names cannot publish.
+                match state
+                    .moderation
+                    .check_name(&publisher)
+                    .and_then(|()| state.matchmaker.claim_name(&publisher, key))
+                {
                     Err(e) => RvMsg::Error(e),
                     Ok(()) => {
                         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -573,6 +578,10 @@ mod tests {
         assert!(e6.contains("depends on itself") || e6.contains("publish it first"), "{e6}");
         let top = publish_mod(&rv, "Birch", 21, &sample("top", "1.0.0", "dependencies = { 'base ^1' }", bp)).unwrap();
         assert_eq!(top.dependencies, vec!["base ^1".to_string()]);
+        // Phase 110: the index lines are declared records (the privacy notice lists them).
+        let index = fs::read_to_string(dir.join("mods").join(INDEX_FILE)).unwrap();
+        let seen = super::super::assert_lines_declared(INDEX_FILE, index.strip_prefix("FARMX1\n").unwrap());
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec!["e"]);
         // Bad uploads: garbage, a hash-inconsistent bundle, a non-semver version, oversize.
         assert!(publish_bundle(&rv, "Ash", 11, b"garbage".to_vec()).unwrap_err().contains("invalid mod bundle"));
         let mut bad = crate::mods::encode_mod_bundle(&sample("base", "2.0.0", "", bp)).unwrap();

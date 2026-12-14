@@ -734,8 +734,14 @@ pub struct PlaySession {
     pub challenge_result: Option<crate::challenge::MatchResult>,
     /// Phase 104: achievement unlock toasts.
     pub toasts: Vec<crate::achievements::Toast>,
+    /// Phase 170: last notice taken from the shared toast queue (`ui_kit::toasts`).
+    pub toast_seen: u64,
     /// Phase 147: playtest note box + reports filed in this match.
     pub playtest: crate::playtest::PlaytestState,
+    /// Phase 172: top-bar interactive state (economy rate/stored toggles, score pod collapse, jump).
+    pub top_bar: crate::hud_alerts::TopBarState,
+    /// Phase 172: unified notification feed (combat, stall, idle, experimental, objective).
+    pub alerts: crate::hud_alerts::AlertFeed,
 }
 
 impl PlaySession {
@@ -764,13 +770,18 @@ impl PlaySession {
             t.observe(&world);
             t
         });
+        let mut alerts = crate::hud_alerts::AlertFeed::default();
+        alerts.prime(&world, human_army);
         Self {
             achievements,
             achievements_done: false,
             challenge,
             challenge_result: None,
             toasts: Vec::new(),
+            toast_seen: 0,
             playtest: Default::default(),
+            top_bar: Default::default(),
+            alerts,
             world,
             ais,
             human_army,
@@ -824,7 +835,10 @@ impl PlaySession {
             challenge,
             challenge_result: None,
             toasts: Vec::new(),
+            toast_seen: 0,
             playtest: Default::default(),
+            top_bar: Default::default(),
+            alerts: Default::default(),
             world,
             ais: Vec::new(),
             human_army: 0,
@@ -872,6 +886,10 @@ impl PlaySession {
     pub fn issue_local(&mut self, cmd: Command) {
         let now = self.ui.now_secs();
         self.pending.record_command(&self.world, self.human_army, &cmd, now);
+        // Phase 173: per-order UI sound on top of the unit ack (FAF toggle).
+        if crate::settings::faf_order_feedback() {
+            self.ui_sound(crate::ui_parity::UiSound::Click);
+        }
         self.world.issue(self.human_army, cmd);
     }
 
@@ -1012,6 +1030,7 @@ impl PlaySession {
         if let Some(net) = self.net.clone() {
             let _p = crate::profiler::scope("net.step_session");
             net.step_session(self);
+            self.alerts.observe(&self.world, self.human_army, self.spectate);
             let now = self.ui.now_secs();
             self.pending.reconcile(&self.world, true, now);
             return;
@@ -1042,6 +1061,7 @@ impl PlaySession {
             }
         }
         self.step_recorded();
+        self.alerts.observe(&self.world, self.human_army, self.spectate);
         self.selected.retain(|id| self.world.unit(*id).is_some());
         let now = self.ui.now_secs();
         self.pending.reconcile(&self.world, false, now);
@@ -1063,6 +1083,11 @@ impl PlaySession {
     }
 
     pub fn select_box(&mut self, a: (i64, i64), b: (i64, i64), additive: bool) {
+        self.select_box_ex(a, b, additive, false);
+    }
+
+    /// Phase 173: `alt` keeps everything; FAF smart select drops engineers/ACU.
+    pub fn select_box_ex(&mut self, a: (i64, i64), b: (i64, i64), additive: bool, alt: bool) {
         // Phase 143: a unit is caught when any part of its selection volume overlaps
         // the box (FA), not only its centre.
         let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
@@ -1085,9 +1110,12 @@ impl PlaySession {
             })
             .map(|u| u.id)
             .collect();
-        let has_mobile_or_acu = hits.iter().any(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
-        if has_mobile_or_acu {
-            hits.retain(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
+        if !alt {
+            let has_mobile_or_acu = hits.iter().any(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
+            if has_mobile_or_acu {
+                hits.retain(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
+            }
+            hits = crate::interaction173::smart_filter(&self.world, hits, crate::settings::faf_smart_select(), false);
         }
         // O(N) selection update: avoids O(N^2) contains() hitch when box-selecting 2,000+ units.
         if !additive {
@@ -1118,6 +1146,7 @@ impl PlaySession {
         self.ui.build_drag_shift = false;
         self.ui.ctrl_held = false;
         self.ui.shift_held = false;
+        self.ui.alt_held = false;
         if let Some(r) = self.ui.replay.as_mut() {
             r.dragging = false;
         }
@@ -1391,7 +1420,7 @@ impl PlaySession {
     }
 
     pub fn trigger_hud_action(&mut self, action: HudAction, shift: bool) {
-        let count = if shift { 5 } else { 1 };
+        let count = crate::interaction173::modifier_count(shift, self.ui.ctrl_held);
         match action {
             HudAction::BuildFactory => self.trigger_build_mode(Role::Factory),
             HudAction::BuildExtractor => self.trigger_build_mode(Role::Extractor),
@@ -1450,6 +1479,41 @@ impl PlaySession {
                     self.cancel_enhancement(unit, idx as usize);
                 }
             }
+            // Phase 172: economy rate/stored toggle, score pod collapse, idle counters, alert jump.
+            HudAction::ToggleEconMass => {
+                self.top_bar.mass_mode = self.top_bar.mass_mode.toggle();
+                self.ui_sound(crate::ui_parity::UiSound::Economy);
+            }
+            HudAction::ToggleEconEnergy => {
+                self.top_bar.energy_mode = self.top_bar.energy_mode.toggle();
+                self.ui_sound(crate::ui_parity::UiSound::Economy);
+            }
+            HudAction::ToggleScorePod => {
+                self.top_bar.score_collapsed = !self.top_bar.score_collapsed;
+                self.ui_sound(if self.top_bar.score_collapsed {
+                    crate::ui_parity::UiSound::ScoreClose
+                } else {
+                    crate::ui_parity::UiSound::ScoreOpen
+                });
+            }
+            HudAction::IdleEngineersClick => {
+                self.select_idle_engineers(shift);
+            }
+            HudAction::IdleFactoriesClick => {
+                self.select_idle_factories(shift);
+            }
+            HudAction::AlertItem(idx) => {
+                if let Some(entry) = self.alerts.entry_at(idx as usize, self.world.tick()).cloned() {
+                    if let Some(pos) = entry.world_pos {
+                        self.top_bar.pending_camera_jump = Some(pos);
+                    }
+                    match entry.kind {
+                        crate::hud_alerts::AlertKind::IdleEngineers => self.select_idle_engineers(shift),
+                        crate::hud_alerts::AlertKind::IdleFactories => self.select_idle_factories(shift),
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
@@ -1462,7 +1526,12 @@ impl PlaySession {
                 true
             }
             HudAction::QueueItem(idx) => {
-                self.trigger_queue_cancel(idx as usize, shift);
+                // Phase 173: Alt+RMB on a queue entry = drag reorder (split out).
+                if self.ui.alt_held {
+                    self.try_reorder_queue(idx as usize, idx as usize);
+                } else {
+                    self.trigger_queue_cancel(idx as usize, shift);
+                }
                 true
             }
             // Phase 100: RMB on an enhancement row / queue entry cancels it.
@@ -1474,6 +1543,19 @@ impl PlaySession {
                 if let Some((unit, _)) = self.enhancement_panel() {
                     self.cancel_enhancement(unit, idx as usize);
                 }
+                true
+            }
+            // Phase 172: RMB on idle counters cycles one unit and jumps the camera to it.
+            HudAction::IdleEngineersClick => {
+                if let Some(id) = self.cycle_idle_engineer()
+                    && let Some(u) = self.world.unit(id)
+                {
+                    self.top_bar.pending_camera_jump = Some((u.pos.x, u.pos.y));
+                }
+                true
+            }
+            HudAction::IdleFactoriesClick => {
+                self.cycle_idle_factory();
                 true
             }
             _ => false,
@@ -1504,10 +1586,11 @@ impl PlaySession {
             None => String::new(),
         };
         let Some(a) = self.world.army(self.human_army) else {
-            return format!("FARust — {map_name} [{time}]{end_tag}");
+            return format!("{} — {map_name} [{time}]{end_tag}", crate::GAME_NAME);
         };
         format!(
-            "FARust — {map_name} [{time} {speed_tag}] | M {}/{} E {}/{} | Sel {}{end_tag}",
+            "{} — {map_name} [{time} {speed_tag}] | M {}/{} E {}/{} | Sel {}{end_tag}",
+            crate::GAME_NAME,
             a.mass / SCALE,
             a.mass_cap / SCALE,
             a.energy / SCALE,
@@ -1981,66 +2064,102 @@ pub(crate) fn build_skirmish_render_frame_ex(
             );
         }
 
-        // Phase 149: FA health bars — thin, anchored at the unit's drawn
-        // base (Phase 139 footprint), never wider than its projected width
-        // (Phase 140 pixel minimum kept), green/yellow/red, only for
-        // damaged or selected units. The Phase 142b code floated the bar
-        // a full sim radius above the base and sized it from that radius,
-        // so large structures got a wide bar floating over the building.
+        // Phase 149 / 172: FA health and shield bars — thin, army-coloured
+        // frame, green -> yellow -> red fill (zero specular so sunlight never
+        // washes bars to flat white), shield bar stacked directly above health,
+        // visible only for selected, damaged, or hovered units.
         let foot_w = world
             .catalog()
             .get(&u.type_id)
             .map(|t| (t.size[0] as f32 / scale) * render_scale)
             .unwrap_or_else(|| radius_m * 2.0);
         let bar = crate::readability::bar_layout(camera, [wx, wy, wz], viewport_h, foot_w);
-        if on_screen
+        let is_hover = hover_unit == Some(u.id);
+        let shield_damaged = u.shield_max_hp > 0 && u.shield_on && u.shield_hp < u.shield_max_hp;
+        let show_hp = on_screen
             && u.carried_by.is_none()
             && !hide_overlays
-            && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp)
-        {
-            let bar_y = wy + bar.y_offset;
+            && ((is_sel && draw_full_hp_sel_bars) || is_hover || u.hp < u.max_hp || shield_damaged);
+        // Phase 172: linear-light sRGB conversion so 3D health/shield/build bars stay
+        // rich and saturated under HDR lighting instead of washing out to pastel white.
+        let to_lin = |c: [f32; 3]| {
+            [c[0].clamp(0.0, 1.0).powf(2.2), c[1].clamp(0.0, 1.0).powf(2.2), c[2].clamp(0.0, 1.0).powf(2.2)]
+        };
+        let army_lin = to_lin([color[0], color[1], color[2]]);
+        let army_frame = [army_lin[0] * 0.85, army_lin[1] * 0.85, army_lin[2] * 0.85, 0.0];
+        let mut stack_y = wy + bar.y_offset;
+        if show_hp {
             let (bar_w, bar_h) = (bar.width, bar.height);
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
             // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
+            // Phase 172: linear-light colour + alpha = 0.0 (zero specular) keeps crisp FA hues.
             let hp = crate::colorblind::hud_palette().hp;
-            let hp_col = crate::colorblind::rgba(
-                if frac > 0.55 {
-                    hp[0]
-                } else if frac > 0.25 {
-                    hp[1]
-                } else {
-                    hp[2]
-                },
-                0.92,
-            );
+            let rgb = to_lin(if frac > 0.55 {
+                hp[0]
+            } else if frac >= 0.25 {
+                hp[1]
+            } else {
+                hp[2]
+            });
+            let hp_col = [rgb[0], rgb[1], rgb[2], 0.0];
             append_bar_billboard(
                 &mut out.verts,
                 &mut out.indices,
-                [wx, bar_y, wz],
+                [wx, stack_y, wz],
                 bar_w,
                 bar_h,
+                bar.frame_w,
+                bar.frame_h,
                 frac,
                 hp_col,
+                army_frame,
                 bar_right,
             );
+            stack_y += bar_h + bar.stack_gap;
+
+            if u.shield_max_hp > 0 {
+                let s_frac = (u.shield_hp as f32 / u.shield_max_hp.max(1) as f32).clamp(0.0, 1.0);
+                let s_rgb =
+                    to_lin(if u.shield_on && u.shield_hp > 0 { [0.22, 0.72, 0.98] } else { [0.36, 0.42, 0.50] });
+                let s_col = [s_rgb[0], s_rgb[1], s_rgb[2], 0.0];
+                append_bar_billboard(
+                    &mut out.verts,
+                    &mut out.indices,
+                    [wx, stack_y, wz],
+                    bar_w,
+                    bar.shield_height,
+                    bar.frame_w,
+                    bar.frame_h,
+                    s_frac,
+                    s_col,
+                    army_frame,
+                    bar_right,
+                );
+                stack_y += bar.shield_height + bar.stack_gap;
+            }
         }
 
         if let Some(ref job) = u.build {
-            let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-            // Phase 149: build bar follows the health bar's base anchor,
-            // stacked directly above it.
-            let bar_y = wy + bar.y_offset + bar.height + 0.14;
-            let bar_w = bar.width;
-            append_bar_billboard(
-                &mut out.verts,
-                &mut out.indices,
-                [wx, bar_y, wz],
-                bar_w,
-                bar.height,
-                prog,
-                [0.20, 0.85, 1.0, 0.15],
-                bar_right,
-            );
+            if on_screen && u.carried_by.is_none() && !hide_overlays {
+                let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
+                // Phase 149 / 172: build bar follows the health/shield stack above the base anchor.
+                let bar_y = if show_hp { stack_y } else { wy + bar.y_offset + bar.height + bar.stack_gap };
+                let bar_w = bar.width;
+                let b_rgb = to_lin([0.18, 0.76, 0.92]);
+                append_bar_billboard(
+                    &mut out.verts,
+                    &mut out.indices,
+                    [wx, bar_y, wz],
+                    bar_w,
+                    bar.height,
+                    bar.frame_w,
+                    bar.frame_h,
+                    prog,
+                    [b_rgb[0], b_rgb[1], b_rgb[2], 0.0],
+                    army_frame,
+                    bar_right,
+                );
+            }
             if (u.role.is_builder() || u.role.is_factory()) && !view.has_effect_library() {
                 let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
                     (wx, wz)
@@ -2298,19 +2417,22 @@ pub(crate) fn append_ring(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // geometry helper: target buffers, placement, fill and the facing axis
+#[allow(clippy::too_many_arguments)] // geometry helper: target buffers, placement, frame, fill and the facing axis
 fn append_bar_billboard(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
     center: [f32; 3],
     width: f32,
     height: f32,
+    frame_w: f32,
+    frame_h: f32,
     fill_frac: f32,
     fill_color: [f32; 4],
+    frame_color: [f32; 4],
     right: [f32; 3],
 ) {
-    // Phase 140: the bar spans `right` (the camera's horizontal axis) so it never shows edge on;
-    // the fill sits a hair toward the camera.
+    // Phase 140 / 172: the bar spans `right` (the camera's horizontal axis) so it never shows
+    // edge on; layers sit front-to-back along the camera direction: army frame -> dark track -> fill.
     let at = |s: f32, y: f32, toward: f32| {
         [center[0] + right[0] * s - right[2] * toward, center[1] + y, center[2] + right[2] * s + right[0] * toward]
     };
@@ -2318,8 +2440,28 @@ fn append_bar_billboard(
     let sf = s0 + width * fill_frac.clamp(0.0, 1.0);
     let n = [0.0, 1.0, 0.0];
 
-    // Phase 142b: dark backing so the thin fill reads against any terrain.
-    let bg = [0.05, 0.06, 0.08, 0.55];
+    // Army-coloured outer frame (1 px thick, zero specular).
+    let fr = verts.len() as u32;
+    verts.extend_from_slice(&[
+        GpuVertex { position: at(s0 - frame_w, -frame_h, -0.03), normal: n, uv: [0.5, 0.5], color: frame_color },
+        GpuVertex { position: at(s1 + frame_w, -frame_h, -0.03), normal: n, uv: [0.5, 0.5], color: frame_color },
+        GpuVertex {
+            position: at(s1 + frame_w, height + frame_h, -0.03),
+            normal: n,
+            uv: [0.5, 0.5],
+            color: frame_color,
+        },
+        GpuVertex {
+            position: at(s0 - frame_w, height + frame_h, -0.03),
+            normal: n,
+            uv: [0.5, 0.5],
+            color: frame_color,
+        },
+    ]);
+    indices.extend_from_slice(&[fr, fr + 1, fr + 2, fr, fr + 2, fr + 3]);
+
+    // Dark interior backing so the thin fill reads against any terrain (linear dark, zero specular).
+    let bg = [0.004, 0.007, 0.012, 0.0];
     let b = verts.len() as u32;
     verts.extend_from_slice(&[
         GpuVertex { position: at(s0, 0.0, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
@@ -2958,7 +3100,9 @@ pub(crate) fn upload_hud_icons(
         (crate::dds_decode::RgbaImage { width: 1024, height: 64, pixels: vec![0u8; 1024 * 64 * 4] }, Vec::new())
     });
     let found: std::collections::HashSet<&str> = base.1.iter().map(String::as_str).collect();
+    crate::hud_alerts::load_fa_top_bar_metrics(game_dir);
     let mut extra = crate::command_card::order_icons(game_dir);
+    extra.extend(crate::command_card::hud_top_icons(game_dir));
     // Phase 149: symbol tiles for content factions (and for every faction
     // with the panel-symbols option); the pale mesh silhouettes are gone.
     // FA unit pictures stay for FA factions by default, even where the
@@ -3565,7 +3709,7 @@ impl PlayApp {
         let attrs = Window::default_attributes()
             .with_title(title)
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
-        let attrs = crate::settings::apply_window_attrs(attrs);
+        let attrs = crate::branding::apply_window_attrs(crate::settings::apply_window_attrs(attrs));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
         crate::settings::set_ui_dpi(window.scale_factor());
 
@@ -4071,6 +4215,26 @@ impl PlayApp {
                 st.window.request_redraw();
                 return;
             }
+            KA::FactoryGroup(digit) => {
+                self.session.factory_group_press(crate::controls::digit_slot(digit));
+                ui_changed = true;
+            }
+            KA::CopyQueue => {
+                if crate::settings::faf_copy_paste() {
+                    self.session.copy_queue();
+                } else {
+                    self.session.status_banner = crate::loc::tr("ui.opt.faf_copy", "FAF Queue Copy/Paste");
+                }
+                ui_changed = true;
+            }
+            KA::PasteQueue => {
+                if crate::settings::faf_copy_paste() {
+                    self.session.paste_queue();
+                } else {
+                    self.session.status_banner = crate::loc::tr("ui.opt.faf_copy", "FAF Queue Copy/Paste");
+                }
+                ui_changed = true;
+            }
             KA::SelectAcu => {
                 self.session.select_commander();
                 ui_changed = true;
@@ -4120,6 +4284,26 @@ impl PlayApp {
                 self.center_on_selection_or_commander();
                 return;
             }
+            KA::JumpLastAlert => {
+                if let Some(pos) = self.session.alerts.last_jump_target() {
+                    self.session.top_bar.pending_camera_jump = Some(pos);
+                    if let Some(st) = self.state.as_mut() {
+                        let wx = (pos.0 as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_width);
+                        let wz = (pos.1 as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_height);
+                        let wy = sample_terrain_y(&self.map.scmap, wx, wz);
+                        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                        self.session.top_bar.pending_camera_jump = None;
+                        self.session.caster.follow = None;
+                        st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+                        st.smooth_cam
+                            .step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
+                        st.resources.update_camera(&st.queue, &st.camera);
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                    }
+                }
+                return;
+            }
             KA::IdleEngineer => {
                 if self.session.cycle_idle_engineer().is_some() {
                     self.center_on_selection_or_commander();
@@ -4150,6 +4334,14 @@ impl PlayApp {
             }
             KA::CasterFollow => {
                 self.session.toggle_follow();
+                ui_changed = true;
+            }
+            KA::CasterPreset => {
+                self.session.cycle_caster_preset();
+                ui_changed = true;
+            }
+            KA::CasterPresetSave => {
+                self.session.save_caster_preset();
                 ui_changed = true;
             }
             KA::CasterFollowNext => {
@@ -4465,6 +4657,16 @@ impl ApplicationHandler for PlayApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Phase 147: background playtest writers finish into toasts.
         self.poll_playtest_jobs();
+        // Phase 170: notices posted to the shared toast queue show on the match HUD too.
+        if let Ok(q) = crate::ui_kit::toasts().lock() {
+            for t in q.since(&mut self.session.toast_seen) {
+                self.session.toasts.push(crate::achievements::Toast {
+                    name: t.text,
+                    description: String::new(),
+                    born: Instant::now(),
+                });
+            }
+        }
         // Phase 100: queued enhancements go out when the unit is free.
         self.session.pump_enh_queue();
         if let Some(st) = self.state.as_ref() {
@@ -4511,9 +4713,17 @@ impl ApplicationHandler for PlayApp {
             event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
-        if let Some((mx, mz)) = self.session.ui.replay.as_mut().and_then(|r| r.camera_jump.take()) {
-            let wx = mx as f32 / SCALE as f32;
-            let wz = mz as f32 / SCALE as f32;
+        if let Some((mx, mz)) = self
+            .session
+            .ui
+            .replay
+            .as_mut()
+            .and_then(|r| r.camera_jump.take())
+            .or_else(|| self.session.top_bar.pending_camera_jump.take())
+        {
+            self.session.caster.follow = None;
+            let wx = (mx as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_width);
+            let wz = (mz as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_height);
             let wy = sample_terrain_y(&self.map.scmap, wx, wz);
             let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
             st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
@@ -4720,6 +4930,7 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::ModifiersChanged(mods) => {
                 st.modifiers = mods.state();
                 self.session.ui.ctrl_held = st.modifiers.control_key();
+                self.session.ui.alt_held = st.modifiers.alt_key();
                 let shift = st.modifiers.shift_key();
                 if self.session.ui.shift_held != shift {
                     self.session.ui.shift_held = shift;
@@ -5212,7 +5423,12 @@ impl ApplicationHandler for PlayApp {
                                         world_xz,
                                         pick_r,
                                     ) {
-                                        self.session.select_box(world_f32_to_milli(start_hit), world_xz, shift);
+                                        self.session.select_box_ex(
+                                            world_f32_to_milli(start_hit),
+                                            world_xz,
+                                            shift,
+                                            st.modifiers.alt_key(),
+                                        );
                                     }
                                     self.session.latency_probe.end_input(self.session.selected.len());
                                     crate::audio_play::pump_immediate_acks(&mut self.session);
@@ -5289,7 +5505,24 @@ impl ApplicationHandler for PlayApp {
                                         self.session
                                             .latency_probe
                                             .begin_input(crate::pending_orders::ProbeKind::Other, st.frame_index);
-                                        self.session.issue_area_command(c, e, shift);
+                                        // Phase 173: FAF area attack/move in attack/move mode.
+                                        let mode = self.session.current_order_mode();
+                                        if crate::settings::faf_area_orders()
+                                            && (self.session.attack_move_mode
+                                                || matches!(
+                                                    mode,
+                                                    Some(
+                                                        crate::command_card::OrderKind::Attack
+                                                            | crate::command_card::OrderKind::Move
+                                                    )
+                                                ))
+                                        {
+                                            let attack = self.session.attack_move_mode
+                                                || mode == Some(crate::command_card::OrderKind::Attack);
+                                            self.session.issue_area_attack_move(c, e, attack, shift);
+                                        } else {
+                                            self.session.issue_area_command(c, e, shift);
+                                        }
                                         self.session.latency_probe.end_input(self.session.selected.len());
                                         crate::audio_play::pump_immediate_acks(&mut self.session);
                                     }
@@ -5316,6 +5549,14 @@ impl ApplicationHandler for PlayApp {
                                     crate::pending_orders::ProbeKind::OrderMove
                                 };
                                 self.session.latency_probe.begin_input(pkind, st.frame_index);
+                                // Phase 173: Shift+RMB on a waypoint = delete (split out).
+                                if shift && self.session.waypoint_at(world_f32_to_milli(hit), pick_r).is_some() {
+                                    self.session.try_delete_waypoint(world_f32_to_milli(hit));
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    st.dirty_dynamic = true;
+                                    st.window.request_redraw();
+                                    return;
+                                }
                                 // Phase 143: unit targets resolve on screen first.
                                 if !self.session.issue_right_click_screen(
                                     &st.camera,
@@ -5501,11 +5742,21 @@ impl ApplicationHandler for PlayApp {
                     (Some(OK::Reclaim), _) => CI::Grab,
                     (None, true) => CI::Cell,
                     (Some(_), _) => CI::Default,
-                    // Phase 143: cursor follows the hovered right-click target.
+                    // Phase 143 + 173: hovered target / reclaimable wreck or prop.
                     (None, false) => match self.session.hover_context() {
                         crate::controls::HoverContext::Attack => CI::Crosshair,
                         crate::controls::HoverContext::Repair | crate::controls::HoverContext::Assist => CI::Copy,
-                        crate::controls::HoverContext::None => CI::Default,
+                        crate::controls::HoverContext::None => {
+                            let reclaim = self.session.hover_world.is_some_and(|h| {
+                                self.session
+                                    .reclaim_hover_at((
+                                        (h[0] as f64 * SCALE as f64).round() as i64,
+                                        (h[2] as f64 * SCALE as f64).round() as i64,
+                                    ))
+                                    .is_some()
+                            });
+                            if reclaim { CI::Grab } else { CI::Default }
+                        }
                     },
                 };
                 if want != st.cursor_icon {

@@ -1,0 +1,16 @@
+# Scrap Siege: all players together against six quick Cybran waves from the map edges.
+mode scrap_siege "Scrap Siege"
+describe "All players team up against six quick waves from the map edges. Destroy every wave (or hold out for 15 minutes) to win."
+victory assassination
+players allied
+wave_army "Scrap Horde" faction cybran
+spawn edges
+per_player
+wave 1:30 scout x2
+wave 3:00 tank x3
+wave 4:30 tank x3 artillery x1
+wave 6:00 tank x4 scout x2
+wave 7:30 t2 x2 tank x2
+wave 9:00 t2 x3 artillery x2
+survive waves
+survive 15:00

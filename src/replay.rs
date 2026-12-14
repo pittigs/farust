@@ -10,7 +10,8 @@
 //! v5 (Phase 29) adds the sim rules version, v6 (Phase 48) the mission script, v7 (Phase 96)
 //! the recording build's identity (legacy playback, see [`crate::legacy`]), v8 (Phase 103)
 //! the share condition after the unit cap, the game mode source after the build, and up to
-//! 16 armies.
+//! 16 armies. v9 (Phase 104) adds session kind + perspective; v10 (Phase 134) adds the
+//! per-army Nemesis setups. All versions are readable; pre-v10 files mean "no Nemesis".
 
 use std::fs;
 use std::path::Path;
@@ -36,7 +37,9 @@ pub const REPLAY_VERSION_V7: u32 = 7;
 /// Phase 103: share condition, game mode source, up to 16 armies.
 pub const REPLAY_VERSION_V8: u32 = 8;
 /// Phase 104: session kind + perspective army (achievements are recomputed from replays).
-pub const REPLAY_VERSION: u32 = 9;
+pub const REPLAY_VERSION_V9: u32 = 9;
+/// Phase 134: per-army Nemesis setup (model snapshot + bandit plan + seed).
+pub const REPLAY_VERSION: u32 = 10;
 pub const CHECKPOINT_INTERVAL: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +63,24 @@ pub struct ReplayHeader {
     pub session: SessionKind,
     /// Phase 104: the recording player's army (`None` for spectators / headless runs).
     pub perspective: Option<ArmyId>,
+    /// Phase 134: Nemesis setups of the match's AI armies (header v10; empty
+    /// before). Match setup only — the sim never reads it; it lets a Nemesis
+    /// game be reconstructed (predictor + bandit pick) without the local
+    /// `<data>/nemesis/` files.
+    pub nemesis: Vec<NemesisEntry>,
+}
+
+/// Phase 134: one army's Nemesis match setup, recorded in the replay header:
+/// the full player-model snapshot blob the predictor started from
+/// (`PlayerModel::to_bytes`), the bandit-chosen plan, the bandit seed that
+/// produced the pick, and the bandit context key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NemesisEntry {
+    pub army: ArmyId,
+    pub plan: String,
+    pub seed: u64,
+    pub context: String,
+    pub model: Vec<u8>,
 }
 
 /// Phase 104: the session a replay was recorded in (never read by the sim; achievements use it).
@@ -220,6 +241,7 @@ impl ReplayRecorder {
                 mode: None,
                 session: SessionKind::Unknown,
                 perspective: None,
+                nemesis: Vec::new(),
             },
             commands: Vec::new(),
             checkpoints: Vec::new(),
@@ -250,6 +272,11 @@ impl ReplayRecorder {
     pub fn set_session(&mut self, session: SessionKind, perspective: Option<ArmyId>) {
         self.header.session = session;
         self.header.perspective = perspective;
+    }
+
+    /// Phase 134: record the Nemesis setups the match's AIs play with.
+    pub fn set_nemesis(&mut self, nemesis: Vec<NemesisEntry>) {
+        self.header.nemesis = nemesis;
     }
 
     /// Phase 103: a recorder for `world` at tick 0 — its armies, mods, options, mission and mode.
@@ -781,6 +808,15 @@ impl Replay {
         }
         out.push(self.header.session.code());
         out.push(self.header.perspective.unwrap_or(u8::MAX));
+        out.extend_from_slice(&(self.header.nemesis.len() as u32).to_le_bytes());
+        for n in &self.header.nemesis {
+            out.push(n.army);
+            write_str(&mut out, &n.plan);
+            out.extend_from_slice(&n.seed.to_le_bytes());
+            write_str(&mut out, &n.context);
+            out.extend_from_slice(&(n.model.len() as u32).to_le_bytes());
+            out.extend_from_slice(&n.model);
+        }
         out.extend_from_slice(&(self.commands.len() as u32).to_le_bytes());
         for c in &self.commands {
             out.extend_from_slice(&c.tick.to_le_bytes());
@@ -850,7 +886,7 @@ impl Replay {
         } else {
             None
         };
-        let (session, perspective) = if ver >= REPLAY_VERSION {
+        let (session, perspective) = if ver >= REPLAY_VERSION_V9 {
             let c = read_u8(data, &mut pos)?;
             let session = SessionKind::from_code(c).ok_or_else(|| format!("unknown session kind {c}"))?;
             let p = read_u8(data, &mut pos)?;
@@ -860,6 +896,33 @@ impl Replay {
             (session, (p != u8::MAX).then_some(p))
         } else {
             (SessionKind::Unknown, None)
+        };
+        let nemesis = if ver >= REPLAY_VERSION {
+            let n = read_u32(data, &mut pos)? as usize;
+            if n > n_armies {
+                return Err(format!("invalid replay nemesis count {n}"));
+            }
+            let mut out = Vec::with_capacity(n);
+            for _ in 0..n {
+                let army = read_u8(data, &mut pos)?;
+                if usize::from(army) >= n_armies {
+                    return Err(format!("replay nemesis army {army} out of range"));
+                }
+                let plan = read_str(data, &mut pos)?;
+                let seed = read_u64(data, &mut pos)?;
+                let context = read_str(data, &mut pos)?;
+                let mlen = read_u32(data, &mut pos)? as usize;
+                let end = pos
+                    .checked_add(mlen)
+                    .filter(|&e| e <= data.len())
+                    .ok_or_else(|| "truncated nemesis model in replay".to_string())?;
+                let model = data[pos..end].to_vec();
+                pos = end;
+                out.push(NemesisEntry { army, plan, seed, context, model });
+            }
+            out
+        } else {
+            Vec::new()
         };
         let n_cmds = read_u32(data, &mut pos)? as usize;
         let mut commands = Vec::with_capacity(bounded_capacity(n_cmds, data, pos, 14));
@@ -891,6 +954,7 @@ impl Replay {
                 mode,
                 session,
                 perspective,
+                nemesis,
             },
             commands,
             checkpoints,
@@ -1112,6 +1176,58 @@ mod tests {
             assert_eq!(&dec, c);
         }
         assert_eq!(pos, buf.len());
+    }
+
+    #[test]
+    fn nemesis_header_v10_roundtrips_and_v9_stays_readable() {
+        let setups = (0..2).map(|i| ArmySetup { name: format!("A{i}"), faction: 0, start: (0, 0), team: i }).collect();
+        let mut rec = ReplayRecorder::new("SCMP_001", 3, setups);
+        rec.set_nemesis(vec![NemesisEntry {
+            army: 1,
+            plan: "raid-heavy".into(),
+            seed: 0x1345,
+            context: "c0:t1:a2".into(),
+            model: b"FARNEM1\nprofile Tester\nend\n".to_vec(),
+        }]);
+        let r =
+            Replay { header: rec.header.clone(), commands: vec![], checkpoints: vec![], final_tick: 0, final_hash: 0 };
+        let bytes = r.to_bytes();
+        assert_eq!(&bytes[8..12], &REPLAY_VERSION.to_le_bytes(), "new replays are header v10");
+        let back = Replay::from_bytes(&bytes).unwrap();
+        assert_eq!(back.header.nemesis, r.header.nemesis, "snapshot + plan + seed + context round-trip");
+
+        // The same replay encoded as header v9 (no nemesis section) still parses.
+        let mut v9 = Vec::new();
+        v9.extend_from_slice(REPLAY_MAGIC);
+        v9.extend_from_slice(&REPLAY_VERSION_V9.to_le_bytes());
+        write_str(&mut v9, &r.header.map_id);
+        v9.extend_from_slice(&r.header.seed.to_le_bytes());
+        v9.extend_from_slice(&(r.header.setups.len() as u32).to_le_bytes());
+        for s in &r.header.setups {
+            write_str(&mut v9, &s.name);
+            v9.extend_from_slice(&(s.faction as u32).to_le_bytes());
+            v9.extend_from_slice(&s.start.0.to_le_bytes());
+            v9.extend_from_slice(&s.start.1.to_le_bytes());
+            v9.push(s.team);
+        }
+        v9.push(r.header.options.victory.code());
+        v9.extend_from_slice(&r.header.options.unit_cap.to_le_bytes());
+        v9.push(r.header.options.share.code());
+        crate::mods::encode_identities(&mut v9, &r.header.mods);
+        v9.extend_from_slice(&r.header.rules.to_le_bytes());
+        v9.push(0);
+        write_str(&mut v9, &r.header.build);
+        v9.push(0);
+        v9.push(r.header.session.code());
+        v9.push(r.header.perspective.unwrap_or(u8::MAX));
+        v9.extend_from_slice(&0u32.to_le_bytes());
+        v9.extend_from_slice(&0u32.to_le_bytes());
+        v9.extend_from_slice(&0u64.to_le_bytes());
+        v9.extend_from_slice(&0u64.to_le_bytes());
+        let old = Replay::from_bytes(&v9).unwrap();
+        assert!(old.header.nemesis.is_empty(), "v9 means no Nemesis setup");
+        assert_eq!(old.header.map_id, r.header.map_id);
+        assert_eq!(old.header.rules, r.header.rules);
     }
 
     #[test]

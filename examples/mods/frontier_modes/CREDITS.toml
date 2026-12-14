@@ -1,0 +1,10 @@
+# Per-file credits: every shipped file must match a `paths` glob of an [[asset]].
+
+[[asset]]
+paths = ["modes/**"]
+title = "Blitz Hill and Scrap Siege game modes"
+authors = ["farust examples"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = false

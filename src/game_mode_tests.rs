@@ -522,7 +522,10 @@ fn phase103_exit_modes_on_fa_data() {
             // catch-up): games got decisive earlier — re-sweep seeds 1-8: the hill decides
             // only on seed 2 (commander kills at 5 485–9 799 elsewhere); players survive
             // 5 / 8 (seeds 1, 4, 7 fall to the waves).
-            let mut w = build_world(cat.clone(), &map, s.clone(), 2, options, Some(&mode)).unwrap();
+            // Seed 6 since rules 31 (Phase 152: proportional stalls, armour, Overcharge pause):
+            // re-sweep seeds 1-8: the hill decides on seeds 6, 7, 8 (commander kills at
+            // 5 973–9 230 elsewhere); players survive 7 / 8 (seed 4 falls to the waves).
+            let mut w = build_world(cat.clone(), &map, s.clone(), 6, options, Some(&mode)).unwrap();
             if threads > 1 {
                 w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
             }

@@ -542,7 +542,7 @@ pub fn campaign_voice_report(game_dir: &Path) -> Vec<OpVoiceReport> {
         .collect()
 }
 
-/// Phase 129: original-audio coverage of the Frontier Rift faction mini-campaign against ONLY
+/// Phase 129: original-audio coverage of the Convergence faction mini-campaign against ONLY
 /// the original `farust-content` WAV library (never FA `.xsb`/`.xwb` banks).
 pub fn faction_campaign_voice_report() -> Vec<OpVoiceReport> {
     let mut banks = crate::xact::CueLibrary::empty();

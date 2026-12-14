@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Frontier Rift
+GenericName=Real-time strategy game
+Comment=Real-time strategy game. Requires your own copy of Supreme Commander: Forged Alliance
+Exec=farust
+Icon=eu.frontierrift.FrontierRift
+StartupWMClass=eu.frontierrift.FrontierRift
+Terminal=false
+Categories=Game;StrategyGame;
+Keywords=RTS;Strategy;Forged Alliance;Supreme Commander;

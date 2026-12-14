@@ -17,6 +17,7 @@
 //! 1. score (win 3, draw 1, loss 0; a bye scores 3),
 //! 2. Buchholz (sum of the scores of every opponent faced so far),
 //! 3. seed (entry order).
+//!
 //! Pairing walks the sorted list top-down and pairs each unpaired player with the
 //! highest unpaired player they have not faced yet; if only previous opponents remain,
 //! the highest of those is taken (a rematch is unavoidable). With an odd field the
@@ -316,6 +317,7 @@ impl TMatch {
     pub fn involves(&self, name: &str) -> bool {
         self.a.as_deref() == Some(name) || self.b.as_deref() == Some(name)
     }
+    #[cfg(test)]
     pub fn opponent(&self, name: &str) -> Option<&str> {
         if self.a.as_deref() == Some(name) {
             self.b.as_deref()
@@ -627,10 +629,10 @@ impl Tournament {
             let wr = w_rounds[(r - 1) as usize].clone();
             let count = wr.len();
             let mut cur = Vec::new();
-            for i in 0..count {
+            for &w in wr.iter().take(count) {
                 let idx = self.push_match('L', lb_round_no);
                 cur.push(idx);
-                self.loser_next[wr[i]] = Some((idx, false));
+                self.loser_next[w] = Some((idx, false));
             }
             for (i, &p) in lb_prev.iter().enumerate() {
                 self.winner_next[p] = Some((cur[i], true));
@@ -743,11 +745,10 @@ impl Tournament {
         if m.bracket == 'G' && m.round == 1 {
             if let Some(w) = &m.winner
                 && m.b.as_deref() == Some(w.as_str())
+                && let Some(g2) = self.matches.iter().position(|x| x.bracket == 'G' && x.round == 2)
             {
-                if let Some(g2) = self.matches.iter().position(|x| x.bracket == 'G' && x.round == 2) {
-                    self.set_slot(g2, true, m.a.clone());
-                    self.set_slot(g2, false, m.b.clone());
-                }
+                self.set_slot(g2, true, m.a.clone());
+                self.set_slot(g2, false, m.b.clone());
             }
             return;
         }
@@ -1137,6 +1138,7 @@ fn mix_seed(base: u64, tourney: u64, match_id: u32) -> u64 {
 impl Tournament {
     /// Persistence wiring (rendezvous store): the feeder graph and Swiss bookkeeping
     /// that cannot be derived from the visible match list.
+    #[allow(clippy::type_complexity)]
     pub fn wiring(&self) -> (Vec<Option<Slot>>, Vec<Option<Slot>>, Vec<(String, String)>, Vec<String>) {
         (self.winner_next.clone(), self.loser_next.clone(), self.swiss_history.clone(), self.swiss_byes.clone())
     }

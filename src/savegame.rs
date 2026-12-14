@@ -56,8 +56,9 @@ pub fn data_dir(kind: &str) -> PathBuf {
     if let Some(d) = std::env::var_os("FARUST_DATA_DIR") {
         return PathBuf::from(d).join(kind);
     }
+    // Phase 177: never the checkout's `fa-unpack/` in test builds (the sandboxed data home).
     let local = Path::new("fa-unpack");
-    if local.is_dir() {
+    if !cfg!(test) && local.is_dir() {
         return local.join(kind);
     }
     crate::platform::data_home().join("farust").join(kind)
@@ -129,6 +130,8 @@ pub struct MatchRecorder {
     pub replay_path: Option<PathBuf>,
     /// `(tick, commands)` at the last automatic replay write (avoids rewriting unchanged files).
     pub written: Option<(u64, usize)>,
+    /// Phase 134: Nemesis setups of the match's AI armies, copied into the replay header.
+    pub nemesis: Vec<crate::replay::NemesisEntry>,
 }
 
 impl MatchRecorder {
@@ -160,6 +163,7 @@ impl MatchRecorder {
     pub fn to_replay(&self, map_id: &str, world: &Skirmish) -> Replay {
         // Phase 103: options, mission and game mode as the world runs them.
         let mut rec = ReplayRecorder::for_world(map_id, world);
+        rec.set_nemesis(self.nemesis.clone());
         let now = world.tick();
         for (tick, army, cmd) in self.commands.iter().filter(|c| c.0 < now) {
             rec.record(*tick, *army, cmd);
@@ -399,6 +403,7 @@ impl SaveGame {
             from_net: self.from_net,
             replay_path: None,
             written: None,
+            nemesis: self.replay.header.nemesis.clone(),
         };
         rec.checkpoints.retain(|c| c.0 <= self.replay.final_tick);
         s.status_banner = format!("LOADING {}", self.label);

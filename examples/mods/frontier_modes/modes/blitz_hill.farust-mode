@@ -1,0 +1,9 @@
+# Blitz Hill: a short king of the hill. 2 points per second on a small central hill,
+# first to 240 wins; after 12 minutes the team with more points wins.
+mode blitz_hill "Blitz Hill"
+describe "Hold the small hill at the map centre: 2 points per second, first to 240 points wins (or the most points after 12 minutes)."
+victory assassination
+hill center radius 30
+hill_points 2
+hill_target 240
+time_limit 12:00

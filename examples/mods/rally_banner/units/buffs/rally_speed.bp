@@ -1,0 +1,11 @@
+-- Applied by the Banner Bearer's aura every second; lasts 2 s so it never lapses in range.
+BuffBlueprint {
+    Name = 'RallySpeed',
+    BuffType = 'RALLYSPEED',
+    Stacks = 'REPLACE',
+    Duration = 2,
+    Affects = {
+        MoveMult = { Mult = 1.25 },
+        Regen = { Add = 3 },
+    },
+}

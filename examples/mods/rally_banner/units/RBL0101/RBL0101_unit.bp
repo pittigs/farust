@@ -1,0 +1,56 @@
+-- Banner Bearer (RBL0101): every ability below is data; see docs/modding/ability-mods.md.
+UnitBlueprint {
+    BlueprintId = 'RBL0101',
+    Description = 'Banner Bearer',
+    General = { UnitName = 'Banner Bearer', TechLevel = 'RULEUTL_Basic' },
+    Categories = { 'SELECTABLE', 'UEF', 'TECH1', 'MOBILE', 'LAND', 'DIRECTFIRE',
+                   'VISIBLETORECON', 'RECLAIMABLE', 'BUILTBYTIER1FACTORY' },
+    Defense = { MaxHealth = 600, Health = 600, RegenRate = 1, ArmorType = 'Normal' },
+    Economy = {
+        BuildCostMass = 90, BuildCostEnergy = 450, BuildTime = 400, BuildRate = 10,
+        -- Teleport cost: 450 E x 0.5 = 225 E, charged over 225 x 0.02 = 4.5 s; at most 120 away.
+        TeleportEnergyMod = 0.5, TeleportMassMod = 0, TeleportTimeMod = 0.02, TeleportMaxRange = 120,
+    },
+    Intel = { VisionRadius = 24 },
+    Physics = { MotionType = 'RULEUMT_Land', MaxSpeed = 2.8, MaxAcceleration = 2.8, TurnRate = 90 },
+    SizeX = 0.6, SizeY = 0.6, SizeZ = 0.9,
+    Weapon = {
+        {
+            Label = 'Cannon',
+            Damage = 20, DamageRadius = 0, DamageType = 'Normal',
+            RateOfFire = 1, MaxRadius = 20, MuzzleVelocity = 30,
+            FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed', Water = 'Land|Water|Seabed' },
+            RangeCategory = 'UWRC_DirectFire', WeaponCategory = 'Direct Fire',
+        },
+        {
+            -- Only exists while the Overdrive enhancement is installed.
+            Label = 'Lance',
+            EnabledByEnhancement = 'Overdrive',
+            Damage = 40, MaxRadius = 24, RateOfFire = 0.5, BeamLifetime = 0.2,
+            FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed' },
+            RangeCategory = 'UWRC_DirectFire', WeaponCategory = 'Direct Fire',
+        },
+    },
+    -- Always on: own land units within 15 get RallySpeed every second (not the bearer itself).
+    Aura = { Radius = 15, Period = 1, Categories = 'LAND', Buffs = { 'RallySpeed' } },
+    Enhancements = {
+        Slots = { Back = {}, LCH = {}, RCH = {} },
+        Overdrive = {
+            Name = 'Overdrive Core', Slot = 'RCH',
+            BuildCostMass = 60, BuildCostEnergy = 600, BuildTime = 60,
+            Buffs = { 'BannerOverdrive' },
+        },
+        Bulwark = {
+            Name = 'Bulwark Dome', Slot = 'LCH',
+            BuildCostMass = 80, BuildCostEnergy = 800, BuildTime = 80,
+            ShieldMaxHealth = 800, ShieldSize = 14, ShieldRegenRate = 20,
+            ShieldRechargeTime = 10, ShieldRegenStartTime = 2,
+            MaintenanceConsumptionPerSecondEnergy = 15,
+        },
+        JumpDrive = {
+            Name = 'Jump Drive', Slot = 'Back',
+            BuildCostMass = 50, BuildCostEnergy = 500, BuildTime = 50,
+            CommandCaps = { RULEUCC_Teleport = true },
+        },
+    },
+}

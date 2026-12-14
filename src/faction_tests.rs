@@ -628,3 +628,24 @@ fn phase128_faction_lore_themes_and_original_voices() {
     assert_ne!(bloom.border_outer, lattice.border_outer);
     assert_ne!(rustborn.border_outer, lattice.border_outer);
 }
+
+/// Phase 177: packaged builds find the content package next to the executable, under the
+/// prefix's `share/farust` (AppImage / Flatpak) and in a macOS bundle's `Resources`; the
+/// checkout still works for development.
+#[test]
+fn content_package_is_found_next_to_the_executable_and_in_share_dirs() {
+    let near = content_dirs_near_exe(Path::new("/app/bin"));
+    assert_eq!(near[0], Path::new("/app/bin/content/farust-content"));
+    assert_eq!(near[1], Path::new("/app/share/farust/content/farust-content"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(near[2], Path::new("/app/Resources/content/farust-content"));
+    } else {
+        assert_eq!(near.len(), 2);
+    }
+    let all = content_dir_candidates();
+    let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    assert!(all.contains(&exe_dir.join("content").join("farust-content")), "{all:?}");
+    // The checkout's package is found (the tests run from the repository).
+    let found = default_content_dir().expect("content/farust-content in the checkout");
+    assert!(found.join("mod_info.lua").is_file());
+}

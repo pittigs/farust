@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>farust — Ingame HUD mockups</title>
+<style>
+:root{--bg:#0c0f12;--panel:rgba(13,18,22,.92);--panel2:rgba(20,27,32,.94);--line:#3a4a52;--line2:#5b707c;--txt:#e8eef0;--dim:#9fb0b8;--faint:#6d828c;--cyan:#39c2d7;--teal:#2dd4bf;--mass:#63d471;--energy:#f2c94c;--red:#ef6351;--amber:#f0a832;--radius:6px;--font:"Segoe UI",system-ui,sans-serif;--mono:"Cascadia Mono",Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--font)}
+header{padding:20px 22px 14px;max-width:1180px;margin:0 auto}
+h1{font-size:22px;margin:0 0 4px;font-weight:650;letter-spacing:.2px}header p{margin:0;color:var(--dim);font-size:13.5px;line-height:1.5;max-width:760px}
+main{max-width:1180px;margin:0 auto;padding:0 22px 28px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:16px 0 12px}
+/* Liquid Glass / Frosted Ice finishes — applied to every HUD surface in the stage */
+body.glass .stage .pod,body.glass .stage .topstrip,body.glass .stage .clockpod,body.glass .stage .score,body.glass .stage .objectives,body.glass .stage .build,body.glass .stage .orders,body.glass .stage .rail,body.glass .stage .emptyhint{background:linear-gradient(135deg,rgba(255,255,255,.28),rgba(140,190,215,.18) 45%,rgba(16,30,40,.42));border-color:rgba(255,255,255,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 -1px 0 rgba(255,255,255,.12),0 8px 28px rgba(0,10,20,.35);backdrop-filter:blur(14px) saturate(1.5);-webkit-backdrop-filter:blur(14px) saturate(1.5);border-radius:14px}
+body.glass .stage .dock{background:linear-gradient(135deg,rgba(255,255,255,.26),rgba(140,190,215,.16) 50%,rgba(14,28,38,.45));border-color:rgba(255,255,255,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 10px 32px rgba(0,10,20,.4);backdrop-filter:blur(14px) saturate(1.5);-webkit-backdrop-filter:blur(14px) saturate(1.5);border-radius:16px}
+body.glass .stage .unit{background:transparent}
+body.glass .stage .tile{background:rgba(255,255,255,.13);border-color:rgba(255,255,255,.32);box-shadow:inset 0 1px 0 rgba(255,255,255,.35);border-radius:9px;color:#eef8fc}
+body.glass .stage .chip{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.3);color:#e6f2f7}
+body.glass .stage{text-shadow:0 1px 3px rgba(0,15,25,.65)}
+body.glass .stage .lbl,body.glass .stage .stats,body.glass .stage .sub{color:#cfe2ea}
+body.frost .stage .pod,body.frost .stage .topstrip,body.frost .stage .clockpod,body.frost .stage .score,body.frost .stage .objectives,body.frost .stage .build,body.frost .stage .orders,body.frost .stage .rail,body.frost .stage .emptyhint{background:linear-gradient(150deg,rgba(240,250,255,.42),rgba(190,225,245,.20) 55%,rgba(150,200,235,.24));border-color:rgba(255,255,255,.65);backdrop-filter:blur(20px) saturate(1.25) brightness(1.12);-webkit-backdrop-filter:blur(20px) saturate(1.25) brightness(1.12)}
+body.frost .stage .dock{background:linear-gradient(150deg,rgba(240,250,255,.40),rgba(185,222,245,.18) 55%,rgba(145,198,235,.22));border-color:rgba(255,255,255,.6);backdrop-filter:blur(20px) saturate(1.25) brightness(1.12);-webkit-backdrop-filter:blur(20px) saturate(1.25) brightness(1.12)}
+body.frost .stage{color:#f4fbff}
+.card{text-align:left;background:#131a1f;border:1px solid var(--line);border-radius:8px;padding:12px 12px 10px;color:var(--txt);cursor:pointer;font-family:var(--font)}
+.card:hover{border-color:var(--line2)}.card[aria-pressed="true"]{border-color:var(--cyan);box-shadow:inset 0 0 0 1px var(--cyan)}
+.card b{font-size:14px;display:block;margin-bottom:4px}.card span{font-size:12px;color:var(--dim);line-height:1.45;display:block}
+.card .cov{font-family:var(--mono);font-size:11px;color:var(--teal);margin-top:8px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0 10px}
+.tbtn{background:#1a232a;border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:7px 12px;font-size:12.5px;cursor:pointer;font-family:var(--font)}
+.tbtn[aria-pressed="true"]{border-color:var(--cyan);color:#bdeef6}
+.toolbar .hint{font-size:12px;color:var(--faint)}
+.stagewrap{background:#050708;border:1px solid var(--line);border-radius:10px;padding:10px}
+.stage{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:6px;background:#2e4a2a url("../phase172/after_human_us_1280x720.png") center/cover no-repeat;font-size:13px}
+.stage *{font-family:var(--font)}
+.pod{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;backdrop-filter:none}
+.lbl{font-size:9.5px;letter-spacing:.08em;color:var(--faint);text-transform:uppercase}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+/* top strip */
+.topstrip{position:absolute;top:10px;left:10px;display:flex;gap:14px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:7px 12px}
+.res{display:flex;align-items:center;gap:7px}.dot{width:8px;height:8px;border-radius:50%}
+.bar{width:74px;height:6px;background:#26333a;border-radius:3px;overflow:hidden}.bar i{display:block;height:100%}
+.rate{font-family:var(--mono);font-size:12px}
+.clockpod{position:absolute;top:10px;right:10px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:7px 12px;display:flex;gap:12px;align-items:center;font-family:var(--mono);font-size:12px}
+.chip{display:inline-flex;gap:5px;align-items:center;background:#1c282f;border:1px solid var(--line);border-radius:20px;padding:3px 9px;font-size:11px;color:var(--dim)}
+.alertdot{width:7px;height:7px;border-radius:50%;background:var(--amber)}
+/* unit card */
+.unit{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:9px 10px;width:248px}
+.unit h3{margin:0;font-size:13px}.unit .sub{color:var(--dim);font-size:11px;font-family:var(--mono)}
+.hp{height:7px;background:#26333a;border-radius:3px;margin:7px 0 5px;overflow:hidden}.hp i{display:block;height:100%;background:var(--mass)}
+.stats{display:flex;gap:10px;font-size:11px;color:var(--dim);font-family:var(--mono)}
+.portrait{width:44px;height:44px;float:left;margin-right:9px;background:#1b2a30;border:1px solid var(--line2);border-radius:4px;display:grid;place-items:center;color:var(--cyan);font-family:var(--mono);font-size:11px}
+/* grids */
+.grid{display:grid;gap:4px}
+.tile{aspect-ratio:1;background:#1a262d;border:1px solid #33454f;border-radius:4px;display:grid;place-items:center;color:#b9cdd4}
+.tile:hover,.tile.sel{border-color:var(--cyan);color:#d8f6fb}
+.tile svg{width:20px;height:20px}
+.tabs{display:flex;gap:4px;margin-bottom:5px}.tab{font-size:10px;padding:3px 8px;border:1px solid var(--line);border-radius:4px;color:var(--dim)}.tab.on{color:#06222a;background:var(--cyan);border-color:var(--cyan);font-weight:650}
+.order{border-radius:50%!important}
+/* minimap */
+.minimap{width:150px;height:150px;border-radius:var(--radius);border:1px solid var(--line2);background:linear-gradient(145deg,#284b35 0 38%,#2f5d6b 39% 62%,#1e3d55 63%);position:relative;overflow:hidden}
+.minimap i{position:absolute;width:4px;height:4px;border-radius:50%;background:#8ef0a0}
+.minimap .frustum{position:absolute;left:52px;top:58px;width:38px;height:26px;border:1.5px solid #fff;opacity:.85;transform:rotate(-8deg)}
+/* annotations */
+.note{position:absolute;display:none;background:#0a0e11;border:1px solid var(--amber);color:#ffd9a0;font-size:10.5px;padding:3px 7px;border-radius:4px;z-index:5}
+body.annot .note{display:block}
+/* variant layouts — default A */
+.dock,.build,.orders,.unitpos,.rail,.floatbar{position:absolute}
+.build{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:8px}
+.orders{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:8px}
+/* A center dock */
+[data-v="A"] .dock{left:50%;transform:translateX(-50%);bottom:10px;display:flex;gap:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+[data-v="A"] .dock .unit{border:0;border-right:1px solid var(--line);border-radius:0}
+[data-v="A"] .build,[data-v="A"] .orders{border:0;border-radius:0;background:transparent}
+[data-v="A"] .build{border-right:1px solid var(--line)}
+[data-v="A"] .miniwrap{right:10px;bottom:10px}
+[data-v="A"] .objectives{left:10px;top:58px}
+/* B split clean */
+[data-v="B"] .dock{display:contents}
+[data-v="B"] .build{left:10px;bottom:10px}
+[data-v="B"] .orders{left:50%;transform:translateX(-50%);bottom:10px}
+[data-v="B"] .unitpos{right:10px;bottom:172px}
+[data-v="B"] .miniwrap{right:10px;bottom:10px}
+[data-v="B"] .objectives{left:10px;top:58px}
+/* C right rail */
+[data-v="C"] .dock{display:contents}
+[data-v="C"] .rail{right:10px;top:58px;width:264px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:10px}
+[data-v="C"] .rail .unit{width:100%;border:0;padding:0;background:transparent}
+[data-v="C"] .rail .build,[data-v="C"] .rail .orders{border:0;padding:0;background:transparent}
+[data-v="C"] .miniwrap{position:static}
+[data-v="C"] .miniwrap .minimap{width:100%;height:132px}
+[data-v="C"] .objectives{left:10px;top:58px}
+[data-v="C"] .floatbar{left:10px;bottom:10px;display:flex;gap:6px}
+/* D floating minimal */
+[data-v="D"] .dock{left:50%;transform:translateX(-50%);bottom:12px;display:flex;background:rgba(13,18,22,.88);border:1px solid var(--line);border-radius:24px;padding:7px 10px;align-items:center;gap:8px}
+[data-v="D"] .build,[data-v="D"] .orders{background:transparent;border:0;padding:0}
+[data-v="D"] .unitpos{left:10px;bottom:10px}
+[data-v="D"] .unit{width:218px}
+[data-v="D"] .miniwrap{right:10px;top:58px}
+[data-v="D"] .minimap{width:112px;height:112px}
+[data-v="D"] .objectives{display:none}
+[data-v="D"] .topstrip{left:50%;transform:translateX(-50%)}
+[data-v="D"] .clockpod{right:auto;left:10px}
+/* hidden pieces per variant */
+.miniwrap{position:absolute}.score{position:absolute;top:58px;right:10px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:7px 10px;font-size:11px;font-family:var(--mono);color:var(--dim)}
+[data-v="A"] .score,[data-v="D"] .score{top:58px}
+[data-v="C"] .score{display:none}
+.objectives{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;font-size:11.5px;color:var(--dim);max-width:210px}
+.objectives b{color:var(--txt);font-size:12px}
+.floatbar{display:none}
+.dock>.unit,.dock>.build,.dock>.orders,.rail>.unit,.rail>.build,.rail>.orders{position:static}
+.stage>img.bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scale(1.9);transform-origin:40% 56%}
+body.nosel .dock,body.nosel .build,body.nosel .orders,body.nosel .unitpos,body.nosel .rail .build,body.nosel .rail .orders{display:none!important}
+body.nosel .emptyhint{display:flex!important}
+.emptyhint{display:none;position:absolute;left:50%;transform:translateX(-50%);bottom:12px;background:var(--panel);border:1px solid var(--line);color:var(--dim);border-radius:20px;padding:7px 14px;font-size:12px}
+.detail{display:grid;grid-template-columns:1.2fr .8fr;gap:14px;margin-top:14px}
+.detail section{background:#10161b;border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.detail h2{font-size:15px;margin:0 0 8px}.detail ul{margin:0;padding-left:18px;color:var(--dim);font-size:13px;line-height:1.6}
+.detail table{width:100%;border-collapse:collapse;font-size:12.5px}.detail td{padding:5px 6px;border-bottom:1px solid #22303a;color:var(--dim)}.detail td:first-child{color:var(--faint);width:44%}
+footer{max-width:1180px;margin:0 auto;padding:0 22px 26px;color:var(--faint);font-size:12px;line-height:1.6}
+kbd{background:#1c282f;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:1px 5px;font-family:var(--mono);font-size:11px}
+@media(max-width:900px){.cards{grid-template-columns:1fr 1fr}.detail{grid-template-columns:1fr}}
+</style></head>
+<body>
+<header><h1>Ingame HUD — design mockups</h1>
+<p>Five modern-clean layouts on the real battlefield (Phase 172 snapshot, ACU selected). Same data in every variant: economy, clock, unit view, build card, orders, minimap, score, objectives. E adds the Liquid Glass / Frosted Ice finish — also try it on A–D with the Finish button. Pick one, or name parts to combine.</p></header>
+<main>
+<div class="cards" id="cards"></div>
+<div class="toolbar">
+<button class="tbtn" id="btnFinish" aria-pressed="false">Finish: Solid</button>
+<button class="tbtn" id="btnAnnot" aria-pressed="false">Annotations</button>
+<button class="tbtn" id="btnSel" aria-pressed="true">Selection: on</button>
+<span class="hint">Keys <kbd>1</kbd>–<kbd>5</kbd> switch variant · <kbd>Finish</kbd> cycles Solid → Liquid Glass → Frosted Ice on any variant · coverage = est. screen covered at 1280×720, one unit selected (today: ~24%)</span>
+</div>
+<div class="stagewrap"><div class="stage" id="stage" data-v="A"><img class="bg" alt="" src="C:\Users\sebas\.t3\projects\farust\docs\phase172\after_human_us_1280x720.png">
+  <div class="topstrip"><div class="res"><span class="dot" style="background:var(--mass)"></span><span class="lbl">Mass</span><span class="bar"><i style="width:100%;background:var(--mass)"></i></span><span class="rate" style="color:var(--mass)">+1.0</span></div><div class="res"><span class="dot" style="background:var(--energy)"></span><span class="lbl">Energy</span><span class="bar"><i style="width:100%;background:var(--energy)"></i></span><span class="rate" style="color:var(--energy)">+20.0</span></div><span class="chip"><span class="alertdot"></span>Alerts 1</span><span class="chip">Idle eng 0 · fac 0</span></div>
+  <div class="clockpod"><span>01:30</span><span style="color:var(--faint)">1×</span><span>1 / 1000</span></div>
+  <div class="score">ARMY_1&nbsp; 13<br>ARMY_2&nbsp; 110</div>
+  <div class="objectives pod" style="position:absolute"><b>Objective</b><br>Destroy the enemy ACU</div>
+  <div class="dock" id="dock">
+    <div class="unit unitpos"><div class="portrait">T1 ACU</div><h3>Armored Command Unit</h3><div class="sub">UEL0001</div><div class="hp"><i style="width:100%"></i></div><div class="stats"><span>HP 12K/12K</span><span>DPS 100</span><span>RNG 22</span><span>SPD 1.7</span></div></div>
+    <div class="build"><div class="tabs"><span class="tab on">T1 · 14</span><span class="tab">T2</span><span class="tab">T3</span><span class="tab">EXP</span></div><div class="grid" style="grid-template-columns:repeat(5,42px)" data-tiles="build"></div></div>
+    <div class="orders"><div class="tabs"><span class="tab on">Orders</span><span class="tab">Queue ×0</span></div><div class="grid" style="grid-template-columns:repeat(4,42px)" data-tiles="orders"></div></div>
+  </div>
+  <div class="rail" id="rail" style="display:none"></div>
+  <div class="floatbar"><span class="chip">Move</span><span class="chip">Attack</span><span class="chip">Patrol</span><span class="chip">Stop</span></div>
+  <div class="miniwrap"><div class="minimap"><i style="left:20px;top:30px"></i><i style="left:60px;top:80px"></i><i style="left:100px;top:40px"></i><i style="left:40px;top:110px"></i><i style="left:120px;top:100px;background:#f28b82"></i><div class="frustum"></div></div></div>
+  <div class="emptyhint">No selection — dock hidden. Select a unit to build / order.</div>
+  <span class="note" style="top:52px;left:12px">Slim top strip</span><span class="note" style="bottom:150px;left:50%;transform:translateX(-50%)">Merged dock</span><span class="note" style="right:12px;bottom:168px">Minimap</span>
+</div></div>
+<div class="detail"><section><h2 id="dTitle"></h2><ul id="dList"></ul></section>
+<section><h2>Trade-offs</h2><table id="dTable"></table></section></div>
+</main>
+<footer>Mockups only — no game code changed. Background: <span class="num">docs/phase172/after_human_us_1280x720.png</span>. Reply with the letter (A–D) or a mix, e.g. “A dock + C rail”. Then I fold it into the Phase 179 design freeze from the plan.</footer>
+<script>
+const buildIcons=['M12 3 L19 20 L5 20 Z','M4 20 L4 9 L12 4 L20 9 L20 20','M12 3 A8 8 0 1 1 11 3','M5 5 H19 V19 H5 Z','M12 2 L20 20 H4 Z','M3 14 H21 L12 5 Z','M12 3 V21 M5 9 H19','M4 4 H20 V16 H4 Z','M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3','M6 20 V8 L12 4 L18 8 V20'];
+const orderIcons=['M12 3 L19 18 H5 Z','M12 4 A8 8 0 1 1 11 4 M12 4 V10','M4 12 H20 M12 4 V20','M12 3 A9 9 0 1 1 11 3 M8 12 H16','M5 19 L19 5 M19 5 H10 M19 5 V14','M12 4 L20 20 H4 Z M12 4 V14','M4 12 A8 8 0 1 1 20 12','M6 6 H18 V18 H6 Z'];
+function tiles(el,icons,cls){el.innerHTML=icons.map((d,i)=>`<div class="tile ${cls} ${i==0?'sel':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="${d}"/></svg></div>`).join('')}
+document.querySelectorAll('[data-tiles="build"]').forEach(e=>tiles(e,buildIcons.slice(0,10),''));
+document.querySelectorAll('[data-tiles="orders"]').forEach(e=>tiles(e,orderIcons,'order'));
+const V={
+A:{name:'A — Center Dock (recommended)',cov:'~14% coverage',desc:'One merged bottom dock: unit | build | orders. Slim top strip, minimap bottom-right.',pros:[['Battlefield','Most open in the centre — dock is one low bar'],['Learning','Everything for a selection in one place, left-to-right: info → build → orders'],['Muscle memory','Breaks FA corners; mitigated by Classic theme staying frozen'],['Best for','New + returning players, campaign']],list:['Unit view, build card and orders share one bar — no floating boxes, no gaps swallowing clicks.','Score collapses into the clock pod; objectives as a single quiet card top-left.','With no selection the dock disappears entirely (try “Selection: off”).']},
+B:{name:'B — Split Clean',cov:'~19% coverage',desc:'Familiar FA corners, cleaned: build left, orders centre, unit + minimap right. Slimmer, one font, flat chrome.',pros:[['Battlefield','Better than today (24%), corners still covered'],['Learning','Easiest switch — every panel where FA players expect it'],['Muscle memory','Kept almost fully'],['Best for','FA/FAF veterans']],list:['Same mental map as today, so almost zero relearning.','Panels are slimmer and aligned to one grid; top strip replaces the two big pods.','Costs more battlefield than A/C/D — the price of familiarity.']},
+C:{name:'C — Right Command Rail',cov:'~16% coverage',desc:'Everything selection-related in one right rail: unit, build, orders, minimap. Centre and left stay clear.',pros:[['Battlefield','Wide clear centre for the fight; left flank fully open'],['Learning','One column to scan top-to-bottom'],['Muscle memory','New, but very consistent — eyes always go right'],['Best for','Big battles, casters, wide monitors']],list:['Rail is collapsible per section and remembered per profile.','Minimap sits inside the rail, so the bottom-right corner is free.','Risk: tall rail on small heights (720p) needs the collapse states to work well.']},
+D:{name:'D — Floating Minimal',cov:'~11% coverage',desc:'Top pill + floating round command bar only when selected. Unit card bottom-left, small minimap top-right.',pros:[['Battlefield','Maximum — nearly the whole screen'],['Learning','Hardest: controls appear/disappear, hotkey-first'],['Muscle memory','Newest feel, most “modern game”'],['Best for','Experienced players, replays, screenshots']],list:['Nothing is shown that the current selection cannot use.','Auto-hide is the risk: discoverability for new players is weakest here.','Pairs well as an optional “minimal” toggle on top of A, not as the only layout.']},
+E:{name:'E — Liquid Glass / Frosted Ice (A layout)',cov:'~14% coverage',desc:'Variant A in Liquid Glass: translucent frosted panels, real backdrop blur, icy edge light, rounded 14–16px chrome.',pros:[['Battlefield','Same 14% as A, but panels let terrain glow through — feels lighter than it is'],['Learning','Same as A — finish only, no new layout'],['Readability','Weakest on bright snow/water: text needs the dark shadow + stronger tint over bright ground'],['Cost','Real blur is a GPU pass in wgpu (not free); frosted fallback = pre-blurred translucent fill, no pass'],['Best for','Modern theme default if owner loves it; Classic stays solid']],list:['This is A with the Liquid Glass finish forced on — use the Finish button to try glass/ice on B, C and D too.','Liquid Glass: blur 14px + saturation boost, white top-edge highlight, soft shadow. Frosted Ice: brighter, milkier, blur 20px.','In-game this must survive the ui-audit contrast gate (4.5:1) — expect a dark tint behind text, so it will look slightly deeper in the real HUD than here.']}};
+const cards=document.getElementById('cards'),stage=document.getElementById('stage');
+Object.entries(V).forEach(([k,v])=>{const b=document.createElement('button');b.className='card';b.dataset.k=k;b.setAttribute('aria-pressed',k=='A');b.innerHTML=`<b>${v.name}</b><span>${v.desc}</span><div class="cov">${v.cov}</div>`;b.onclick=()=>setV(k);cards.appendChild(b)});
+const rail=document.getElementById('rail'),dock=document.getElementById('dock');
+const finishes=['Solid','Liquid Glass','Frosted Ice'];let finish=0;
+const bf=document.getElementById('btnFinish');
+function setFinish(i){finish=i;document.body.classList.toggle('glass',i==1);document.body.classList.toggle('frost',i==2);bf.textContent='Finish: '+finishes[i];bf.setAttribute('aria-pressed',i>0)}
+bf.onclick=()=>setFinish((finish+1)%3);
+function setV(k){if(k=='E'){stage.dataset.v='A';setFinish(1)}else stage.dataset.v=k;document.querySelectorAll('.card').forEach(c=>c.setAttribute('aria-pressed',c.dataset.k==k));const v=V[k];const lay=stage.dataset.v;
+document.getElementById('dTitle').textContent=v.name;document.getElementById('dList').innerHTML=v.list.map(x=>`<li>${x}</li>`).join('');
+document.getElementById('dTable').innerHTML=v.pros.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+if(lay=='C'){rail.style.display='flex';rail.append(dock.querySelector('.unit'),dock.querySelector('.build'),dock.querySelector('.orders'),document.querySelector('.miniwrap'))}
+else{rail.style.display='none';const mw=document.querySelector('.miniwrap');if(mw.parentElement==rail)stage.appendChild(mw);
+const u=dock.querySelector('.unit'),b=dock.querySelector('.build'),o=dock.querySelector('.orders');
+/* move nodes back into dock if they were in rail */ [u,b,o].forEach(n=>{if(n&&n.parentElement==rail)dock.appendChild(n)});
+if(lay=='D'){ const u2=dock.querySelector('.unit'); if(u2)stage.appendChild(u2); }
+else{const u2=stage.querySelector(':scope > .unit'); if(u2)dock.prepend(u2);}
+}}
+setV('E');
+const ba=document.getElementById('btnAnnot');ba.onclick=()=>{const on=document.body.classList.toggle('annot');ba.setAttribute('aria-pressed',on)};
+const bs=document.getElementById('btnSel');bs.onclick=()=>{const off=document.body.classList.toggle('nosel');bs.setAttribute('aria-pressed',!off);bs.textContent='Selection: '+(off?'off':'on')};
+addEventListener('keydown',e=>{if('12345'.includes(e.key))setV('ABCDE'[+e.key-1])});
+</script>
+</body></html>

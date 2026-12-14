@@ -1102,12 +1102,12 @@ impl EditorState {
             }
             EditorTool::Start => {
                 let r = Rect::new(x, y, 130.0, bh);
-                c.cycler(r, self.active_start_label(), WState { hover: c.is_hover(r), ..Default::default() });
+                c.cycler(r, self.active_start_label(), 2, WState { hover: c.is_hover(r), ..Default::default() });
                 hits.push((r, EditorAction::CycleStart));
             }
             EditorTool::Prop => {
                 let r = Rect::new(x, y, 175.0, bh);
-                c.cycler(r, self.active_prop_short(), WState { hover: c.is_hover(r), ..Default::default() });
+                c.cycler(r, self.active_prop_short(), 2, WState { hover: c.is_hover(r), ..Default::default() });
                 hits.push((r, EditorAction::CycleProp));
             }
             EditorTool::Mass | EditorTool::Hydro => {
@@ -1337,7 +1337,7 @@ pub fn cmd_map_editor(args: &[String]) -> Result<(), String> {
     let game_dir = game_dir.unwrap_or_else(scd::default_game_dir);
     let doc = MapDocument::load(&game_dir, map_name)?;
     let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
-    let title = format!("FARust Map Editor — {}", doc.src_id);
+    let title = format!("{} Map Editor — {}", crate::GAME_NAME, doc.src_id);
     let scene = build_map_scene_from_parts(&game_dir, title, &doc.scmap, Some(&doc.markers), aspect);
     let state = EditorState::new(doc, out_id);
 
@@ -1520,6 +1520,7 @@ impl MapEditorApp {
         let attrs = Window::default_attributes()
             .with_title(self.scene.title.clone())
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
+        let attrs = crate::branding::apply_window_attrs(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
         let instance = crate::gpu_ctx::instance();
         let surface =

@@ -1168,8 +1168,28 @@ pub fn set_language(code: &str) {
     }
 }
 
-/// Current effective language code (`FARUST_LANG` env override > active `LocDb` > `settings::language()`).
+thread_local! {
+    /// Phase 168: per-thread language override (`farust ui-audit` draws every language
+    /// without touching the process-wide setting other threads and tests read).
+    static THREAD_LANG: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Phase 168: sets (`Some`) or clears this thread's language override.
+pub fn set_thread_language(code: Option<&str>) {
+    THREAD_LANG.with(|t| *t.borrow_mut() = code.map(normalize_lang));
+}
+
+/// Phase 168: this thread's language override, if any.
+pub fn thread_language() -> Option<String> {
+    THREAD_LANG.with(|t| t.borrow().clone())
+}
+
+/// Current effective language code (thread override > `FARUST_LANG` env override > active
+/// `LocDb` > `settings::language()`).
 pub fn active_language() -> String {
+    if let Some(code) = thread_language() {
+        return code;
+    }
     if let Ok(v) = std::env::var("FARUST_LANG")
         && let Ok(code) = crate::settings::validate_language(&v)
     {
@@ -2366,81 +2386,164 @@ pub struct LintFinding {
     pub text: String,
 }
 
-const LINT_ALLOW: &[&str] = &["-", "·", "FA", "LZ", "NEW", "OK", "ID", "T1", "T2", "T3", "T4", "1", "2", "-"];
+const LINT_ALLOW: &[&str] =
+    &["-", "·", "FA", "LZ", "NEW", "OK", "ID", "T1", "T2", "T3", "T4", "1", "2", "XXXX-XXXX", "NEW_MAP_ID"];
 
-/// Scans menu/render sources for string literals handed straight to text/button/chrome
-/// calls without going through `tr`/`tr_lang`. Heuristic but stable: a line counts when it
-/// contains a draw call and a quoted literal with a letter, and no `tr(`/`tr_lang(` on the line.
-pub fn lint_hardcoded(root: &Path) -> Vec<LintFinding> {
-    let mut out = Vec::new();
+/// Phase 168: calls that put a string on screen. A file that contains one of these and draws
+/// (uses `Canvas` or defines its own `fn text(`) is scanned; there is no fixed file list.
+pub const LINT_DRAW_MARKERS: &[&str] = &[
+    ".text(",
+    ".text_in(",
+    ".button(",
+    ".chrome(",
+    "titled_panel(",
+    "footer_status(",
+    ".cycler(",
+    ".label(",
+    "labeled_row(",
+    "loading_overlay(",
+    "text_field(",
+];
+
+/// Phase 168: whether `text` (a whole `.rs` file) draws UI text: it calls one of
+/// [`LINT_DRAW_MARKERS`] and works with a `Canvas` or defines its own `fn text(` drawer.
+pub fn lint_draws_text(text: &str) -> bool {
+    LINT_DRAW_MARKERS.iter().any(|m| text.contains(m)) && (text.contains("Canvas") || text.contains("fn text("))
+}
+
+/// Phase 168: every `.rs` file under `root/src` that draws text (see [`lint_draws_text`]),
+/// sorted, relative paths kept absolute here.
+pub fn lint_files(root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![root.join("src/menu")];
+    let mut stack = vec![root.join("src")];
     while let Some(d) = stack.pop() {
         if let Ok(rd) = std::fs::read_dir(&d) {
             for e in rd.flatten() {
                 let p = e.path();
                 if p.is_dir() {
                     stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs") {
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && std::fs::read_to_string(&p).is_ok_and(|t| lint_draws_text(&t))
+                {
                     files.push(p);
                 }
             }
         }
     }
-    for extra in ["src/hud.rs", "src/ui_kit.rs", "src/menu.rs"] {
-        let p = root.join(extra);
-        if p.is_file() {
-            files.push(p);
+    files.sort();
+    files
+}
+
+/// A `tr(` / `tr_lang(` call (not `as_str(` and friends) in `s`.
+fn has_tr_call(s: &str) -> bool {
+    s.contains("tr_lang(")
+        || s.match_indices("tr(")
+            .any(|(i, _)| i == 0 || !s.as_bytes()[i - 1].is_ascii_alphanumeric() && s.as_bytes()[i - 1] != b'_')
+}
+
+/// Hard-coded UI strings in one file's source (`rel` is the path reported).
+pub fn lint_source(rel: &str, text: &str) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    // Skip test modules (dummy labels like "HI"/"OK" are not UI copy); a bare `#[cfg(test)]`
+    // helper earlier in the file must not hide the rest of the file.
+    let mut in_tests = false;
+    let mut test_depth = 0i32;
+    for (idx, line) in lines.iter().enumerate() {
+        if in_tests {
+            test_depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+            if test_depth <= 0 {
+                in_tests = false;
+            }
+            continue;
+        }
+        let t = line.trim_start();
+        if t.starts_with("mod ") && t.contains("test") || t.starts_with("pub mod ") && t.contains("tests") {
+            in_tests = true;
+            test_depth = line.matches('{').count() as i32 - line.matches('}').count() as i32;
+            if test_depth <= 0 {
+                test_depth = 1;
+            }
+            continue;
+        }
+        if t.starts_with("//") {
+            continue;
+        }
+        let Some(mpos) = LINT_DRAW_MARKERS.iter().filter_map(|m| line.find(m)).min() else {
+            continue;
+        };
+        // The call's argument text: from the marker to its closing parenthesis, across at
+        // most 12 lines (rustfmt splits long calls one argument per line).
+        let mut call = String::new();
+        let mut depth = 0i32;
+        let mut started = false;
+        let mut lit_line = idx;
+        let mut lit: Option<String> = None;
+        'outer: for (k, l) in lines.iter().enumerate().skip(idx).take(12) {
+            let seg = if k == idx { &l[mpos..] } else { *l };
+            if l.trim_start().starts_with("//") {
+                continue;
+            }
+            let mut in_str = false;
+            let mut cur = String::new();
+            let mut prev = ' ';
+            for ch in seg.chars() {
+                call.push(ch);
+                if in_str {
+                    if ch == '"' && prev != '\\' {
+                        in_str = false;
+                        if lit.is_none() {
+                            lit = Some(std::mem::take(&mut cur));
+                            lit_line = k;
+                        }
+                    } else {
+                        cur.push(ch);
+                    }
+                } else if ch == '"' {
+                    in_str = true;
+                    cur.clear();
+                } else if ch == '(' {
+                    depth += 1;
+                    started = true;
+                } else if ch == ')' {
+                    depth -= 1;
+                    if started && depth <= 0 {
+                        break 'outer;
+                    }
+                }
+                prev = if prev == '\\' && ch == '\\' { ' ' } else { ch };
+            }
+            call.push('\n');
+        }
+        if has_tr_call(&call) {
+            continue;
+        }
+        let Some(lit) = lit else { continue };
+        if lit.chars().count() < 2 || !lit.chars().any(|c| c.is_alphabetic()) || LINT_ALLOW.contains(&lit.as_str()) {
+            continue;
+        }
+        // Format strings and key-like / path-like literals are not UI copy.
+        if lit.contains('{') || lit.contains('/') || lit.contains('.') && !lit.contains(' ') && lit.len() < 24 {
+            continue;
+        }
+        let f = LintFinding { file: rel.to_string(), line: lit_line + 1, text: lit };
+        if !out.contains(&f) {
+            out.push(f);
         }
     }
-    files.sort();
-    let draw_markers = [".text(", ".text_in(", ".button(", ".chrome(", "titled_panel(", "footer_status(", "c.cycler("];
-    for f in files {
+    out
+}
+
+/// Scans every text-drawing source file (see [`lint_files`]) for string literals handed
+/// straight to text/button/chrome calls without going through `tr`/`tr_lang`. Heuristic but
+/// stable: a call counts when its first quoted literal has a letter and the call has no
+/// `tr(`/`tr_lang(`.
+pub fn lint_hardcoded(root: &Path) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    for f in lint_files(root) {
         let Ok(text) = std::fs::read_to_string(&f) else { continue };
-        // Skip `mod tests` blocks (dummy labels like "HI"/"OK" are not UI copy); a bare
-        // `#[cfg(test)]` helper earlier in the file must not hide the rest of the file.
-        let mut in_tests = false;
-        let mut test_depth = 0i32;
-        for (idx, line) in text.lines().enumerate() {
-            if in_tests {
-                test_depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-                if test_depth <= 0 {
-                    in_tests = false;
-                }
-                continue;
-            }
-            if line.contains("mod tests") {
-                in_tests = true;
-                test_depth = line.matches('{').count() as i32 - line.matches('}').count() as i32;
-                if test_depth <= 0 {
-                    test_depth = 1;
-                }
-                continue;
-            }
-            if line.contains("tr(") || line.contains("tr_lang(") || line.trim_start().starts_with("//") {
-                continue;
-            }
-            if !draw_markers.iter().any(|m| line.contains(m)) {
-                continue;
-            }
-            // First quoted literal on the line.
-            let Some(q) = line.find('"') else { continue };
-            let rest = &line[q + 1..];
-            let Some(end) = rest.find('"') else { continue };
-            let lit = &rest[..end];
-            if lit.len() < 2 || !lit.chars().any(|c| c.is_alphabetic()) || LINT_ALLOW.contains(&lit) {
-                continue;
-            }
-            // Format strings and key-like / path-like literals are not UI copy.
-            if lit.contains('{') || lit.contains('/') || lit.contains('.') && !lit.contains(' ') && lit.len() < 24 {
-                continue;
-            }
-            out.push(LintFinding {
-                file: f.strip_prefix(root).unwrap_or(&f).display().to_string(),
-                line: idx + 1,
-                text: lit.to_string(),
-            });
-        }
+        let rel = f.strip_prefix(root).unwrap_or(&f).display().to_string().replace('\\', "/");
+        out.extend(lint_source(&rel, &text));
     }
     out
 }
@@ -2454,7 +2557,11 @@ pub fn cmd_loc_lint(args: &[String]) -> Result<(), String> {
     for f in &findings {
         println!("{}:{}: {:?}", f.file, f.line, f.text);
     }
-    println!("loc-lint: {} hard-coded UI string(s) in menu/render code (allow --max {max})", findings.len());
+    println!(
+        "loc-lint: {} hard-coded UI string(s) in {} text-drawing source files (allow --max {max})",
+        findings.len(),
+        lint_files(&root).len()
+    );
     if strict && findings.len() > max {
         return Err(format!("loc-lint: {} findings exceed --max {max}", findings.len()));
     }
@@ -2550,5 +2657,101 @@ mod phase115_tests {
         assert_eq!(tr_lang("de", "ui.camp.title", ""), "KAMPAGNE");
         assert_eq!(tr_lang("fr", "ui.camp.title", ""), "CAMPAGNE");
         assert_eq!(tr_lang("es", "ui.camp.title", ""), "CAMPAÑA");
+    }
+}
+
+#[cfg(test)]
+mod phase168_tests {
+    use super::*;
+
+    /// The Phase 167 `src/lobby.rs` draw calls the old fixed-list lint never saw.
+    const OLD_LOBBY: &str = r#"
+use crate::ui_kit::{Align, Canvas, Frame, Rect, WState, body, bold, theme, title};
+pub fn draw(c: &mut Canvas, state: &LobbyState) {
+    c.chrome(&f, "SKIRMISH", &format!("{} maps installed", state.maps.len()));
+    c.titled_panel(lay.list, "SELECT MAP");
+    c.text(li.x + 6.0, li.y - 22.0, bold(13.0), "NAME", theme::DIM);
+    match *a {
+        LobbyAction::Start => c.button(*r, "START GAME", WState { primary: true, ..st }),
+        LobbyAction::Back => c.button(*r, "BACK", st),
+    }
+    c.text_in(p, bold(16.0), "NO PREVIEW", theme::DIM, Align::Center);
+}
+"#;
+
+    #[test]
+    fn lint_finds_the_old_lobby_strings_and_none_in_the_fixed_lobby() {
+        let found: Vec<String> = lint_source("src/lobby.rs", OLD_LOBBY).into_iter().map(|f| f.text).collect();
+        for want in ["SKIRMISH", "SELECT MAP", "NAME", "START GAME", "BACK", "NO PREVIEW"] {
+            assert!(found.iter().any(|f| f == want), "{want} not found in {found:?}");
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files: Vec<String> = lint_files(root)
+            .iter()
+            .map(|p| p.strip_prefix(root).unwrap().display().to_string().replace('\\', "/"))
+            .collect();
+        // Discovered by the scan, not a list: the lobby, the in-match transmission log, the
+        // menu screens and the map editor all draw text.
+        for want in ["src/lobby.rs", "src/hud_parity.rs", "src/menu/options_screen.rs", "src/map_author.rs"] {
+            assert!(files.iter().any(|f| f == want), "{want} missing from {files:?}");
+        }
+        assert!(files.len() >= 20, "only {} text-drawing files", files.len());
+        let lobby = std::fs::read_to_string(root.join("src/lobby.rs")).unwrap();
+        assert_eq!(lint_source("src/lobby.rs", &lobby), Vec::new());
+    }
+
+    #[test]
+    fn lint_fails_on_a_label_planted_in_a_new_file() {
+        let root = crate::map_pack::TempDir::new("loc_lint_planted");
+        let src = root.0.join("src/menu");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("planted_screen.rs"),
+            r#"use crate::ui_kit::Canvas;
+pub fn draw(c: &mut Canvas, r: Rect, st: WState) {
+    c.button(r, &crate::loc::tr("ui.ok", "FINE"), st);
+    c.text_in(
+        r,
+        bold(14.0),
+        "PLANTED LABEL",
+        theme::DIM,
+        Align::Left,
+    );
+}
+"#,
+        )
+        .unwrap();
+        // A file that does not draw is never scanned.
+        std::fs::write(root.0.join("src/report.rs"), "fn f() { t.label(\"not ui\"); }\n").unwrap();
+        let found = lint_hardcoded(&root.0);
+        assert_eq!(
+            found,
+            vec![LintFinding { file: "src/menu/planted_screen.rs".into(), line: 7, text: "PLANTED LABEL".into() }]
+        );
+        assert!(!has_tr_call("let s = x.as_str();"));
+        assert!(has_tr_call("c.button(r, &tr(\"ui.ok\", \"OK\"), st)"));
+    }
+
+    #[test]
+    fn phase168_keys_are_translated_in_every_language() {
+        for key in ["ui.lobby.select_map", "ui.lobby.start_game", "ui.lobby.hint", "playtest.menu_title"] {
+            let en = farust_table("us").unwrap().entries[key].clone();
+            for code in FA_LANGUAGES.iter().filter(|c| **c != "us") {
+                let v = tr_lang(code, key, "");
+                assert!(!v.is_empty() && v != en, "{code} {key}: {v}");
+            }
+        }
+        assert_eq!(tr_lang("de", "ui.lobby.start_game", ""), "SPIEL STARTEN");
+    }
+
+    #[test]
+    fn thread_language_overrides_only_this_thread() {
+        set_thread_language(Some("de"));
+        assert_eq!(active_language(), "de");
+        assert_eq!(tr("ui.lobby.select_map", "SELECT MAP"), "KARTE WÄHLEN");
+        let other = std::thread::spawn(thread_language).join().unwrap();
+        assert_eq!(other, None);
+        set_thread_language(None);
+        assert_eq!(thread_language(), None);
     }
 }

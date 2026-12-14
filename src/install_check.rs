@@ -249,6 +249,29 @@ impl Diagnosis {
         })
     }
 
+    /// Phase 177: the language archives in this folder's `gamedata/` (`loc_DE.scd`, ...).
+    pub fn game_text(&self) -> Vec<String> {
+        let Some(rd) = child_ci(&self.path, "gamedata").and_then(|g| std::fs::read_dir(g).ok()) else {
+            return Vec::new();
+        };
+        let mut v: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| crate::sim_data::is_language_archive(n))
+            .collect();
+        v.sort_by_key(|n| n.to_ascii_lowercase());
+        v
+    }
+
+    /// `Game text: loc_DE.scd (any language works, also in multiplayer)` when there is one.
+    pub fn game_text_line(&self, lang: &str) -> Option<String> {
+        let found = self.game_text();
+        (!found.is_empty()).then(|| {
+            tr_lang(lang, "ui.install.game_text", "Game text: {m} (any language works, also in multiplayer)")
+                .replace("{m}", &found.join(", "))
+        })
+    }
+
     /// `Found it here: <path>` for [`Diagnosis::suggestion`].
     pub fn suggestion_line(&self, lang: &str) -> Option<String> {
         let p = self.suggestion.as_ref()?;
@@ -572,7 +595,7 @@ pub fn cmd_install_check(args: &[String]) -> Result<(), String> {
             .iter()
             .map(|(src, d)| {
                 format!(
-                    "{{\"source\":\"{}\",\"profile\":\"{}\",\"path\":\"{}\",\"status\":\"{}\",\"message\":\"{}\",\"detail\":\"{}\",\"not_needed\":[{}],\"suggestion\":{}}}",
+                    "{{\"source\":\"{}\",\"profile\":\"{}\",\"path\":\"{}\",\"status\":\"{}\",\"message\":\"{}\",\"detail\":\"{}\",\"not_needed\":[{}],\"game_text\":[{}],\"suggestion\":{}}}",
                     esc(src),
                     if d.profile == Profile::Server { "server" } else { "full" },
                     esc(&d.path.display().to_string()),
@@ -580,6 +603,7 @@ pub fn cmd_install_check(args: &[String]) -> Result<(), String> {
                     esc(&d.headline(&lang)),
                     esc(&d.detail(&lang)),
                     d.not_needed().iter().map(|p| format!("\"{}\"", esc(p))).collect::<Vec<_>>().join(","),
+                    d.game_text().iter().map(|p| format!("\"{}\"", esc(p))).collect::<Vec<_>>().join(","),
                     d.suggestion.as_ref().map_or("null".to_string(), |p| format!("\"{}\"", esc(&p.display().to_string())))
                 )
             })
@@ -596,6 +620,11 @@ pub fn cmd_install_check(args: &[String]) -> Result<(), String> {
         println!("    {}", d.detail(&lang));
         for w in d.warning_lines(&lang) {
             println!("    warning: {w}");
+        }
+        if d.ok()
+            && let Some(l) = d.game_text_line(&lang)
+        {
+            println!("    {l}");
         }
         if let Some(l) = d.not_needed_line(&lang) {
             println!("    {l}");
@@ -826,6 +855,32 @@ mod tests {
         // A complete install passes both profiles.
         let good = fa_install(&t.0.join("good"));
         assert!(diagnose_for(&good, Profile::Server).ok() && diagnose(&good).ok());
+    }
+
+    /// Phase 177: a German install (`loc_DE.scd`, no `loc_US.scd`) passes both profiles
+    /// without a warning; a server copy without any game text passes the server profile.
+    #[test]
+    fn non_english_install_passes_both_profiles() {
+        let t = tmp("german");
+        let fa = fa_install(&t.0.join("de"));
+        let gd = fa.join("gamedata");
+        std::fs::remove_file(gd.join("loc_US.scd")).unwrap();
+        zip_with(&gd.join("loc_DE.scd"), &["loc/de/strings_db.lua"]);
+        let full = diagnose(&fa);
+        assert!(full.ok(), "{:?}", full.problem);
+        assert!(full.warnings.is_empty(), "{:?}", full.warnings);
+        let server = diagnose_for(&fa, Profile::Server);
+        assert!(server.ok(), "{:?}", server.problem);
+        assert_eq!(server.game_text(), vec!["loc_DE.scd".to_string()]);
+        assert_eq!(
+            full.game_text_line("de").unwrap(),
+            "Spieltexte: loc_DE.scd (jede Sprache geht, auch im Mehrspieler)"
+        );
+        std::fs::remove_file(gd.join("loc_DE.scd")).unwrap();
+        let bare = diagnose_for(&fa, Profile::Server);
+        assert!(bare.ok(), "{:?}", bare.problem);
+        assert!(!bare.detail("us").contains("loc_"), "{}", bare.detail("us"));
+        assert!(bare.game_text_line("us").is_none());
     }
 
     #[test]

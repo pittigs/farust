@@ -462,16 +462,20 @@ impl MenuState {
         for (r, act) in self.mod_browser_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
-                Action::Focus(FocusField::ModSearch) => c.text_field(
+                Action::Focus(FocusField::ModSearch) => self.field(
+                    c,
                     r,
                     &page.query.text,
-                    self.focus == FocusField::ModSearch,
+                    FocusField::ModSearch,
                     &crate::loc::tr("ui.mod.search", "Search mods (Enter)"),
                     st,
                 ),
-                Action::ModBrowserSort => {
-                    c.cycler(r, &crate::loc::tr("ui.mod.sort", "Sort: {s}").replace("{s}", page.query.sort.label()), st)
-                }
+                Action::ModBrowserSort => c.cycler(
+                    r,
+                    &crate::loc::tr("ui.mod.sort", "Sort: {s}").replace("{s}", page.query.sort.label()),
+                    3,
+                    st,
+                ),
                 Action::ModBrowserRefresh => {
                     let busy = page.search_rx.is_some();
                     c.button(

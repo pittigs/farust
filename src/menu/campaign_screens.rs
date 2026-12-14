@@ -58,7 +58,7 @@ pub(super) fn draw_medal(c: &mut Canvas, x: f32, y: f32, size: f32, m: Medal, ea
     } else {
         c.outline(ribbon, 1.0, [0.5, 0.55, 0.6, 0.35]);
         c.outline(disc, 1.0, [0.5, 0.55, 0.6, 0.5]);
-        c.text_in(disc, bold(size * 0.42), m.badge(), [0.5, 0.55, 0.6, 0.5], Align::Center);
+        c.text_in(disc, bold(size * 0.42), m.badge(), theme::DIM, Align::Center);
     }
 }
 
@@ -155,7 +155,10 @@ impl MenuState {
                     if let Some(i) = self.campaign.first_open_in(track) {
                         let _ = self.campaign.select(i);
                     }
-                    self.set_status(format!("Campaign: {}", track.label()), false);
+                    self.set_status(
+                        crate::loc::tr("ui.camp.track_status", "Campaign: {t}").replace("{t}", &track.label()),
+                        false,
+                    );
                 }
             }
             Action::CampaignSelect(i) => match self.campaign.select(i) {
@@ -204,7 +207,7 @@ impl MenuState {
         let tw = (lw - 24.0 - gap) * 0.5;
         [
             (Rect::new(c.x + 12.0, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::ForgedAlliance),
-            (Rect::new(c.x + 12.0 + tw + gap, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::FrontierRift),
+            (Rect::new(c.x + 12.0 + tw + gap, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::Convergence),
         ]
     }
 
@@ -292,17 +295,18 @@ impl MenuState {
         c.titled_panel(Rect::new(cnt.x, cnt.y, lw, cnt.h), &crate::loc::tr("ui.camp.operations", "OPERATIONS"));
         for (r, t) in self.campaign_track_tabs(cnt) {
             let st = WState { hover: c.is_hover(r), primary: t == self.campaign_track, ..Default::default() };
-            c.button(r, t.tab_label(), st);
+            c.button(r, &t.tab_label(), st);
         }
         for (slot, (i, r)) in self.campaign_rows(cnt).into_iter().enumerate() {
             let op = &self.campaign.ops[i];
             let pr = self.campaign.op_progress(i);
             let unlocked = self.campaign.unlocked(i);
             c.list_row(r, i == self.campaign.selected, c.is_hover(r));
-            let col = if unlocked { theme::TEXT } else { theme::FAINT };
+            // Phase 170 (U-17): locked rows in DIM, readable at 4.5 : 1.
+            let col = if unlocked { theme::TEXT } else { theme::DIM };
             c.text(r.x + 12.0, r.y + 8.0, bold(16.0), &format!("{}. {}", slot + 1, op.title()), col);
             let (status, scol) = if !unlocked {
-                (crate::loc::tr("ui.camp.locked", "LOCKED - complete the previous operation"), theme::FAINT)
+                (crate::loc::tr("ui.camp.locked", "LOCKED - complete the previous operation"), theme::DIM)
             } else if let Some(d) = pr.completed {
                 (
                     crate::loc::tr("ui.camp.completed_on", "Completed on {d} · best {t}")
@@ -322,7 +326,7 @@ impl MenuState {
             // Phase 88/129: show custom origin or faction tag alongside the operation id.
             let what = match &op.custom {
                 Some(origin) => format!("{} · {}", origin.to_uppercase(), op.mission.map),
-                None if op.track == campaign::CampaignTrack::FrontierRift => {
+                None if op.track == campaign::CampaignTrack::Convergence => {
                     format!("{} · {}", op.id, faction_display_name(op.player_faction()))
                 }
                 None => op.id.clone(),
@@ -340,7 +344,7 @@ impl MenuState {
         if let Some(op) = self.campaign.op() {
             let pr = self.campaign.op_progress(self.campaign.selected);
             c.text(inner.x, inner.y + 4.0, title(28.0), &c.fonts.fit(title(28.0), op.title(), inner.w), theme::GOLD);
-            let fac_suffix = if op.track == campaign::CampaignTrack::FrontierRift {
+            let fac_suffix = if op.track == campaign::CampaignTrack::Convergence {
                 format!(" · {}", faction_display_name(op.player_faction()))
             } else {
                 String::new()
@@ -368,7 +372,7 @@ impl MenuState {
                         Align::Left,
                     );
                     let st = WState { hover: c.is_hover(r), ..Default::default() };
-                    c.cycler(r, self.campaign.difficulty().label(), st);
+                    c.cycler(r, self.campaign.difficulty().label(), 3, st);
                 }
             }
             let mut y = d.y + 176.0;

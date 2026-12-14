@@ -1116,11 +1116,16 @@ impl Skirmish {
             if (u.lay.field.spawned.len() as u32) >= spec.max_alive {
                 continue;
             }
-            let a = &mut self.armies[army as usize];
-            if a.energy < spec.energy_cost {
-                continue;
+            // Phase 152: the spawn cost is paid at the army's efficiency (FA-style stall);
+            // partial payments add up until the drone is paid for.
+            if spec.energy_cost > 0 {
+                let f = self.armies[army as usize].draw(0, spec.energy_cost);
+                u.econ_frac += f;
+                if u.econ_frac < super::EFF_FULL {
+                    continue;
+                }
+                u.econ_frac = 0;
             }
-            a.energy -= spec.energy_cost;
             u.lay.field.spawn_cd = spec.period_ticks;
             to_spawn.push((id, army, spec.unit, pos));
         }
@@ -1350,11 +1355,17 @@ impl Skirmish {
             let total_e = cost_e * rule.gate_energy_pct / 100;
             let p = i64::from(charge_now);
             let step_e = total_e * (p + 1) / ticks - total_e * p / ticks;
-            let a = &mut self.armies[army as usize];
-            if step_e > 0 && a.energy < step_e {
-                continue;
+            // Phase 152: charge energy is paid at the army's efficiency; partial payments add
+            // up to a charge step.
+            if step_e > 0 {
+                let f = self.armies[army as usize].draw(0, step_e);
+                let g = self.units.get_mut(&id).unwrap();
+                g.econ_frac += f;
+                if g.econ_frac < super::EFF_FULL {
+                    continue;
+                }
+                g.econ_frac = 0;
             }
-            a.energy -= step_e.max(0);
 
             let next_charge = charge_now + 1;
             if i64::from(next_charge) < ticks {

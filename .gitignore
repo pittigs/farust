@@ -4,3 +4,4 @@
 .env
 /dist/
 /two-machines-logs/
+/target-perf/

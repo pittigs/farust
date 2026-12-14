@@ -1,0 +1,28 @@
+# Frontier Hold: defend the north-east base against raids through the pass for six minutes.
+# Map: FRONTIER_PASS from this mod's maps/ folder. Also a challenge (score: units lost).
+mission "Frontier Hold"
+map FRONTIER_PASS
+victory sandbox
+difficulty normal
+challenge frontier_hold defence
+score lost
+medal bronze 40
+medal silver 20
+medal gold 8
+
+army 0 faction uef human
+army 1 faction cybran ai none no_acu
+
+briefing "Cybran raiders are moving through the pass. Hold your base for six minutes."
+debrief victory "The pass held. Well done, Commander."
+debrief defeat "The pass has fallen."
+
+objective hold primary "Hold the base for 6:00" at ARMY_1
+objective raid secondary "Destroy 6 raiders"
+
+when at 0:05 do say "Raiders inbound from the south-west."
+when every 1:00 from 1:00 until 4:00 do spawn 1 URL0106 x3 at ARMY_2 attack ARMY_1
+when at 2:30 and difficulty >= normal do spawn 1 URL0107 x4 at ARMY_2 attack ARMY_1; say "Heavier bots in the pass!"
+when kills 0 >= 6 do objective raid complete
+when at 6:00 do objective hold complete; win 0
+when dead commander 0 do objective hold fail; lose 0

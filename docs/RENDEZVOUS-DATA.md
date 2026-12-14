@@ -1,40 +1,71 @@
 # What the rendezvous stores
 
-Source list for the Phase 110 privacy notice: every field `farust rendezvous` keeps, where,
-for how long, and who can see it. Identity everywhere is the **chosen display name**
-(`[A-Za-z0-9_.-]{1,24}`, case-insensitive). The server never stores e-mail addresses, real
-names, IP addresses, hardware or account data. Client IP addresses are only held in memory
-while a connection is open (lobby rooms, relays, hole punching) and are not logged.
+Operator reference: every field `farust rendezvous` keeps, where, for how long, and who can
+see it. The player-facing version is [`PRIVACY.md`](PRIVACY.md); both are checked against the
+server's record registry (`STORED_RECORDS` in `src/rendezvous_moderation.rs`) by the test
+`privacy_notice_lists_every_stored_field`, and every store's tests check that what it writes
+is declared there. **Adding a stored field means adding it to the registry and to both
+documents** (the test fails otherwise).
 
-## Friends, parties and presence (Phase 106)
+Identity everywhere is the **chosen display name** (`[A-Za-z0-9_.-]{1,24}`, case-insensitive),
+bound on first use to a hash of a random per-install key. The server never stores e-mail
+addresses, real names, IP addresses, hardware or account data. Client IP addresses are only
+held in memory while a connection is open (lobby rooms, relays, hole punching) and for the
+lobby-creation rate limit (below); they are not logged.
 
-On disk: `social.farust-social` (`FARSO1` text) in the ratings directory
-(`--ratings-dir`, default `<data>/rendezvous-ratings`).
+All files live in the ratings directory (`--ratings-dir`, default
+`<data>/rendezvous-ratings`) unless noted.
 
-| Line | Fields | Why | Kept until |
-| --- | --- | --- | --- |
-| `o NAME` | display name | the name opted in to friends (only opted-in names can receive friend requests) | opt-out |
-| `f A B` | two lower-case names | a mutual friendship | either side removes it, or either opts out |
-| `r FROM TO` | two lower-case names | a pending friend request | accepted, declined, cancelled, or either opts out |
+## Records on disk
 
-Not stored: no timestamps, no message text, no request history, no presence history.
+| File | Tag | Fields | Why | Kept until |
+| --- | --- | --- | --- | --- |
+| `ratings.farust-ratings` | `k` | `name`, `key_hash` | binds a name to a hash of the player's install key (Phase 83) | admin `clear-name` |
+| `ratings.farust-ratings` | `r` | `mode`, `name`, `mu`, `sigma`, `games`, `wins`, `losses`, `draws` | the public ladder | admin `clear-name` |
+| `matches.log` | `void` | `time`, `match`, `mode`, `map`, `seed`, `status`, `reason`, `players` | audit of voided ranked matches (`players` = `name:army:team`) | kept (operator log) |
+| `matches.log` | `rated` | `time`, `match`, `mode`, `map`, `seed`, `status`, `outcome`, `tick`, `hash`, `players` | audit of rated matches (`players` = `name:before->after`) | kept (operator log) |
+| `profiles.farust-profiles` | `p` | `name`, `since` | opt-in public profile (Phase 84) | profile opt-out, `clear-name` |
+| `profiles.farust-profiles` | `h` | `name`, `mode`, `time`, `match_id`, `result`, `mu_before`, `sigma_before`, `mu_after`, `sigma_after`, `team`, `map`, `faction`, `teammates`, `opponents` | match history of an opted-in profile (last 50 per mode) | profile opt-out, `clear-name` |
+| `profiles.farust-profiles` | `f` | `name`, `mode`, `faction`, `games`, `wins`, `losses`, `draws` | per-faction record of an opted-in profile | profile opt-out, `clear-name` |
+| `index.farust-mods` | `e` | `sha256`, `publisher`, `published_at`, `downloads` | mod index entry (Phase 87; bundles stored next to it under `--mods-dir`) | kept (published content) |
+| `social.farust-social` | `o` | `name` | opted in to friends (Phase 106) | friends opt-out, `clear-name` |
+| `social.farust-social` | `f` | `name_a`, `name_b` | a mutual friendship | either side removes it, a block, opt-out |
+| `social.farust-social` | `r` | `from`, `to` | a pending friend request | accepted / declined / cancelled, a block, opt-out |
+| `moderation.farust-mod` | `i` | `next_report_id` | report numbering (Phase 110) | kept |
+| `moderation.farust-mod` | `b` | `blocker`, `blocked` | a player's block (names lower-case) | unblock, `clear-name` of either |
+| `moderation.farust-mod` | `n` | `name`, `since`, `until`, `reason` | a ban (`until` 0 = permanent) | expiry or `unban` |
+| `moderation.farust-mod` | `x` | `name`, `since` | a name cleared by a moderator (reserved) | kept |
+| `moderation.farust-mod` | `p` | `id`, `time`, `reporter`, `target`, `category`, `context`, `match_id`, `replay`, `note`, `chat`, `status`, `resolution` | a report (reporter `-` = filed by the server for a ranked result mismatch) | 180 days after filing |
+| `moderation-audit.log` | `audit` | `time`, `action`, `details` | operator actions and automatic flags | 365 days |
+| `admin.token` | `token` | `admin_token` | the operator's secret for `farust rendezvous admin` (file mode 0600) | kept |
 
-In memory only (gone when the session or server ends):
+Other stored content (not records): uploaded replays under `--replay-dir` (Phase 47; addressed
+by a content-derived code; a replay contains the player names and orders of the match; deleted
+oldest-first beyond the storage quota) and mod bundles under `--mods-dir` (Phase 87).
 
-- **Presence** of a connected session (menu / lobby / queue / playing / watching / appear
-  offline). Shown only to that player's friends; "offline" when not connected.
-- **Parties**: id, leader, members (names), whether the party is queued.
-- **Party invites**: invitee, leader, party id, time sent (expire after 10 minutes).
-- **Game invites**: invitee, inviter, the inviter's lobby invite code, host name and map id,
-  time sent (expire after 10 minutes). The code is handed only to the invited friend.
+## In memory only (gone when the connection or server ends)
 
-Authentication: the friends session signs in with the same per-install key as the ranked
-queue; the server keeps only the key's hash (`k` lines of the rating store below), never the
-key.
+- Lobby rooms: invite code, host name, map, host addresses for direct connects, browser
+  listing (Phase 26/85); relays and hole-punch state; broadcasts (Phase 73 turn bundles).
+- Friends: presence of connected sessions, parties (id, leader, members, queued mode), party
+  and game invites (invitee, sender, party id / lobby code, host name, map, time; 10 min).
+- Ranked queue entries and pending matches (names, seats, tickets, reports; resolved matches
+  kept 10 minutes for late reporters).
+- Broadcasts (Phase 73/107): broadcast code, label (map and player count), delay, the
+  encoded lockstep handshake and turn bundles (opaque; they contain the match's army names
+  and orders), arrival times, watcher count, whether the broadcast is listed, the hash of the
+  newest bundle (handoff proof) and how often the upload was handed over. Kept while the
+  broadcast runs, up to 4 minutes for a handoff after a lost upload, then delay + 5 minutes
+  after the end. The live-broadcast list (Phase 107) shows listed broadcasts only: code,
+  label, delay, progress, watcher count, age, state, handoffs; never who uploads or watches.
+- Broadcast delay policies (Phase 107): a fingerprint of the match (hash of map, seed and
+  army setups; no names in clear) and its minimum delay, set by the lobby host; dropped
+  after 24 hours (at most 4096 kept).
+- Rate-limit counters (Phase 110): per name (friend requests, invites, queue joins, reports)
+  or per client IP address (lobby creation), a timestamp per action, dropped after the
+  window (at most one hour).
 
-Opt-out (`farust friends opt-out`, menu OPT OUT) deletes every `o`/`f`/`r` line naming the
-player at once and drops their parties and invites. It does not touch the ranked name binding,
-ratings or profile (those have their own opt-out / are public ladder data).
+## Deletion
 
 ## Tournaments (Phase 108)
 
@@ -81,3 +112,10 @@ exportable by the owner.
   uploaded bundles; the publisher is a ranked name.
 - In memory only: lobby rooms (code, host name, map, host addresses for direct connects,
   browser listing), relays, broadcasts (Phase 73 turn bundles while a broadcast runs).
+- Friends opt-out (`farust friends opt-out`) deletes every `o`/`f`/`r` line naming the player.
+- Profile opt-out (`farust profile --opt-out`) deletes the `p`/`h`/`f` profile lines; the
+  export (`farust profile --export`) returns everything stored about the name.
+- Unblock (`farust unblock`) deletes a `b` line.
+- An operator's `farust rendezvous admin clear-name NAME` deletes the name binding, ratings,
+  profile, friends lines and blocks naming it, and reserves the name. Requests for deletion
+  of everything else go to the server operator (see `PRIVACY.md`).

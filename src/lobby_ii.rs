@@ -384,8 +384,11 @@ impl MuteList {
     }
 
     /// The lines of `chat` this player sees (system lines are never hidden).
+    /// Phase 110: players on the account block list are hidden like muted ones.
     pub fn visible<'a>(&self, chat: &'a [crate::net_lobby::ChatLine]) -> Vec<&'a crate::net_lobby::ChatLine> {
-        chat.iter().filter(|l| l.from.is_empty() || !self.is_muted(&l.from)).collect()
+        chat.iter()
+            .filter(|l| l.from.is_empty() || !(self.is_muted(&l.from) || crate::chat_filter::is_blocked(&l.from)))
+            .collect()
     }
 }
 

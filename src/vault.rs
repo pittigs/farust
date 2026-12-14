@@ -496,11 +496,11 @@ pub fn collect_replay_analysis(replay: &Replay, catalog: Catalog, map: &MapConte
                     });
                     last_combat_pos = Some((pos.0, pos.1));
                 }
-                SimEvent::MissileLaunched { pos, is_nuke: true } => {
+                SimEvent::MissileLaunched { pos, is_nuke: true, army, .. } => {
                     bookmarks.push(Bookmark {
                         tick,
                         kind: BookmarkKind::NukeLaunch,
-                        army: None,
+                        army: Some(army),
                         pos: (pos.0, pos.1),
                         label: "Strategic nuke launched".to_string(),
                     });

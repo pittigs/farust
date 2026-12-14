@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+<title>Frontier Rift</title>
+<defs>
+  <linearGradient id="fr-rift" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#fff6d8"/><stop offset=".5" stop-color="#ffb347"/><stop offset="1" stop-color="#ff5a1f"/>
+  </linearGradient>
+  <linearGradient id="fr-ground" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#34404d"/><stop offset="1" stop-color="#121820"/>
+  </linearGradient>
+  <radialGradient id="fr-sky" cx="50%" cy="70%" r="70%">
+    <stop offset="0" stop-color="#3a2416"/><stop offset=".5" stop-color="#141b26"/><stop offset="1" stop-color="#0b1018"/>
+  </radialGradient>
+  <filter id="fr-glow" x="-60%" y="-60%" width="220%" height="220%">
+    <feGaussianBlur stdDeviation="2.5" result="b"/>
+    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <clipPath id="fr-disc"><circle cx="50" cy="50" r="43"/></clipPath>
+</defs>
+
+<g>
+  <circle cx="50" cy="50" r="46" fill="#141b26" stroke="#5a6b7e" stroke-width="5"/>
+  <clipPath id="fr-disc-s"><circle cx="50" cy="50" r="43"/></clipPath>
+  <g clip-path="url(#fr-disc-s)">
+    <path d="M-10,70 Q50,52 110,70 L110,110 L-10,110 Z" fill="#2c3642"/>
+    <path d="M-10,70 Q50,52 110,70" fill="none" stroke="#ffb347" stroke-width="5"/>
+    <path d="M50,4 L58,34 L50,64 L42,34 Z" fill="url(#fr-rift)"/>
+  </g>
+</g>
+</svg>

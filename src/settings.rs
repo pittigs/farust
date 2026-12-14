@@ -165,18 +165,53 @@ impl UiTheme {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Modern => "Modern",
-            Self::Classic => "Classic (FA)",
-        }
-    }
-
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "modern" => Some(Self::Modern),
             "classic" | "fa" | "oldschool" => Some(Self::Classic),
             _ => None,
+        }
+    }
+}
+
+/// Phase 179: Modern HUD surface finish (`solid`, `liquid-glass` = default,
+/// `frosted-ice`). Classic theme always renders solid. Liquid glass is a
+/// deep-tinted translucent fill with an icy top edge (no backdrop-blur pass);
+/// see `docs/HUD-ISSUES.md` Phase 179 notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudFinish {
+    Solid,
+    #[default]
+    LiquidGlass,
+    FrostedIce,
+}
+
+impl HudFinish {
+    pub const ALL: [HudFinish; 3] = [Self::Solid, Self::LiquidGlass, Self::FrostedIce];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::LiquidGlass => "liquid-glass",
+            Self::FrostedIce => "frosted-ice",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "solid" => Some(Self::Solid),
+            "liquid-glass" | "liquid" | "glass" => Some(Self::LiquidGlass),
+            "frosted-ice" | "frosted" | "ice" => Some(Self::FrostedIce),
+            _ => None,
+        }
+    }
+
+    /// Panel fill / border / top-edge highlight for this finish.
+    pub fn panel_colors(self) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        match self {
+            Self::Solid => ([0.04, 0.06, 0.10, 0.86], [0.30, 0.44, 0.64, 0.95], [0.0, 0.0, 0.0, 0.0]),
+            Self::LiquidGlass => ([0.03, 0.06, 0.09, 0.85], [0.72, 0.88, 1.0, 0.62], [1.0, 1.0, 1.0, 0.34]),
+            Self::FrostedIce => ([0.05, 0.10, 0.14, 0.87], [0.82, 0.94, 1.0, 0.72], [1.0, 1.0, 1.0, 0.48]),
         }
     }
 }
@@ -204,6 +239,8 @@ pub struct Settings {
     pub card_hotkeys: bool,
     /// Phase 27: UI layout & skin theme (`modern` or `classic`).
     pub ui_theme: UiTheme,
+    /// Phase 179: Modern HUD surface finish (`solid`/`liquid-glass`/`frosted-ice`).
+    pub hud_finish: HudFinish,
     /// Phase 37: localization language code (`us`, `de`, `fr`, ...).
     pub language: String,
     /// Phase 26: lightweight TCP rendezvous + relay server (`HOST:PORT`).
@@ -237,6 +274,8 @@ pub struct Settings {
     /// Phase 92: the first-run wizard was completed or skipped. A profile written before
     /// Phase 92 (an existing file without the key) counts as set up.
     pub first_run_done: bool,
+    /// Phase 170: sort column / direction of the menu tables (`replays=1:desc;mods=0:asc`).
+    pub table_sort: String,
     /// Phase 93 audio buses (percent, `0..=100`; 100 = the stock mix): announcer / unit
     /// voices, ambience beds and interface sounds.
     pub voice_volume: u8,
@@ -283,6 +322,18 @@ pub struct Settings {
     /// Phase 149: small army-coloured symbol above each unit at close zoom
     /// (default off, `FARUST_BATTLEFIELD_SYMBOLS`).
     pub battlefield_symbols: bool,
+    /// Phase 110: mask words from the local list in chat (opt-in, default off;
+    /// see [`crate::chat_filter`]).
+    pub chat_filter: bool,
+    /// Phase 173 (FAF-era, all default off = FA behaviour): smart box select,
+    /// all-queues-on-Shift, reclaim Alt labels, area attack/move, queue
+    /// copy/paste and per-order feedback sounds.
+    pub faf_smart_select: bool,
+    pub faf_all_queues_shift: bool,
+    pub faf_reclaim_labels: bool,
+    pub faf_area_orders: bool,
+    pub faf_copy_paste: bool,
+    pub faf_order_feedback: bool,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -388,6 +439,7 @@ impl Default for Settings {
             last_host: "127.0.0.1:15000".to_string(),
             card_hotkeys: false,
             ui_theme: UiTheme::Modern,
+            hud_finish: HudFinish::LiquidGlass,
             language: "us".to_string(),
             rendezvous_server: crate::rendezvous::DEFAULT_ADDR.to_string(),
             colorblind: false,
@@ -406,6 +458,7 @@ impl Default for Settings {
             pad: crate::gamepad::PadMap::default(),
             game_dir: String::new(),
             first_run_done: false,
+            table_sort: String::new(),
             voice_volume: 100,
             ambient_volume: 100,
             ui_volume: 100,
@@ -427,6 +480,13 @@ impl Default for Settings {
             unit_outline: false,
             panel_symbols: false,
             battlefield_symbols: false,
+            chat_filter: false,
+            faf_smart_select: false,
+            faf_all_queues_shift: false,
+            faf_reclaim_labels: false,
+            faf_area_orders: false,
+            faf_copy_paste: false,
+            faf_order_feedback: false,
             unknown: Vec::new(),
         }
     }
@@ -508,7 +568,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 51] = [
+pub const KEYS: [&str; 60] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -526,6 +586,7 @@ pub const KEYS: [&str; 51] = [
     "last_host",
     "card_hotkeys",
     "ui_theme",
+    "hud_finish",
     "language",
     "rendezvous_server",
     "colorblind",
@@ -560,6 +621,14 @@ pub const KEYS: [&str; 51] = [
     "unit_outline",
     "panel_symbols",
     "battlefield_symbols",
+    "chat_filter",
+    "faf_smart_select",
+    "faf_all_queues_shift",
+    "faf_reclaim_labels",
+    "faf_area_orders",
+    "faf_copy_paste",
+    "faf_order_feedback",
+    "table_sort",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -712,6 +781,10 @@ impl Settings {
             "last_host" => self.last_host = validate_host_addr(v)?,
             "card_hotkeys" => self.card_hotkeys = parse_bool(v)?,
             "ui_theme" => self.ui_theme = UiTheme::parse(v).ok_or_else(|| format!("'{v}' is not modern/classic"))?,
+            "hud_finish" => {
+                self.hud_finish =
+                    HudFinish::parse(v).ok_or_else(|| format!("'{v}' is not solid/liquid-glass/frosted-ice"))?
+            }
             "language" => self.language = validate_language(v)?,
             "rendezvous_server" => self.rendezvous_server = validate_host_addr(v)?,
             "colorblind" => self.colorblind = parse_bool(v)?,
@@ -743,6 +816,7 @@ impl Settings {
             "pad_invert_y" => self.pad_invert_y = parse_bool(v)?,
             "game_dir" => self.game_dir = validate_game_dir(v)?,
             "first_run_done" => self.first_run_done = parse_bool(v)?,
+            "table_sort" => self.table_sort = v.trim().chars().filter(|c| !c.is_control()).take(256).collect(),
             "voice_volume" => self.voice_volume = parse_percent(v)?,
             "ambient_volume" => self.ambient_volume = parse_percent(v)?,
             "ui_volume" => self.ui_volume = parse_percent(v)?,
@@ -768,6 +842,13 @@ impl Settings {
             "unit_outline" => self.unit_outline = parse_bool(v)?,
             "panel_symbols" => self.panel_symbols = parse_bool(v)?,
             "battlefield_symbols" => self.battlefield_symbols = parse_bool(v)?,
+            "chat_filter" => self.chat_filter = parse_bool(v)?,
+            "faf_smart_select" => self.faf_smart_select = parse_bool(v)?,
+            "faf_all_queues_shift" => self.faf_all_queues_shift = parse_bool(v)?,
+            "faf_reclaim_labels" => self.faf_reclaim_labels = parse_bool(v)?,
+            "faf_area_orders" => self.faf_area_orders = parse_bool(v)?,
+            "faf_copy_paste" => self.faf_copy_paste = parse_bool(v)?,
+            "faf_order_feedback" => self.faf_order_feedback = parse_bool(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -799,6 +880,7 @@ impl Settings {
             "last_host" => self.last_host.clone(),
             "card_hotkeys" => b(self.card_hotkeys),
             "ui_theme" => self.ui_theme.key().to_string(),
+            "hud_finish" => self.hud_finish.key().to_string(),
             "language" => self.language.clone(),
             "rendezvous_server" => self.rendezvous_server.clone(),
             "colorblind" => b(self.colorblind),
@@ -815,6 +897,7 @@ impl Settings {
             "pad_invert_y" => b(self.pad_invert_y),
             "game_dir" => self.game_dir.clone(),
             "first_run_done" => b(self.first_run_done),
+            "table_sort" => self.table_sort.clone(),
             "voice_volume" => self.voice_volume.to_string(),
             "ambient_volume" => self.ambient_volume.to_string(),
             "ui_volume" => self.ui_volume.to_string(),
@@ -836,6 +919,13 @@ impl Settings {
             "unit_outline" => b(self.unit_outline),
             "panel_symbols" => b(self.panel_symbols),
             "battlefield_symbols" => b(self.battlefield_symbols),
+            "chat_filter" => b(self.chat_filter),
+            "faf_smart_select" => b(self.faf_smart_select),
+            "faf_all_queues_shift" => b(self.faf_all_queues_shift),
+            "faf_reclaim_labels" => b(self.faf_reclaim_labels),
+            "faf_area_orders" => b(self.faf_area_orders),
+            "faf_copy_paste" => b(self.faf_copy_paste),
+            "faf_order_feedback" => b(self.faf_order_feedback),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1097,6 +1187,7 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     };
     env("FARUST_LANG", &mut |v| validate_language(v).map(|c| s.language = c).is_ok());
     env("FARUST_UI_THEME", &mut |v| UiTheme::parse(v).map(|t| s.ui_theme = t).is_some());
+    env("FARUST_HUD_FINISH", &mut |v| HudFinish::parse(v).map(|t| s.hud_finish = t).is_some());
     env("FARUST_UI_SCALE", &mut |v| UiScale::parse(v).map(|u| s.ui_scale = u).is_some());
     env("FARUST_SHADOWS", &mut |v| ShadowQuality::parse(v).map(|q| s.shadow_quality = q).is_some());
     env("FARUST_WATER", &mut |v| WaterQuality::parse(v).map(|q| s.water_quality = q).is_some());
@@ -1535,6 +1626,31 @@ pub fn colorblind() -> bool {
     access_flags() & 2 != 0
 }
 
+/// Phase 110: the opt-in chat word filter (`chat_filter`; read when chat is shown, not per frame).
+pub fn chat_filter() -> bool {
+    effective().chat_filter
+}
+
+/// Phase 173: FAF-era interaction toggles (all default off = FA behaviour).
+pub fn faf_smart_select() -> bool {
+    effective().faf_smart_select
+}
+pub fn faf_all_queues_shift() -> bool {
+    effective().faf_all_queues_shift
+}
+pub fn faf_reclaim_labels() -> bool {
+    effective().faf_reclaim_labels
+}
+pub fn faf_area_orders() -> bool {
+    effective().faf_area_orders
+}
+pub fn faf_copy_paste() -> bool {
+    effective().faf_copy_paste
+}
+pub fn faf_order_feedback() -> bool {
+    effective().faf_order_feedback
+}
+
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
 pub fn unit_outline() -> bool {
     access_flags() & 16 != 0
@@ -1575,6 +1691,11 @@ pub fn ui_theme() -> UiTheme {
     effective().ui_theme
 }
 
+/// Phase 179: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
+pub fn hud_finish() -> HudFinish {
+    effective().hud_finish
+}
+
 /// Active localization language (`FARUST_LANG` env var overrides `settings.ini`, default `"us"`).
 pub fn language() -> String {
     effective().language
@@ -1606,6 +1727,7 @@ mod tests {
             last_host: "192.168.1.20:15400".into(),
             card_hotkeys: true,
             ui_theme: UiTheme::Classic,
+            hud_finish: HudFinish::FrostedIce,
             language: "de".into(),
             rendezvous_server: "relay.example.org:15050".into(),
             colorblind: true,
@@ -1634,6 +1756,7 @@ mod tests {
             },
             game_dir: "/games/Supreme Commander Forged Alliance".into(),
             first_run_done: true,
+            table_sort: "replays=2:asc".into(),
             voice_volume: 55,
             ambient_volume: 0,
             ui_volume: 80,
@@ -1655,6 +1778,13 @@ mod tests {
             unit_outline: true,
             panel_symbols: true,
             battlefield_symbols: true,
+            chat_filter: true,
+            faf_smart_select: true,
+            faf_all_queues_shift: true,
+            faf_reclaim_labels: true,
+            faf_area_orders: true,
+            faf_copy_paste: true,
+            faf_order_feedback: true,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

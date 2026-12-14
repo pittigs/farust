@@ -164,8 +164,13 @@ mod tests {
         drop(reader);
         let child = std::process::Command::new(&exe)
             .arg("platform")
+            // Phase 177: every per-user folder of the child (a release build, so not
+            // sandboxed by `platform::test_sandbox`) points into this temp folder.
             .env("XDG_DATA_HOME", &data)
+            .env("XDG_CONFIG_HOME", &data)
+            .env("XDG_CACHE_HOME", &data)
             .env("APPDATA", &data)
+            .env("LOCALAPPDATA", &data)
             .env("FARUST_DATA_DIR", &data)
             .env_remove("FARUST_NO_CRASH_REPORT")
             .stdout(writer)

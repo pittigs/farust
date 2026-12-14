@@ -131,7 +131,8 @@ cmd_server_data() {
   [[ -d "$src/gamedata" ]] || die "$src has no gamedata folder"
   mkdir -p "$dest/gamedata"
   local n
-  for n in units lua projectiles loc_US mohodata moholua schook mods env; do
+  # Phase 177: no loc_*.scd (the sim reads no game text; any language joins any host).
+  for n in units lua projectiles mohodata moholua schook mods env; do
     local f
     f="$(find "$src/gamedata" -maxdepth 1 -iname "$n.scd" | head -n1)"
     [[ -n "$f" ]] || { echo "warning: $src/gamedata/$n.scd not found" >&2; continue; }

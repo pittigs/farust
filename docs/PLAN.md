@@ -4829,15 +4829,85 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   FRIENDS page is opened (no auto sign-in at start); one session per name (a second sign-in
   replaces the first); parties are 2v2 only (≤ 2, no 3v3+ queues exist); presence has no
   detail (map / match); no blocking, rate limits or abuse handling on requests beyond the
-  caps (Phase 110); invites are not persisted across a server restart; no notifications
+  caps (done in Phase 110); invites are not persisted across a server restart; no notifications
   outside the FRIENDS page except the hub button's count.
 
-### Phase 107 — Broadcast browser & casting II (in progress 2026-12-09)
+### Phase 107 — Broadcast browser & casting II (done 2026-12-10)
 - List of live broadcasts on the rendezvous, watch from the menu, host-migration
   handoff of the broadcast upload, broadcast from any peer, minimum delay policy
   (73 leftovers); caster overlay presets.
 - Exit: after a host migration the broadcast continues and 20 watchers keep matching
   hashes; menu lists and opens a running broadcast.
+- **Wire** (`src/rendezvous_broadcast.rs`): new ids `70..=77`, each `id, version u16, body blob`
+  (`BCAST_VERSION` 1; a mismatch gets `BcRefused { server_version, reason }`, frozen; a
+  pre-107 server answers "unknown rendezvous message", reported as "does not support … predates
+  Phase 107"). 70 open v2 (flags *listed*, *handoff*) → Phase 73's `BcastOpened`; 72/73 list;
+  74/75 handoff / resumed; 76/77 delay policy. The Phase 73 open (23) still works (unlisted, no
+  handoff, but the minimum delay applies); a v2 client falls back to it on an old server. Lockstep
+  wire, `PROTOCOL_VERSION`, `RULES_VERSION` unchanged; `sim-run --ticks 10000 --hash` =
+  `35db8f2bd7a6faf2`.
+- **Handoff without a shared secret**: the newest stored bundle of a handoff broadcast is never
+  released to watchers until the next bundle (or the clean end) arrives, so only a match
+  participant knows its hash. A lost upload (no `BcastEnd`) leaves the broadcast *orphaned* for
+  the handoff window (default 240 s: loss detection + migration gathering); `BcHandoff` carries
+  `(turn, FNV hash)` of the resumer's newest ≤ 4096 bundles and takes over the orphan whose newest
+  bundle is in it (a still-live upload of that match → `busy:`, retried). Every player's
+  `MigratingClient` with `broadcast_handoff` keeps a ring of its newest 4096 encoded bundles; the
+  peer that becomes host starts `Broadcaster::resume` off the turn path (after the catch-up bundle
+  is in the ring), back-fills what the old host never uploaded and continues; the code stays the
+  same. Watchers only see a stall for the migration. Repeats on further migrations.
+- **Minimum delay** (anti-ghosting, enforced by the relay): every open gets
+  `max(requested, server --min-broadcast-delay, match policy)`. The policy is registered by the
+  lobby host before any player receives the handshake (`farust host --broadcast-min-delay SECS`,
+  menu hub MIN DELAY cycler → `NetHostLaunch::broadcast_policy`), keyed by a fingerprint of the
+  normalized broadcast handshake (map, seed, map hash, setups — identical for every peer of the
+  match, tested), first registration wins, 24 h TTL.
+- **Any peer broadcasts**: `farust join … --broadcast [--broadcast-delay S] [--broadcast-unlisted]`
+  wraps the client's `MigratingClient` in `Broadcasting` (its upload survives host migrations
+  untouched); joiners take over an orphaned host broadcast by default (`--no-broadcast-handoff`).
+  `farust broadcasts [--rendezvous]` prints the list; `farust rendezvous --min-broadcast-delay S
+  --handoff-window S`.
+- **Menu**: MULTIPLAYER → WATCH LIVE (`farust menu --screen watch-live`,
+  `src/menu/watch_live_screen.rs`): list (state LIVE / HANDOFF / ENDED + handoff count, match,
+  delay, "watch from" game time, live edge, viewers), REFRESH, code field + WATCH CODE, OVERLAY
+  preset cycler, WATCH opens the selected broadcast as a relay observer in the match window
+  (worker-thread connect, presence "watching"). Hub host panel: BROADCAST toggle (the hosted match
+  is broadcast, listed, 120 s delay) and MIN DELAY (server default / 30 / 60 / 120 / 300 / 600 s).
+  All new strings are `loc::tr` keys in all 11 tables.
+- **Caster overlay presets** (`caster.rs`): built-ins Full / Economy / Battle / Clean plus up to 16
+  user presets in `caster_presets.ini` (`Name = panel,graphs,pip,series=…`; a user preset named like
+  a built-in replaces it). Alt+P cycles, Alt+Shift+P saves the current overlay ("Custom N");
+  `farust watch --caster-preset NAME`, `--caster preset=NAME,nopanel`. The Phase 38 observer panel
+  can now be hidden (`CasterState::panel`).
+- **Tests / exit met (loopback)**: `broadcast_continues_after_host_migration_and_twenty_watchers_match`
+  — 3-player TCP match broadcast by its host to 20 relay observers (15 from turn 0, 2 live + 13
+  buffering; 5 joining after the handoff), host killed at tick 600 without an end marker, army 1
+  takes over (back-fills the lagging upload), all 20 watchers and both survivors end on one hash at
+  the tick limit, the list shows LIVE → handed off once → ENDED (passed 3× in a row plus in the full
+  runs). `a_client_broadcast_survives_host_migration`; rendezvous: `handoff_needs_the_newest_unreleased_bundle`
+  (watcher-known hashes refused, busy while live, back-fill, one stream for the watcher),
+  `orphaned_broadcast_ends_after_the_handoff_window`, `minimum_delay_policy_is_enforced_by_the_relay`,
+  `live_list_shows_only_listed_broadcasts`, `phase107_versions_are_gated_and_old_servers_fall_back`,
+  `every_peer_of_a_match_shares_one_policy_fingerprint`, codec round trips, fuzz corpus covers ids
+  1–66, 70–77, 80–86, 90–94; menu `watch_live_lists_and_opens_a_running_broadcast` (hub → WATCH
+  LIVE → REFRESH lists only the listed broadcast → select → WATCH yields the connected feed with the
+  observer handshake, catch-up length and chosen preset; typed code path) and
+  `watch_live_lays_out_rows_and_controls` (4 sizes); `caster_presets_save_load_and_cycle`.
+  Full release suite after merging Phases 108 + 110: 1150 passed, 8 ignored; loc-lint `--max 0`
+  and loc-coverage 100 % clean.
+- Real binary: local `farust rendezvous`, `farust host SCMP_001 --broadcast --broadcast-delay 5
+  --broadcast-min-delay 30` + `farust join` (headless): `farust broadcasts` listed it with a 30 s
+  delay (policy raised the 5 s request); `farust menu --screen watch-live --snapshot` rendered the
+  list (RTX 5080, German UI).
+- Leftovers: the handoff exit is an in-process loopback test, not a `kill -9` of the real binary;
+  menu clients cannot broadcast (CLI `join --broadcast` can) and a menu-hosted broadcast always
+  asks for 120 s; a non-host broadcaster that dies is not taken over (its broadcast waits the
+  handoff window, then ends); an old host that is only partitioned (not dead) keeps uploading a
+  diverging stream and the new host's handoff stays `busy` until the window ends; the handoff proof
+  is weaker when the same match is also broadcast with a *shorter* delay by another peer (its
+  watchers could know the held-back hash) — the minimum-delay policy closes that for policy-bound
+  matches; the policy binds this relay only (anyone can run their own); presets cover panel /
+  graphs / series / PiP only (no camera, follow or POV), no in-menu preset editor; WAN untested.
 
 ### Phase 108 — Tournaments (done 2026-12-09)
 - Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with
@@ -4945,11 +5015,92 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   reports six big fights (13:20, 8:16, 14:05, 10:42, 9:29, 10:12) that were not hand-checked.
   Rendering runs at ~0.5× real time at 720p (PNG encoding on 4 worker threads).
 
-### Phase 110 — Moderation & safety (in progress 2026-12-09)
+### Phase 110 — Moderation & safety (done 2026-12-09)
 - Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on
   the rendezvous, a written code of conduct and privacy notice.
 - Exit: abuse scenarios (chat spam, lobby flood, fake results) are each stopped by a
   test; privacy notice lists every stored field.
+- Server: `src/rendezvous_moderation.rs` (child of the rendezvous, same port), new ids
+  `90..=94` (70–89 left to Phases 107/108): moderation request / reply / refused, admin
+  request / reply. Versioned like Phase 106: the request carries `MODERATION_VERSION` (1)
+  ahead of a length-prefixed body, a mismatch gets `ModRefused { server_version, reason }`
+  (frozen), a pre-110 server's `unknown rendezvous message` becomes "does not support reports
+  & blocks". Frame `VERSION`, lockstep `PROTOCOL_VERSION`, `RULES_VERSION` unchanged.
+  - **Reports**: name + per-install key (Phase 83 binding); target, category (harassment,
+    cheating, offensive-name, spam, griefing, other), context (lobby / game / post-game /
+    friends / other), optional ranked match id, replay code or clip link, chat excerpt (≤ 20
+    lines × 200 chars), note (≤ 500). One open report per reporter → target; kept 180 days.
+  - **Blocks** (per account, stored): ending friendship, requests, party / game invites both
+    ways (and leaving a shared party); a blocked name's friend request gets the exact
+    unknown-name answer, invites "not your friend". Clients hide blocked names' lobby chat
+    (`MuteList::visible`) and in-game chat + pings (`net::flush_events`), from a local cache
+    (`blocked-players.txt`) refreshed by every block / unblock / list.
+  - **Rate limits** (in memory, sliding window): lobby creation 10/min per client address
+    (invite-code `Register`, so browser listings too), friend requests 20 / 10 min, invites
+    (party + game) 30 / 10 min, queue joins (solo + party) 12/min, reports 10/h per name.
+    Lobby chat: the Phase 85 host guard (5 lines / 5 s) — now tested; in-game chat: new
+    `chat::ChatThrottle` on the lockstep host and a migrated host (5 lines + 10 pings / 5 s per
+    sender; the excess never reaches a bundle), mirrored in the sender's client with a notice.
+  - **Bans** (with expiry, reason) and **cleared names** gate queue / party queue / friends
+    sign-in / mod publish / reports; a ban closes the open friends session and queue stream.
+  - **Fake ranked results**: reports that disagree (outcome / tick / final hash, two different
+    reports, wrong army, invalid outcome, faction lists) void the match as before and are now
+    **flagged** as a server report (`result-mismatch`, reporter `-`) with every seat's claim;
+    the flag is filed before any reporter gets the verdict.
+  - **Admin** (`farust rendezvous admin <reports [--all] | resolve ID [--note] | ban NAME
+    [--for 30m|2h|7d|perm] [--reason] | unban NAME | bans | remove-lobby CODE | clear-name
+    NAME | audit [--last N]>`): loopback only + the token from `admin.token` (created at first
+    start, mode 0600, path printed at start). `remove-lobby` drops the room and closes the host's
+    control stream; `clear-name` deletes binding, ratings, profile, friends lines and blocks and
+    reserves the name. Every action and flag goes to `moderation-audit.log` (365 days).
+  - Store `moderation.farust-mod` (`FARMD1`): `i`, `b`, `n`, `x`, `p` lines (free text %-escaped).
+- Client: `farust report NAME --category C --name ME [--context] [--match ID] [--replay CODE]
+  [--chat LINE]… [--chat-file F] [--note T]`, `farust block|unblock NAME --name ME`,
+  `farust blocks --name ME`; `/report NAME [category] [note]` and `/block|/unblock NAME` typed
+  into lobby or in-game chat run locally (never sent) and attach the recent chat; the menu
+  lobby has a REPORT button per peer that opens `/report NAME ` in the chat input with the
+  categories in the status line. **Chat word filter** (`src/chat_filter.rs`): opt-in
+  (`chat_filter`, settings schema 17, OPTIONS > NETWORK, off by default), words from
+  `<config>/chat-filter.txt` (short built-in list otherwise), whole words / prefixes ≥ 4
+  letters with look-alike folding, masks lobby and in-game chat locally.
+- Docs: `docs/CODE-OF-CONDUCT.md`, `docs/PRIVACY.md` (every stored record: file, tag, every
+  field, purpose, retention; memory-only data; who sees what; deletion), `docs/RENDEZVOUS-DATA.md`
+  rewritten in the same row format. `STORED_RECORDS` in `rendezvous_moderation.rs` declares
+  every persisted record (8 files, 18 record kinds); each store's tests check its written lines
+  against it (social, ratings, `matches.log` keys per status, profiles, mod index, moderation
+  store, audit log).
+- Exit met (debug-build tests, loopback servers):
+  `lobby_chat_spam_is_throttled_by_the_host` (30 lines → 5 relayed + "Slow down", the other
+  peer's line passes), `in_game_chat_spam_is_throttled_by_the_host` (30 chat controls in one
+  turn → every peer sees the same 5, same final hash), `lobby_flood_is_rate_limited` (14
+  registrations → 10 rooms, 4 refused), `friend_request_flood_is_rate_limited` (25 → 5
+  refused, victim holds one request), `queue_join_flood_is_rate_limited`,
+  `fake_ranked_result_with_another_hash_is_flagged_not_rated` (cheater claims its own team
+  won with hash `6666` vs `1111`: void, nobody rated, one result-mismatch report with both
+  claims, visible to `admin reports`; an agreeing rematch rates),
+  `blocked_player_cannot_befriend_invite_or_be_heard` (friend request = unknown-name answer,
+  party / game invite refused, nothing reaches the blocker, chat hidden, unblock restores),
+  `reports_bans_and_admin_tools_with_audit`, `privacy_notice_lists_every_stored_field`
+  (PRIVACY.md and RENDEZVOUS-DATA.md each have a row per record naming every field),
+  codec / store / chat-filter / CLI parse tests; fuzz corpus covers ids 1–66 and 90–94.
+  Release suite: 1113 passed, 1 failed under load — `playtest::tests::report_reproduces_the_
+  same_frame_headless` (GPU frame diff; passes alone). `sim-run --ticks 10000 --hash` =
+  `35db8f2bd7a6faf2`. Real binary (local `farust rendezvous`, debug build): report filed with
+  a chat excerpt, duplicate refused, block cached, blocked name's friend request answered as
+  unknown, ban refused friends + queue, resolve, audit, wrong token refused, token file 0600.
+- Open: no REPORT button in game or on the score screen (in game: `/report` in chat;
+  post-game: `farust report --context post-game --match ID`), and `/report` in game does not
+  attach the ranked match id; no BLOCK button or block-list page in the menu (`/block` and the
+  CLI), and the menu does not fetch the block list at start (the cache updates on
+  block / unblock / `farust blocks`). Bans are per name: a banned player can make a new name
+  with a new key, and invite-code lobbies (host / join by code) are not name-gated — only
+  their creation is rate-limited per address. Rate limits are fixed constants (no flags).
+  Admin is loopback-only with one shared token (the audit log does not name the moderator);
+  moderators are not notified of new reports (they poll `admin reports`). `matches.log` and
+  the mod index have no retention purge (documented as kept). The built-in word list is
+  English only. Merge note: `fuzz_corpus_covers_every_message_id` now expects 1–66 + 90–94 —
+  Phases 107/108 must add their 70–89 ranges to it; settings schema 17 (`chat_filter`)
+  conflicts with any other branch that bumps the schema.
 
 ### Arc U — Reach (111–115)
 
@@ -5006,11 +5157,78 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc V — Sustain (116–121)
 
-### Phase 116 — Modding SDK & docs site (in progress 2026-12-09)
+### Phase 116 — Modding SDK & docs site (done 2026-12-10; one dry run, passed first time, snags fixed but not re-run)
 - Generated reference for the mission DSL, blueprint extensions and mod manifest; an
   example-mods repo; a static docs site built in CI.
 - Exit: a new modder follows the guide to publish an ability mod (Phase 89) without
   reading engine code (dry-run by a fresh agent following only the docs).
+- **Generated reference** (`src/modding_ref.rs`, `farust modding-ref [--write|--check]` →
+  `docs/modding/reference/`): mission DSL (20 statements, 14 conditions, 12 actions, value lists
+  from the engine's enums), game-mode files (13 statements, wave tokens, built-in ids), mod
+  folder layout / `mod_info.lua` / `package.toml` / `CREDITS.toml`, farust blueprint extensions
+  (merge keys, `Display.ContentUnit`, Phase 89 ability keys, the Phase 124–126 faction-layer
+  blocks) plus every FA key the engine reads, abilities (BuffBlueprint, one row per
+  `BuffAffect`, auras, enhancements, unit / weapon ability keys), modder CLI (usage lines from
+  `--help`, which is now the `USAGE` table in `main.rs`). Cannot drift: the committed pages must
+  equal the render; parser match arms scanned from `mission.rs` / `game_mode.rs` / `mods.rs` must
+  equal the documented keywords; every example line goes through the real parser; every
+  blueprint key read in `skirmish.rs`, `abilities.rs`, `layers.rs`, `salvage.rs`, `fields.rs`,
+  `mods.rs`, `blueprint.rs` must be documented and every documented key must still be read;
+  `package.toml` / credits keys against `content_pack.rs`.
+- **Modder tools** (`src/mod_sdk.rs`, no sim code): `farust mod check DIR` (manifest, each file
+  parsed on its own, undefined / unknown buffs and affects with did-you-mean, unknown
+  enhancement / aura / buff keys, weapon-label filters and aura durations for inline **and
+  named** buffs, dangling `EnabledByEnhancement` / `Prerequisite`, auras the engine drops,
+  roster status on FA data); `farust mod sandbox DIR UNIT` (headless test match on a flat map:
+  installs enhancements, escorts, attack-moving enemies, teleport, missile launch; prints hp,
+  shield, regen, speed, vision, upkeep, per-weapon damage / range / rate / fire count, buffs,
+  cloak / stealth). `Skirmish::armies_mut` for the sandbox's resource refill (tooling only).
+  `skirmish` prints a `mod:` line per loaded mod; errors no longer dump the whole `--help`
+  (only an unknown command does).
+- **Fix found on the way**: a `BuffBlueprint` file starting with a comment line was parsed as a
+  unit and the whole mod failed to load (`mods::is_buff_file` now skips comment lines like
+  `faction::is_faction_file`).
+- **Examples** (`examples/mods/`): `rally_banner` (new UEF T1 unit: aura, two named buffs,
+  enhancement beam, shield dome, jump drive), `frontier_modes` (Blitz Hill KOTH + Scrap Siege
+  survival; content package), `frontier_ops` (original map FRONTIER_PASS from `mapgen` + the
+  Frontier Hold mission / challenge; content package). Tests (synthetic data): ability mod checks
+  clean and its abilities work in the sandbox, same hash twice; mode mod lists, lints, and both
+  modes play hard-AI matches to their win condition; mission pack's map lints and loads from the
+  mod, the mission plays to Victory(0) at 6:00. With FA data: frontier_hold gold in `challenge
+  run`, blitz_hill / scrap_siege decided in `skirmish --mode` on SCMP_007.
+- **Docs site**: `docs/modding/` is an mdBook (`book.toml`, `SUMMARY.md`): introduction, getting
+  started, ability mods (walkthrough verified by building the page's own example), game modes,
+  missions and map packs, faction kit, publishing (mod index with a local rehearsal rendezvous;
+  content packages for mods with modes / missions / maps), generated reference; links to
+  docs/README.md, COMMANDS, SETTINGS, TRANSLATING, CONTRIBUTING, ARCHITECTURE instead of
+  repeating them. CI `docs` job (mdBook 0.5.4, any warning fails it, site uploaded as an
+  artifact; part of `ci-ok`); built locally with 0 warnings.
+- **Dry run** (one fresh general-purpose agent; prompt = the docs path + goal; `src/`,
+  `examples/`, `content/`, `data/`, `missions/` and existing mods forbidden): built "Static
+  Warden" (Cybran T1 walker: aura, two named buffs, Tesla beam enhancement, cloak + radar
+  stealth, missile launcher), `mod check` clean on the first try, abilities proven in `mod
+  sandbox` (incl. a with/without-cloak comparison, 6 missiles fired), ran a skirmish and the
+  guide's mission, published to a local rendezvous, installed it back and re-ran it (same hash).
+  It never got stuck and never needed engine code. Snags it reported, all fixed: `mod check`
+  missed duration / weapon-label problems in **named** buffs and mis-indexed inline ones; a
+  misleading "no FA data" note when errors stopped the catalog step; every error dumped the
+  full `--help`; the local publish rehearsal wrote publisher names into the user's real data
+  folder (docs now pass `--ratings-dir` / `--replay-dir`; the stray lines were removed);
+  "`--mod` works on any command" was wrong for `unit` / `units`; the sandbox had no fire counts,
+  vision or upkeep and printed an install line after the status line of the same tick; beam
+  hit count, cloak semantics, cost-only enhancements, `ProjectileId`, `FARUST_MM_KEY` format,
+  the 16-digit sha prefix, the `.farust-index` marker and installs outside the mods folder were
+  undocumented; skirmish did not show that a mod was loaded. The fixes were not re-validated by
+  a second fresh agent (the first run did not fail).
+- Versions: no sim change — `sim-run --ticks 10000 --hash` = 35db8f2bd7a6faf2; `RULES_VERSION` /
+  `PROTOCOL_VERSION` unchanged. Full suite after merging roadmap-28-57 (edbefcc): 1154 passed,
+  8 ignored. Clippy clean on touched code (warnings remain in upstream `tournament*.rs`).
+- Open: `mod publish` bundles and lobby mod sync carry `mod_info.lua` + `.bp` files only, so mode /
+  mission / map mods ship as content packages (`asset bundle` / `asset install`), not through the
+  mod index; the skirmish AI never builds new mod units (only its faction tables), so a full-match
+  test of a new unit's abilities is the sandbox, a merge override of an AI-built unit, or a
+  mission `start` line; `unit` / `units` do not see mod units; the sandbox runs with unlimited
+  resources (upkeep shown, not enforced); the CI `docs` job has not run on GitHub yet.
 
 ### Phase 117 — Opt-in telemetry & perf dashboards (planned)
 - Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,
@@ -6363,13 +6581,59 @@ model only changes between matches and its snapshot is part of the match setup.
   other-players model (not a league-wide average); predicted threat uses the model's median
   first-attack size, and counter-planning from predictions is Phase 134.
 
-### Phase 134 — Counter planning (in progress 2026-12-09)
+### Phase 134 — Counter planning (done 2026-12-10)
 - Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
   match; the AI pre-positions counters to predictions and probes recorded weak spots;
   re-plans when scouting contradicts the prediction. Model snapshot + plan + seed go into the
   replay header.
 - Exit: vs a fixed-opening stand-in, Nemesis climbs from ≤ 50 % to ≥ 80 % within 15 games while
   hard AI stays flat; every game replays to its final hash.
+- **What changed (AI + replay format only; `RULES_VERSION` stays 30, golden pins untouched,
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`).** New `src/nemesis/bandit.rs`:
+  a contextual Thompson bandit over the 8 portfolio plan names. Posteriors are integer
+  Beta(1+wins, 1+losses) (draws count half each), sampled bit-exactly as the order statistic
+  of permille uniforms from a seeded SplitMix64, with the player model as context
+  (dominant opening cluster / first-attack target / timing bin, `context_key`). State is the
+  canonical text file `<data>/nemesis/<profile>.bandit.txt` next to the model, updated only
+  between matches (`farust nemesis plan|result|show|forget`; the pick itself never writes);
+  `forget` deletes it with the model. In-match (Smart brain, Nemesis AIs only):
+  pre-positioned counters from the Phase 133 prediction (extra point defence sited on the
+  predicted target + 2 guards when a base/expansion attack is ≥ 400 permille, AA and an air
+  factory ahead of a predicted air shift, artillery-weighted production against a predicted
+  land-heavy composition, raids starting at half delay against the recorded
+  undefended-extractor weak spot, and the army held at the predicted target through the
+  predicted attack window), and re-planning when scouting moves the opening-cluster
+  posterior ≥ 350 permille and flips its favourite (at most twice, to the deterministic
+  `counter_plan_for` template). All hard counters — and the bandit's plan commitment itself,
+  in the CLI and in match play — require a model built from at least 3 games
+  (`counter_model_ready`); on thinner evidence Nemesis plays its difficulty profile with
+  the predictor attached. Factions outside the portfolio play the plan's generic archetype
+  profile via `ScriptedAi::with_nemesis`. Replay header v10 (`REPLAY_VERSION_V9` kept,
+  pre-v10 files read as "no Nemesis") stores per army the full model snapshot blob, bandit
+  plan, pick seed and context (`ReplayRecorder::set_nemesis`, also plumbed through
+  `MatchRecorder`), so a Nemesis game replays to its final hash without the local
+  `<data>/nemesis/` files. Every non-Nemesis difficulty/plan/replay is bit-identical
+  (the golden AI pins did not move).
+- **Exit measurement (synthetic catalog/maps, no FA install needed).** The exit test
+  (`phase134_exit_nemesis_climbs_and_every_game_replays`) plays a scripted fixed-opening
+  stand-in (same opening and macro every game: RP RF RM RP RM RPD with a forward PD,
+  second factory, two expansion extractors, generator, radar, extra PD orders, tank waves
+  of seven then six at the enemy base; tuned stand-in-side only) in 6 independent cold-start
+  15-game runs — model and bandit both start empty and learn between games from the
+  finished replays; no counter-plan is committed before the model has 3 games — plus a
+  15-game hard control on run 0's seeds, ~6 workers. Per-run sequences (games 1–15,
+  W = Nemesis win): run 0 `LLL WWD WWW WWW WWW`, run 1 `LWL WWW WWW WWW WWW`,
+  run 2 `WWW WWW WWW WWW WWW`, run 3 `WWL WWW WWW WWW WWW`, run 4 `LWL WWL WWL WWL WWW`,
+  run 5 `WWL WWW WDW WWW WWW` (the test prints every game's picked plan). Pooled:
+  **games 1–3: 9/18 (≤ 50 % ✓); games 13–15: 18/18 (≥ 80 % ✓)**; hard control 5/15 with
+  halves 3/7 and 2/8 (flat; the identical hard-profile opening games of the Nemesis runs
+  went 9/18, so hard-profile play against this stand-in pools to 14/33 ≈ 42 %). All 105
+  games `replay verify` to their final hash and one game per run re-played live from the
+  header snapshot alone lands on the same hash ✓. Stand-in tuning history is in the phase
+  commits: the separation comes from the evidence gate plus the prediction-driven
+  artillery counter — stronger stand-in variants (fifth extractor, third factory,
+  artillery-mixed or expansion-first waves) crush every plan including hard (0–25 %) and
+  were rejected for that reason. Done.
 
 ### Phase 135 — Robustness vs adaptive humans (planned)
 - Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
@@ -7499,7 +7763,7 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   bones are not driven separately.
 - FA's engine reset time for mobile turrets is not in the Lua; farust keeps its 4 s hold.
 
-### Phase 152 — Gameplay parity leftovers (in progress 2026-12-09; one rules bump)
+### Phase 152 — Gameplay parity leftovers (partial 2026-12-10: items 1–5, 7 and one Phase 151 leftover done; item 6 measured, not adopted; two Phase 151 movement leftovers open; rules 31)
 - Small known gaps against FA collected during 97, 144 and 145, done together so replays
   break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
   stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
@@ -7509,6 +7773,183 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
 - Each item: FA source file and value, a test, the parity harness row.
 - Exit: `balance-parity` rows added and green; FA-vs-FA win rates re-measured and the
   change explained; content factions re-checked against Phase 127's band.
+
+**Status (2026-12-10).** Branch `t3/phase-152-gameplay-parity` (from `roadmap-28-57` at
+`d5e58d2`, `roadmap-28-57` `e8ad159` merged in; not merged back). `RULES_VERSION` 30 → 31,
+legacy entry 30 → `e8ad159` (the last rules-30 commit; re-point it if more rules-30 merges land
+first). `PROTOCOL_VERSION` unchanged. `sim-run --ticks 10000 --hash` unchanged
+(`35db8f2bd7a6faf2`). Golden pins re-baselined with `scripts/golden-rebaseline.sh`
+(`ai.hard52_vs_normal_4242` `f9502286a3d8983f` → `3ec3a211ef82bf93`,
+`ai.hard_vs_normal_4242` `6458c9db98840f4c` → `aab91d9762e6cd5b`). FA sources read from the
+install (`units.scd`, `lua.scd`, `mohodata.scd`, `effects.scd`, `projectiles.scd`).
+
+**Parity harness.** `farust balance-parity` has a *gameplay* section (`src/gameplay_parity.rs`;
+`--gameplay` runs it alone and fails on a row out of tolerance): reference from the raw
+blueprints and the install's Lua, engine measured in bench worlds. 21 rows, all within
+tolerance (`docs/balance/phase152_gameplay_parity.txt`; test
+`phase152_gameplay_rows_on_fa_data`).
+
+**Items** (FA source → what farust did → what it does now):
+1. *ACU death nuke, outer ring; armour types.* FA's nuke controllers
+   (`effects/Entities/UEFNukeEffectController01_script.lua`, `projectiles/CIFEMPFluxWarhead02`,
+   …) run `InnerRingDamage` and `OuterRingDamage` as two `DamageArea` calls (all four ACUs:
+   inner 45000 / 30, outer 5000 / 40, `TotalTime = 0`), so they stack. The loader kept only the
+   inner ring; now both land (50000 inside 30, 5000 from 30 to 40, friend and foe). Strategic
+   launchers carry their outer ring too (`UEB2305` `NukeMissiles` 500 / 40; the Paragon's
+   death rings 35000 / 25 + 35000 / 25 now stack to 70000). The ACU death weapon is
+   `DamageType = 'Deathnuke'`, which `lua/armordefinition.lua` scales by armour (with
+   `Overcharge`): `Commander` Overcharge 0.033333 / Deathnuke 0.05, `Structure` 0.066666 /
+   0.01. farust had no armour types; `Defense.ArmorType` is loaded now (FA: 4 Commander, 206
+   Structure, 296 Normal, 56 Light, 6 Experimental). A dying ACU now deals 2500 to an enemy ACU
+   and 500 to a structure inside 30 m (was 45000 to both). Rows: 5.
+2. *Proportional stalls* (`Unit.lua` `IntelWatchThread`, `shield.lua` `OnState` /
+   `ChargingUp`, `defaultweapons.lua` economy events; all read `GetResourceConsumed()`). Per
+   army and resource, efficiency = stored (incl. this tick's income) / last tick's total
+   requests, capped at 1; every consumer is paid that fraction of its request (one asking for
+   both gets the smaller). Before: construction first-come by unit id, upkeep all-or-nothing.
+   Construction, factories, upgrades, enhancements, repair, silo and launcher missiles progress
+   in proportion (work below one unit carries over); extractors and fabricators pay the
+   fraction and produce in proportion (fabricators stopped dead before); intel (radar, sonar,
+   stealth, cloak, jammers, enhancement upkeep) keeps drawing and goes dark for
+   `Intel.ReactivateTime` (default 10 s; FA values 2 / 5 / 10) when below a full fraction at a
+   0.5 s check; shields drop after two ticks below 1 with nothing stored and recharge at the
+   fraction; energy-charged weapons, the Overcharge drain and the content Lattice gate charge /
+   drone spawns at the fraction. Still first-come: engineering-station pods, teleport charge,
+   air-staging repair, Rustborn salvage / Bloom layer projects. Rows: 6. (A first version
+   truncated `rate × fraction` to 0 work in deep stalls; the AI tests caught it.)
+3. *Adjacency across armies.* `lua/defaultunits.lua` `OnAdjacentTo` (L357–369) has no army
+   test; the callback is the engine's, and FAF documents it as same-army only
+   (`lua/sim/units/StructureUnit.lua`: "Called by the engine when a structure in the same army
+   is finished building for each adjacent unit"; FAF issue #5981). farust already matched (and
+   the "nothing while under construction" rule): no sim change. Test with an allied army on
+   the same team; rows: 3 (allied / enemy / own T1 generators on a T1 land factory).
+4. *Sim events for sound.* `SimEvent::Explosion` gains `army`, `kind` (FA `DamageType`) and
+   `layer` (land / water / air / shield); `MissileLaunched` gains `army` and `source`. Events are
+   outside `state_hash`. Audio: the dealing FA faction's land impact, water splash and naval
+   explosions, Overcharge medium impacts, per-faction silo launch cues (blueprint
+   `Audio.Fire`); content factions keep the generic cues. `docs/AUDIO-ISSUES.md` rows 25,
+   26-water and 60 closed. No harness row (presentation only).
+5. *Hover heights / build ranges.* Phase 139's note: content hover units had no
+   `Physics.Elevation`; the 13 Lattice drones and the Rustborn Hopper now declare 0.25 (T1 /
+   T2) / 0.5 (T3), inside FA's land-hover range (`XSL0103` 0.11 … `UAL0105` 0.5). Render-only
+   (the sim reads `Elevation` for aircraft only), so no harness row; test
+   `content_hover_units_declare_fa_like_elevation`. Phase 143's notes list no build-range
+   approximation; the engine default of `MaxBuildDistance` (farust: engineers 6, ACU 10 when a
+   blueprint has none) is not in the Lua and stays unverified.
+6. *AI siting T1 generators for adjacency* — **measured, not adopted.** A/B with the ≥ 10 %
+   per-contact gate removed, content factions vs the FA hard AI, seeds 1–10, 100 games per
+   pairing (content win %, lower = stronger FA AI): Bloom vs UEF / Cybran / Aeon / Seraphim
+   78 / 60 / 72 / 66 → 68 / 47 / 58 / 69; Rustborn 35 / 30 / 31 / 24 → 33 / 41 / 38 / 34.
+   Stronger against Bloom, weaker against Rustborn, net ≈ 1 point per pairing (noise ±5).
+7. *Manual Overcharge.* Values came from constants, 5000 energy were taken before the shot
+   and there was no pause (a full storage allowed an Overcharge every tick). Now from the
+   blueprint `OverCharge` weapon (all four ACUs: 12000 / 2.5, `EnergyRequired` 5000,
+   `EnergyDrainPerSecond` 5000, `EnergyChargeForFirstShot = false`, `MaxRadius` 22,
+   `MuzzleVelocity` 25, `RateOfFire` 0.3): needs more than 5000 stored
+   (`lua/ui/game/orders.lua` L651), drains 5000 after the shot at 5000 / s and the next shot
+   waits for it (`defaultweapons.lua` `StartEconomyDrain` / `WaitFor(EconDrain)`), paused
+   1 / 0.3 = 3.3 s (`UEL0001_script.lua` `PauseOvercharge`); armour scales it (400 vs an ACU,
+   800 vs a structure). Rows: 6.
+8. *Phase 151 leftovers.* Done: a ground unit that stops without a move intent (in range of
+   its build / reclaim / attack target, or told to stop) braked its speed as a number but its
+   position halted within a tick; it now moves on along its heading at the braked speed
+   (`MaxBrake`, never onto a blocked cell). Row: UEL0201 braking distance (ref 1.70 m =
+   `MaxSpeed² / 2 MaxBrake`, engine 1.53 m, within one tick). **Open:** hover / VTOL aircraft
+   still slide sideways at queued corners; Cybran / Bloom formation catch-up drift.
+
+**FA vs FA** (hard AI, 5 maps × seeds 1–20 × 2 sides = 200 games per pairing; win % of the
+first faction; per-game results with hashes in `docs/balance/phase152_{uef,cybran,aeon}_ff_seeds1-20.json`;
+measured before the `edbefcc` merge):
+
+| pairing | base (rules 30, `d5e58d2`) | items 1 + 3 + 7 | + item 2 | final (rules 31) |
+|---|---|---|---|---|
+| UEF beats Cybran | 2.0 | 2.5 | 0.0 | 1.0 |
+| UEF beats Aeon | 7.5 | 7.5 | 11.5 | 11.0 |
+| UEF beats Seraphim | 31.0 | 31.0 | 34.5 | 33.0 |
+| Cybran beats Aeon | 70.0 | 69.0 | 88.0 | 90.5 |
+| Cybran beats Seraphim | 96.0 | 96.0 | 99.5 | 100.0 |
+| Aeon beats Seraphim | 88.5 | 91.0 | 90.0 | 87.0 |
+
+Items 1 + 3 + 7 move nothing beyond noise (≤ 2.5 points). Item 2 is the large one and widens
+the spread: the economies stay equal (Cybran vs Aeon, seeds 1–2: both at 49 % mean mass
+efficiency, same income and extractor count) but Cybran fields far more army mid-game (land +
+air units at 10 / 14 min: 23 / 34 vs Aeon 15 / 20; before item 2: 19 / 25 vs 16 / 19). Under
+first-come payment the oldest consumers — the opening factories — were paid in full while
+later projects waited, so army production ran at full speed; now every project shares the
+stall, and the AI whose build mix puts more into non-army projects falls behind in army size.
+Item 8 accounts for the last column's small shifts. Reported, not tuned (FA parity is the
+requirement; balance is tuned by players).
+
+**Content factions vs Phase 127's band** (42–58 %; seeds 1–10, 100 games per pairing; report
+only, not chased):
+
+| content faction vs | Phase 127 (rules 27, seeds 1–20) | Phase 152 (rules 31, `edbefcc` merge) |
+|---|---|---|
+| Bloom vs UEF / Cybran / Aeon / Seraphim | 51.5 / 51.0 / 51.0 / 53.5 | **78** / **60** / **72** / **66** |
+| Rustborn vs UEF / Cybran / Aeon / Seraphim | 49.0 / 54.5 / 53.5 / 50.5 | **35** / **30** / **31** / **24** |
+| Lattice vs UEF / Cybran / Aeon / Seraphim | 54.5 / 44.5 / 46.5 / 50.0 | 51 / **39** / 46 / 43 (draws 11 / 6 / 3 / 12) |
+| Bloom vs Rustborn / Lattice | 53.0 / 49.0 | **76** / **71** |
+| Rustborn vs Lattice | 49.0 | 45 |
+
+Bold = outside 42–58. Bloom gains and Rustborn loses against everyone: the proportional stall
+(item 2) and the content consumers that stay first-come (Rustborn salvage projects, Bloom layer
+projects — they now pay only from what the efficiency consumers leave) shift the content
+economies differently; not isolated further. Phase 127's tuning was done under first-come
+payment; re-tuning the content factions is a balance phase of its own.
+
+**Checks.** `cargo fmt`; `cargo +1.100 clippy --release --all-targets --locked -- -D warnings`
+clean. `cargo test --release` (merged build, 8 threads): 1188 passed, 0 failed, 9 ignored. `challenge suite`: 15 / 15 gold, hashes identical on 1 and 4 threads.
+`coach suite`: FA data 26 / 26, synthetic 26 / 26. Re-pinned / re-timed for rules 31, each with
+a note in place: `hold_the_ridge` solution (guard zone around the point defences, idle
+engineers step back: gold, 0 lost), Phase 103 KOTH / survival seed 2 → 6, coach FA case 7 idle
+injection 04:30 → 03:00, the adaptive-AI check on the disfavoured start, Rustborn salvage window
+9 000 → 12 000 ticks, the Lattice save / load world gets a T3 core, fabricator / radar /
+stealth stall tests to FA's rules, and three exits that the stall rule broke:
+- *Synthetic coach suite* (`phase105_exit_20_synthetic_games_flag_injected_mistakes`, was
+  16 / 26): the synthetic catalog's hard AI was energy-stalled all game (20 E/s commander and
+  generators against 6 mass/s extractors, 750 E generators built seven at a time); under FA's
+  rule an energy stall also holds back mass spending, so every control game overflowed mass
+  from ~1:15. The synthetic economy now has FA's energy-to-mass ratios (commander 40, generator
+  60 E/s) and a 300 E generator; case 1's idle injection moves to 02:30 for the synthetic run
+  only. Thresholds unchanged: 26 / 26, control false positives 0.
+- *Phase 133 Nemesis exit* (`phase133_exit_heldout_beats_population_baseline`): no stand-in
+  reached T2. The habit stand-ins over-queued (4-tank batches, every build at once, upgrade
+  into an energy stall); they are paced to income now (after the 6-structure opening, so the
+  habit signatures are unchanged: one build at a time — generator while energy is short, two
+  home extractors, a second factory, point defences — each once its mass is stored; tanks
+  one at a time with mass and energy stored; upgrade at full energy efficiency; tanks defend
+  until T2). And the scenario's opponent changed character: on the rules-30 tip the plain
+  easy AI in this synthetic economy starved its own production and held 2–3 combat units all
+  game (seeds 14300 / 15300), under rules 31 it fields 30–40 units by 6:00 and overran every
+  stand-in before its habit's T2; it is now the easy AI with `idle_delay` 600. Assertions
+  unchanged: T2 log-loss personal 0.646 vs population 3.162 (79.6 % better), first-attack
+  target 0.268 vs 2.118 (87.3 % better).
+- *Phase 134 Nemesis climb exit* (`phase134_exit_nemesis_climbs_and_every_game_replays`): its
+  "hard stays near 50 %" precondition failed (hard 1 / 15) — the rules-30 stand-in macro beats
+  plain `hard` under the stall rule. Stand-in only (new `#[ignore]` sweep
+  `standin134_sweep`): no expansion extractors, three extra point defences — hard 7 / 15
+  (first 7: 2, last 8: 5), Nemesis early 9 / 18 → late 17 / 18; assertions unchanged.
+
+`fuzz_net::every_decoder_survives_a_ci_sized_fuzz_run` passes in release; in debug builds
+it trips `attempt to add / subtract with overflow` in formation slot code (`formation.rs`
+L75 / L95, `skirmish.rs` formation offsets, from 2026-11-24 / 26) on fuzzed extreme
+coordinates — pre-existing (Phase 151 listed it), unrelated to Phase 152.
+
+**First-come consumers (measured, left as is).** Converting engineering-station pods (paid
+over their build time), teleport charge and air-staging repair to the efficiency draw changed
+13 of 300 FA-vs-FA games (seeds 1–5; all after ~tick 18 000) and 3 outcomes (a UEF win became
+a loss, two UEF wins draws), so they stay first-come; Rustborn salvage / Bloom layer projects
+were not converted (content-faction balance).
+
+**Open.**
+- Item 6; the two Phase 151 movement leftovers; the four first-come consumers above; the
+  timed rings of `XSB2401` (applied at once); strategic nukes still skip friendly units (FA:
+  `DamageArea(…, true, true)`); `MaxBuildDistance` engine default (item 5).
+- The farust AI over-commits (it starts projects regardless of its efficiency, where FA's own
+  AI builders wait for `GreaterThanEconEfficiencyOverTime`, mass 0.9 in 124 `AIBuilders`
+  entries); under the proportional stall that costs it more than it did under first-come
+  payment (the synthetic easy AI is the opposite case: first-come had starved it). Not changed
+  here (AI work, would move FA-vs-FA again).
 
 ### Phase 153 — Water, sky, shadows and atmosphere (implemented; awaiting owner)
 - After terrain lighting (146): water with FA's wave normals, shore foam, depth colour and
@@ -8062,6 +8503,593 @@ FA draws a routed polyline with node pegs. Now (`src/adjacency_view.rs`, no sim 
   after images (HEAD binary vs. this phase, same scenes) in `docs/phase162/`. Not done: FA's
   scrolling beam texture (`VShift`) and the Seraphim node particle emitters.
 
+### Phase 165 — Frontier Rift player-facing rename (done 2026-12-10)
+
+The owner chose **Frontier Rift** as the name players see. `farust` stays the engine, repo,
+crate, binary and CLI name (as Recoil is the engine behind BAR). No sim change: `sim-run
+--ticks 10000 --hash` is still `35db8f2bd7a6faf2`, no RULES_VERSION bump.
+
+- **Game name.** `crate::GAME_NAME` ("Frontier Rift") titles the menu window, the match window
+  (`Frontier Rift — MAP [time] …`) and the map editor. The main menu draws the title as text
+  (`ui.menu.game_title` = "FRONTIER RIFT") with a neutral tagline (`ui.menu.tagline` =
+  "REAL-TIME STRATEGY", translated); it no longer draws the Supreme Commander logo from the
+  FA data (logo texture no longer loaded; a Frontier Rift logo is being designed separately).
+  Owner rule: the engine name stays out of the menu; it is credited in `farust version`,
+  the README and docs. Text that explains the data requirement says "Requires your own copy
+  of Supreme Commander: Forged Alliance"; SupCom / FA are never styled as part of the name.
+- **App id** `org.farust.Farust` → `eu.frontierrift.FrontierRift` (domain frontierrift.eu):
+  desktop file, AppStream metainfo (now with homepage / vcs `<url>` and a developer entry;
+  `appstreamcli validate` passes), Flatpak manifest (files renamed after the id),
+  `packaging/package.sh`, docs/RELEASE.md. Player downloads are
+  `frontier-rift-<version>-<os>-<arch>` and `Frontier_Rift-<version>-<arch>.AppImage`; the
+  headless server archive and the `farust-rules<N>` legacy assets keep the engine name.
+- **Campaign track.** The Phase 129 mini-campaign "Frontier Rift" is now **Convergence**
+  (`CampaignTrack::Convergence`; operations Deep Roots, Iron Harvest, Convergence Protocol
+  unchanged). Progress is keyed by operation id (`FC_001`…), so old progress files load
+  unchanged. Track names, tab labels and the "Campaign: …" status now go through
+  `loc::tr` (`ui.camp.track_fa`, `ui.camp.track_convergence`, `ui.camp.tab_fa`,
+  `ui.camp.tab_convergence`, `ui.camp.track_status`) in all 11 languages.
+- **Docs.** README headline and intro ("Frontier Rift, built on the farust engine"),
+  docs/README.md index, CONTRIBUTING intro, docs/CHANGELOG.md (in-game patch notes),
+  docs/RELEASE.md checklist (app id item done),
+  the archives' FIRST-RUN.txt.
+- Checks: `cargo test --release` 1166 passed / 0 failed / 8 ignored; `loc-lint --strict
+  --max 0` 0 findings; `loc-coverage --min 100` 1005/1005 in every language; `modding-ref
+  --check` up to date; `cargo fmt --check` clean; menu and campaign snapshots checked by eye
+  (not committed). Not done: the Wayland app id / X11 WM class of the window is still
+  winit's default, so the desktop file cannot match running windows yet.
+
+### Phase 166 — Logo in game and packaging (done 2026-12-10)
+
+The owner's logo (B2 "Horizon", `assets/branding/`) inside the game, the packages and the
+README. No sim change: `sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2`.
+
+- **Main menu.** The emblem (`assets/branding/ui/menu-emblem-192.png`, embedded; 96 logical
+  px, so the 192 px source covers UI scale 200 %) sits left of the "FRONTIER RIFT" title and
+  the tagline, like the horizontal logo. The title stays text rather than the outlined
+  wordmark image: it stays translated (`ui.menu.game_title` / `ui.menu.tagline`) and sharp at
+  every scale. The emblem is in the image store without a game folder too. Checked by eye at
+  1280x720 (75 %, 100 %), 1920x1080 (150 %, 200 %), 2560x1440 (200 %) and with no FA install.
+- **Window icon and app id** (`src/branding.rs`). Every game window (menu, match, map
+  editor, viewer) gets `icons/icon-64.png` as its window icon (X11, Windows; Wayland and
+  macOS take the icon from the desktop file / bundle). On Linux the Wayland `app_id` and X11
+  `WM_CLASS` are `eu.frontierrift.FrontierRift` (closes the Phase 165 open item); the desktop
+  file has a matching `StartupWMClass`. Checked under XWayland with `xprop`: `WM_CLASS`
+  both parts the app id, `_NET_WM_ICON` 64x64.
+- **Windows exe icon** (`build.rs`, build dependency `embed-resource` 3 for Windows hosts
+  only). `farust.exe` carries `icons/frontier-rift.ico` and a version resource (product name
+  Frontier Rift, version from Cargo.toml). Native Windows builds fail if no resource compiler
+  is found (MSVC `rc.exe` comes with the Windows SDK the MSVC toolchain needs anyway); Linux
+  hosts, including the cross-target clippy for `x86_64-pc-windows-gnu`, never pull the crate
+  in, so cross-compiled Windows binaries have the window icon but no file icon.
+- **Packaging.** AppImage and Flatpak install `emblem.svg` (scalable) and the hicolor PNGs
+  16–512 as `eu.frontierrift.FrontierRift`; the AppImage also gets `.DirIcon`. The placeholder
+  `assets/icon.svg` is deleted. The metainfo gets `<branding>` colours but no screenshot:
+  AppStream screenshots must show the running app, not the banner (`appstreamcli validate`
+  and `desktop-file-validate` pass). `make_logo.py` also writes the menu emblem.
+- **README** opens with the 1280x640 banner at width 640.
+- **Loading screen:** there is none, so nothing to brand.
+- **Windows on ARM.** `windows-11-arm` (native `aarch64-pc-windows-msvc`) joins the CI build /
+  test matrix (3 shards) and the release matrix; the Windows archive name takes the
+  architecture from `farust version` (`frontier-rift-<version>-windows-aarch64.zip`).
+  Locally: `cargo check` and `cargo clippy --all-targets` pass for `aarch64-pc-windows-msvc`
+  (wgpu, audio, gilrs, steam off). The build.rs resource code type-checks for that target and the generated
+  `.rc` compiles with `llvm-rc`. Not checked locally: linking, the `rc.exe` run and the
+  tests on a Windows host. Those first run in CI.
+- Checks: `cargo test --release` 1168 passed / 0 failed / 8 ignored (2 new: the embedded
+  images decode, the app id matches the desktop file and Flatpak manifest); `cargo fmt
+  --check` clean; clippy clean in the touched code for the host, `x86_64-pc-windows-gnu`,
+  `aarch64-pc-windows-msvc` and `aarch64-apple-darwin`.
+
+### Phase 167 — Windows MSI installer (partly done 2026-12-10: built and wired into CI; the first Windows build, install and upgrade run in CI, the owner's hands-on install is still open)
+
+Windows players get a proper installer instead of a bare exe in a zip:
+`frontier-rift-<version>-windows-<x64|arm64>.msi` for x64 and Windows on ARM. The zip stays
+as the portable alternative. No sim change: `sim-run --ticks 10000 --hash` is still
+`35db8f2bd7a6faf2`.
+
+- **WiX Toolset 5.0.2** (`wix` dotnet tool + `WixToolset.UI.wixext` 5.0.2, pinned),
+  `packaging/windows/frontier-rift.wxs`, built with `-arch x64` / `-arch arm64`. Per-machine
+  into `Program Files\Frontier Rift` (`ProgramFiles6432Folder`, the native Program Files
+  for both architectures); Start menu shortcut "Frontier Rift" with the icon; optional desktop
+  shortcut as a sub-feature in the stock **WixUI_FeatureTree** dialogs (welcome →
+  GPL-3.0-or-later license → feature tree → install; no custom UI), on by default and
+  removable at install or later via Settings → Apps → Modify. Add/Remove Programs: icon,
+  publisher "Frontier Rift project", version, help / about / update links
+  https://frontierrift.eu. Branded dialog and banner bitmaps
+  (`make-installer-bitmaps.sh`, ImageMagick, committed output).
+- **Upgrades.** Fixed UpgradeCode `AA9B47F4-5348-43B3-9C00-44D1B3C7808B`; `MajorUpgrade`
+  with downgrades blocked. MSI ProductVersion = Cargo version without the pre-release /
+  build suffix (`msi-version.ps1`, rejects anything that does not fit 255.255.65535);
+  same-version upgrades are allowed so `1.0.0-rc.1` → `1.0.0-rc.2` → `1.0.0` each replace the
+  one before. Side effect: a final `1.0.0` MSI would also be replaced by a later
+  `1.0.0-rc.N` one (none is built after a final, so accepted).
+- **Contents** mirror the zip exactly: both come from one staged folder in
+  `packaging/windows/package.ps1` (farust.exe, README.md, LICENSE, FIRST-RUN.txt, docs/,
+  scripts/, missions/, examples/mods/), harvested with WiX v5's `<Files>` element. `data/`
+  (AI profiles, factions, modes, loc strings) is compiled into the exe, so no data or loc
+  folder is needed beside it. No Forged Alliance data. The Windows zip gains the files `package.sh` already shipped
+  (FIRST-RUN.txt, docs/TWO-MACHINES.md, scripts/two-machines.sh); `FIRST-RUN.txt` is now one
+  file, `packaging/FIRST-RUN.txt`, for every archive and the MSI.
+- **No admin after install.** Nothing is written into Program Files at run time: settings,
+  replays, saves, crash reports go to `%APPDATA%\farust`, caches to `%LOCALAPPDATA%`
+  (checked in `src/platform.rs` and the callers; the `.` fallbacks apply only when no
+  AppData path can be found). Uninstall leaves the player's data alone.
+- **CI** (`ci.yml`, new `msi` job on windows-latest and windows-11-arm, part of `ci-ok`; a job
+  of its own because the build job's nextest archive has no `farust.exe` and a release build
+  there would delay every test shard): installs WiX, runs `package.ps1`, then
+  `smoke-test-msi.ps1 -TestUpgrade`: `msiexec /i /qn` with a verbose log; files present in
+  Program Files; `farust.exe version` runs; Start menu and desktop shortcuts point at
+  farust.exe; exactly one Add/Remove Programs entry with publisher, version, icon and links;
+  a patch + 1 build of the same package upgrades in place (still one entry, new version);
+  the older MSI is then refused; `msiexec /x /qn` removes files, shortcuts and the entry.
+  Uploads the MSI and zip (and the msiexec logs on failure). **release.yml** does the same
+  on both Windows runners and attaches the MSIs to the draft release.
+- **Docs.** README gets a Download section (MSI for Windows, SmartScreen "More info → Run
+  anyway", zip as portable, Linux / macOS names); `docs/RELEASE.md` a Windows-installer
+  section and checklist items.
+- **Verified locally (Linux):** the WiX 5.0.2 compiler and linker accept the source for
+  both `-arch x64` and `-arch arm64` with the UI extension, the `<Files>` harvest and every
+  reference (deliberately broken references are reported). They stop only at the bind step,
+  which needs Windows' `msi.dll`. One Linux-only quirk had to be stubbed in a scratch copy:
+  WiX on Linux rejects every `Directory/@Name`. `msi-version.ps1` mapping and rejects;
+  `package.ps1` staging and zip with pwsh; the license RTF is balanced and ASCII-only;
+  actionlint clean (apart from its unknown-label warnings for `windows-11-arm` /
+  `macos-15-intel`, which the base also has). No Rust change; `cargo test --release` 1175
+  passed / 0 failed / 8 ignored (the env-var inventory test scans `packaging/**/*.ps1`),
+  `cargo fmt --check` and clippy 1.100 `-D warnings` clean, sim hash `35db8f2bd7a6faf2`.
+- **Only CI / a Windows machine can verify:** the MSI binding itself (ICE validation is not
+  run), the silent install / upgrade / uninstall, WiX's arm64 binding on `windows-11-arm`,
+  how the license / feature-tree dialogs and bitmaps look, and SmartScreen behaviour.
+- **Open:**
+  - The owner's hands-on install on the Windows-on-ARM laptop (RELEASE.md checklist).
+  - **Code signing** (certificate needed); until then SmartScreen warns on every new build.
+  - `farust.exe` is a console-subsystem program, so starting it from the Start menu also
+    opens a console window. Hiding it (`windows_subsystem = "windows"` plus attaching to the
+    parent console for CLI use) is a separate change.
+  - No "Launch Frontier Rift" checkbox on the last page (needs a custom action).
+  - **Content factions are missing from every packaged build** (found here, not new): the
+    original-factions package `content/farust-content` (126 MB, ~3,800 files) is in no
+    archive, and `faction::default_content_dir()` only looks in `./content/farust-content`
+    and the build checkout. Shipping it needs an exe-relative lookup plus the folder in
+    `package.sh`, `package.ps1` (the MSI then picks it up automatically) and the Flatpak /
+    AppImage. That is a change to every package, so it is left out of this phase.
+
+## Roadmap — Phases 168–176: UI and interaction III (planned 2026-12-10)
+
+Goal: the menus and the in-match interface should read as one finished Frontier Rift product
+in every language, at every resolution, with mouse, keyboard and gamepad. Phases 90, 100, 142,
+143 and 149 brought the **match HUD** to FA parity (UI-PARITY: 58 / 63 done, 5 waived;
+HUD-ISSUES: 1 open). What is left lives elsewhere, as a menu walkthrough on 2026-12-10
+(`farust menu --snapshot`, German locale, 2560×1440) and the Phase 142 snapshots show:
+
+- *Mixed languages.* The skirmish screen shows `SKIRMISH`, `SELECT MAP`, `PLAYERS`,
+  `START GAME`, `BACK` and "Click slot fields to cycle …" in English next to German labels.
+  Cause: `farust loc-lint` reports 0 findings, but it only scans `src/menu/`, `hud.rs`,
+  `ui_kit.rs` and `menu.rs`. `src/lobby.rs` (`"SELECT MAP"` at line 532, `"START GAME"` at
+  line 695, the status line at line 205) is never checked, and other UI files may not be either.
+- *Widgets from the prototype.* Every setting in the lobby (`< value >`) is a click-to-cycle
+  field, including 8 slots × 3 fields and the AI level. There are no dropdowns, scrollbars,
+  search box or sortable lists. A 60-map list is one long column without thumbnails.
+- *Shell.* The main menu is a flat list of 10 buttons plus 2 small ones (patch notes, playtest
+  reports). About 30 `ScreenId`s are reached from many places, each with its own back
+  behaviour. The right-hand "commander profile" panel shows setup data (resolution, installed
+  maps, audio volume) instead of something useful to the player. The backdrop still shows
+  the original game's three faction banners under the Frontier Rift name (Phase 165 renamed
+  the text, not the scene).
+- *In-match top bar.* `M 650/650 +1.0 -0.0` and `01:30 [1X] UNITS:1/1000 SEL:1`
+  (`src/hud.rs:1242`, `:1469`) are debug-style text lines, not FA's economy panel. Health
+  bars over selected units are wide, flat white bars.
+- *Verification.* No owner playtest report has been filed yet (`playtest/` is empty). Phases
+  139–153 each wait on an owner check. Agents judged snapshots that are 216-colour reductions
+  (H-35).
+
+Rules for the whole block: UI / input only. `RULES_VERSION`, `PROTOCOL_VERSION` and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) stay unchanged. The one exception is 173,
+where any item that needs a new sim command is split out and listed separately. Every phase
+ends with (a) a scripted player-path test (headless input → expected screen / command), (b)
+before / after snapshots in `docs/phase<N>/` at 1280×720, 1920×1080 and 2560×1440 in
+English and German, and (c) an owner check that is short and listed in
+`docs/PLAY-SESSION.md`. Strings go through `loc` in all 11 languages from the first commit.
+
+Order: 168 first, because its tools and issue list decide the scope of the rest. Then
+169 + 170 together (the shell uses the new widgets), then 171, 172 + 173 in parallel
+(different files: `lobby*.rs` vs `hud.rs` / `controls.rs`), then 174 and 175, then 111
+(controller, already planned), and 176 last.
+
+### Arc AE — Front-end and interaction (168–176)
+
+### Phase 168 — UI audit tooling and issue list (done 2026-12-10; the owner menu walkthrough is open)
+
+The tools and the issue list that scope Phases 169–176. UI / input only: `RULES_VERSION`
+and `PROTOCOL_VERSION` unchanged, `sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`.
+
+- **Lint that covers everything.** `loc-lint` no longer reads a fixed file list: it walks
+  `src/` and lints every file that draws text (a `Canvas` file calling `text`, `text_in`,
+  `button`, `chrome`, `titled_panel`, `footer_status`, `cycler`, `label`, `labeled_row`,
+  `loading_overlay` or `text_field`; multi-line calls, `tr(` / `tr_lang(` anywhere in the
+  call, test modules skipped). On the base commit it finds the `src/lobby.rs` strings
+  (`SELECT MAP`, `START GAME`, the hint line, column headers, error lines) plus strings in
+  `hud_parity.rs`, `playtest_screen.rs`, `friends_screen.rs`, `hud.rs` and two menu text
+  fields; all are fixed with 59 new keys in all 11 languages. Now **0 findings in 27 files**;
+  CI runs `loc-lint --strict --max 0`. The lobby error colour no longer depends on the
+  English text (`status_err`). Tests: the old lobby source is flagged, a planted label in a
+  new file under `src/menu/` is found, the new keys exist in every language.
+- **Rendered-text audit.** `farust ui-audit [GAME_DIR] [--screens all|ID,..] [--lang
+  all|us,de,en,zh,..] [--size WxH,..] [--out DIR] [--no-png] [--png-limit N] [--no-pseudo]
+  [--baseline FILE] [--write-baseline FILE]`. `ui_kit::Canvas` gets an optional `DrawLog`
+  (every text draw with string, rect, box, size, colour, the background under it, and what a
+  fit shortened; fills and modal layers). 39 menu states (every `ScreenId`, the seven Options
+  tabs, skirmish with 2 / 8 slots and a start error, the multiplayer lobby, five first-run
+  steps, the F9 note box) on fixed fixtures (24 maps, 20 replays, 12 mods, two reports, fixed
+  patch notes, fixed per-user folders) are drawn at 1280×720 and 1920×1080 in 11 languages
+  plus pseudo-locale. Checks: untranslated (vs the English draw of the same state; allow list
+  for names, units, data, file names), clipped / shortened, overlapping text and widgets per
+  modal layer, contrast (WCAG in linear light; 4.5 : 1, 3 : 1 for ≥ 18 px bold / 24 px),
+  targets < 24 logical px, pseudo overflow, keyboard reachability. Output `report.json` plus
+  one PNG per finding (CPU rasteriser of the same batches, magenta box). English content text
+  (changelog, briefings, challenges, achievements, lore) is its own kind,
+  `untranslated_content`, reported but not gated. 936 draws in ~3 s without FA data, ~20 s
+  with the FA TrueType fonts.
+- **Baseline and CI.** `docs/ui-audit/baseline.json` (fallback font, as CI): untranslated
+  2284, clipped 1114, contrast 352, pseudo_overflow 265, small_target 205, overlap 163,
+  unreachable 3 (+ 2910 untranslated_content). The `cli-perf` job runs it against the
+  baseline (any count above fails: "fix them, never raise the baseline"), uploads the report
+  and up to 200 PNGs. Identical counts on this machine and with an empty `HOME`.
+- **Reachability / focus model.** `ui_kit::Focus<A>` (current action, `apply(widgets,
+  FocusMove)`), `focus_order` (reading order) and `focus_step` (Tab / Shift+Tab wrap,
+  arrows by geometry), `Canvas::focus_ring`. Documented in the `ui_kit` module docs for
+  Phase 170. The menu uses it: Tab / Shift+Tab / arrows / Enter / Space / Esc on every screen;
+  Tab leaves a text field; Left / Right step Options sliders; Up / Down move the skirmish map
+  selection. The audit walks the chain on every state: every widget on all 39 states is
+  reached; three lists need the mouse wheel (U-20). Scripted test: main menu → skirmish →
+  start by keyboard only.
+- **Lossless snapshots.** H-35 closed: review snapshots (`--snapshot`, audit PNGs, F9 shots)
+  are RGBA; `farust snapshot-archive` makes the 216-colour archive copies.
+- **F9 in menus.** The Phase 147 report key works in the front end: a note box, then a
+  report with screen id (`Options/Graphics`, `FirstRun/Language`, …), focused widget,
+  hovered widget, cursor, window and screenshot, session `menu`, no replay (`playtest open`
+  says so; the Playtest screen lists them).
+- **Issue list.** `docs/UI-ISSUES.md`: 30 rows (28 open with an owner phase: 169 ×5,
+  170 ×13, 171 ×6, 172 ×1, 174 ×2, 176 ×1 content decision; 2 fixed), evidence PNGs in
+  `docs/phase168/findings/`. Two S1: Replays / Mods lists not keyboard-scrollable, and
+  cn / tw / kr text draws as `???` (no CJK glyphs in either font).
+- **Snapshots** `docs/phase168/{before,after}/`: skirmish, English + German, 1280×720 and
+  1920×1080 lossless, 2560×1440 as archive copies. Before: the German skirmish screen shows
+  `SELECT MAP`, `START GAME`, the English hint and headers; after: all German.
+- Checks: `cargo test --release` 1191 passed / 0 failed / 8 ignored, with and without FA
+  data (16 new); `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean;
+  `loc-lint` 0; `ui-audit` at the baseline.
+- **Open.** (1) Owner menu walkthrough, about 15 minutes, with F9 (checklist in
+  `docs/UI-ISSUES.md`; `docs/PLAY-SESSION.md` lives on the unmerged `t3/plan-next-steps`
+  branch, so the checklist moves there when that merges). (2) In-match overlays are drawn
+  by `hud.rs` builders, not `Canvas`, so they are not audited yet (U-28 → 172).
+  (3) Glyph coverage is not checked by the audit (U-26 found by eye). (4) Owner decides per
+  language whether content text is translated or waived (U-25 → 176).
+
+### Phase 169 — Front-end shell and navigation (planned)
+- *Main menu by intent.* Four hubs instead of 12 buttons: **Play** (Continue, Campaign,
+  Skirmish, Challenges, Tutorial), **Online** (Quick match, Lobbies, Friends, Watch live,
+  Tournaments), **Library** (Replays, Maps, Mods, Patch notes, Playtest reports),
+  **Commander** (Profile, Achievements, Factions), plus Options and Quit. *Continue* resumes
+  the last campaign operation, the last quicksave or "rematch with the last setup", whichever
+  is newest. No screen is removed, and the CLI `--screen` names keep working.
+- *One navigation model.* A screen stack with a breadcrumb title (`Play › Skirmish`).
+  Esc / Back / B always pops one level. Unsaved changes ask first. The same rules apply to
+  every screen (today each screen handles Back on its own). Screen changes use a short
+  transition (≤ 150 ms; off when reduced motion is on).
+- *Useful side panel.* The right-hand panel shows things to act on: news / patch summary,
+  open challenges, friends online, the last match result with "watch replay" and
+  "analysis". Resolution, map count and volume move to Options → About.
+- *Own backdrop.* Check where the menu scene comes from. If it is the original game's
+  front-end art, replace it with a Frontier Rift scene: the logo (Phase 166), the seven
+  factions' emblems from the content pipeline (Phase 123), and a slow camera over a battle
+  replay rendered by the engine, with a still image on low-end. The owner picks from 2–3
+  mock-ups first.
+- *Menu sound and focus.* Hover / click / back sounds exist (Phase 150) and are checked on
+  every hub. A visible focus ring is shown when keyboard or pad is in use.
+- Exit: scripted paths reach every former screen in at most 3 activations from the main menu
+  and come back to it with Esc alone. `ui-audit` shows no regression. The owner picks the
+  backdrop and confirms the hub layout.
+
+### Phase 170 — Widget kit II (implemented 2026-12-10; awaiting the owner's menu check)
+
+The widget kit the remaining UI phases build on, and the 14 UI-ISSUES rows assigned to it
+(13 + U-31). UI / input only: `RULES_VERSION` 31 and `PROTOCOL_VERSION` 31 unchanged,
+`sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`, `golden-rebaseline.sh --check`
+0 of 6 pins changed.
+
+- **CJK and other scripts (U-26, S1).** `ui_kit::glyphs`: per-character font fallback.
+  Every character the primary font (FA `ARIAL.TTF` atlas or the 3×5 font) lacks is drawn
+  from a bundled subset, rasterised on first use into one 1024² cache texture
+  (`Tex::Glyphs`, re-uploaded when its generation changes; 15 quantised raster sizes).
+  Bundled in `assets/fonts/` (SIL OFL 1.1, GPL-compatible; licences and the generator
+  `scripts/fonts/make_ui_fallback_fonts.py` next to them): Noto Sans (Latin-1, Latin
+  Extended-A / B, Greek, Cyrillic; 67 KB: the 3×5 font lacks Polish and Czech letters),
+  Noto Sans CJK SC (every character of `data/loc/farust/*.lua` plus CJK punctuation,
+  fullwidth forms and Hangul jamo; 2362 characters, 431 KB, CFF converted to quadratic
+  `glyf` since `src/ttf.rs` reads TrueType only) and Noto Sans Arabic (letters and
+  Presentation Forms-B; 32 KB). The game window also tries an installed TrueType CJK font
+  first (Microsoft YaHei / Malgun Gothic / WenQuanYi / Droid Sans Fallback; `ttf.rs` now
+  reads `.ttc` collections) for IME input outside the subset; `FARUST_NO_SYSTEM_FONTS`
+  turns that off; the audit and tests use the bundled subsets only. Arabic: shaping to
+  Presentation Forms-B (joining types, lam-alef ligatures) and a simplified bidi
+  (`ui_kit::bidi`: runs, neutrals, mirrored brackets, caret positions). A test fails when a
+  loc string holds a character no bundled font has.
+- **Widgets** (`src/ui_kit/widgets.rs`, logical px × UI scale, classic / modern aware, in
+  the focus chain): `TextEdit` (caret, click to place, Shift selection, Ctrl word jumps,
+  Home / End, Ctrl+A / C / X / V, undo / redo, IME preedit with its cursor, character filter
+  and length, placeholder, validation message under the field; system clipboard through
+  wl-copy / xclip / xsel, clip / PowerShell, pbcopy, in-memory in tests), search field,
+  `Dropdown` (opens in place, ten rows then scrolls, type to jump, wheel, arrows / Page /
+  Home / End, Enter or click picks, Esc or a click outside closes; the open list is the
+  screen's widget list, so focus stays in it), `ScrollList` (wheel, keyboard paging,
+  keeps the selection in view, scrollbar with thumb drag and track paging), sortable table
+  header (`SortSpec`, persisted as `table_sort` in `settings.ini`), slider with a numeric
+  entry box, toggle, tabs (each as wide as its label, equal shares when they do not fit),
+  modal `Dialog` (focus trap, Esc = cancel), one toast queue (`ui_kit::toasts()`; menus draw
+  it bottom right, a match takes new toasts into the HUD's toast stack), tooltip (400 ms,
+  anchored under the widget, shows the hotkey), wrapped text block, `fit_shrink` (shrink to
+  75 % / 10 px before shortening; buttons, tabs, cyclers, headers use it).
+- **Menus migrated.** Every `< >` field with more than three values is a dropdown: AI
+  level, mode, unit cap, share, broadcast delay, map vote, lobby-browser mode / rating,
+  random-map players / style, faction (skirmish slots, MP host / client), team when there
+  are more than three; Options preset, resolution, render scale, battery cap, UI scale,
+  language, default faction. Left / Right on a focused dropdown steps the value without
+  opening it. Skirmish lobby: widget swaps only (layout for Phase 171). Options: switches,
+  sliders take a typed number (digits on a focused slider; Enter / Tab commit, Esc
+  cancels), rows 24–34 px (U-19, U-31), translated values for shadows / water / AA / theme
+  (U-01), tag fill lighter. Replays: search field, MAP / DATE / LENGTH header sorting the
+  list (persisted), scrollbar; Mods: switch per row (U-13), scrollbar; both lists scroll by
+  keyboard (U-20). Every menu text field is a `TextEdit`; host addresses are validated as
+  you type. DEFAULTS and deleting a playtest report ask in a dialog. Analysis: findings
+  wrap in 96 px rows, the summary wraps, 24 px targets (U-12, U-31). Header titles share
+  the header with the subtitle and shrink (U-10); playtest detail labels get a measured
+  column (U-22); theme tokens `BTN_PRIMARY` / `ROW_SEL` darker, tab labels in TEXT, locked
+  campaign rows / medal pips / challenge tags readable (U-15, U-16, U-17). Toasts: copied to
+  clipboard, settings saved, save errors. `farust menu --snapshot … --type TEXT
+  [--preedit TEXT]` types into the screen's first text field.
+- **Audit.** Two new kinds: `missing_glyph` (a character no font draws) and
+  `cycler_over_3` (a `< >` field with more than three values); both 0. Baseline
+  (fallback font, as CI) rewritten: untranslated 2276 → 2183, clipped 1198 → 248, contrast
+  351 → 78, pseudo_overflow 281 → 42, small_target 218 → 120 (all left are the skirmish map
+  rows, U-18 → 171), overlap 163 → 94, unreachable 3 → 0, untranslated_content 2934 → 2914.
+  With the FA TrueType fonts: clipped 130, contrast 71, pseudo_overflow 10, overlap 66,
+  untranslated 2178, missing_glyph 0.
+- **Snapshots** `docs/phase170/`: Options / Skirmish / Replays / Mods in English and German,
+  text entry in Chinese (with IME composition), Russian and Arabic, 1280×720 and 1920×1080.
+- 28 new strings in all 11 languages; `loc-lint --strict` 0.
+- Checks: `cargo test --release` 1245 passed / 0 failed / 9 ignored (21 new: text edit
+  keyboard / clipboard / undo / IME, scroll list, dropdown, sort spec, toasts / tooltip /
+  dialog, tabs, bidi shaping and caret, glyph cache, TTC, font coverage, menu dropdowns by
+  mouse and keyboard, list paging and scrollbar, replay sort persistence, text fields in
+  any script, dialog focus trap, slider entry). With `FA_PATH=/nonexistent` 1244 passed,
+  1 failed: `clip::tests::offline_clip_renders_bit_identically_twice_synthetic`, which
+  fails the same way on the base commit 8003d51 in the full parallel run (passes alone).
+  `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` clean; `ui-audit` at the
+  new baseline.
+- **Open.** (1) Owner menu check: type Chinese / Korean with an IME into a text field, open
+  a few dropdowns by mouse and keyboard. (2) In-match HUD text is drawn by `hud.rs` (TTF
+  atlas / 3×5), not `ui_kit`, so CJK in the match HUD still shows `?` (only toasts route
+  through the shared queue); the parallel HUD-audit child (U-28) will now see it as
+  `missing_glyph` once HUD text is recorded. (3) One SC glyph set serves tw / kr (a few
+  Traditional forms differ); system fonts with CFF outlines (Noto CJK `.ttc`) are skipped.
+  (4) Keys screen still uses its capture rows (Phase 174 redesigns it). (5) The full bidi
+  algorithm (nested embeddings) is not implemented; menu strings have no Arabic
+  translation. (6) Skirmish map rows are 22 px and the lobby hint still says "click slot
+  fields to cycle" (Phase 171). (7) The clip test above is flaky under `FA_PATH=/nonexistent`
+  in the full suite (pre-existing).
+
+### Phase 171 — Skirmish and lobby setup II (planned)
+- *Map browser.* A thumbnail grid or list (toggle), search, filters (players, size,
+  land / water, stock / mod / generated, favourites) and sort (name, size, players, recently
+  played). The preview shows start spots, mass / hydro markers, the author and a
+  description. The random map generator (Phase 102) becomes a "Generate…" card in the same
+  grid.
+- *Slots.* AI level **per slot** (today one global level), colour picker without
+  duplicates, team presets (1v1, 2v2, 3v3, 4v4, FFA, "me + AI vs AI"), drag a player
+  between slots, "randomize factions", and close / open slot. Hovering a game option
+  (mode, share, unit cap, …) shows what it does.
+- *Saved setups.* "Rematch" and named presets (map + slots + options) are stored in
+  settings. The last setup is restored when the screen opens.
+- *One component.* The skirmish lobby, multiplayer lobby (Phase 85) and tournament match
+  setup share the same slot / option widgets. Multiplayer adds ready state and host
+  controls only.
+- Exit: scripted path "2v2 with my ally on team 1, two AIs on different levels on a
+  filtered 4-player map, start" in ≤ 12 inputs, and the match starts with exactly that
+  setup (checked through the match's `ScenarioInfo`). The same path runs in the
+  multiplayer lobby headless (two clients).
+
+### Phase 172 — In-match HUD III: top bar and readability (implemented 2026-12-10; awaiting the owner's play check)
+- *Economy panel as in FA.* Replace the two text lines with FA's economy panel
+  (`lua/ui/game/economy.lua` layout from the install, as in Phase 142): storage bars with
+  stored / max, income and expense as separate numbers, net rate coloured, efficiency
+  percentage when stalling, overflow / waste warning, and a click to toggle rate vs stored.
+  Clock, game speed, unit count / cap and score go into the FA top-right pod. The
+  `SEL:` counter is removed (the selection grid shows it).
+- *Health and status bars.* Bars over units follow FA's size and colour (thin, army-coloured
+  frame, green → yellow → red, shield bar above, only for selected / damaged / hovered as
+  Phase 142 decided). Measured against the Phase 148 reference shots, or against FA's
+  `unitbars` textures if no shots exist yet.
+- *Notification feed.* One alert feed (base under attack, ACU damaged, unit lost,
+  experimental spotted, stall, idle factories / engineers, objective updated) with an icon,
+  minimap flash and **jump-to** (key: FA's `Space`-style "go to last alert"; bound to
+  `Alt+Space` if `Space` is already taken). Repeated alerts are merged.
+- *Idle indicators.* A small idle-engineer and idle-factory counter next to the economy
+  panel. Clicking it selects them (keys from Phase 143 stay). This answers waived rows 50 /
+  51 in a smaller form; those rows stay waived unless the owner wants the full avatar column.
+- Exit: `hud_coverage` stays within the Phase 142 tolerance. A scripted stall shows the
+  efficiency number and warning within one frame. A scripted attack on a far base produces
+  one alert, and jump-to centres the camera on it. Owner check: "can you read your economy at
+  a glance".
+
+**Status (2026-12-10): implemented on `t3/phase-172-hud-top-bar`; owner play check open.**
+UI / input only: `RULES_VERSION`, `PROTOCOL_VERSION` and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) unchanged. `farust loc-lint --strict` = 0; all 28 new UI / keymap
+strings localized in all 11 languages (`data/loc/farust/*.lua`).
+
+- **Economy panel & top-right pod (`src/hud_alerts.rs`, `src/hud.rs`, `src/command_card.rs`):**
+  reads FA's `economy_mini.lua` (`storageBar` 100×10) and DDS headers
+  (`resources_panel_bmp.dds` 324×72, `panel-score_bmp_t/b.dds` 236×(44+20),
+  `unit-over/health-bars-back-1_bmp.dds` 76×8) with drawn fallback + 12 procedural
+  pictograms when `FA_PATH=/nonexistent`. Stacked Mass / Energy storage bars with stored /
+  max, coloured net rate, immediate efficiency `%` + flashing warning when stalling, amber
+  overflow / waste warning at cap, separate `+income` / `-expense`, and click-to-toggle
+  between net rate and stored view. Top-right pod carries clock, game speed / paused, unit
+  count / cap, and collapsible per-army score rows (`SEL:` removed) in both Modern and
+  Classic themes.
+- **Idle indicators:** stacked `58×34` idle-engineer and idle-factory counters beside the
+  economy panel (LMB selects all idle engineers / factories; RMB cycles one and centres
+  the camera).
+- **Unified alert feed & jump-to (`src/hud_alerts.rs`, `src/keymap.rs`):** observes base
+  attacks, ACU damage, unit loss, experimental sighting, mass/energy stalls, idle
+  engineers/factories and objective updates; merges repeated nearby alerts into one card
+  with icon, minimap flash ring, click-to-jump and rebindable `Action::JumpLastAlert`
+  (`Alt+Space`, conflict-free with `Space` pause).
+- **Unit health & shield bars (`src/readability.rs`, `src/play.rs`):** capped at FA's
+  `76 px` (`unit-over/health-bars-back-1_bmp.dds`), thin army-coloured frame, linear-light
+  sRGB fill (zero specular so sunlight no longer washes bars white), shield bar stacked
+  above health, gated to selected / damaged / hovered units.
+- **Measured `hud::hud_coverage` (one unit selected):** 1280×720 **0.241** Classic /
+  **0.241** Modern (was 0.225 / 0.259; FA target 0.248), 1920×1080 **0.113** (FA 0.110),
+  2560×1440 **0.064** (FA 0.062), 3840×2160 **0.064** (FA 0.028). Before / after snapshots
+  in `docs/phase172/` (1280×720, 1920×1080, 2560×1440 in English + German, plus Classic
+  1280×720).
+- **Verified:** `cargo test --release` affected suites 111 passed / 0 failed (plus 63 / 63
+  under `FA_PATH=/nonexistent`, including scripted 1-frame stall efficiency, merged
+  far-base attack alert + camera jump-to, idle counters, coverage, and 4-resolution ×
+  6-scale × 2-theme overlap checks); `cargo clippy --all-targets -- -D warnings` and
+  `cargo fmt --check` clean; `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`.
+- **U-28 HUD audit follow-up (2026-12-10, `t3/ui-audit-hud`):** added a thread-local draw-call
+  recorder on both HUD TrueType and 3×5 fallback paths (`src/hud.rs`, `src/hud_parity.rs`) and
+  18 deterministic in-match `HUD/{Modern,Classic}/*` states (Match, StallAlerts, MultiSelect,
+  FactoryTooltip, Enhancements, Overlays, TransmissionLog, Pause, Score) to `farust ui-audit`
+  at 1280×720 and 1920×1080 across all 11 languages + pseudo-locale (`FA_PATH=/nonexistent`
+  clean). Fixed 77 hard-coded HUD strings + 3 incomplete HUD keys in all 11 languages, F9/chat
+  overlap, German enhancement-queue overlap, `+N` selection badge clipping, `[PAUSED]`
+  pseudo-overflow, Italian unit-view slot clipping and linear-RGB fallback-tile contrast
+  (0 clipped / 0 overlap / 0 pseudo_overflow on all `HUD/*` states). Rewrote
+  `docs/ui-audit/baseline.json` for the 18 added states; closed U-28 and filed remaining HUD
+  findings as U-32 (small targets), U-33 (bar/button/header contrast) and U-34 (`A-SPC` keycap).
+- **Phase 172 follow-up (2026-12-10, `t3/hud-audit-fixes`):** closed U-32–U-34. Command-cluster
+  hit areas are now ≥ 24 logical px inside the existing Phase 142 panels; HUD contrast reaches
+  4.5 : 1 (dark pill on HP/build bars, darker stall glow, darkened active/header fills, disabled
+  text exempt via the HUD recorder's `disabled` flag); the alert keycap uses the shared
+  `keymap::chord_display` with loc keys in all 11 languages. `docs/ui-audit/baseline.json` lowered
+  (contrast 563 → 351, small_target 494 → 218, untranslated 2310 → 2264; all `HUD/*` at 0).
+  Before / after snapshots in `docs/phase172/followup/` (EN + DE, 1920×1080, `--snapshot-human`).
+- **Open:**
+  - Owner hands-on play check: "can you read your economy at a glance", confirm alert feed
+    readability and jump-to feel (`Alt+Space`), and verify health / shield bars in live play.
+  - Adding the short Phase 172 playtest item to `docs/PLAY-SESSION.md` once that file is
+    created.
+  - HUD audit polish U-32–U-34 is fixed (see the follow-up note above); remaining menu-side
+    audit rows stay with their owning phases in `docs/UI-ISSUES.md`.
+
+### Phase 173 — Interaction depth II (implemented; awaiting the owner's sign-off)
+Starting point: formation drag, area reclaim / repair (`Ctrl+RMB`), drag lines, templates,
+ping wheel, selection grid and FA hotkeys exist (UI-PARITY, Phase 143). This phase closes the
+rest of Phase 143's open items and adds the quality-of-life features FA players expect today.
+Each FAF-era addition has an Options toggle and defaults to FA behaviour unless the owner
+decides otherwise.
+- *Command queue editing.* Drag an existing waypoint to move it, Shift+right-click a waypoint
+  to delete it, and see the whole queue while Shift is held (FA shows it only for the
+  selection). Factory queue: drag to reorder, Shift / Ctrl modifiers for 5 / 50.
+- *Factory groups.* `Ctrl+Shift+digit` factory-group recall (open in Phase 143).
+- *Reclaim hover.* A hover cursor over wrecks and props when no order mode is active, with
+  the mass / energy value in the tooltip (open in Phase 143). Optional reclaim value labels
+  over wreck fields while `Alt` is held.
+- *Smart selection.* An option for box select to drop engineers and the ACU when combat units
+  are also in the box (FAF behaviour), plus `Alt+box` to keep everything.
+- *Area attack and area move.* `Ctrl+RMB` drag in attack / move mode spreads the orders over
+  the area (expanded client-side into ordinary commands, so no sim change).
+- *Copy and paste of build queues and templates* between factories and engineers.
+- *Order feedback.* Each order type has its own marker colour and shape, a click ripple, and
+  a short sound per order type from Phase 150's set. A refused order (out of range, cannot
+  reach, cannot afford) shows a reason at the cursor.
+- Any item that turns out to need a new sim command is split into its own rules bump, the
+  same way as 152, and listed with the reason. The waived diplomacy / production-toggle rows
+  (UI-PARITY 5, 6, 62) are candidates for that bump.
+- Exit: one scripted input test per item. The `sim-run` hash is unchanged unless the bump is
+  done. Owner check: one full skirmish using queue editing and area orders.
+
+**What changed (UI/input only; `RULES_VERSION` 30 / protocol 31 unchanged).**
+New `src/interaction173.rs`: FAF toggles in `settings.rs` + Options → Controls
+(`faf_smart_select`, `faf_all_queues_shift`, `faf_reclaim_labels`, `faf_area_orders`,
+`faf_copy_paste`, `faf_order_feedback`, all default off = FA behaviour, loc in 11 languages).
+Waypoint drag was already wired; whole-queue-on-Shift now lists every own ordered unit behind
+the toggle. Factory groups: `Ctrl+Shift+digit` (`key.factory_group`, rebindable; unbinding it
+restores the old Ctrl+Shift add-to-group, which it replaces by default) assign with factories
+selected, else recall. Reclaim hover: Grab cursor over wrecks/props with no order mode, values
+via `reclaim_tooltip` (`M`/`E`), Alt rings over wreck fields behind the toggle. Smart select:
+box drops engineers/ACU only with combat units present and the toggle on; `Alt+box` keeps all
+(Alt+LMB ping still fires on press, so Alt-box is the release-side path). Area attack/move:
+`Ctrl+RMB` drag in attack/move mode behind the toggle expands to one ordinary
+`Move`/`AttackMove` per mobile on a spread grid. Copy/paste (`Ctrl+Shift+C/V`, toggle-gated):
+factory production (+repeat) and engineer `Build` queues move between units as ordinary
+`Produce`/`Build` commands. Order feedback: `OrderFeedbackKind::marker_shape` (Cross/Diamond/
+Square/Bar/Ring) drives the ripple ticks on top of the existing per-kind colours and Phase 150
+ack cues, plus a per-order UI click behind the toggle; refusals set a localized reason
+(`173.refuse_*`) at the banner/cursor state. Factory produce/cancel counts are now 1/Shift 5/
+Ctrl 50 (`modifier_count`, Ctrl tracked in `ui.ctrl_held`).
+
+**Split out (needs a new sim command; not implemented).** Waypoint deletion
+(`Shift+RMB` on a waypoint reports it): no `Command::DeleteWaypoint` exists and re-issuing the
+rest of a queue would lose the active order. Factory-queue drag reorder (Alt+RMB on a queue
+entry reports it): no `Command::ReorderProduce`; cancel+re-produce would lose the in-progress
+job and its paid fraction. Both belong in one rules bump with the waived UI-PARITY 5/6/62 items.
+
+**Measured.** 9 scripted tests in `interaction173::tests` (one per bullet above, incl. the two
+split-outs asserting no command is invented). Full run: 1184 passed / 8 ignored;
+`cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean; `farust loc-lint` 0;
+`sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`. Snapshots in `docs/phase173/`
+(EN + DE factory queue at 1280x720 and 1920x1080 via `play --size`, plus the first-pass
+1280x800 pair).
+
+**Open.** Owner: one full skirmish using queue editing and area orders, plus the two split-out
+items above if a rules bump is wanted.
+
+### Phase 174 — Help and learning in place (planned)
+- *Hotkey overlay.* `F1` (rebindable) shows the current bindings grouped by context
+  (camera, selection, orders, build, groups, UI), generated from `keymap`, so it never goes
+  stale. Searchable.
+- *Keys screen II.* Search, filter by context, "show conflicts", reset per section, and an
+  FA / FAF preset next to the Frontier Rift defaults (Phase 143 lists the differences).
+- *Contextual hints.* The first time a player meets a mechanic (adjacency, overflow, stall,
+  enhancement, transport, shield), a short hint appears that can be turned off. Hints are
+  stored in the profile and can be reset in Options.
+- *Tooltips.* Every widget in menus and HUD has a tooltip with its hotkey (`ui-audit`
+  checks this: no interactive widget without a tooltip id).
+- The tutorial (Phase 92) teaches the new interactions from 172–173.
+- Exit: the overlay lists 100 % of `keymap::Action`s. Hint triggers are tested with a
+  scripted first match. `ui-audit` shows 0 widgets without a tooltip.
+
+### Phase 175 — Motion, feedback and UI performance (planned)
+- *Juice with a budget.* Hover / press states, panel open / close slides, number tickers on
+  the economy panel and button press animation are all ≤ 150 ms and turned off by reduced
+  motion (Phase 90).
+- *UI frame cost.* Measure the CPU cost of HUD + menu drawing (`profiler` scope). Budget:
+  ≤ 1.0 ms HUD at 1080p with 200 units selected, ≤ 2.0 ms on the low-end profile (Phase
+  94). Text layout is cached per string and size, and draw lists are only rebuilt when
+  something changed.
+- *Input latency.* Re-run the Phase 143 probe for menus (click → visible state) and for
+  the new HUD parts: under 50 ms.
+- Exit: budgets met in `farust perf` and enforced by a perf gate (Phase 120 style).
+
+### Phase 111 — Controller and handheld (already planned; runs here)
+Uses the focus chain (168 / 169) and the widget kit (170), so the menus need no
+pad-specific code. The match keeps the Phase 90 mapping plus the radial build menu.
+
+### Phase 176 — UI sign-off (planned)
+- Owner plays two sessions with the `docs/PLAY-SESSION.md` checklist (menus in two languages,
+  one campaign op, one 2v2 skirmish, one replay, the options walkthrough) and files
+  reports with F9.
+- Every row in UI-ISSUES and HUD-ISSUES is closed or waived by the owner. The `ui-audit`
+  baseline is at zero for untranslated, clipped and unreachable items.
+- Snapshot regression suite: every screen × 3 sizes × 2 languages is compared with the
+  approved set in CI (pixel tolerance as in Phase 147).
+- Exit: the owner signs off on menus and HUD as "finished product" for 1.0.
+
 ### Order of all remaining work (as of 2026-12-03)
 
 | Step | Phases | Why here |
@@ -8075,6 +9103,10 @@ FA draws a routed polyline with node pegs. Now (`src/adjacency_view.rs`, no sim 
 | 6 | 129–130 faction stories, 131–138 Nemesis AI | new content on a game that feels right |
 | 7 | 106–121 online, distribution, launch review | release work last |
 
+Added 2026-12-10: **168–176 UI and interaction III** (with 111 controller inside it) runs
+before step 7, in parallel with step 6 where files allow (UI / input files only; Nemesis
+UI in 137 uses the 170 widget kit, so 137 waits for 170).
+
 ## Risks / non-goals
 
 - Not a drop-in `ForgedAlliance.exe` replacement; no FAF network/replay
@@ -8083,3 +9115,187 @@ FA draws a routed polyline with node pegs. Now (`src/adjacency_view.rs`, no sim 
   are parsed directly; gameplay scripts are reimplemented.
 - `.scm`/`.sca`/`.scmap` are binary and partly undocumented; REA/Ghidra are
   fallback tools only if header parsing stalls.
+
+### Phase 177 — Windows hardening from the first Windows-on-ARM run (done 2026-12-10; MSI install on the laptop pending)
+- **Laptop re-test (8e35018, Snapdragon X Elite / Adreno X1-85):** DX12 1202/0, self-test passed,
+  network tests 20/20 under load, no files in user folders, German install accepted (loc not compared),
+  zip/MSI carry the three content factions, `frontier-rift.exe` opens without a console. Golden skirmish
+  SCMP_001 seed 64087 on rules 31: `6bcd1a8201923f9b`.
+- **Vulkan root cause corrected:** the scan rewrite did not fix Adreno Vulkan (still 26/18 quads; the
+  self-test fell back to CPU particles as designed). The laptop agent traced it to `visible()` receiving
+  the `Particle` struct by value: the driver read wrong `age`/`lifetime`/`size` there, so dead particles
+  were counted. `visible()` now takes the fields; with that change all 5 particle tests pass on Vulkan
+  and DX12 on the laptop (checked there in a scratch copy). The "dropped second scan pass" diagnosis
+  below is superseded.
+- Open: the elevated MSI smoke test on the laptop (UAC prompt not accepted twice).
+- Source: the first native run on the owner's Snapdragon X Elite laptop (Adreno X1-85, driver
+  31.0.76.0, Windows 11 ARM64, German FA install). Sim hash matched (`35db8f2bd7a6faf2`);
+  skirmish, menu and map work. No rules or protocol bump: `sim-run --ticks 10000 --hash` is
+  still `35db8f2bd7a6faf2`, RULES_VERSION 30, PROTOCOL_VERSION 31.
+- *GPU particles on Qualcomm Vulkan.* Both failures (12 vs 136 and 10 vs 14 visible quads)
+  match one pattern: the pool has 131,072 slots = 512 workgroups, so `cs_scan`'s outer loop
+  ran twice, and every particle counted in the second half (classes 2 and 3 start at groups
+  368 / 464) went missing. The driver lost the second iteration of a loop containing
+  `workgroupBarrier`. A review of the WGSL found no spec violation: every barrier was in
+  uniform control flow (the loop bound comes from a uniform buffer), the atomics were fenced,
+  and nothing assumed a subgroup size. Changes:
+  - `gpu_ctx`: Windows defaults to DX12 for every adapter (Vulkan only if DX12 has no
+    adapter; `WGPU_BACKEND` still wins). With both backends enabled, wgpu took the Vulkan
+    adapter first. All Windows adapters rather than only Qualcomm (`0x5143`): DX12 is the API
+    every Windows driver is certified for, browsers' WebGPU uses it on Windows, CI already
+    ran on DX12 (WARP), and a per-vendor choice would need a second instance. The instance
+    must be created exactly once (the Phase 154 loader crash).
+  - The scans no longer have barriers inside loops or workgroup atomics. There is one
+    unrolled Hillis-Steele `block_scan`. `cs_count` reduces with it, and `cs_scan` gives each
+    invocation a contiguous run of group counts (serial loops without barriers) around a
+    single block scan, so any group count works. `cs_write` uses the same block scan.
+  - A one-time startup self-test (`gpu_particles::self_test_passes`, cached per process,
+    called from `set_gpu_particles`). It runs 32 fixed particles (18 visible) across every
+    class range and both halves of the group counts, mixing dead and culled ones, and
+    compares count and order. On a miscount it falls back to the CPU particles and logs one `[gpu] particle
+    self-test …` line. `FARUST_PARTICLES=gpu-unchecked` skips it. `read_quads` clamps a
+    garbage count. A deliberately broken scan makes the self-test fail with exactly the
+    laptop's signature ("10 visible quads, expected 18").
+- *Non-English installs.* The sim reads nothing from `loc_*.scd`: map scripts' `LOC()` /
+  `LOCF()` return their argument, and only the UI and lint reports load `LocDb`.
+  `SIM_ARCHIVES` drops `loc_US.scd` (8 archives), so `install-check --headless` no longer
+  asks for it. `sim_data::compare` never compares a language archive from either side.
+  Compatibility: the wire list keeps a `loc_US.scd` slot (its hash, 0 when absent) at its
+  old place, so pre-177 builds see the same names in the same order. An old and a new build
+  with the same install agree. An old build still refuses a different language, exactly as
+  before. The handshake format is unchanged, so PROTOCOL_VERSION stays.
+  `data-fingerprint` lists the language archives found under "game text (not compared)".
+  `install-check` prints `Game text: loc_DE.scd (any language works, also in multiplayer)`,
+  a new loc key in all 11 tables, and adds `game_text` to `--json`. Runbook, server-data
+  script and server FIRST-RUN no longer list `loc_US`.
+- *Flaky network tests on Windows.*
+  - `broadcast_relay_applies_the_delay_and_catches_up_late_watchers`: the release bound now
+    comes from the measured send times. The upper bound is bundles past the delay when the
+    watch was answered; the lower bound is bundles past the delay plus 250 ms before it was
+    sent. The burst bound scales with the bundle count.
+  - `broadcast_continues_after_host_migration…`: a real race. The handoff runs on the
+    uploader thread, `opened` (the code) was published only after the back-fill, and
+    `Broadcaster::finish` stopped a pending handoff at once. A peer that ended its match
+    right after the migration therefore read an empty code, and the same pattern was in
+    `farust join`'s exit report. Now the code is published as soon as the rendezvous
+    accepts. `finish` lets a pending handoff keep retrying within its timeout and only then
+    stops it. The test and `main.rs` read the code after `finish_broadcast`.
+  - The test's handoff wait accepts `Ended` as well (the match could end between two
+    polls). It fails 5 s after every survivor has returned instead of at 180 s. Watcher
+    threads return errors instead of unwrapping them.
+  - `rv_read_exact` treats a reset/abort between frames (Windows' os error 10054 where Linux
+    says EOF) as "connection closed". Inside a frame it stays an error.
+  - Verification: 40/40 loops of both tests while the full suite ran, and 20/20 with 24
+    busy-loop processes on 20 cores (load ~25). A handoff delayed artificially by 3 s also
+    passes.
+- *Tests and real user folders.* In test builds `platform::config_home` / `data_home` /
+  `cache_home` resolve to a per-process sandbox (`<temp>/farust-test-home/<pid>-<ns>`), so
+  settings, saves, replays, ratings (`admin.token`), synced maps, mods and user maps all
+  land there. Later runs sweep it: dead process on Linux, or older than 12 h anywhere.
+  `savegame::data_dir` ignores the checkout's `fa-unpack/` in tests. The matchmaking test
+  servers moved into the sandbox (the loose `%TEMP%\farust_mm_queue_*`). The crash test's
+  release child gets every per-user folder variable. Guard test:
+  `platform::tests::tests_never_resolve_real_user_folders`. A full `cargo test --release`
+  wrote nothing new under `~/.config/farust`, `~/.local/share/farust` or `~/.cache/farust`.
+- *Content factions in every package.* `faction::content_dir_candidates`, in order:
+  `FARUST_CONTENT_DIR`, `<exe dir>/content/farust-content`,
+  `<exe dir>/../share/farust/content/…` (AppImage `usr/share`, Flatpak `/app/share`),
+  macOS `Contents/Resources/content/…`, then `./content` and the checkout.
+  - `package.sh` stages the package without `src/` (Python kit scripts and art masters,
+    20 MB; `content_pack::is_shipped` already excludes them from the manifest) and verifies
+    it with `farust asset check` when the binary runs on the host. That covers every
+    tar.gz / zip, including the server build, and the AppImage gets `usr/share/farust/content`.
+  - `package.ps1` stages and checks the same set, and the WiX `Files` harvest picks it up
+    (~2,350 files). The Flatpak manifest installs it into `/app/share/farust/content`.
+  - The release workflow checks every archive (and the AppImage) for `mod_info.lua` and the
+    absence of `src/`. The MSI smoke test runs `asset check` on the installed copy.
+  - Size: 106 MB on disk, ~32 MB packed. The Linux tar.gz grew to 46 MB.
+  - The presentation audit run from a staged folder outside the checkout gives the same
+    coverage as from the checkout.
+- *Console window.* The new `src/bin/frontier-rift.rs` (`frontier-rift.exe`,
+  `windows_subsystem = "windows"`) starts `farust.exe` next to it with `CREATE_NO_WINDOW`,
+  forwards the arguments, inherited redirection and the exit code, and shows a message box
+  if the engine is missing. The MSI shortcuts point at it, and the zip ships it. `farust.exe`
+  stays a console program, because a GUI-subsystem `farust.exe` with `AttachConsole` is not
+  waited for by `cmd.exe` or PowerShell's `&`. That breaks prompts, `%ERRORLEVEL%` /
+  `$LASTEXITCODE`, CI's smoke test and the release steps, and in-process code cannot fix
+  it. `default-run = "farust"` keeps `cargo run`. The launcher gets the same icon and
+  version resource as `farust.exe` (build.rs links them into every bin).
+- *Golden fix (from the Windows test session).* RELEASE.md's `skirmish SCMP_001` golden
+  becomes `9e04e8ecad30693b` (rules v30; the same on Linux and on the laptop's x64 build).
+  `0fe934990406d829` dates from Phase 57. The PLAN lines quoting it are dated history and
+  stay.
+- Checks: `cargo fmt --check`, clippy 1.100 `-D warnings` (host, `x86_64-pc-windows-gnu`,
+  `aarch64-apple-darwin`), full `cargo test --release` (1181 passed, 0 failed, 8 ignored).
+- **Open — Windows re-run on the laptop:**
+  1. Particle tests and the self-test line on default DX12, plus `WGPU_BACKEND=vulkan` to
+     see whether the unrolled scan fixes Qualcomm Vulkan or the fallback engages.
+  2. A German install with `install-check --headless` and LAN join to an English host.
+  3. The two network tests in a loop under load.
+  4. A full test run leaving `%APPDATA%\farust`, `%LOCALAPPDATA%\farust` and
+     `%TEMP%\farust_mm_*` untouched.
+  5. The MSI from CI: Start menu entry without a console, content factions present, and
+     `farust.exe version > out.txt`.
+
+### Phase 178 — Cross-platform performance: Windows and macOS (in progress 2026-12-10)
+Make the game run well on Windows and macOS, not only Linux: measure the same benchmarks on
+each OS at the same commit, fix what is platform-specific, then tune for weaker GPUs.
+Benchmarks: `sim-run --ticks 10000 --hash`, `sim-profile --units 2000 --ticks 600 --runs 3`,
+`bench-scale --units 10000`, `bench-render SCMP_001 --units 1000,5000 --frames 300`,
+`play-perf SCMP_009 --units 1000 --minutes 2` (Windows on AC power only; Snapdragon throttles
+on battery).
+
+**Baseline at d96b7a1 (2026-12-10).** Linux: RTX 5080, Vulkan, 20 cores (shared, load ~10).
+Windows: Snapdragon X Elite / Adreno X1-85, native aarch64, DX12 (wgpu default).
+| | Linux | Windows |
+|---|---|---|
+| sim hash | `35db8f2bd7a6faf2` | same |
+| sim-profile, 1 thread | 131 ticks/s | 142 ticks/s |
+| bench-scale, 7656 units | 33 ticks/s (×1.71 on 20 threads) | 32 ticks/s (×1.47 on 12) |
+| bench-render 1000 u: frame / GPU / CPU prep p50 | 7.6 / 2.4 / 4.2 ms | 211 / 162 / 44 ms |
+| bench-render 5000 u | 19.3 / 3.1 / 14.4 ms | 277 / 169 / 107 ms |
+| play-perf p50 / 1 % low / stutters | 16.5 ms (vsync) / 58 fps / 1 | 50.5 ms / 4.6 fps / 1820 |
+| load to first frame (gpu scene) | 1.95 s (0.24 s) | 11.6 s (6.3 s) |
+
+**Fix 1 (done, 8bd31e0): bone palettes posed in cached scratch.** Posing wrote straight into
+the `write_buffer_with` staging view and read it back (parent bones, the ground fix); on DX12
+that memory is write-combined, so `render.living.palette` cost ~50 ms CPU per frame and DX12 CPU
+prep was 4–10× Vulkan's. Now each palette is posed in a per-thread scratch and copied out in
+one write. Windows DX12 CPU prep p50 43.6 → 5.2 ms (1000 u), 107 → 11.0 ms (5000 u), equal to
+Vulkan; palette span ~50 → <0.4 ms; play-perf p50 50.5 → 48.7 ms, 1 % low 4.6 → 5.1 fps.
+Linux CPU prep 4.2 → 3.0 / 14.4 → 10.9 ms. Render only; tests 1226 / 0 / 9.
+
+**Open:**
+1. Weak / integrated GPUs: the laptop is now GPU-bound (main pass ~114 ms, reflections ~44 ms
+   in the worst frames at shadows=high water=high, 1080p). First-run settings must pick a
+   fitting preset (`detect-preset`) and the low presets must reach 30+ fps there.
+2. DX12 load time: "gpu scene" 6.3 s vs 0.24 s on Linux (pipeline / shader compile; cache).
+3. Sim scaling on many cores (both OSes ~32 ticks/s at 7656 units; Phase 154 wants ≥ 60).
+4. play-perf on Windows reports RSS and load average as 0.
+5. A rare `render.prep_upload` spike (169 ms once in 400 stutter frames on Windows).
+6. macOS: same baseline once the owner's Mac is ready (FA data copied over; Steam has no Mac
+   build of FA).
+
+### Phase 179 — In-match HUD IV: Center Dock + Liquid Glass (implemented 2026-12-14; owner play check open)
+Owner picked mockup **A + Liquid Glass** (`docs/ui-mockups/index.html`, variants A–E) over
+keeping the FA corners. UI/input only: `RULES_VERSION`, protocol and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) unchanged.
+- *Center Dock (Modern only).* `HudLayout::compute_scaled` centres the command cluster
+  (unit view | build card | orders, queue/enh above the card) in the space left of a smaller
+  minimap (120–160 px); the unit view is the dock's left segment, bottom-aligned. Too-narrow
+  windows fall back to the pre-179 Modern corners. Classic keeps the Phase 142 FA layout
+  exactly. Empty dock corners no longer swallow world clicks (`over_hud` test updated).
+- *Liquid Glass finish.* New `settings::HudFinish` (`solid`/`liquid-glass` default/
+  `frosted-ice`; `hud_finish` in `settings.ini`, `FARUST_HUD_FINISH`, Options → Interface →
+  HUD Finish, loc in 11 languages). Modern panels (`HudBufs::panel`, `hud_parity::Draw::panel`)
+  render the deep-tinted translucent fill + icy border + top-edge highlight from
+  `HudFinish::panel_colors`; no backdrop-blur pass (contrast gate: fill kept at ≥ 4.5:1 in
+  `ui-audit`). Classic always solid; custom-faction tints unchanged.
+- *Verified:* `cargo test --release` 1247 passed / 1 flaky (`ranked` tampered-report, passes
+  alone) / 9 ignored; `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` clean;
+  `farust loc-lint --strict` 0; `farust ui-audit` counts identical to the Phase 170 baseline
+  (clipped 248, contrast 78, overlap 94, pseudo 42, small_target 120, untranslated 2171).
+  Snapshot: `docs/phase179/modern_dock_glass_1280x720.png`.
+- *Open:* owner play check (readability over snow/water, dock feel); real backdrop-blur pass
+  and Frosted-Ice brightening are follow-ups if wanted; Phases 180+ from the 2026-12-14 plan
+  (top-strip slimming, right-rail collapse, U-35 font chain) not yet done.

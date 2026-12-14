@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/pittigs/farust"
+# Phase 177: `src/bin/frontier-rift.rs` is the Windows launcher; `cargo run` means the engine.
+default-run = "farust"
 
 [features]
 default = []
@@ -26,3 +28,13 @@ pollster = "0.4"
 wgpu = { version = "24", features = ["counters"] }
 winit = "0.30"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[lints.clippy]
+# Index loops over several parallel arrays read clearer than zipped iterators; clippy 1.100
+# widened this lint to loops that also index other arrays, which CI (latest stable) rejects.
+needless_range_loop = "allow"
+
+# Phase 166: embeds assets/branding/icons/frontier-rift.ico into farust.exe (build.rs). Build
+# dependencies follow the host, so only Windows hosts (MSVC rc.exe / GNU windres) pull it in.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

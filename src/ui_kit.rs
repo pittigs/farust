@@ -7,6 +7,19 @@
 //!   batched per texture in painter's order.
 //! - [`UiRenderer`]: one textured-quad pipeline drawing a canvas to any view; used by the
 //!   window ([`WindowGpu`]) and offscreen PNG snapshots ([`render_png`]).
+//! - Phase 168: [`DrawLog`] (an auditing canvas records every text draw call and fill; see
+//!   `farust ui-audit`) and the keyboard focus model ([`Focus`], [`focus_step`],
+//!   [`Canvas::focus_ring`]).
+//! - Phase 170: widget kit II ([`widgets`]: text field, search field, scroll list, sortable
+//!   table, dropdown, slider with numeric entry, toggle, tabs, modal dialog, toasts,
+//!   tooltips), per-character font fallback for CJK / Arabic ([`glyphs`]) and right-to-left
+//!   shaping ([`bidi`]).
+
+pub mod bidi;
+pub mod glyphs;
+pub mod widgets;
+#[allow(unused_imports)]
+pub use widgets::*;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -21,7 +34,7 @@ use winit::window::Window;
 
 use crate::dds_decode::{RgbaImage, decode_dds_rgba8};
 use crate::hud::draw_text;
-use crate::ttf::{AtlasFace, Font, build_atlas};
+use crate::ttf::{AtlasFace, AtlasGlyph, Font, build_atlas};
 use crate::viewer::HudVertex;
 
 // ---------------------------------------------------------------------------
@@ -82,11 +95,15 @@ pub mod theme {
     pub const PANEL: [f32; 4] = [0.035, 0.05, 0.07, 0.90];
     pub const PANEL_HI: [f32; 4] = [0.07, 0.10, 0.13, 0.92];
     pub const BORDER: [f32; 4] = [0.27, 0.34, 0.40, 1.0];
-    pub const ROW_SEL: [f32; 4] = [0.10, 0.30, 0.38, 0.95];
+    // Phase 170 (U-15 / U-16): selected rows, active tabs and primary buttons dark enough
+    // for TEXT at 4.5 : 1 and DIM at 4.5 : 1 on selected rows (WCAG, linear light).
+    pub const ROW_SEL: [f32; 4] = [0.045, 0.15, 0.18, 0.95];
+    pub const ROW_SEL_END: [f32; 4] = [0.02, 0.06, 0.075, 0.85];
     pub const ROW_HOVER: [f32; 4] = [0.09, 0.15, 0.19, 0.95];
     pub const BTN: [f32; 4] = [0.08, 0.11, 0.14, 0.96];
     pub const BTN_HOVER: [f32; 4] = [0.12, 0.22, 0.27, 0.98];
-    pub const BTN_PRIMARY: [f32; 4] = [0.08, 0.32, 0.18, 0.97];
+    pub const BTN_PRIMARY: [f32; 4] = [0.025, 0.12, 0.065, 0.97];
+    pub const BTN_PRIMARY_HOVER: [f32; 4] = [0.03, 0.14, 0.075, 0.98];
     pub const FIELD: [f32; 4] = [0.015, 0.02, 0.03, 0.95];
     pub const SLOT_COLORS: [[f32; 4]; 8] = [
         [0.22, 0.56, 0.98, 1.0],
@@ -322,6 +339,27 @@ pub struct Fonts {
     /// bits). Faces are picked for `px * raster`, so scaled-up UI text samples a larger
     /// baked face instead of magnifying a small one; metrics stay in logical pixels.
     raster: std::sync::atomic::AtomicU32,
+    /// Phase 168: while an auditing canvas draws, [`Fonts::fit`] notes `shortened -> full`
+    /// for every string it truncated, so the audit can report clipped text.
+    fit_log: std::sync::Mutex<Option<HashMap<String, String>>>,
+    /// Phase 170: fonts for characters the primary font lacks (system CJK font when
+    /// enabled, then the bundled CJK and Arabic subsets), see [`glyphs`].
+    supplements: Vec<&'static Font>,
+    /// Phase 170: fallback glyphs rasterised so far ([`Tex::Glyphs`]).
+    glyph_cache: std::sync::Mutex<glyphs::GlyphCache>,
+}
+
+/// Where a character's glyph comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GlyphSrc {
+    /// The primary TrueType atlas (or its `?`).
+    Primary,
+    /// The 3x5 HUD glyph font (no TrueType faces loaded).
+    Fallback3x5,
+    /// Fallback font `i` of [`Fonts::supplements`].
+    Supplement(usize),
+    /// No font has it (drawn as the primary `?`).
+    Missing,
 }
 
 impl Fonts {
@@ -332,6 +370,9 @@ impl Fonts {
             faces: Vec::new(),
             white_uv: [0.5, 0.5],
             raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            fit_log: std::sync::Mutex::new(None),
+            supplements: glyphs::fallback_fonts(),
+            glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
         }
     }
 
@@ -370,6 +411,9 @@ impl Fonts {
             faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(),
             white_uv,
             raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            fit_log: std::sync::Mutex::new(None),
+            supplements: glyphs::fallback_fonts(),
+            glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
         }
     }
 
@@ -451,14 +495,83 @@ impl Fonts {
         (px / 7.0).round().max(1.0)
     }
 
+    /// Width of `s` as drawn (right-to-left text is shaped first, see [`bidi`]).
     pub fn measure(&self, st: TextStyle, s: &str) -> f32 {
-        match self.face(st.font, st.px) {
-            Some(face) => {
-                let k = st.px / face.px;
-                s.chars().map(|c| face.glyph(c).advance * k).sum()
-            }
-            None => s.len() as f32 * 4.0 * Self::fallback_scale(st.px),
+        if bidi::needs_bidi(s) {
+            return self.measure_visual(st, &bidi::visual(s).text());
         }
+        self.measure_visual(st, s)
+    }
+
+    /// Width of an already shaped / reordered string.
+    pub fn measure_visual(&self, st: TextStyle, s: &str) -> f32 {
+        let face = self.face(st.font, st.px);
+        s.chars().map(|c| self.advance(face, st, c)).sum()
+    }
+
+    /// Advance of one character in logical px.
+    fn advance(&self, face: Option<&AtlasFace>, st: TextStyle, c: char) -> f32 {
+        match self.source(face, c) {
+            GlyphSrc::Primary | GlyphSrc::Missing => match face {
+                Some(f) => f.glyph(c).advance * st.px / f.px,
+                None => 4.0 * Self::fallback_scale(st.px),
+            },
+            GlyphSrc::Fallback3x5 => 4.0 * Self::fallback_scale(st.px),
+            GlyphSrc::Supplement(i) => {
+                let f = self.supplements[i];
+                f.advance(f.glyph_index(c)) * st.px / f.units_per_em
+            }
+        }
+    }
+
+    /// Which font draws `c` (primary face `face`, or the 3x5 font when `None`).
+    fn source(&self, face: Option<&AtlasFace>, c: char) -> GlyphSrc {
+        let primary = match face {
+            Some(f) => f.has(c),
+            None => crate::hud::has_3x5_glyph(c),
+        };
+        if primary || c.is_whitespace() || c.is_control() || matches!(c as u32, 0x200B..=0x200F | 0xFE00..=0xFE0F) {
+            return if face.is_some() { GlyphSrc::Primary } else { GlyphSrc::Fallback3x5 };
+        }
+        match self.supplements.iter().position(|f| f.glyph_index(c) != 0) {
+            Some(i) => GlyphSrc::Supplement(i),
+            None => GlyphSrc::Missing,
+        }
+    }
+
+    /// Phase 170: characters of `s` no loaded font can draw (shown as `?`): the audit's
+    /// `missing_glyph` check.
+    pub fn missing_glyphs(&self, st: TextStyle, s: &str) -> Vec<char> {
+        let face = self.face(st.font, st.px);
+        let mut out: Vec<char> = Vec::new();
+        let shaped = if bidi::needs_bidi(s) { bidi::visual(s).text() } else { s.to_string() };
+        for c in shaped.chars() {
+            if self.source(face, c) == GlyphSrc::Missing && !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// A fallback glyph: metrics in physical raster px, the scale to logical px, and the
+    /// fallback font's ascent in logical px.
+    fn supplement_glyph(&self, i: usize, c: char, st: TextStyle) -> (AtlasGlyph, f32, f32) {
+        let raster = self.raster_scale();
+        let px = glyphs::raster_px(st.px * raster);
+        let f = self.supplements[i];
+        let g = match self.glyph_cache.lock() {
+            Ok(mut cache) => cache.get(i as u8, f, c, px),
+            Err(_) => AtlasGlyph::default(),
+        };
+        let k = st.px / f32::from(px);
+        (g, k, f.ascender / f.units_per_em * st.px)
+    }
+
+    /// Phase 170: the fallback glyph cache texture and its generation (renderers re-upload
+    /// it when the generation changes).
+    pub fn with_glyph_cache<R>(&self, f: impl FnOnce(&RgbaImage, u64) -> R) -> Option<R> {
+        let g = self.glyph_cache.lock().ok()?;
+        Some(f(&g.image, g.generation))
     }
 
     /// Visual line height (ascent + descent) at `st`.
@@ -483,7 +596,101 @@ impl Fonts {
             }
         }
         out.push_str("...");
+        if let Ok(mut g) = self.fit_log.lock()
+            && let Some(log) = g.as_mut()
+        {
+            log.insert(out.clone(), s.to_string());
+        }
         out
+    }
+
+    /// Phase 170: fits `s` into `max_w` by shrinking the font first (down to `min_px`, at
+    /// most to 75 %) and only then shortening it with "...".
+    pub fn fit_shrink(&self, st: TextStyle, s: &str, max_w: f32, min_px: f32) -> (TextStyle, String) {
+        let w = self.measure(st, s);
+        if w <= max_w || max_w <= 0.0 {
+            return (st, s.to_string());
+        }
+        let floor = min_px.max(st.px * 0.75).min(st.px);
+        let px = (st.px * max_w / w).floor().max(floor);
+        let small = TextStyle { px, ..st };
+        if self.measure(small, s) <= max_w {
+            return (small, s.to_string());
+        }
+        (small, self.fit(small, s, max_w))
+    }
+
+    /// Phase 170: word-wraps `s` into lines no wider than `max_w` (explicit newlines kept;
+    /// CJK text breaks between any two characters; a word wider than a line is split).
+    pub fn wrap(&self, st: TextStyle, s: &str, max_w: f32) -> Vec<String> {
+        let mut out = Vec::new();
+        for para in s.split('\n') {
+            let mut line = String::new();
+            // Tokens: words with their trailing space, or single CJK characters.
+            let mut tokens: Vec<String> = Vec::new();
+            let mut cur = String::new();
+            for c in para.chars() {
+                let cjk = matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF);
+                if cjk {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                    tokens.push(c.to_string());
+                } else {
+                    cur.push(c);
+                    if c == ' ' {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+            }
+            if !cur.is_empty() {
+                tokens.push(cur);
+            }
+            for tok in tokens {
+                let cand = format!("{line}{tok}");
+                if line.is_empty() || self.measure(st, cand.trim_end()) <= max_w {
+                    line = cand;
+                } else {
+                    out.push(line.trim_end().to_string());
+                    line = tok;
+                }
+                // A single token wider than the line: split it by characters.
+                while self.measure(st, line.trim_end()) > max_w && line.chars().count() > 1 {
+                    let mut head = String::new();
+                    for c in line.chars() {
+                        head.push(c);
+                        if self.measure(st, &head) > max_w {
+                            head.pop();
+                            break;
+                        }
+                    }
+                    if head.is_empty() {
+                        break;
+                    }
+                    line = line[head.len()..].to_string();
+                    out.push(head);
+                }
+            }
+            out.push(line.trim_end().to_string());
+        }
+        out
+    }
+
+    /// Phase 168: starts (`true`) or stops noting truncations (see `fit_log`).
+    pub fn set_fit_log(&self, on: bool) {
+        if let Ok(mut g) = self.fit_log.lock() {
+            *g = on.then(HashMap::new);
+        }
+    }
+
+    /// Phase 168: the full string `shown` was truncated from, while the fit log is on.
+    pub fn fitted_from(&self, shown: &str) -> Option<String> {
+        self.fit_log.lock().ok()?.as_ref()?.get(shown).cloned()
+    }
+
+    /// Whether the TrueType faces are loaded (`false`: the 3x5 HUD glyph fallback).
+    pub fn is_fallback(&self) -> bool {
+        self.faces.is_empty()
     }
 }
 
@@ -542,6 +749,8 @@ impl ImageStore {
 pub enum Tex {
     Atlas,
     Image(String),
+    /// Phase 170: the fallback glyph cache ([`Fonts::with_glyph_cache`]).
+    Glyphs,
 }
 
 pub struct Batch {
@@ -577,6 +786,198 @@ pub struct Canvas<'a> {
     pub hover: Option<(f32, f32)>,
     pub classic: Option<ClassicPalette>,
     pub batches: Vec<Batch>,
+    /// Phase 168: `Some` on an auditing canvas: every text draw call and fill is recorded.
+    pub log: Option<Box<DrawLog>>,
+    /// Box handed to the text being drawn by [`Canvas::text_in`] (audit only).
+    pending_bounds: Option<Rect>,
+}
+
+// ---------------------------------------------------------------------------
+// Phase 168: draw-call recorder (`farust ui-audit`)
+// ---------------------------------------------------------------------------
+
+/// One text draw call on an auditing canvas (logical pixels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextRec {
+    pub text: String,
+    /// Ink box: pen position, measured advance and line height.
+    pub rect: Rect,
+    /// The box the caller laid the text into ([`Canvas::text_in`] and every widget), if any.
+    pub bounds: Option<Rect>,
+    pub px: f32,
+    pub bold: bool,
+    /// Text colour as drawn (linear, like the shader).
+    pub color: [f32; 4],
+    /// Opaque colour under the text centre: every fill drawn before it, composited over
+    /// [`CLEAR`].
+    pub background: [f32; 4],
+    /// The full string when [`Fonts::fit`] shortened it with "...".
+    pub truncated_from: Option<String>,
+}
+
+/// One filled area (rect, gradient, image) with its mean colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FillRec {
+    pub rect: Rect,
+    pub color: [f32; 4],
+}
+
+/// Everything an auditing canvas drew, in painter's order.
+#[derive(Debug, Clone, Default)]
+pub struct DrawLog {
+    pub texts: Vec<TextRec>,
+    pub fills: Vec<FillRec>,
+    /// Text indices where a modal layer starts (a dimming fill over the whole canvas).
+    pub layers: Vec<usize>,
+    /// Phase 170: every `< value >` cycler drawn: its rect and how many values it cycles.
+    pub cyclers: Vec<(Rect, usize)>,
+    /// Phase 170: dropdown fields drawn.
+    pub dropdowns: usize,
+}
+
+impl DrawLog {
+    /// Opaque colour at `(x, y)` from the fills recorded so far, over [`CLEAR`].
+    pub fn background_at(&self, x: f32, y: f32) -> [f32; 4] {
+        let mut c = [CLEAR[0] as f32, CLEAR[1] as f32, CLEAR[2] as f32, 1.0];
+        for f in self.fills.iter().filter(|f| f.rect.contains(x, y)) {
+            let a = f.color[3].clamp(0.0, 1.0);
+            for i in 0..3 {
+                c[i] = f.color[i] * a + c[i] * (1.0 - a);
+            }
+        }
+        c
+    }
+}
+
+/// WCAG relative luminance of a linear colour (the UI shader blends in linear space).
+pub fn luminance(c: [f32; 4]) -> f32 {
+    0.2126 * c[0].clamp(0.0, 1.0) + 0.7152 * c[1].clamp(0.0, 1.0) + 0.0722 * c[2].clamp(0.0, 1.0)
+}
+
+/// WCAG contrast ratio of `fg` (alpha-composited) over the opaque `bg`.
+pub fn contrast_ratio(fg: [f32; 4], bg: [f32; 4]) -> f32 {
+    let a = fg[3].clamp(0.0, 1.0);
+    let over = [fg[0] * a + bg[0] * (1.0 - a), fg[1] * a + bg[1] * (1.0 - a), fg[2] * a + bg[2] * (1.0 - a), 1.0];
+    let (l1, l2) = (luminance(over), luminance(bg));
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 168: keyboard focus model
+// ---------------------------------------------------------------------------
+//
+// A screen's interactive widgets are its `(Rect, A)` list (the same list hit-testing uses);
+// focus is the *action* of the focused widget, not an index, so it survives a relayout.
+//
+// - Tab / Shift+Tab: [`FocusMove::Next`] / [`FocusMove::Prev`] in reading order (rows top
+//   to bottom, left to right inside a row), wrapping.
+// - Arrow keys: [`FocusMove::Up`] / `Down` / `Left` / `Right` to the nearest widget in that
+//   direction (no wrap; stays put at an edge).
+// - Enter / Space: the screen activates the focused widget exactly like a click on it.
+// - Esc: the screen's back action (unchanged).
+//
+// Screens keep a [`Focus<A>`] and draw [`Canvas::focus_ring`] around the focused rect.
+// The controller (Phase 111) maps the d-pad and A / B onto the same moves.
+
+/// A focus move (key press).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusMove {
+    Next,
+    Prev,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Keyboard focus on a screen: the focused widget's action, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Focus<A> {
+    pub current: Option<A>,
+}
+
+impl<A> Default for Focus<A> {
+    fn default() -> Self {
+        Self { current: None }
+    }
+}
+
+impl<A: Copy + PartialEq> Focus<A> {
+    /// The focused widget in `widgets` (`None` when nothing is focused or it is gone).
+    pub fn get(&self, widgets: &[(Rect, A)]) -> Option<(Rect, A)> {
+        let cur = self.current?;
+        widgets.iter().find(|(_, a)| *a == cur).copied()
+    }
+
+    /// Applies a move; returns the newly focused widget.
+    pub fn apply(&mut self, widgets: &[(Rect, A)], mv: FocusMove) -> Option<(Rect, A)> {
+        self.current = focus_step(widgets, self.current, mv);
+        self.get(widgets)
+    }
+
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+}
+
+/// Indices of `widgets` in reading order (rows of 8 logical px, then x); duplicate actions
+/// (one action drawn as two rects) keep their first rect only.
+pub fn focus_order<A: PartialEq>(widgets: &[(Rect, A)]) -> Vec<usize> {
+    let mut idx: Vec<usize> =
+        (0..widgets.len()).filter(|&i| !widgets[..i].iter().any(|(_, a)| *a == widgets[i].1)).collect();
+    idx.sort_by(|&a, &b| {
+        let (ra, rb) = (widgets[a].0, widgets[b].0);
+        let (ya, yb) = ((ra.y / 8.0).floor(), (rb.y / 8.0).floor());
+        ya.total_cmp(&yb).then(ra.x.total_cmp(&rb.x))
+    });
+    idx
+}
+
+/// The action focused after `mv` from `current` (see the module notes above).
+pub fn focus_step<A: Copy + PartialEq>(widgets: &[(Rect, A)], current: Option<A>, mv: FocusMove) -> Option<A> {
+    let order = focus_order(widgets);
+    if order.is_empty() {
+        return None;
+    }
+    let pos = current.and_then(|c| order.iter().position(|&i| widgets[i].1 == c));
+    let n = order.len();
+    match (mv, pos) {
+        (FocusMove::Next, None) => Some(widgets[order[0]].1),
+        (FocusMove::Prev, None) => Some(widgets[order[n - 1]].1),
+        (FocusMove::Next, Some(p)) => Some(widgets[order[(p + 1) % n]].1),
+        (FocusMove::Prev, Some(p)) => Some(widgets[order[(p + n - 1) % n]].1),
+        // Arrows with nothing focused start at the first widget.
+        (_, None) => Some(widgets[order[0]].1),
+        (dir, Some(p)) => {
+            let from = widgets[order[p]].0;
+            let (fx, fy) = from.center();
+            let mut best: Option<(f32, usize)> = None;
+            for &i in &order {
+                if i == order[p] {
+                    continue;
+                }
+                let r = widgets[i].0;
+                let (cx, cy) = r.center();
+                // Primary distance must point the right way past the current rect's edge
+                // (half-way overlap allowed); the cross-axis offset costs double.
+                let (primary, cross) = match dir {
+                    FocusMove::Up if r.bottom() <= from.y + from.h * 0.5 => (fy - cy, (cx - fx).abs()),
+                    FocusMove::Down if r.y >= from.bottom() - from.h * 0.5 => (cy - fy, (cx - fx).abs()),
+                    FocusMove::Left if r.right() <= from.x + from.w * 0.5 => (fx - cx, (cy - fy).abs()),
+                    FocusMove::Right if r.x >= from.right() - from.w * 0.5 => (cx - fx, (cy - fy).abs()),
+                    _ => continue,
+                };
+                if primary <= 0.0 {
+                    continue;
+                }
+                let score = primary + 2.0 * cross;
+                if best.is_none_or(|(b, _)| score < b) {
+                    best = Some((score, i));
+                }
+            }
+            Some(best.map_or(widgets[order[p]].1, |(_, i)| widgets[i].1))
+        }
+    }
 }
 
 impl<'a> Canvas<'a> {
@@ -587,7 +988,7 @@ impl<'a> Canvas<'a> {
             None
         };
         fonts.set_raster_scale(1.0);
-        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new() }
+        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new(), log: None, pending_bounds: None }
     }
 
     /// Phase 90: a canvas for a `phys_w`×`phys_h` target drawn at UI `scale`: the logical
@@ -610,6 +1011,35 @@ impl<'a> Canvas<'a> {
     /// Rounds a logical coordinate to the physical pixel grid.
     fn snap(&self, v: f32) -> f32 {
         (v * self.scale).round() / self.scale
+    }
+
+    /// Phase 168: turns this canvas into an auditing one (see [`DrawLog`]).
+    pub fn start_log(&mut self) {
+        self.log = Some(Box::default());
+        self.fonts.set_fit_log(true);
+    }
+
+    /// Phase 168: ends recording and returns the log.
+    pub fn take_log(&mut self) -> DrawLog {
+        self.fonts.set_fit_log(false);
+        self.log.take().map(|b| *b).unwrap_or_default()
+    }
+
+    fn log_fill(&mut self, r: Rect, color: [f32; 4]) {
+        let full = r.w * r.h >= self.w * self.h * 0.95 && color[3] >= 0.4;
+        if let Some(log) = self.log.as_mut() {
+            log.fills.push(FillRec { rect: r, color });
+            if full && !log.texts.is_empty() && log.layers.last() != Some(&log.texts.len()) {
+                log.layers.push(log.texts.len());
+            }
+        }
+    }
+
+    /// Phase 168: the keyboard focus indicator around `r` (drawn on top of the widget).
+    pub fn focus_ring(&mut self, r: Rect) {
+        let col = self.classic.map_or(theme::GOLD, |p| p.title_gold);
+        self.outline(r.inset(-3.0), 2.0, col);
+        self.outline(r.inset(-5.0), 1.0, [0.0, 0.0, 0.0, 0.8]);
     }
 
     pub fn set_classic(&mut self, pal: Option<ClassicPalette>) {
@@ -652,16 +1082,19 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn rect(&mut self, r: Rect, color: [f32; 4]) {
+        self.log_fill(r, color);
         let uv = self.white_uv();
         self.quad4(Tex::Atlas, r, uv, [color; 4]);
     }
 
     pub fn gradient_v(&mut self, r: Rect, top: [f32; 4], bottom: [f32; 4]) {
+        self.log_fill(r, mix4(top, bottom));
         let uv = self.white_uv();
         self.quad4(Tex::Atlas, r, uv, [top, top, bottom, bottom]);
     }
 
     pub fn gradient_h(&mut self, r: Rect, left: [f32; 4], right: [f32; 4]) {
+        self.log_fill(r, mix4(left, right));
         let uv = self.white_uv();
         self.quad4(Tex::Atlas, r, uv, [left, right, right, left]);
     }
@@ -718,10 +1151,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn has_image(&self, name: &str) -> bool {
-        self.images.contains(name)
-    }
-
     pub fn image_size(&self, name: &str) -> Option<(f32, f32)> {
         self.images.get(name).map(|i| (i.width as f32, i.height as f32))
     }
@@ -734,6 +1163,12 @@ impl<'a> Canvas<'a> {
     pub fn image_uv(&mut self, name: &str, r: Rect, uv: [f32; 4], color: [f32; 4]) -> bool {
         if !self.images.contains(name) {
             return false;
+        }
+        if self.log.is_some()
+            && let Some(img) = self.images.get(name)
+        {
+            let m = image_mean(img);
+            self.log_fill(r, [m[0] * color[0], m[1] * color[1], m[2] * color[2], m[3] * color[3]]);
         }
         self.quad4(Tex::Image(name.to_string()), r, uv, [color; 4]);
         true
@@ -759,36 +1194,109 @@ impl<'a> Canvas<'a> {
         self.fonts.measure(st, s)
     }
 
-    /// Draws `s` with its top-left at `(x, y)`; returns the advance width.
+    /// Draws `s` with its top-left at `(x, y)`; returns the advance width. Right-to-left
+    /// text is shaped and reordered for drawing ([`bidi`]).
     pub fn text(&mut self, x: f32, y: f32, st: TextStyle, s: &str, color: [f32; 4]) -> f32 {
-        let fonts = self.fonts;
-        if let Some(face) = fonts.face(st.font, st.px) {
-            let k = st.px / face.px;
-            let base = self.snap(y + face.ascent * k);
-            let mut pen = x;
-            for ch in s.chars() {
-                let g = *face.glyph(ch);
-                if g.width > 0.0 {
-                    let r = Rect::new(self.snap(pen + g.left * k), base + g.top * k, g.width * k, g.height * k);
-                    self.quad4(Tex::Atlas, r, g.uv, [color; 4]);
-                }
-                pen += g.advance * k;
-            }
-            pen - x
-        } else {
-            let scale = Fonts::fallback_scale(st.px);
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            draw_text(&mut v, &mut i, x.round(), y.round(), scale, s, color, self.w, self.h);
-            let uv = self.fonts.white_uv;
-            let b = self.batch(Tex::Atlas);
-            let base = b.verts.len() as u32;
-            b.verts.extend(v.into_iter().map(|mut vx| {
-                vx.uv = uv;
-                vx
-            }));
-            b.idx.extend(i.into_iter().map(|ix| ix + base));
-            s.len() as f32 * 4.0 * scale
+        if bidi::needs_bidi(s) {
+            let v = bidi::visual(s).text();
+            return self.text_visual(x, y, st, s, &v, color);
         }
+        self.text_visual(x, y, st, s, s, color)
+    }
+
+    /// Draws `shown` (already in drawing order) and records it for the audit as `logical`.
+    /// Each character comes from the primary font, the 3x5 font, or a fallback font.
+    pub(crate) fn text_visual(
+        &mut self,
+        x: f32,
+        y: f32,
+        st: TextStyle,
+        logical: &str,
+        shown: &str,
+        color: [f32; 4],
+    ) -> f32 {
+        let bounds = self.pending_bounds.take();
+        if self.log.is_some() && !shown.trim().is_empty() {
+            let rect = Rect::new(x, y, self.fonts.measure_visual(st, shown), self.fonts.line_height(st));
+            let truncated_from = self.fonts.fitted_from(logical).or_else(|| self.fonts.fitted_from(shown));
+            if let Some(log) = self.log.as_mut() {
+                let (cx, cy) = rect.center();
+                let background = log.background_at(cx, cy);
+                log.texts.push(TextRec {
+                    text: logical.to_string(),
+                    rect,
+                    bounds,
+                    px: st.px,
+                    bold: st.font != FontKind::Body,
+                    color,
+                    background,
+                    truncated_from,
+                });
+            }
+        }
+        let fonts = self.fonts;
+        let face = fonts.face(st.font, st.px);
+        let fscale = Fonts::fallback_scale(st.px);
+        let lh = fonts.line_height(st);
+        let base = match face {
+            Some(f) => self.snap(y + f.ascent * st.px / f.px),
+            None => self.snap(y + lh * 0.5 + 0.36 * st.px),
+        };
+        let mut pen = x;
+        // Consecutive 3x5 characters are drawn as one run.
+        let mut run = String::new();
+        let mut run_x = x;
+        for ch in shown.chars() {
+            let src = fonts.source(face, ch);
+            let in_run = face.is_none() && matches!(src, GlyphSrc::Fallback3x5 | GlyphSrc::Missing);
+            if !in_run && !run.is_empty() {
+                self.text_3x5(run_x, y, fscale, &std::mem::take(&mut run), color);
+            }
+            match (src, face) {
+                (GlyphSrc::Supplement(i), _) => {
+                    let (g, k, _) = fonts.supplement_glyph(i, ch, st);
+                    if g.width > 0.0 {
+                        let r = Rect::new(self.snap(pen + g.left * k), base + g.top * k, g.width * k, g.height * k);
+                        self.quad4(Tex::Glyphs, r, g.uv, [color; 4]);
+                    }
+                    pen += g.advance * k;
+                }
+                (_, Some(f)) => {
+                    let k = st.px / f.px;
+                    let g = *f.glyph(ch);
+                    if g.width > 0.0 {
+                        let r = Rect::new(self.snap(pen + g.left * k), base + g.top * k, g.width * k, g.height * k);
+                        self.quad4(Tex::Atlas, r, g.uv, [color; 4]);
+                    }
+                    pen += g.advance * k;
+                }
+                (_, None) => {
+                    if run.is_empty() {
+                        run_x = pen;
+                    }
+                    run.push(if src == GlyphSrc::Missing { '?' } else { ch });
+                    pen += 4.0 * fscale;
+                }
+            }
+        }
+        if !run.is_empty() {
+            self.text_3x5(run_x, y, fscale, &run, color);
+        }
+        pen - x
+    }
+
+    /// A run of 3x5 HUD glyphs.
+    fn text_3x5(&mut self, x: f32, y: f32, scale: f32, s: &str, color: [f32; 4]) {
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        draw_text(&mut v, &mut i, x.round(), y.round(), scale, s, color, self.w, self.h);
+        let uv = self.fonts.white_uv;
+        let b = self.batch(Tex::Atlas);
+        let base = b.verts.len() as u32;
+        b.verts.extend(v.into_iter().map(|mut vx| {
+            vx.uv = uv;
+            vx
+        }));
+        b.idx.extend(i.into_iter().map(|ix| ix + base));
     }
 
     /// Text vertically centered in `r` with horizontal alignment.
@@ -800,6 +1308,7 @@ impl<'a> Canvas<'a> {
             Align::Center => r.x + (r.w - tw) * 0.5,
             Align::Right => r.right() - tw,
         };
+        self.pending_bounds = Some(r);
         self.text(x, r.y + (r.h - lh) * 0.5, st, s, color);
     }
 
@@ -883,14 +1392,15 @@ impl<'a> Canvas<'a> {
                 theme::TEXT
             };
             let px = (r.h * 0.48).clamp(12.0, 22.0);
-            let label = self.fonts.fit(bold(px), label, r.w - 12.0);
-            self.text_in(r, bold(px), &label, color, Align::Center);
+            // Phase 170 (U-08): shrink the font before shortening the label.
+            let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 12.0, 10.0);
+            self.text_in(r, sty, &label, color, Align::Center);
             return;
         }
         let bg = if st.disabled {
             [0.05, 0.06, 0.07, 0.9]
         } else if st.primary {
-            if st.hover { [0.12, 0.45, 0.25, 0.98] } else { theme::BTN_PRIMARY }
+            if st.hover { theme::BTN_PRIMARY_HOVER } else { theme::BTN_PRIMARY }
         } else if st.hover || st.active {
             theme::BTN_HOVER
         } else {
@@ -911,12 +1421,17 @@ impl<'a> Canvas<'a> {
         }
         let color = if st.disabled { theme::FAINT } else { theme::TEXT };
         let px = (r.h * 0.48).clamp(12.0, 22.0);
-        let label = self.fonts.fit(bold(px), label, r.w - 10.0);
-        self.text_in(r, bold(px), &label, color, Align::Center);
+        let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 10.0, 10.0);
+        self.text_in(r, sty, &label, color, Align::Center);
     }
 
-    /// `< VALUE >` selector.
-    pub fn cycler(&mut self, r: Rect, value: &str, st: WState) {
+    /// `< VALUE >` selector cycling through `count` values (Phase 170: only for ≤ 3 values;
+    /// longer lists use [`Canvas::dropdown`]; the audit counts the rest as
+    /// `cycler_over_3`).
+    pub fn cycler(&mut self, r: Rect, value: &str, count: usize, st: WState) {
+        if let Some(log) = self.log.as_mut() {
+            log.cyclers.push((r, count));
+        }
         if let Some(pal) = self.classic {
             self.rect(r, if st.hover && !st.disabled { pal.btn_hover } else { pal.btn });
             self.outline(r, 1.5, if st.hover && !st.disabled { pal.bracket } else { pal.border_outer });
@@ -924,9 +1439,9 @@ impl<'a> Canvas<'a> {
             let px = (r.h * 0.55).clamp(11.0, 17.0);
             self.text_in(Rect::new(r.x + 6.0, r.y, 12.0, r.h), bold(px), "<", arrow, Align::Left);
             self.text_in(Rect::new(r.right() - 18.0, r.y, 12.0, r.h), bold(px), ">", arrow, Align::Right);
-            let v = self.fonts.fit(body(px), value, r.w - 36.0);
+            let (vs, v) = self.fonts.fit_shrink(body(px), value, r.w - 36.0, 10.0);
             let col = if st.disabled { theme::DIM } else { theme::TEXT };
-            self.text_in(r, body(px), &v, col, Align::Center);
+            self.text_in(r, vs, &v, col, Align::Center);
             return;
         }
         self.rect(r, if st.hover && !st.disabled { theme::BTN_HOVER } else { theme::FIELD });
@@ -935,9 +1450,9 @@ impl<'a> Canvas<'a> {
         let px = (r.h * 0.55).clamp(11.0, 17.0);
         self.text_in(Rect::new(r.x + 6.0, r.y, 12.0, r.h), bold(px), "<", arrow, Align::Left);
         self.text_in(Rect::new(r.right() - 18.0, r.y, 12.0, r.h), bold(px), ">", arrow, Align::Right);
-        let v = self.fonts.fit(body(px), value, r.w - 36.0);
+        let (vs, v) = self.fonts.fit_shrink(body(px), value, r.w - 36.0, 10.0);
         let col = if st.disabled { theme::DIM } else { theme::TEXT };
-        self.text_in(r, body(px), &v, col, Align::Center);
+        self.text_in(r, vs, &v, col, Align::Center);
     }
 
     pub fn checkbox(&mut self, r: Rect, on: bool, st: WState) {
@@ -951,66 +1466,21 @@ impl<'a> Canvas<'a> {
         if on {
             self.rect(b.inset(4.0), acc);
         }
-        let label = if on { "ON" } else { "OFF" };
+        let label = if on { crate::loc::tr("ui.on", "ON") } else { crate::loc::tr("ui.off", "OFF") };
         self.text_in(
             Rect::new(b.right() + 10.0, r.y, 60.0, r.h),
             body(15.0),
-            label,
+            &label,
             if on { theme::TEXT } else { theme::DIM },
             Align::Left,
         );
     }
 
-    /// Horizontal slider, `frac` in `0..=1`, with a value label at the right.
-    pub fn slider(&mut self, r: Rect, frac: f32, value: &str, st: WState) {
-        let track = Rect::new(r.x, r.y + r.h * 0.5 - 3.0, r.w - 56.0, 6.0);
-        self.rect(track, theme::FIELD);
-        let (acc, brd, fill_lo) = match self.classic {
-            Some(pal) => (pal.accent, pal.border_outer, pal.header_bg),
-            None => (theme::ACCENT, theme::BORDER, [0.15, 0.45, 0.55, 1.0]),
-        };
-        self.outline(track, 1.0, brd);
-        let f = frac.clamp(0.0, 1.0);
-        self.gradient_h(Rect::new(track.x + 1.0, track.y + 1.0, (track.w - 2.0) * f, track.h - 2.0), fill_lo, acc);
-        let kx = track.x + track.w * f;
-        let knob = Rect::new(kx - 5.0, r.y + r.h * 0.5 - 9.0, 10.0, 18.0);
-        self.rect(knob, if st.hover { theme::TEXT } else { [0.70, 0.78, 0.84, 1.0] });
-        self.outline(knob, 1.0, [0.05, 0.08, 0.1, 1.0]);
-        self.text_in(Rect::new(track.right() + 8.0, r.y, 48.0, r.h), body(15.0), value, theme::TEXT, Align::Right);
-    }
-
-    /// Single-line text field with caret when focused.
+    /// Single-line text field with caret when focused (Phase 170: drawn by
+    /// [`Canvas::text_edit`]; menu fields pass their edit state through `MenuState::field`).
     pub fn text_field(&mut self, r: Rect, text: &str, focused: bool, placeholder: &str, st: WState) {
-        self.rect(r, theme::FIELD);
-        let (acc, base_brd, hov_brd) = match self.classic {
-            Some(pal) => (pal.accent, pal.border_outer, pal.bracket),
-            None => (theme::ACCENT, theme::BORDER, [0.40, 0.50, 0.58, 1.0]),
-        };
-        let border = if focused {
-            acc
-        } else if st.hover {
-            hov_brd
-        } else {
-            base_brd
-        };
-        self.outline(r, 1.0, border);
-        let px = (r.h * 0.55).clamp(11.0, 17.0);
-        let inner = Rect::new(r.x + 8.0, r.y, r.w - 16.0, r.h);
-        if text.is_empty() && !focused {
-            self.text_in(inner, body(px), placeholder, theme::FAINT, Align::Left);
-            return;
-        }
-        // Keep the tail (caret end) visible.
-        let mut shown = text.to_string();
-        while !shown.is_empty() && self.measure(body(px), &shown) > inner.w - 6.0 {
-            shown.remove(0);
-        }
-        self.text_in(inner, body(px), &shown, theme::TEXT, Align::Left);
-        if focused {
-            let cx = inner.x + self.measure(body(px), &shown) + 1.0;
-            let lh = self.fonts.line_height(body(px));
-            self.rect(Rect::new(cx, r.y + (r.h - lh) * 0.5, 2.0, lh), acc);
-        }
+        let e = focused.then(|| TextEdit::new(text, CharFilter::Text, usize::MAX));
+        self.text_edit(r, text, e.as_ref(), placeholder, None, st);
     }
 
     /// Selection / hover highlight behind a list row.
@@ -1025,7 +1495,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         if selected {
-            self.gradient_h(r, theme::ROW_SEL, [0.06, 0.18, 0.22, 0.85]);
+            self.gradient_h(r, theme::ROW_SEL, theme::ROW_SEL_END);
             self.rect(Rect::new(r.x, r.y, 2.0, r.h), theme::ACCENT);
         } else if hovered {
             self.rect(r, theme::ROW_HOVER);
@@ -1337,11 +1807,7 @@ impl Canvas<'_> {
             self.rect(Rect::new(0.0, f.header.bottom() - 1.0, self.w, 1.0), pal.border_inner);
             let tx = f.content.x;
             self.rect(Rect::new(tx, 16.0, 5.0, 34.0), pal.bracket);
-            self.text_in(Rect::new(tx + 16.0, 8.0, 900.0, 50.0), title(34.0), title_text, pal.title_gold, Align::Left);
-            if !subtitle.is_empty() {
-                let r = Rect::new(f.content.right() - 620.0, 8.0, 620.0, 50.0);
-                self.text_in(r, body(15.0), subtitle, pal.accent, Align::Right);
-            }
+            self.chrome_titles(f, title_text, subtitle, pal.title_gold, pal.accent);
             self.gradient_v(f.footer, pal.panel_top, pal.panel_bot);
             self.rect(Rect::new(0.0, f.footer.y, self.w, 2.0), pal.border_outer);
             return;
@@ -1356,13 +1822,25 @@ impl Canvas<'_> {
         );
         let tx = f.content.x;
         self.rect(Rect::new(tx, 18.0, 4.0, 30.0), theme::ACCENT);
-        self.text_in(Rect::new(tx + 16.0, 8.0, 900.0, 50.0), title(34.0), title_text, theme::TEXT, Align::Left);
-        if !subtitle.is_empty() {
-            let r = Rect::new(f.content.right() - 600.0, 8.0, 600.0, 50.0);
-            self.text_in(r, body(15.0), subtitle, theme::DIM, Align::Right);
-        }
+        self.chrome_titles(f, title_text, subtitle, theme::TEXT, theme::DIM);
         self.gradient_v(f.footer, [0.03, 0.04, 0.05, 0.90], [0.01, 0.015, 0.02, 0.97]);
         self.rect(Rect::new(0.0, f.footer.y, self.w, 1.0), [0.27, 0.34, 0.40, 1.0]);
+    }
+
+    /// Phase 170 (U-10 / U-24): the header title and subtitle share the header width; each
+    /// shrinks its font (to 22 / 11 px) before it is shortened.
+    fn chrome_titles(&mut self, f: &Frame, title_text: &str, subtitle: &str, tcol: [f32; 4], scol: [f32; 4]) {
+        let tx = f.content.x + 16.0;
+        let max_title = if subtitle.is_empty() { f.content.w - 16.0 } else { (f.content.w * 0.6).min(900.0) };
+        let (tst, tt) = self.fonts.fit_shrink(title(34.0), title_text, max_title, 22.0);
+        let tw = self.measure(tst, &tt);
+        self.text_in(Rect::new(tx, 8.0, max_title, 50.0), tst, &tt, tcol, Align::Left);
+        if !subtitle.is_empty() {
+            let sx = tx + tw + 24.0;
+            let r = Rect::new(sx, 8.0, (f.content.right() - sx).max(40.0), 50.0);
+            let (sst, ss) = self.fonts.fit_shrink(body(15.0), subtitle, r.w, 11.0);
+            self.text_in(r, sst, &ss, scol, Align::Right);
+        }
     }
 
     /// One-line status text in the footer, centered between the footer buttons.
@@ -1415,6 +1893,8 @@ pub struct UiRenderer {
     sampler: wgpu::Sampler,
     atlas: wgpu::BindGroup,
     images: HashMap<String, wgpu::BindGroup>,
+    /// Phase 170: the fallback glyph cache texture and the generation it holds.
+    glyphs: Option<(wgpu::Texture, wgpu::BindGroup, u64)>,
 }
 
 impl UiRenderer {
@@ -1487,7 +1967,55 @@ impl UiRenderer {
             ..Default::default()
         });
         let atlas = Self::bind_image(device, queue, &layout, &sampler, &fonts.atlas);
-        Self { pipeline, layout, sampler, atlas, images: HashMap::new() }
+        Self { pipeline, layout, sampler, atlas, images: HashMap::new(), glyphs: None }
+    }
+
+    /// Phase 170: uploads the fallback glyph cache when it changed since the last frame.
+    fn sync_glyphs(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, fonts: &Fonts) {
+        let have = self.glyphs.as_ref().map(|g| g.2);
+        let Some(Some((pixels, gen_))) =
+            fonts.with_glyph_cache(|img, g| (have != Some(g)).then(|| (img.pixels.clone(), g)))
+        else {
+            return;
+        };
+        let n = glyphs::CACHE_SIZE;
+        let size = wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 };
+        if self.glyphs.is_none() {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ui_glyph_cache"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ui_glyph_bg"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            self.glyphs = Some((tex, bg, u64::MAX));
+        }
+        if let Some((tex, _, g)) = self.glyphs.as_mut() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * n), rows_per_image: Some(n) },
+                size,
+            );
+            *g = gen_;
+        }
     }
 
     fn bind_image(
@@ -1576,6 +2104,9 @@ impl UiRenderer {
         canvas: &Canvas,
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
+        if canvas.batches.iter().any(|b| b.tex == Tex::Glyphs) {
+            self.sync_glyphs(device, queue, canvas.fonts);
+        }
         for b in &canvas.batches {
             if let Tex::Image(name) = &b.tex
                 && !self.images.contains_key(name)
@@ -1629,6 +2160,10 @@ impl UiRenderer {
                 for (b, (s, e)) in canvas.batches.iter().zip(ranges) {
                     let group = match &b.tex {
                         Tex::Atlas => &self.atlas,
+                        Tex::Glyphs => match &self.glyphs {
+                            Some((_, g, _)) => g,
+                            None => continue,
+                        },
                         Tex::Image(name) => match self.images.get(name) {
                             Some(g) => g,
                             None => continue,
@@ -1647,7 +2182,45 @@ impl UiRenderer {
 
 pub const CLEAR: [f64; 3] = [0.008, 0.011, 0.016];
 
-/// Renders a canvas offscreen and writes it as PNG; returns the adapter description.
+fn mix4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5, (a[3] + b[3]) * 0.5]
+}
+
+/// Mean colour of an sRGB image in linear units (sampled on a coarse grid).
+fn image_mean(img: &RgbaImage) -> [f32; 4] {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w == 0 || h == 0 || img.pixels.len() < w * h * 4 {
+        return [0.0; 4];
+    }
+    let step = ((w * h) / 4096).max(1);
+    let (mut acc, mut n) = ([0.0f32; 4], 0.0f32);
+    for i in (0..w * h).step_by(step) {
+        let p = &img.pixels[i * 4..i * 4 + 4];
+        for c in 0..3 {
+            acc[c] += srgb_to_linear(p[c]);
+        }
+        acc[3] += f32::from(p[3]) / 255.0;
+        n += 1.0;
+    }
+    acc.map(|v| v / n)
+}
+
+/// sRGB byte to linear (the UI textures are sampled as `Rgba8UnormSrgb`).
+pub fn srgb_to_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear to an sRGB byte (the render target is `Rgba8UnormSrgb`).
+pub fn linear_to_srgb(v: f32) -> u8 {
+    let c = v.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+/// Renders a canvas offscreen and writes it as a lossless RGBA PNG (Phase 168, H-35: review
+/// snapshots are never colour-reduced; see `farust snapshot-archive` for archive copies);
+/// returns the adapter description.
 pub fn render_png(
     width: u32,
     height: u32,
@@ -1656,6 +2229,20 @@ pub fn render_png(
     images: &ImageStore,
     build: impl FnOnce(&mut Canvas),
 ) -> Result<String, String> {
+    let (img, adapter) = render_rgba(width, height, fonts, images, build)?;
+    save_png(&img, out)?;
+    Ok(adapter)
+}
+
+/// Renders a canvas offscreen into an RGBA image (Phase 168: also the menu F9 screenshot);
+/// returns it with the adapter description.
+pub fn render_rgba(
+    width: u32,
+    height: u32,
+    fonts: &Fonts,
+    images: &ImageStore,
+    build: impl FnOnce(&mut Canvas),
+) -> Result<(RgbaImage, String), String> {
     let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1731,8 +2318,7 @@ pub fn render_png(
     }
     drop(mapped);
     buf.unmap();
-    save_png(&RgbaImage { width, height, pixels }, out)?;
-    Ok(format!("{} ({:?})", info.name, info.backend))
+    Ok((RgbaImage { width, height, pixels }, format!("{} ({:?})", info.name, info.backend)))
 }
 
 pub fn save_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
@@ -1768,7 +2354,7 @@ impl WindowGpu {
             .with_title(title)
             .with_inner_size(PhysicalSize::new(size.0, size.1))
             .with_min_inner_size(PhysicalSize::new(800u32, 600u32));
-        let attrs = crate::settings::apply_window_attrs(attrs);
+        let attrs = crate::branding::apply_window_attrs(crate::settings::apply_window_attrs(attrs));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
         let instance = crate::gpu_ctx::instance();
         let surface =
@@ -1934,5 +2520,74 @@ pub mod layout_check {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod phase168_tests {
+    use super::*;
+
+    fn grid() -> Vec<(Rect, u8)> {
+        // Two rows of two buttons, listed out of reading order, plus a duplicate action.
+        vec![
+            (Rect::new(200.0, 100.0, 80.0, 30.0), 2),
+            (Rect::new(10.0, 100.0, 80.0, 30.0), 1),
+            (Rect::new(10.0, 200.0, 80.0, 30.0), 3),
+            (Rect::new(200.0, 200.0, 80.0, 30.0), 4),
+            (Rect::new(200.0, 203.0, 80.0, 30.0), 4),
+        ]
+    }
+
+    #[test]
+    fn tab_walks_reading_order_and_wraps() {
+        let w = grid();
+        let mut f = Focus::default();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(f.apply(&w, FocusMove::Next).unwrap().1);
+        }
+        assert_eq!(seen, vec![1, 2, 3, 4, 1]);
+        assert_eq!(f.apply(&w, FocusMove::Prev).unwrap().1, 4);
+        f.clear();
+        assert_eq!(f.apply(&w, FocusMove::Prev).unwrap().1, 4);
+        assert_eq!(focus_step::<u8>(&[], None, FocusMove::Next), None);
+    }
+
+    #[test]
+    fn arrows_move_to_the_nearest_widget_and_stop_at_edges() {
+        let w = grid();
+        assert_eq!(focus_step(&w, Some(1), FocusMove::Right), Some(2));
+        assert_eq!(focus_step(&w, Some(1), FocusMove::Down), Some(3));
+        assert_eq!(focus_step(&w, Some(4), FocusMove::Up), Some(2));
+        assert_eq!(focus_step(&w, Some(4), FocusMove::Left), Some(3));
+        assert_eq!(focus_step(&w, Some(1), FocusMove::Up), Some(1), "edge: stays");
+        assert_eq!(focus_step(&w, None, FocusMove::Down), Some(1), "arrows start at the first widget");
+        // A focused action that vanished (relayout) restarts the chain.
+        assert_eq!(focus_step(&w, Some(9), FocusMove::Next), Some(1));
+    }
+
+    #[test]
+    fn auditing_canvas_records_text_boxes_backgrounds_and_truncation() {
+        let fonts = Fonts::fallback();
+        let images = ImageStore::default();
+        let mut c = Canvas::new(400.0, 200.0, &fonts, &images, None);
+        c.start_log();
+        c.rect(Rect::new(0.0, 0.0, 400.0, 200.0), [0.0, 0.0, 0.0, 1.0]);
+        c.button(Rect::new(10.0, 10.0, 60.0, 30.0), "A VERY LONG BUTTON LABEL", WState::default());
+        c.text(10.0, 100.0, body(14.0), "plain", [1.0; 4]);
+        c.focus_ring(Rect::new(10.0, 10.0, 60.0, 30.0));
+        let log = c.take_log();
+        let button = &log.texts[0];
+        assert!(button.text.ends_with("..."), "{}", button.text);
+        assert_eq!(button.truncated_from.as_deref(), Some("A VERY LONG BUTTON LABEL"));
+        assert_eq!(button.bounds, Some(Rect::new(10.0, 10.0, 60.0, 30.0)));
+        let plain = &log.texts[1];
+        assert_eq!((plain.text.as_str(), plain.bounds, plain.truncated_from.clone()), ("plain", None, None));
+        assert_eq!(plain.background, [0.0, 0.0, 0.0, 1.0]);
+        assert!(contrast_ratio(plain.color, plain.background) > 20.0);
+        assert!(contrast_ratio([0.02, 0.02, 0.02, 1.0], [0.0, 0.0, 0.0, 1.0]) < 2.0);
+        // Logging off: nothing recorded, no fit notes.
+        assert!(c.log.is_none() && fonts.fitted_from(&button.text).is_none());
+        assert_eq!(linear_to_srgb(srgb_to_linear(200)), 200);
     }
 }

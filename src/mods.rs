@@ -313,9 +313,15 @@ fn collect_bp(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) -> Result<
     Ok(())
 }
 
-/// Phase 89: whether a mod `.bp` file holds a `BuffBlueprint { .. }` (not a unit).
+/// Phase 89: whether a mod `.bp` file holds a `BuffBlueprint { .. }` (not a unit). Leading
+/// blank and `--` / `#` comment lines are skipped (Phase 116: a commented buff file used to be
+/// parsed as a unit and failed the whole mod), like [`crate::faction::is_faction_file`].
 fn is_buff_file(text: &str) -> bool {
-    text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').starts_with("BuffBlueprint")
+    text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("--") && !l.starts_with('#'))
+        .is_some_and(|l| l.starts_with("BuffBlueprint"))
 }
 
 impl Mod {

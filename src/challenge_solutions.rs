@@ -515,6 +515,9 @@ impl Default for HoldTheRidge {
         let plan = BuildPlan::new(vec![n(), so(), mex(), mex(), n(), so(), pgen(), n(), so(), pgen(), n(), so()]);
         let mut acu = Combat::new(&["URL0103"]);
         acu.leash = Some(45 * U);
+        // Phase 152 (rules 31): the Commander only engages raiders that reach the point
+        // defences; chasing them west put it in reach of the Medusas' stun and killed it.
+        acu.guard = Some((at(214, 126), 26 * U));
         acu.close_in = true;
         acu.advance = Some(at(222, 126));
         Self { plan, acu }
@@ -527,6 +530,17 @@ impl Solver for HoldTheRidge {
         self.plan.think(w, me, &mut out);
         let acu: Vec<UnitId> = w.commander_of(me).map(|c| c.id).into_iter().collect();
         self.acu.think(w, me, &acu, &mut out);
+        // Phase 152: idle engineers step back behind the line instead of standing at it.
+        if w.tick().is_multiple_of(10) {
+            for e in mine(w, me).filter(|u| u.role == Role::Engineer && u.orders.is_empty() && u.pos.x < 230 * U) {
+                out.push(Command::Move {
+                    units: vec![e.id],
+                    x: 240 * U,
+                    y: (126 + (e.id % 3) as i64 * 3) * U,
+                    queue: false,
+                });
+            }
+        }
         out
     }
 }

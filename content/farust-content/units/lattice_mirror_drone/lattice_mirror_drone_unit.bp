@@ -38,6 +38,7 @@ UnitBlueprint {
     },
     Physics = {
         MotionType = 'RULEUMT_Hover',
+        Elevation = 0.25,
         MaxSpeed = 3,
         MaxAcceleration = 3,
         TurnRate = 110,

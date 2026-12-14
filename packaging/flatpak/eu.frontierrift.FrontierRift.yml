@@ -1,0 +1,50 @@
+# Phase 57 (app id renamed in Phase 165): Flatpak manifest for Frontier Rift (build: flatpak-builder --user --install build-dir packaging/flatpak/eu.frontierrift.FrontierRift.yml)
+#
+# Flatpak builds are offline: generate `cargo-sources.json` first with
+#   python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+# (https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo).
+# The game install is read through the Steam / GOG folders granted below (read-only).
+app-id: eu.frontierrift.FrontierRift
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: farust
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=~/.local/share/Steam/steamapps:ro
+  - --filesystem=~/.steam:ro
+  - --filesystem=~/GOG Games:ro
+  - --env=PATH=/app/bin:/usr/bin
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/farust/cargo
+modules:
+  - name: farust
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/farust /app/bin/farust
+      # Phase 177: the original-factions content package (runtime files, no src/ authoring
+      # sources), found as /app/bin/../share/farust/content/farust-content.
+      - mkdir -p /app/share/farust/content
+      - cd content && find farust-content -type f ! -path 'farust-content/src/*' ! -name '.*' -exec install -Dm644 {} /app/share/farust/content/{} \;
+      - test -f /app/share/farust/content/farust-content/mod_info.lua
+      - install -Dm644 packaging/linux/eu.frontierrift.FrontierRift.desktop /app/share/applications/eu.frontierrift.FrontierRift.desktop
+      - install -Dm644 packaging/linux/eu.frontierrift.FrontierRift.metainfo.xml /app/share/metainfo/eu.frontierrift.FrontierRift.metainfo.xml
+      # Phase 166: the Frontier Rift emblem (scalable + hicolor PNG sizes; the small sizes use
+      # the simplified emblem, see assets/branding/README.md).
+      - install -Dm644 assets/branding/emblem.svg /app/share/icons/hicolor/scalable/apps/eu.frontierrift.FrontierRift.svg
+      - for s in 16 24 32 48 64 128 256 512; do install -Dm644 assets/branding/icons/icon-$s.png /app/share/icons/hicolor/${s}x${s}/apps/eu.frontierrift.FrontierRift.png; done
+    sources:
+      - type: dir
+        path: ../..
+      - cargo-sources.json

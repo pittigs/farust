@@ -14,6 +14,10 @@
 //!    `OnNotAdjacentTo` L372–385):
 //!    - Applies only between completed, alive, same-army structures whose skirt rectangles
 //!      share an edge of strictly positive length (diagonal-only corners give nothing).
+//!      The Lua has no army test; the engine only calls `OnAdjacentTo` for neighbours of
+//!      the same army (Phase 152 check: FAF `lua/sim/units/StructureUnit.lua` "Called by
+//!      the engine when a structure in the same army is finished building for each
+//!      adjacent unit"; FAF issue #5981), so allied and enemy neighbours give nothing.
 //!    - Paused / unpowered givers keep granting adjacency (`OnProductionPaused` /
 //!      `OnConsumptionInActive` never call `OnNotAdjacentTo`).
 //!    - Removed when either structure dies, is reclaimed, or changes army.

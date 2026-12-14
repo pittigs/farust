@@ -2139,13 +2139,23 @@ Scenario = {
         let scmap = map_dir.join("ScMp_001.scmap");
         std::fs::write(&scmap, b"SCMAP").expect("write scmap");
 
+        // On a case-insensitive file system (Windows, macOS) the requested spelling already
+        // exists, so only the same file is required there; elsewhere the on-disk spelling.
+        let case_insensitive = guard.path().join("MAPS").exists();
+        let same = |a: &std::path::Path, b: &std::path::Path| {
+            if case_insensitive {
+                a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            } else {
+                a == b
+            }
+        };
         let resolved1 =
             resolve_vfs_path(guard.path(), "/maps/scmp_001/SCMP_001.SCMAP").expect("resolve unix-style vfs path");
-        assert_eq!(resolved1, scmap);
+        assert!(same(&resolved1, &scmap), "{resolved1:?} vs {scmap:?}");
 
         let resolved2 = resolve_vfs_path(guard.path(), "\\MAPS\\\\ScMp_001\\scmp_001.scmap")
             .expect("resolve windows-style vfs path");
-        assert_eq!(resolved2, scmap);
+        assert!(same(&resolved2, &scmap), "{resolved2:?} vs {scmap:?}");
 
         assert!(resolve_vfs_path(guard.path(), "/maps/scmp_001/missing.scmap").is_none());
         assert!(resolve_vfs_path(guard.path(), "").is_none());
@@ -2248,7 +2258,9 @@ Scenario = {
         let ids: Vec<&str> = maps.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["UserMap", "ZipMap"]);
         assert!(maps.iter().all(|m| m.source == MapSource::FaUser));
-        assert_eq!(maps[0].scmap_path.as_ref().unwrap().file_name().unwrap(), "usermap.scmap");
+        // Case-insensitive file systems (Windows, macOS) find the scenario's own spelling.
+        let scmap_name = maps[0].scmap_path.as_ref().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        assert!(scmap_name.eq_ignore_ascii_case("usermap.scmap"), "{scmap_name}");
         assert!(maps[1].dir.starts_with(&cache));
         assert!(maps[1].scmap_path.is_some() && maps[1].save_path.is_none());
         assert!(!guard.path().join("evil.txt").exists() && !cache.join("evil.txt").exists());

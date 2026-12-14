@@ -26,12 +26,176 @@ pub struct CasterState {
     /// Live-observer fog of war from this army's point of view (`None` = everything).
     /// Replays use their own perspective switch (`ReplayUi::perspective`).
     pub pov: Option<ArmyId>,
+    /// Phase 107: the Phase 38 observer panel (per-army economy) is shown.
+    pub panel: bool,
+    /// Phase 107: name of the overlay preset last applied (shown in the banner).
+    pub preset: Option<String>,
 }
 
 impl Default for CasterState {
     fn default() -> Self {
-        Self { graphs: true, series: Series::ArmyValue, pip: false, follow: None, pov: None }
+        Self { graphs: true, series: Series::ArmyValue, pip: false, follow: None, pov: None, panel: true, preset: None }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 107: overlay presets
+// ---------------------------------------------------------------------------
+
+/// A saved caster overlay layout: which panels are on and the graph series. Built-ins plus
+/// the user's own in `caster_presets.ini` (`Name = panel,graphs,pip,series=mass` per line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CasterPreset {
+    pub name: String,
+    pub panel: bool,
+    pub graphs: bool,
+    pub series: Series,
+    pub pip: bool,
+}
+
+/// File of the user's presets (next to `settings.ini`).
+pub const PRESETS_FILE: &str = "caster_presets.ini";
+/// Most user presets kept.
+const MAX_USER_PRESETS: usize = 16;
+
+fn series_key(s: Series) -> &'static str {
+    match s {
+        Series::ArmyValue => "value",
+        Series::MassIncome => "mass",
+        Series::EnergyIncome => "energy",
+        Series::UnitCount => "units",
+    }
+}
+
+fn parse_series(s: &str) -> Option<Series> {
+    match s.to_ascii_lowercase().as_str() {
+        "value" | "army" => Some(Series::ArmyValue),
+        "mass" => Some(Series::MassIncome),
+        "energy" => Some(Series::EnergyIncome),
+        "units" => Some(Series::UnitCount),
+        _ => None,
+    }
+}
+
+impl CasterPreset {
+    /// The built-in layouts: everything, an economy view, a fight view and a clean screen.
+    pub fn builtin() -> Vec<Self> {
+        let p = |name: &str, panel, graphs, series, pip| Self { name: name.into(), panel, graphs, series, pip };
+        vec![
+            p("Full", true, true, Series::ArmyValue, true),
+            p("Economy", true, true, Series::MassIncome, false),
+            p("Battle", true, false, Series::ArmyValue, true),
+            p("Clean", false, false, Series::ArmyValue, false),
+        ]
+    }
+
+    /// The current overlay of `st` as a preset named `name`.
+    pub fn capture(name: &str, st: &CasterState) -> Self {
+        Self { name: name.to_string(), panel: st.panel, graphs: st.graphs, series: st.series, pip: st.pip }
+    }
+
+    pub fn apply(&self, st: &mut CasterState) {
+        st.panel = self.panel;
+        st.graphs = self.graphs;
+        st.series = self.series;
+        st.pip = self.pip;
+        st.preset = Some(self.name.clone());
+    }
+
+    /// `panel,graphs,pip,series=KEY` (off items left out).
+    pub fn spec(&self) -> String {
+        let mut parts = Vec::new();
+        for (on, key) in [(self.panel, "panel"), (self.graphs, "graphs"), (self.pip, "pip")] {
+            if on {
+                parts.push(key.to_string());
+            }
+        }
+        parts.push(format!("series={}", series_key(self.series)));
+        parts.join(",")
+    }
+
+    pub fn parse(name: &str, spec: &str) -> Result<Self, String> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 32 || name.contains(['=', '\n', '\r']) {
+            return Err(format!("invalid caster preset name '{name}'"));
+        }
+        let mut p = Self { name: name.to_string(), panel: false, graphs: false, series: Series::ArmyValue, pip: false };
+        for part in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match part.split_once('=') {
+                None if part == "panel" => p.panel = true,
+                None if part == "graphs" => p.graphs = true,
+                None if part == "pip" => p.pip = true,
+                Some(("series", v)) => {
+                    p.series = parse_series(v.trim()).ok_or_else(|| format!("unknown caster series '{v}'"))?
+                }
+                _ => return Err(format!("unknown caster preset item '{part}'")),
+            }
+        }
+        Ok(p)
+    }
+}
+
+/// `caster_presets.ini` in the config directory.
+pub fn presets_path() -> Option<std::path::PathBuf> {
+    crate::settings::config_dir().map(|d| d.join(PRESETS_FILE))
+}
+
+/// The user's presets in `path` (bad lines are skipped).
+pub fn load_user_presets(path: &std::path::Path) -> Vec<CasterPreset> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
+        .filter_map(|l| l.split_once('=').and_then(|(n, spec)| CasterPreset::parse(n, spec).ok()))
+        .take(MAX_USER_PRESETS)
+        .collect()
+}
+
+/// Built-ins followed by the user's presets (a user preset named like a built-in replaces it).
+pub fn presets_from(path: Option<&std::path::Path>) -> Vec<CasterPreset> {
+    let mut all = CasterPreset::builtin();
+    for u in path.map(load_user_presets).unwrap_or_default() {
+        match all.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&u.name)) {
+            Some(p) => *p = u,
+            None => all.push(u),
+        }
+    }
+    all
+}
+
+/// Every preset selectable on this install.
+pub fn all_presets() -> Vec<CasterPreset> {
+    presets_from(if cfg!(test) { None } else { presets_path() }.as_deref())
+}
+
+/// Saves `preset` into `path` (replacing one of the same name; oldest dropped beyond the cap).
+pub fn save_user_preset(path: &std::path::Path, preset: &CasterPreset) -> Result<(), String> {
+    let mut v = load_user_presets(path);
+    v.retain(|p| !p.name.eq_ignore_ascii_case(&preset.name));
+    v.push(preset.clone());
+    while v.len() > MAX_USER_PRESETS {
+        v.remove(0);
+    }
+    let mut text =
+        String::from("# farust caster overlay presets: Name = panel,graphs,pip,series=value|mass|energy|units\n");
+    for p in &v {
+        text.push_str(&format!("{} = {}\n", p.name, p.spec()));
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The preset after the one named `current` (the first when none or unknown).
+pub fn next_preset<'a>(presets: &'a [CasterPreset], current: Option<&str>) -> Option<&'a CasterPreset> {
+    let i = current.and_then(|c| presets.iter().position(|p| p.name.eq_ignore_ascii_case(c)));
+    presets.get(i.map_or(0, |i| (i + 1) % presets.len()))
+}
+
+/// Finds a preset by name (case-insensitive).
+pub fn find_preset(presets: &[CasterPreset], name: &str) -> Option<CasterPreset> {
+    presets.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim())).cloned()
 }
 
 /// Graph tab order (left to right).
@@ -417,6 +581,52 @@ impl PlaySession {
         self.caster.graphs = !self.caster.graphs;
     }
 
+    /// Phase 107: applies the next overlay preset (built-ins, then the user's).
+    pub fn cycle_caster_preset(&mut self) {
+        let presets = all_presets();
+        if let Some(p) = next_preset(&presets, self.caster.preset.as_deref()) {
+            p.apply(&mut self.caster);
+            self.status_banner = format!("Overlay preset: {}", p.name);
+        }
+    }
+
+    /// Phase 107: applies the preset named `name`.
+    pub fn apply_caster_preset(&mut self, name: &str) -> Result<(), String> {
+        let presets = all_presets();
+        let p = find_preset(&presets, name).ok_or_else(|| {
+            let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
+            format!("unknown caster preset '{name}' (presets: {})", names.join(", "))
+        })?;
+        p.apply(&mut self.caster);
+        Ok(())
+    }
+
+    /// Phase 107: saves the current overlay as a user preset ("Custom N", or the name of the
+    /// user preset in use) and selects it.
+    pub fn save_caster_preset(&mut self) {
+        let Some(path) = presets_path() else {
+            self.status_banner = "No config directory for caster presets".into();
+            return;
+        };
+        let user = load_user_presets(&path);
+        let builtin = CasterPreset::builtin();
+        let name = match &self.caster.preset {
+            Some(n) if user.iter().any(|p| p.name.eq_ignore_ascii_case(n)) => n.clone(),
+            _ => (1..)
+                .map(|i| format!("Custom {i}"))
+                .find(|n| !user.iter().chain(&builtin).any(|p| p.name.eq_ignore_ascii_case(n)))
+                .unwrap_or_else(|| "Custom".into()),
+        };
+        let p = CasterPreset::capture(&name, &self.caster);
+        self.status_banner = match save_user_preset(&path, &p) {
+            Ok(()) => {
+                self.caster.preset = Some(name.clone());
+                format!("Overlay saved as preset '{name}'")
+            }
+            Err(e) => format!("Saving the overlay preset failed: {e}"),
+        };
+    }
+
     pub fn toggle_caster_pip(&mut self) {
         self.caster.pip = !self.caster.pip;
     }
@@ -472,7 +682,7 @@ impl PlaySession {
 // Snapshot / CLI spec
 // ---------------------------------------------------------------------------
 
-/// Applies a `--caster` spec (`graphs,pip,follow[=UNIT_ID|acu:ARMY],pov=ARMY,series=value|mass|energy|units,nographs`)
+/// Applies a `--caster` spec (`graphs,pip,follow[=UNIT_ID|acu:ARMY],pov=ARMY,series=value|mass|energy|units,nographs,nopanel,preset=NAME`)
 /// to a spectate session (headless snapshots).
 pub fn apply_spec(session: &mut PlaySession, spec: &str) -> Result<(), String> {
     for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -481,6 +691,8 @@ pub fn apply_spec(session: &mut PlaySession, spec: &str) -> Result<(), String> {
             ("graphs", None) => session.caster.graphs = true,
             ("nographs", None) => session.caster.graphs = false,
             ("pip", None) => session.caster.pip = true,
+            ("nopanel", None) => session.caster.panel = false,
+            ("preset", Some(name)) => session.apply_caster_preset(name)?,
             ("series", Some(s)) => {
                 session.caster.series = match s.to_ascii_lowercase().as_str() {
                     "value" | "army" => Series::ArmyValue,
@@ -527,6 +739,44 @@ pub fn apply_spec(session: &mut PlaySession, spec: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 107: presets round-trip through their spec and the user file; a user preset named
+    /// like a built-in replaces it; cycling walks the list and applies the layout.
+    #[test]
+    fn caster_presets_save_load_and_cycle() {
+        let builtin = CasterPreset::builtin();
+        for p in &builtin {
+            assert_eq!(CasterPreset::parse(&p.name, &p.spec()).unwrap(), *p);
+        }
+        assert!(CasterPreset::parse("x", "graphs,warp").is_err());
+        assert!(CasterPreset::parse("", "graphs").is_err());
+        let dir = std::env::temp_dir().join(format!("farust_caster_presets_{}", std::process::id()));
+        let path = dir.join(PRESETS_FILE);
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = CasterState { panel: false, graphs: true, series: Series::UnitCount, ..CasterState::default() };
+        save_user_preset(&path, &CasterPreset::capture("Units only", &st)).unwrap();
+        st.pip = true;
+        save_user_preset(&path, &CasterPreset::capture("Units only", &st)).unwrap();
+        let clean = CasterPreset { name: "clean".into(), panel: true, ..builtin[3].clone() };
+        save_user_preset(&path, &clean).unwrap();
+        let user = load_user_presets(&path);
+        assert_eq!(user.len(), 2, "same name replaced: {user:?}");
+        let all = presets_from(Some(&path));
+        assert_eq!(all.len(), builtin.len() + 1);
+        assert!(all[3].panel, "the user's 'clean' replaced the built-in");
+        let units = find_preset(&all, "UNITS ONLY").unwrap();
+        assert_eq!((units.panel, units.graphs, units.series, units.pip), (false, true, Series::UnitCount, true));
+        let mut s = CasterState::default();
+        let mut seen = Vec::new();
+        for _ in 0..all.len() + 1 {
+            let p = next_preset(&all, s.preset.as_deref()).unwrap().clone();
+            p.apply(&mut s);
+            seen.push(p.name);
+        }
+        assert_eq!(seen.first(), seen.last(), "wraps around: {seen:?}");
+        assert_eq!((s.panel, s.graphs, s.pip), (true, true, true), "Full");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::skirmish::tests::test_world;
 
     fn spectate_session(seed: u64, ticks: u32) -> PlaySession {

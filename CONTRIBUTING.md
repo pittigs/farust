@@ -1,7 +1,9 @@
 # Contributing to FARust
 
 FARust is a Rust rebuild of *Supreme Commander: Forged Alliance* around the original game
-data, licensed GPL-3.0-or-later. This guide gets you from a fresh checkout to a green test
+data, licensed GPL-3.0-or-later. Players know the game as **Frontier Rift**; farust is the
+engine, crate, binary and repository name (player-facing text says Frontier Rift, code and
+commands say farust). This guide gets you from a fresh checkout to a green test
 run, then explains the rules a change has to follow. The code map is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the phased roadmap is
 [docs/PLAN.md](docs/PLAN.md); small starter tasks are in

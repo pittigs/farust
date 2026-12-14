@@ -688,7 +688,7 @@ impl Tournaments {
                 };
                 let mut t = Tournament::new(id, cfg, f[2].to_string());
                 t.phase = phase;
-                t.champion = parse_opt(&f[4].to_string());
+                t.champion = parse_opt(f[4]);
                 t.swiss_round = swiss_round;
                 t.checkin_opened = opened;
                 t.checkin_closes = closes;
@@ -738,7 +738,7 @@ impl Tournaments {
                         (None, None)
                     } else {
                         (
-                            Some(u64::from_str_radix(&rest[8], 16).map_err(|_| bad(line))?),
+                            Some(u64::from_str_radix(rest[8], 16).map_err(|_| bad(line))?),
                             Some(rest[9].parse().map_err(|_| bad(line))?),
                         )
                     };
@@ -968,10 +968,10 @@ impl Tournaments {
                 Err(format!("only the organizer ({}) can do that", t.organizer))
             }
         };
-        fn get<'a>(g: &'a TInner, id: u64) -> Result<&'a Tournament, String> {
+        fn get(g: &TInner, id: u64) -> Result<&Tournament, String> {
             g.tourneys.get(&id).ok_or_else(|| format!("no tournament {id} (see farust tournament status)"))
         }
-        fn get_mut<'a>(g: &'a mut TInner, id: u64) -> Result<&'a mut Tournament, String> {
+        fn get_mut(g: &mut TInner, id: u64) -> Result<&mut Tournament, String> {
             g.tourneys.get_mut(&id).ok_or_else(|| format!("no tournament {id} (see farust tournament status)"))
         }
         match req {
@@ -1084,6 +1084,7 @@ impl Tournaments {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn report(
         &self,
         g: &mut TInner,
@@ -1372,6 +1373,49 @@ pub(super) fn fuzz_samples() -> Vec<ToMsg> {
     ]
 }
 
+/// Reports one match result; returns the outcome and the updated view.
+#[allow(clippy::too_many_arguments)]
+pub fn tournament_report(
+    rendezvous_addr: &str,
+    name: &str,
+    key: u64,
+    tourney: u64,
+    match_id: u32,
+    ticket: u64,
+    winner: Option<&str>,
+    final_hash: u64,
+    final_tick: u64,
+) -> Result<(ReportOutcome, TournamentView), String> {
+    let mut s = hello_stream(rendezvous_addr, name, key)?;
+    send_msg(
+        &mut s,
+        &RvMsg::Tourney(ToMsg::Report {
+            tourney,
+            match_id,
+            ticket,
+            winner: winner.map(str::to_string),
+            final_hash,
+            final_tick,
+        }),
+    )?;
+    match recv_msg(&mut s)? {
+        RvMsg::Tourney(ToMsg::ReportResult { outcome, error, blob }) => {
+            if !error.is_empty() {
+                return Err(error);
+            }
+            let o = match outcome {
+                0 => ReportOutcome::Pending,
+                1 => ReportOutcome::Confirmed,
+                2 => ReportOutcome::Disputed,
+                _ => return Err("bad report outcome from the rendezvous".into()),
+            };
+            Ok((o, view_from_bytes(&blob)?))
+        }
+        RvMsg::Error(e) => Err(e),
+        other => Err(format!("unexpected tournament report reply {other:?}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1601,47 +1645,5 @@ mod tests {
         println!("phase108 exit: 8-player bracket champion {champion} in {elapsed:.1?}");
         drop(srv);
         let _ = fs::remove_dir_all(&dir);
-    }
-}
-
-/// Reports one match result; returns the outcome and the updated view.
-pub fn tournament_report(
-    rendezvous_addr: &str,
-    name: &str,
-    key: u64,
-    tourney: u64,
-    match_id: u32,
-    ticket: u64,
-    winner: Option<&str>,
-    final_hash: u64,
-    final_tick: u64,
-) -> Result<(ReportOutcome, TournamentView), String> {
-    let mut s = hello_stream(rendezvous_addr, name, key)?;
-    send_msg(
-        &mut s,
-        &RvMsg::Tourney(ToMsg::Report {
-            tourney,
-            match_id,
-            ticket,
-            winner: winner.map(str::to_string),
-            final_hash,
-            final_tick,
-        }),
-    )?;
-    match recv_msg(&mut s)? {
-        RvMsg::Tourney(ToMsg::ReportResult { outcome, error, blob }) => {
-            if !error.is_empty() {
-                return Err(error);
-            }
-            let o = match outcome {
-                0 => ReportOutcome::Pending,
-                1 => ReportOutcome::Confirmed,
-                2 => ReportOutcome::Disputed,
-                _ => return Err("bad report outcome from the rendezvous".into()),
-            };
-            Ok((o, view_from_bytes(&blob)?))
-        }
-        RvMsg::Error(e) => Err(e),
-        other => Err(format!("unexpected tournament report reply {other:?}")),
     }
 }
