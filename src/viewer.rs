@@ -1215,6 +1215,16 @@ struct Uniforms {
 @group(0) @binding(1) var t_vfx: texture_2d_array<f32>;
 @group(0) @binding(2) var s_vfx_clamp: sampler;
 @group(0) @binding(3) var s_vfx_repeat: sampler;
+// Follow-up to Phase 217: sprite layers 256.. live in a second array page (an adapter only
+// guarantees 256 layers per array).
+@group(0) @binding(4) var t_vfx_hi: texture_2d_array<f32>;
+
+fn vfx_sample(s: sampler, uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    if (layer >= 256u) {
+        return textureSampleLevel(t_vfx_hi, s, uv, i32(layer - 256u), 0.0);
+    }
+    return textureSampleLevel(t_vfx, s, uv, i32(layer), 0.0);
+}
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -1279,7 +1289,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Phase 207: mode 10 = additive sprite masked by its alpha (FA's `SrcAlpha, One` blend;
     // sprites whose shape is only in alpha, e.g. white RGB + ring alpha).
     if (in.mode >= 9.5) {
-        let tex = textureSampleLevel(t_vfx, s_vfx_clamp, in.uv, i32(in.tex_layer), 0.0);
+        let tex = vfx_sample(s_vfx_clamp, in.uv, in.tex_layer);
         let a = tex.a * in.color.a;
         let out_rgb = tex.rgb * in.color.rgb * a * 1.85;
         if (max(out_rgb.r, max(out_rgb.g, out_rgb.b)) < 0.004) {
@@ -1313,12 +1323,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     if (in.mode >= 3.5) {
-        let layer = i32(in.tex_layer);
         var tex: vec4<f32>;
         if (in.mode >= 5.5) {
-            tex = textureSampleLevel(t_vfx, s_vfx_repeat, in.uv, layer, 0.0);
+            tex = vfx_sample(s_vfx_repeat, in.uv, in.tex_layer);
         } else {
-            tex = textureSampleLevel(t_vfx, s_vfx_clamp, in.uv, layer, 0.0);
+            tex = vfx_sample(s_vfx_clamp, in.uv, in.tex_layer);
         }
         let is_add = (in.mode >= 4.5 && in.mode < 5.5) || (in.mode >= 6.5);
         let rgb = tex.rgb * in.color.rgb;
@@ -2694,7 +2703,36 @@ fn create_vfx_array_bind_group(
 ) -> wgpu::BindGroup {
     let w = width.max(1);
     let h = height.max(1);
-    let layer_count = layers.len().clamp(1, 256) as u32;
+    // Follow-up to Phase 217: two pages of at most `VFX_TEX_PAGE_LAYERS` layers each (the
+    // second holds one unused layer while the first has room).
+    let page = crate::effects::VFX_TEX_PAGE_LAYERS;
+    let (lo, hi) = layers.split_at(layers.len().min(page));
+    let hi = &hi[..hi.len().min(page)];
+    let view_lo = create_vfx_array_page(device, queue, w, h, lo);
+    let view_hi = create_vfx_array_page(device, queue, w, h, hi);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("vfx_array_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view_lo) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler_clamp) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler_repeat) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view_hi) },
+        ],
+    })
+}
+
+/// One VFX sprite array page holding `layers` (at least one layer; a layer of the wrong size
+/// uploads white).
+fn create_vfx_array_page(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    w: u32,
+    h: u32,
+    layers: &[RgbaImage],
+) -> wgpu::TextureView {
+    let layer_count = layers.len().max(1) as u32;
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("vfx_tex_array"),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: layer_count },
@@ -2707,7 +2745,7 @@ fn create_vfx_array_bind_group(
     });
     let expected = (w as usize) * (h as usize) * 4;
     let fallback_pixels = vec![255u8; expected];
-    for (i, img) in layers.iter().take(layer_count as usize).enumerate() {
+    for (i, img) in layers.iter().enumerate() {
         let data = if img.width == w && img.height == h && img.pixels.len() == expected {
             img.pixels.as_slice()
         } else {
@@ -2725,19 +2763,9 @@ fn create_vfx_array_bind_group(
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     }
-    let view = tex.create_view(&wgpu::TextureViewDescriptor {
+    tex.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
-    });
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("vfx_array_bg"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler_clamp) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler_repeat) },
-        ],
     })
 }
 
@@ -4660,6 +4688,17 @@ impl GpuSceneResources {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                // Follow-up to Phase 217: the second sprite array page (layers 256..).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
                     count: None,
                 },
             ],
@@ -8438,6 +8477,117 @@ mod tests {
         // Both levels are on screen (the band dithers between them): not a plain LOD0 image.
         scene.prop_batches.iter_mut().for_each(|b| b.lods = Default::default());
         assert!(render(&scene, false) != cpu, "the LOD band did not change the image");
+    }
+
+    /// Follow-up to Phase 217: a sprite in the second array page (layer ≥ 256) draws exactly as
+    /// the same image in the first page, and a different image draws differently.
+    #[test]
+    fn vfx_sprite_in_second_array_page_draws_like_the_first() {
+        let instance = crate::gpu_ctx::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("skipping VFX page test: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        else {
+            eprintln!("skipping VFX page test: no device");
+            return;
+        };
+        let (scene, camera) = synthetic_shadow_scene();
+        let (w, h) = (160u32, 100u32);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (tex, view) = create_attachment(
+            &device,
+            w,
+            h,
+            format,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "vfx_page_test",
+        );
+        // 8×8 layers: a red / blue checker at layers 3 and 300, solid green at 4, 44, 299 and
+        // 301 (an off-by-one page split or a clamped index lands there), grey elsewhere.
+        let sprite =
+            |f: &dyn Fn(usize) -> [u8; 4]| RgbaImage { width: 8, height: 8, pixels: (0..64).flat_map(f).collect() };
+        let checker = sprite(&|i| if (i % 8 + i / 8) % 2 == 0 { [230, 20, 20, 255] } else { [20, 20, 230, 255] });
+        let mut layers = vec![sprite(&|_| [128, 128, 128, 255]); 310];
+        for l in [4, 44, 299, 301] {
+            layers[l] = sprite(&|_| [20, 230, 20, 255]);
+        }
+        layers[3] = checker.clone();
+        layers[300] = checker;
+        let render = |layer: u32| -> Vec<u8> {
+            let mut r = GpuSceneResources::new_with_shadows(
+                &device,
+                &queue,
+                &scene,
+                format,
+                w,
+                h,
+                false,
+                &camera,
+                ShadowQuality::Off,
+            );
+            r.set_fixed_time(Some(3.0));
+            r.set_vfx_texture_array(&device, &queue, 8, 8, &layers);
+            let [x, y, z] = camera.target;
+            let v = |dx: f32, dz: f32, u: f32, t: f32| crate::vfx::VfxVertex {
+                position: [x + dx, y + 0.5, z + dz],
+                uv: [u, t],
+                color: [1.0, 1.0, 1.0, 1.0],
+                mode: 4.0,
+                tex_layer: layer,
+            };
+            let quad = [
+                v(-15.0, -15.0, 0.0, 0.0),
+                v(15.0, -15.0, 1.0, 0.0),
+                v(15.0, 15.0, 1.0, 1.0),
+                v(-15.0, 15.0, 0.0, 1.0),
+            ];
+            r.set_vfx(&device, &quad, &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]);
+            r.update_camera(&queue, &camera);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            r.encode_draw(&mut enc, &view, scene.clear_color);
+            let padded = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(padded * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(enc.finish()));
+            let slice = buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            (0..h as usize)
+                .flat_map(|row| data[row * padded as usize..row * padded as usize + (w * 4) as usize].to_vec())
+                .collect()
+        };
+        let (low, high, green) = (render(3), render(300), render(4));
+        assert!(low == high, "layer 300 (second page) draws differently from the same image at layer 3");
+        assert!(low != green, "the sprite quad is not on screen");
     }
 
     /// Phase 194 regression: the water moved only while the camera scrolled, because the shader

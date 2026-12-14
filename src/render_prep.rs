@@ -10553,7 +10553,7 @@ mod tests {
     }
 
     /// Phase 210: the idle emitters of every FA unit (mobile ones and shield generators
-    /// included) still find a sprite layer in the 256-layer VFX array.
+    /// included) still find a sprite layer in the VFX sprite array (two 256-layer pages).
     #[test]
     fn fa_idle_emitters_all_get_a_sprite_layer() {
         let game_dir = crate::scd::default_game_dir();

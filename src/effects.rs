@@ -13,8 +13,14 @@ use crate::scd;
 
 pub mod sprites;
 
-/// Maximum sprite layers packed into the GPU `texture_2d_array` (wgpu default limit = 256).
-pub const MAX_VFX_TEX_LAYERS: usize = 256;
+/// Layers of one GPU `texture_2d_array` page: wgpu's default `max_texture_array_layers`, which
+/// every adapter offers (the renderer requests no higher limits).
+pub const VFX_TEX_PAGE_LAYERS: usize = 256;
+/// Follow-up to Phase 217: sprite layers live in two array pages (layer `i` in page
+/// `i / VFX_TEX_PAGE_LAYERS`); the VFX shader binds both.
+pub const VFX_TEX_PAGES: usize = 2;
+/// Maximum sprite layers (layer 0 = the fallback sprite).
+pub const MAX_VFX_TEX_LAYERS: usize = VFX_TEX_PAGE_LAYERS * VFX_TEX_PAGES;
 /// Uniform tile edge size for each layer in the GPU VFX texture array.
 pub const VFX_TEX_SIZE: u32 = 128;
 /// Moho engine simulation rate used by emitter blueprint tick units (`Lifetime`, `LifetimeCurve`, etc.).
@@ -2477,7 +2483,7 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
 }
 
 /// [`load_effect_library`] plus (Phase 179) the structure idle emitters `idle_paths` (compiled
-/// into [`EffectLibrary::idle`]; their sprites rank after every weapon / burst sprite).
+/// into [`EffectLibrary::idle`]). Sprite layers: see [`sprites::place`].
 pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths: &[String]) -> EffectLibrary {
     let gamedata = scd::gamedata_dir(game_dir);
     let effects_scd = gamedata.join("effects.scd");
@@ -2689,11 +2695,8 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
     }
     let idle_list: BTreeSet<String> =
         idle_paths.iter().map(|p| norm_asset_path(p)).filter(|p| valid_bps.contains(p)).collect();
-    let idle_only: BTreeSet<String> = idle_list.iter().filter(|p| !used_bps.contains(*p)).cloned().collect();
     used_bps.extend(idle_list.iter().cloned());
-    // Phase 208: the other weapons of per-weapon units. Their sprites rank after every primary
-    // weapon, burst and idle sprite, so the texture layers of everything else stay as they were.
-    let mut slot_only: BTreeSet<String> = BTreeSet::new();
+    // Phase 208: the other weapons of per-weapon units.
     for (uid, slots) in &slot_mappings {
         // Phase 215: a timed charge draws its flash and charge lists on their own.
         let timed = charge_timed_fx(uid);
@@ -2701,24 +2704,13 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
             let paths = m.muzzle.iter().take(3).chain(m.impact.iter().take(4)).chain(m.trails.iter().take(2));
             let paths = paths.chain(m.poly_trails.iter().take(3)).chain(m.beams.iter().take(2));
             let split = m.flash.iter().take(3).chain(m.charge.iter().take(3)).filter(|_| timed);
-            for p in paths.chain(m.proj_beams.iter().take(1)).chain(split) {
-                if !used_bps.contains(p) {
-                    slot_only.insert(p.clone());
-                }
-            }
+            used_bps.extend(paths.chain(m.proj_beams.iter().take(1)).chain(split).cloned());
         }
     }
-    used_bps.extend(slot_only.iter().cloned());
-    // Phase 207: the staged nuke sequences' emitters; their sprites rank after everything else.
+    // Phase 207: the staged nuke sequences' emitters; Phase 217: the death emitters ride along.
     let nuke_path = |n: &str| format!("effects/emitters/{n}_emit.bp");
-    // Phase 217: the death emitters ride along (same lookup, sprites after everything else).
-    let nuke_only: BTreeSet<String> = crate::nuke_fx::FA_EMITTERS
-        .iter()
-        .chain(crate::death_fx::FA_EMITTERS)
-        .map(|n| nuke_path(n))
-        .filter(|p| valid_bps.contains(p) && !used_bps.contains(p))
-        .collect();
-    used_bps.extend(nuke_only.iter().cloned());
+    let fa_seq = crate::nuke_fx::FA_EMITTERS.iter().chain(crate::death_fx::FA_EMITTERS);
+    used_bps.extend(fa_seq.map(|n| nuke_path(n)).filter(|p| valid_bps.contains(p)));
 
     // Parse all used effect blueprints in parallel.
     let used_list: Vec<String> = used_bps.into_iter().collect();
@@ -2731,124 +2723,28 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
     .flatten()
     .collect();
 
-    // Tally sprite textures by frequency + collect ramp textures.
-    let mut sprite_freq: HashMap<String, usize> = HashMap::new();
+    // Every sprite texture a parsed blueprint names (the candidates; the compiled effects pick
+    // what is drawn) and every ramp texture, read in one archive sweep.
+    let mut candidates: BTreeSet<String> = BTreeSet::new();
     let mut ramp_paths: BTreeSet<String> = BTreeSet::new();
-    for (path, bp) in &parsed_bps {
-        match bp {
-            // Phase 179: idle-only sprites rank after every weapon / burst sprite (below);
-            // Phase 208: per-weapon-only sprites after those.
-            EffectBp::Emitter(e)
-                if idle_only.contains(path) || slot_only.contains(path) || nuke_only.contains(path) =>
-            {
-                if !e.ramp_texture.is_empty() {
-                    ramp_paths.insert(e.ramp_texture.clone());
-                }
-            }
-            EffectBp::Emitter(e) => {
-                if !e.texture.is_empty() {
-                    *sprite_freq.entry(e.texture.clone()).or_insert(0) += 1;
-                }
-                if !e.ramp_texture.is_empty() {
-                    ramp_paths.insert(e.ramp_texture.clone());
-                }
-            }
-            EffectBp::Beam(_) | EffectBp::Trail(_) if slot_only.contains(path) => {
-                if let EffectBp::Trail(t) = bp
-                    && !t.ramp_texture.is_empty()
-                {
-                    ramp_paths.insert(t.ramp_texture.clone());
-                }
-            }
-            EffectBp::Beam(b) => {
-                if !b.texture.is_empty() {
-                    *sprite_freq.entry(b.texture.clone()).or_insert(0) += 25; // guarantee beams in texture array
-                }
-            }
-            EffectBp::Trail(t) => {
-                if !t.repeat_texture.is_empty() {
-                    *sprite_freq.entry(t.repeat_texture.clone()).or_insert(0) += 20; // guarantee poly-trails
-                }
-                if !t.ramp_texture.is_empty() {
-                    ramp_paths.insert(t.ramp_texture.clone());
-                }
-            }
-            EffectBp::Other { .. } => {}
-        }
-    }
-
-    let mut candidates: BTreeSet<String> = sprite_freq.keys().cloned().collect();
-    for p in idle_only.iter().chain(&slot_only).chain(&nuke_only) {
-        match parsed_bps.get(p) {
-            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => candidates.insert(e.texture.clone()),
-            Some(EffectBp::Beam(b)) if !b.texture.is_empty() => candidates.insert(b.texture.clone()),
-            Some(EffectBp::Trail(t)) if !t.repeat_texture.is_empty() => candidates.insert(t.repeat_texture.clone()),
-            _ => false,
+    for bp in parsed_bps.values() {
+        let (sprite, ramp) = match bp {
+            EffectBp::Emitter(e) => (e.texture.as_str(), e.ramp_texture.as_str()),
+            EffectBp::Trail(t) => (t.repeat_texture.as_str(), t.ramp_texture.as_str()),
+            EffectBp::Beam(b) => (b.texture.as_str(), ""),
+            EffectBp::Other { .. } => ("", ""),
         };
-    }
-
-    // Select up to MAX_VFX_TEX_LAYERS - 1 most-used sprite textures (layer 0 = fallback).
-    let mut sprite_ranked: Vec<(String, usize)> = sprite_freq.into_iter().collect();
-    sprite_ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    sprite_ranked.truncate(MAX_VFX_TEX_LAYERS.saturating_sub(1));
-    let mut idle_tex: Vec<String> = idle_only
-        .iter()
-        .filter_map(|p| match parsed_bps.get(p) {
-            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => Some(e.texture.clone()),
-            _ => None,
-        })
-        .collect();
-    idle_tex.sort();
-    idle_tex.dedup();
-    for tex in idle_tex {
-        if sprite_ranked.len() + 1 >= MAX_VFX_TEX_LAYERS {
-            break;
+        if !sprite.is_empty() {
+            candidates.insert(sprite.to_string());
         }
-        if !sprite_ranked.iter().any(|(p, _)| *p == tex) {
-            sprite_ranked.push((tex, 0));
-        }
-    }
-    let mut slot_tex: Vec<String> = slot_only
-        .iter()
-        .filter_map(|p| match parsed_bps.get(p) {
-            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => Some(e.texture.clone()),
-            Some(EffectBp::Beam(b)) if !b.texture.is_empty() => Some(b.texture.clone()),
-            Some(EffectBp::Trail(t)) if !t.repeat_texture.is_empty() => Some(t.repeat_texture.clone()),
-            _ => None,
-        })
-        .collect();
-    slot_tex.sort();
-    slot_tex.dedup();
-    for tex in slot_tex {
-        if sprite_ranked.len() + 1 >= MAX_VFX_TEX_LAYERS {
-            break;
-        }
-        if !sprite_ranked.iter().any(|(p, _)| *p == tex) {
-            sprite_ranked.push((tex, 0));
-        }
-    }
-    let mut nuke_tex: Vec<String> = nuke_only
-        .iter()
-        .filter_map(|p| match parsed_bps.get(p) {
-            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => Some(e.texture.clone()),
-            _ => None,
-        })
-        .collect();
-    nuke_tex.sort();
-    nuke_tex.dedup();
-    for tex in nuke_tex {
-        if sprite_ranked.len() + 1 >= MAX_VFX_TEX_LAYERS {
-            break;
-        }
-        if !sprite_ranked.iter().any(|(p, _)| *p == tex) {
-            sprite_ranked.push((tex, 0));
+        if !ramp.is_empty() {
+            ramp_paths.insert(ramp.to_string());
         }
     }
     for r in crate::nuke_fx::FA_LIGHT_RAMPS {
         ramp_paths.insert(format!("textures/particles/{r}.dds"));
     }
-    let wanted_tex: BTreeSet<String> =
-        sprite_ranked.iter().map(|(p, _)| p.clone()).chain(ramp_paths.iter().cloned()).collect();
+    let wanted_tex: BTreeSet<String> = candidates.iter().chain(ramp_paths.iter()).cloned().collect();
 
     // Load DDS bytes from textures.scd (and effects.scd fallback).
     let mut raw_dds: HashMap<String, Vec<u8>> = HashMap::new();
@@ -2868,27 +2764,6 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         }
     }
 
-    // Decode sprite layers in parallel and resize to uniform VFX_TEX_SIZE x VFX_TEX_SIZE.
-    let sprite_names: Vec<String> = sprite_ranked.into_iter().map(|(p, _)| p).collect();
-    let tried: BTreeSet<String> = sprite_names.iter().cloned().collect();
-    let decoded_sprites: Vec<Option<(String, RgbaImage)>> = par_map_ordered(&sprite_names, threads, |_, path| {
-        let bytes = raw_dds.get(path)?;
-        let img = decode_dds_rgba8(bytes).ok()?;
-        let resized = resize_rgba_bilinear(&img, VFX_TEX_SIZE, VFX_TEX_SIZE);
-        Some((path.clone(), resized))
-    });
-    let mut layers: Vec<RgbaImage> = Vec::with_capacity(decoded_sprites.len() + 1);
-    layers.push(make_fallback_sprite(VFX_TEX_SIZE));
-    let mut tex_layer_map: HashMap<String, u32> = HashMap::new();
-    for item in decoded_sprites.into_iter().flatten() {
-        if layers.len() >= MAX_VFX_TEX_LAYERS {
-            break;
-        }
-        let idx = layers.len() as u32;
-        tex_layer_map.insert(item.0, idx);
-        layers.push(item.1);
-    }
-
     // Decode ramp DDS images in parallel.
     let ramp_list: Vec<String> = ramp_paths.into_iter().collect();
     let ramp_images: HashMap<String, RgbaImage> = par_map_ordered(&ramp_list, threads, |_, path| {
@@ -2900,14 +2775,13 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
     .flatten()
     .collect();
 
+    // Sprite layers are placed after compiling ([`sprites::place`]): only what the compiled
+    // effects draw takes a layer.
     let compile_emitter = |path: &str| -> Option<CompiledEmitter> {
         let EffectBp::Emitter(bp) = parsed_bps.get(path)? else {
             return None;
         };
-        let (tex_layer, has_texture) = match tex_layer_map.get(&bp.texture) {
-            Some(&l) => (l, true),
-            None => (0, false),
-        };
+        let (tex_layer, has_texture) = (0, false);
         let ramp = if let Some(img) = ramp_images.get(&bp.ramp_texture) {
             let row = if img.height > 1 { (bp.ramp_select.mid_y().abs() / img.height as f32).fract() } else { 0.0 };
             ColorRamp::from_rgba_image(img, row)
@@ -2924,20 +2798,14 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         let EffectBp::Beam(bp) = parsed_bps.get(path)? else {
             return None;
         };
-        let (tex_layer, has_texture) = match tex_layer_map.get(&bp.texture) {
-            Some(&l) => (l, true),
-            None => (0, false),
-        };
+        let (tex_layer, has_texture) = (0, false);
         Some(CompiledBeam { bp: bp.clone(), tex_layer, has_texture })
     };
     let compile_trail = |path: &str| -> Option<CompiledTrail> {
         let EffectBp::Trail(bp) = parsed_bps.get(path)? else {
             return None;
         };
-        let (tex_layer, has_texture) = match tex_layer_map.get(&bp.repeat_texture) {
-            Some(&l) => (l, true),
-            None => (0, false),
-        };
+        let (tex_layer, has_texture) = (0, false);
         let ramp = ramp_images.get(&bp.ramp_texture).map(ColorRamp::from_rgba_image_for_trail).unwrap_or_default();
         Some(CompiledTrail { bp: bp.clone(), tex_layer, has_texture, ramp })
     };
@@ -3048,11 +2916,18 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
                 Some((r.to_string(), ColorRamp::from_rgba_image(img, 0.0)))
             })
             .collect(),
-        sprite_edges: layers.iter().map(sprite_edge).collect(),
-        texture_array: Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers }),
+        sprite_edges: Vec::new(),
+        texture_array: None,
         sprite_budget: sprites::SpriteBudget::default(),
     };
-    lib.sprite_budget = sprites::audit(&mut lib, MAX_VFX_TEX_LAYERS, &candidates, &tried, 0);
+    let load = |path: &str| {
+        let img = decode_dds_rgba8(raw_dds.get(path)?).ok()?;
+        Some(resize_rgba_bilinear(&img, VFX_TEX_SIZE, VFX_TEX_SIZE))
+    };
+    let layers = sprites::place(&mut lib, &candidates, MAX_VFX_TEX_LAYERS, threads, &load);
+    lib.sprite_edges = layers.iter().map(sprite_edge).collect();
+    lib.texture_array = Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers });
+    lib.sprite_budget.warn();
     lib
 }
 

@@ -1,12 +1,17 @@
 //! Follow-up to Phase 217: the effect sprite budget. Every compiled emitter, beam and trail
-//! that names a sprite texture is a *sprite user*; [`visit`] walks them all, [`audit`] records
-//! which textures the loaded effects reference, which of them found a layer in the VFX texture
-//! array, and which users therefore draw the white fallback sprite (layer 0) instead.
+//! that names a sprite texture is a *sprite user*; [`visit`] walks them all, [`place`] gives
+//! every texture a user draws a layer in the VFX texture array (byte-identical images share
+//! one) and records which users still draw the white fallback sprite (layer 0): none, unless
+//! the array is full or a texture is missing, and then loudly ([`SpriteBudget::warn`]).
 //! `farust effects sprites [--check]` prints the report for the game's own effect library.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 
-use super::{CompiledBeam, CompiledEmitter, CompiledTrail, EffectLibrary, Faction, UnitWeaponFx};
+use super::{
+    CompiledBeam, CompiledEmitter, CompiledTrail, EffectLibrary, Faction, RgbaImage, UnitWeaponFx, VFX_TEX_PAGE_LAYERS,
+    VFX_TEX_SIZE, par_map_ordered,
+};
 
 /// Where a sprite user lives in the [`EffectLibrary`]. The order is the layer priority when the
 /// array is full: a family earlier in the list never loses its sprite to a later one.
@@ -198,24 +203,36 @@ pub struct SpriteBudget {
 }
 
 impl SpriteBudget {
-    /// GPU bytes of the texture array (RGBA8, one mip level).
+    /// GPU bytes of the texture array pages (RGBA8, one mip level; a page always holds at least
+    /// one layer).
     pub fn gpu_bytes(&self) -> usize {
-        self.layers * (super::VFX_TEX_SIZE * super::VFX_TEX_SIZE * 4) as usize
+        let page0 = self.layers.clamp(1, VFX_TEX_PAGE_LAYERS);
+        let page1 = self.layers.saturating_sub(VFX_TEX_PAGE_LAYERS).max(1);
+        (page0 + page1) * (VFX_TEX_SIZE * VFX_TEX_SIZE * 4) as usize
+    }
+
+    /// Logs a warning when a texture a compiled effect draws found no layer (array full or
+    /// texture missing): those effects draw the white fallback sprite.
+    pub fn warn(&self) {
+        if self.dropped.is_empty() && self.missing.is_empty() {
+            return;
+        }
+        let shown: Vec<&str> = self.fallback.iter().take(8).map(String::as_str).collect();
+        eprintln!(
+            "warning: effect sprites: {} texture(s) dropped (array full at {} layers), {} missing from the archives; {} effect(s) draw the white fallback sprite: {}{}",
+            self.dropped.len(),
+            self.capacity,
+            self.missing.len(),
+            self.fallback.len(),
+            shown.join("; "),
+            if self.fallback.len() > shown.len() { "; …" } else { "" }
+        );
     }
 }
 
-/// Records the sprite budget of `lib` as loaded. `candidates`: every texture the loader
-/// considered; `tried`: those it tried to read and decode (a referenced texture without a
-/// layer is missing if it was tried, dropped for capacity if not).
-pub fn audit(
-    lib: &mut EffectLibrary,
-    capacity: usize,
-    candidates: &BTreeSet<String>,
-    tried: &BTreeSet<String>,
-    shared: usize,
-) -> SpriteBudget {
+/// Every texture the compiled effects of `lib` draw, with its users (no layer yet).
+fn demand(lib: &mut EffectLibrary) -> BTreeMap<String, SpriteDemand> {
     let mut textures: BTreeMap<String, SpriteDemand> = BTreeMap::new();
-    let mut fallback = Vec::new();
     visit(lib, &mut |u| {
         if u.texture.is_empty() {
             return;
@@ -226,19 +243,79 @@ pub fn audit(
             d.factions |= 1 << (Faction::from_unit_id(u.owner) as u8);
         }
         d.uses += 1;
-        if *u.has_texture {
-            d.layer = Some(*u.layer);
-        } else {
-            fallback.push(format!("{} {} {} {}", u.family.label(), u.owner, u.id, u.texture));
+    });
+    textures
+}
+
+/// Places the sprite layers of `lib` (compiled without any) and records
+/// [`EffectLibrary::sprite_budget`]. Only textures a compiled effect draws take a layer, in a
+/// fixed order: the [`SpriteFamily`] of their highest-priority user, then more users first,
+/// then by path. `load` reads one texture as a `VFX_TEX_SIZE` layer image; an image
+/// byte-identical to one already placed shares its layer. Returns the layers (layer 0 = the
+/// fallback sprite); textures past `capacity` layers are dropped and counted.
+pub(super) fn place(
+    lib: &mut EffectLibrary,
+    candidates: &BTreeSet<String>,
+    capacity: usize,
+    threads: usize,
+    load: &(dyn Fn(&str) -> Option<RgbaImage> + Sync),
+) -> Vec<RgbaImage> {
+    let mut textures = demand(lib);
+    let mut order: Vec<(&String, &SpriteDemand)> = textures.iter().collect();
+    order.sort_by(|(pa, a), (pb, b)| a.family().cmp(&b.family()).then(b.uses.cmp(&a.uses)).then(pa.cmp(pb)));
+    let order: Vec<String> = order.into_iter().map(|(p, _)| p.clone()).collect();
+    let decoded = par_map_ordered(&order, threads, |_, path| load(path));
+    let mut layers = vec![super::make_fallback_sprite(VFX_TEX_SIZE)];
+    let mut by_hash: HashMap<u64, Vec<u32>> = HashMap::new();
+    let (mut missing, mut dropped, mut shared) = (Vec::new(), Vec::new(), 0);
+    for (path, img) in order.iter().zip(decoded) {
+        let Some(img) = img else {
+            missing.push(path.clone());
+            continue;
+        };
+        let key = {
+            let mut h = std::hash::DefaultHasher::new();
+            img.pixels.hash(&mut h);
+            h.finish()
+        };
+        let same = by_hash.get(&key).and_then(|ls| ls.iter().copied().find(|&l| layers[l as usize] == img));
+        let layer = match same {
+            Some(l) => {
+                shared += 1;
+                l
+            }
+            None if layers.len() < capacity => {
+                let l = layers.len() as u32;
+                by_hash.entry(key).or_default().push(l);
+                layers.push(img);
+                l
+            }
+            None => {
+                dropped.push(path.clone());
+                continue;
+            }
+        };
+        if let Some(d) = textures.get_mut(path) {
+            d.layer = Some(layer);
+        }
+    }
+    let mut fallback = Vec::new();
+    visit(lib, &mut |u| match textures.get(u.texture).and_then(|d| d.layer) {
+        Some(l) => (*u.layer, *u.has_texture) = (l, true),
+        None => {
+            (*u.layer, *u.has_texture) = (0, false);
+            if !u.texture.is_empty() {
+                fallback.push(format!("{} {} {} {}", u.family.label(), u.owner, u.id, u.texture));
+            }
         }
     });
+    missing.sort();
+    dropped.sort();
     fallback.sort();
     fallback.dedup();
-    let unplaced = textures.iter().filter(|(_, d)| d.layer.is_none()).map(|(p, _)| p.clone());
-    let (missing, dropped): (Vec<String>, Vec<String>) = unplaced.partition(|p| tried.contains(p));
-    SpriteBudget {
+    lib.sprite_budget = SpriteBudget {
         capacity,
-        layers: lib.texture_array.as_ref().map_or(0, |t| t.layers.len()),
+        layers: layers.len(),
         candidates: candidates.len(),
         unreferenced: candidates.iter().filter(|p| !textures.contains_key(*p)).cloned().collect(),
         textures,
@@ -246,7 +323,8 @@ pub fn audit(
         dropped,
         shared,
         fallback,
-    }
+    };
+    layers
 }
 
 /// Prints the budget.
@@ -257,8 +335,8 @@ pub fn print_report(b: &SpriteBudget) {
         b.layers,
         b.capacity,
         mib(b.gpu_bytes()),
-        super::VFX_TEX_SIZE,
-        super::VFX_TEX_SIZE
+        VFX_TEX_SIZE,
+        VFX_TEX_SIZE
     );
     println!(
         "textures: {} considered, {} drawn by compiled effects, {} never drawn; {} missing, {} dropped (array full), {} share a byte-identical layer",
@@ -327,7 +405,7 @@ pub fn identical_groups(game_dir: &std::path::Path, paths: &BTreeSet<String>) ->
         g.sort();
         g
     };
-    let size = super::VFX_TEX_SIZE;
+    let size = VFX_TEX_SIZE;
     let layer = |b: &[u8]| {
         let img = super::decode_dds_rgba8(b).ok()?;
         Some(super::resize_rgba_bilinear(&img, size, size).pixels)
@@ -336,7 +414,8 @@ pub fn identical_groups(game_dir: &std::path::Path, paths: &BTreeSet<String>) ->
 }
 
 /// `farust effects sprites [--check] [GAME_DIR]`: the sprite budget of the effect library the
-/// game loads (every catalog unit, active mods included, idle and being-built emitters).
+/// game loads (every catalog unit of the active mods plus the content package, idle and
+/// being-built emitters).
 /// `--check` fails when a texture a compiled effect draws has no layer.
 pub fn cmd(args: &[String]) -> Result<(), String> {
     let game_dir = args
@@ -346,10 +425,16 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(crate::scd::default_game_dir);
     let t0 = std::time::Instant::now();
-    let cat = crate::skirmish::Catalog::load(&game_dir)?;
+    // Every faction a match can hold: the active mods plus the bundled content package.
+    let cat = crate::skirmish::Catalog::load_with_mods(&game_dir, &crate::faction::mods_with_content(None))?;
     let living = crate::render_prep::LivingBattlefield::load(Some(&game_dir), &cat);
     let b = &living.effect_library().sprite_budget;
-    println!("catalog: {} unit types ({:.1} s to load)", cat.types.len(), t0.elapsed().as_secs_f64());
+    println!(
+        "catalog: {} factions, {} unit types ({:.1} s to load)",
+        cat.factions.len(),
+        cat.types.len(),
+        t0.elapsed().as_secs_f64()
+    );
     print_report(b);
     let all: BTreeSet<String> = b.textures.keys().chain(&b.unreferenced).cloned().collect();
     let (raw, layer) = identical_groups(&game_dir, &all);
@@ -359,8 +444,8 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         extra(&raw),
         raw.len(),
         extra(&layer),
-        super::VFX_TEX_SIZE,
-        super::VFX_TEX_SIZE,
+        VFX_TEX_SIZE,
+        VFX_TEX_SIZE,
         layer.len()
     );
     for g in &layer {
@@ -375,4 +460,122 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effects::{ColorRamp, EffectBp, parse_effect_blueprint};
+
+    fn emitter_with(texture: &str) -> CompiledEmitter {
+        let text =
+            format!("EmitterBlueprint {{ BlueprintId = 'e_{texture}', Lifetime = 1.0, Texture = [[/{texture}]] }}");
+        let Ok(EffectBp::Emitter(bp)) = parse_effect_blueprint(&text) else {
+            panic!("emitter");
+        };
+        CompiledEmitter { bp: *bp, tex_layer: 0, has_texture: false, ramp: ColorRamp::default(), burst_count: 1 }
+    }
+
+    fn image(v: u8) -> RgbaImage {
+        RgbaImage { width: 2, height: 2, pixels: vec![v; 16] }
+    }
+
+    /// A death emitter, a nuke emitter, a weapon and an idle emitter; `w_dup`'s image is
+    /// byte-identical to `death`'s.
+    fn library() -> EffectLibrary {
+        let mut lib = EffectLibrary::default();
+        let death = crate::death_fx::FA_EMITTERS[0].to_string();
+        let nuke = crate::nuke_fx::FA_EMITTERS[0].to_string();
+        lib.nuke_fa.insert(death, emitter_with("death"));
+        lib.nuke_fa.insert(nuke, emitter_with("nuke"));
+        let mut fx = crate::effects::UnitWeaponFx {
+            muzzle: vec![emitter_with("w_dup"), emitter_with("w_b"), emitter_with("nuke")],
+            impact: vec![emitter_with("w_b"), emitter_with("w_a")],
+            trail_emitters: Vec::new(),
+            poly_trails: Vec::new(),
+            proj_beam: None,
+            beam: None,
+            extra_beams: Vec::new(),
+            trail_scale: 1.0,
+            beam_lifetime: 0.0,
+            flash: Vec::new(),
+            charge: Vec::new(),
+            charge_lead: 0,
+        };
+        fx.impact.push(emitter_with(""));
+        lib.by_unit.insert("UEL0201".into(), fx);
+        lib.idle.insert("idle_path".into(), emitter_with("idle"));
+        lib
+    }
+
+    fn load(path: &str) -> Option<RgbaImage> {
+        Some(match path {
+            "death" | "w_dup" => image(10),
+            "nuke" => image(20),
+            "w_a" => image(30),
+            "w_b" => image(40),
+            "idle" => image(50),
+            _ => return None,
+        })
+    }
+
+    /// Layers go by family (death, nuke, weapon, idle), then use count, then path; a
+    /// byte-identical image shares a layer; what does not fit is dropped, counted and named.
+    #[test]
+    fn place_ranks_by_family_shares_identical_images_and_counts_drops() {
+        let candidates: BTreeSet<String> =
+            ["death", "nuke", "w_a", "w_b", "w_dup", "idle", "unused"].map(String::from).into();
+        let mut lib = library();
+        let layers = place(&mut lib, &candidates, 5, 2, &load);
+        assert_eq!(layers.len(), 5);
+        assert_eq!(&layers[1..], &[image(10), image(20), image(40), image(30)]);
+        let b = &lib.sprite_budget;
+        let layer = |p: &str| b.textures[p].layer;
+        assert_eq!([layer("death"), layer("nuke"), layer("w_b"), layer("w_a")], [Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(layer("w_dup"), Some(1), "identical image shares the death sprite's layer");
+        assert_eq!((b.shared, b.dropped.clone(), b.missing.len()), (1, vec!["idle".to_string()], 0));
+        assert_eq!(b.fallback, vec!["idle idle_path e_idle idle".to_string()]);
+        assert_eq!(b.unreferenced, vec!["unused".to_string()]);
+        assert_eq!(b.textures["nuke"].family(), SpriteFamily::Nuke);
+        assert_eq!(b.textures["w_b"].uses, 2);
+        let w = &lib.by_unit["UEL0201"];
+        assert!(w.muzzle[0].has_texture && w.muzzle[0].tex_layer == 1);
+        assert!(!w.impact[2].has_texture, "an untextured emitter stays untextured");
+        assert!(!lib.idle["idle_path"].has_texture && lib.idle["idle_path"].tex_layer == 0);
+        // Deterministic: the same layers in the same order on every load.
+        let mut again = library();
+        assert_eq!(place(&mut again, &candidates, 5, 3, &load), layers);
+        // With room for all, nothing falls back.
+        let mut roomy = library();
+        place(&mut roomy, &candidates, 16, 1, &load);
+        assert!(roomy.sprite_budget.fallback.is_empty() && roomy.sprite_budget.dropped.is_empty());
+    }
+
+    /// The guard: every emitter, beam and trail a match with all seven factions can spawn
+    /// (every FA unit's weapons, per weapon slot, deaths, nukes, idle and build emitters) draws
+    /// its own FA sprite, never the white fallback (the Phase 217 merge silently lost
+    /// `ring_white_01` when the single 256-layer array filled up).
+    #[test]
+    fn every_effect_of_a_seven_faction_match_has_its_sprite_on_fa_data() {
+        let dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&dir).join("units.scd").is_file() {
+            eprintln!("skipped: no FA install");
+            return;
+        }
+        let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let mods = crate::faction::mods_with_content(Some(&content));
+        let cat = crate::skirmish::Catalog::load_with_mods(&dir, &mods).unwrap();
+        assert!(cat.factions.len() >= 7, "{} factions", cat.factions.len());
+        let living = crate::render_prep::LivingBattlefield::load(Some(&dir), &cat);
+        let b = &living.effect_library().sprite_budget;
+        assert!(b.textures.len() >= 250, "{} textures", b.textures.len());
+        assert!(b.dropped.is_empty(), "array full at {} layers, dropped {:?}", b.capacity, b.dropped);
+        assert!(b.missing.is_empty(), "missing {:?}", b.missing);
+        assert!(b.fallback.is_empty(), "on the fallback sprite:\n{}", b.fallback.join("\n"));
+        assert!(b.layers <= b.capacity);
+        for n in crate::death_fx::FA_EMITTERS.iter().chain(crate::nuke_fx::FA_EMITTERS) {
+            let e = living.effect_library().nuke_emitter(n).unwrap_or_else(|| panic!("{n} not loaded"));
+            assert!(e.has_texture && e.tex_layer > 0, "{n}");
+        }
+    }
 }
