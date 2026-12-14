@@ -133,8 +133,8 @@ pub fn snapshot_cmd(game_dir: &Path, flag: &dyn Fn(&str) -> Option<String>) -> R
         let (mut w, map, c) = base_world(game_dir, &map_id, faction)?;
         let meshes = crate::play::UnitMeshCache::load(Some(game_dir), w.catalog());
         let sh = Shooter { game_dir, map: &map, meshes: &meshes, size, out: out.clone(), tag: tag.clone() };
-        let g2 = w.spawn_unit(0, t2, at(c, -22.0, 0.0)).ok_or(format!("{t2}"))?;
-        let g3 = w.spawn_unit(0, t3, at(c, 24.0, 0.0)).ok_or(format!("{t3}"))?;
+        let g2 = w.spawn_unit(0, t2, at(c, -22.0, 0.0)).ok_or(t2.to_string())?;
+        let g3 = w.spawn_unit(0, t3, at(c, 24.0, 0.0)).ok_or(t3.to_string())?;
         let _ = w.spawn_unit(0, "UEB1101", at(c, -22.0, 6.0));
         w.rebuild_spatial();
         ring_attackers(&mut w, at(c, -22.0, 0.0), 30.0, 5, "UEL0202", &[g2]);
@@ -147,9 +147,9 @@ pub fn snapshot_cmd(game_dir: &Path, flag: &dyn Fn(&str) -> Option<String>) -> R
             w.step();
             sh.tick(&w);
             let hit = w.unit(g2).is_some_and(|u| u.shield_hp < u.shield_max_hp);
-            if k == 40 || (hit && frames.is_empty()) {
-                frames.push(sh.snap(&w, c, 105.0, &format!("{faction}_t2t3_fire_{:03}", frames.len()))?);
-            } else if !frames.is_empty() && frames.len() < 4 && k % 2 == 0 {
+            let first = k == 40 || (hit && frames.is_empty());
+            let next = !frames.is_empty() && frames.len() < 4 && k % 2 == 0;
+            if first || next {
                 frames.push(sh.snap(&w, c, 105.0, &format!("{faction}_t2t3_fire_{:03}", frames.len()))?);
             }
             // Down and back: knock the T2 shield to 1 hp once it is under fire.
