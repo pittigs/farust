@@ -1489,3 +1489,9 @@ how = "On the laptop, as in Phase 177."
 source = "Phase 177, Open: the elevated MSI smoke test on the laptop (UAC prompt not accepted twice)."
 state = "open"
 note = ""
+
+# ---------------------------------------------------------------- exemptions
+
+[[exempt]]
+phase = 248
+reason = "Phase 248 is this checklist; its open part is the owner's session over the rows above."

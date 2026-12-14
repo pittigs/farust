@@ -17443,13 +17443,85 @@ was followed.
   findings; publish minimum and recommended specs from measurements.
 - Exit: the spec table in the README comes from logged runs.
 
-### Phase 248 — The owner's sign-off, made easy (planned; tooling, then the session)
+### Phase 248 — The owner's sign-off, made easy (tooling done 2026-12-14 on `t3/phase-248-signoff-checklist`; the owner's session is open)
 - Dozens of phases wait for the owner's look. Build one in-game checklist from them
   (grouped by faction and by screen, each row with its reference shot, a pass / fail key
   and an F9 note), so one evening closes many. This is Phase 158's tool; 158 stays the
   sweep itself.
 - Exit: every "awaiting the owner" row is pass, fail-with-note or waived; fails become
   one follow-up phase.
+
+**Status.** Tooling done; the session itself is the owner's. UI and tooling only:
+`RULES_VERSION`, protocol, golden pins and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) unchanged; match UI and input change only while `signoff play` runs (the
+session carries `signoff: None` everywhere else). Owner guide: `docs/signoff/README.md`.
+
+**How to run the session.**
+1. `farust signoff status` (counts) and `farust signoff next` (the first open row in full).
+2. `farust signoff play [--group cybran|nukes|decision|207|...]`: each open row with a scene
+   opens in the real game window with the panel; F5 pass, F6 fail (F9 note box), F7 waive
+   (reason), F8 restart, Page Up / Down previous / next, Home opens the reference image.
+3. Rows without a scene: `farust signoff set ID pass|fail|waive --note TEXT`.
+4. `farust signoff report --out docs/signoff/report.md`: fails, decisions and waivers, the
+   input of the follow-up phase.
+5. `farust signoff merge` when the verdicts should go into git.
+
+**What was built.**
+- `docs/signoff/checklist.toml` (the repo's TOML subset, read by `content_pack::parse_toml`):
+  one `[[item]]` per open owner row: id, phase, faction, area, kind (look / decision with
+  options / listening / play / task), what to look at, how, a scene, the phase's own headless
+  tool (`weapon-fire snapshot`, `nuke-fx snapshot`, `death-fx snapshot`, `build-looks
+  snapshot`, `aeon-pool snapshot`, `adjacency snapshot`, `anim --clip-strips`, ...), the
+  original reference image (content art only), the quoted PLAN source, state and note. Every
+  row ships `open`; only the owner changes them.
+- Verdicts are appended to `<user data dir>/signoff/results.tsv` (stamp, id, state, note; the
+  last line wins), not to the repo file: a session can stop and resume, two checkouts share
+  it, and the checklist stays clean in git until the owner runs `merge`.
+- `farust signoff list|status|next|show|set|report|check|merge|play` (`src/signoff.rs`).
+  `check` fails when a `### Phase N` heading's status reads as awaiting the owner (owner,
+  look check, awaiting, listening review, strips await; `planned` phases excluded) and no row
+  or `[[exempt]]` names it; the same rule is the test
+  `signoff::tests::checklist_covers_the_plan`.
+- Scenes (`map`, `armies`, `skirmish`, `ai`, `line`, `water`, `spawn`, `build`, `nuke`,
+  `kill`, `select`, `at`, `camera`, `fog`) are built from the snapshot tools' bench helpers
+  (`weapon_fire::fire_line`, `bench_spawn_nuke`, `script_kill_unit`, `snap_build_pos`) in a
+  sandbox match on FA's own maps; a row whose scene fails to load is printed and skipped. The
+  live mode is one window per row on one event loop (`PlayApp` embedded, as the menu shell
+  does). Fail / waive / a decision's pick go through the existing F9 note box and also file a
+  normal playtest report with `[signoff ID state]` in front of the note.
+- Panel: `hud::draw_signoff_panel`, 21 new strings in all 11 languages (CJK wording chosen
+  from the bundled glyph subset). The row text itself is data (English, like the U-25 content
+  text). New UI-audit / snapshot state `HUD/{Modern,Classic}/Signoff` (a fixture decision
+  row): audit 0 findings in 11 languages × 3 sizes, 12 approved thumbnails added
+  (`ui-snapshots --check`: 498 within tolerance).
+
+**Counts.** 108 rows from 63 phases: 52 look, 30 decision, 17 play, 8 task, 1 listening;
+by faction all 73, Cybran 7, UEF 6, Aeon 6, Seraphim 6, Rustborn 4, Bloom 3, Lattice 3; by
+area combat 13, menus 13, units 13, motion 11, nukes 10, build 8, ai 7, deaths 5, hud 5,
+campaign 4, controls 4, sound 3, water 3, feedback 2, release 2, server 2, modding 1,
+network 1, terrain 1. 71 rows have an in-game scene; all 71 build on the FA install
+(`signoff::tests::every_checklist_scene_builds_on_fa_data`, ignored without FA) and render
+headless with the panel (`farust signoff play --snapshot DIR`, 71 rendered, 0 skipped; the
+frames show FA terrain, so they stay under `/tmp`). Not listed on purpose: decisions already
+taken in "Owner decisions, 2026-12-12" (136 backstep, 112 ids at release, 178 macOS later),
+211 (no owner item), and planned phases 240–247 (future work, not sign-off rows); 206 is
+planned but asks the owner a question, so it has a row.
+
+**Not verified.**
+- Nobody pressed the keys in a live window: the key handling, the note hand-off and the
+  panel are unit-tested and drawn headless; the switch from one row's window to the next,
+  the timed kill / nuke actions in a live run, Home opening an image with the system viewer
+  and Esc ending the session were not exercised on screen.
+- Headless frames are single renders: particles born in that frame do not show (the known
+  snapshot limit of Phases 214 / 215), so the nuke and death rows show their end state.
+- Windows and macOS: not run.
+- The row text is English in every language (data, not UI strings).
+
+**Open points.**
+- The session itself (the exit above), then the follow-up phase from `signoff report`.
+- `cargo clippy --release --all-targets` stops on a pre-existing `items_after_test_module`
+  in `src/render_prep.rs` (`nearest_anti_nuke_look` after its test module; on the trunk, not
+  touched here); the plain `cargo clippy --release -- -D warnings` gate is clean.
 
 ### Phase 249 — Release candidate and a closed playtest (planned; before 121 and 66)
 - Freeze, version `1.0.0-rc1`, installers for the proven platforms, five to ten invited
