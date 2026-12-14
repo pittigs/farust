@@ -6114,7 +6114,6 @@ impl LivingBattlefield {
         &self.effects
     }
 
-    /// Borrowing form of [`Self::fx_info`] (no per-unit `String` clones on the hot path).
     /// Phase 220: the FA look of `u`'s live shield (`None`: FA look off, content, no FA art).
     fn fa_shield_visual(&self, u: &crate::skirmish::Unit) -> Option<&crate::shield_fx::ShieldVisual> {
         if !crate::shield_fx::enabled() || self.shield_assets.is_none() {
@@ -6194,6 +6193,7 @@ impl LivingBattlefield {
         }
     }
 
+    /// Borrowing form of [`Self::fx_info`] (no per-unit `String` clones on the hot path).
     fn fx_ref(&self, type_id: &str) -> &UnitFxInfo {
         match self.asset(type_id) {
             Some(a) => &a.fx,
