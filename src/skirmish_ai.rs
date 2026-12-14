@@ -32,7 +32,7 @@ mod navy;
 pub mod power_probe;
 mod salvage;
 mod strategic;
-mod team_share;
+pub mod team_share;
 pub use navy::sea_report;
 
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
@@ -512,6 +512,11 @@ pub struct Profile {
     /// Nemesis); off in `easy` and the frozen benchmarks. No effect without teammates.
     pub team_share: bool,
     pub team_share_pct: i64,
+    /// Phase 260: with `team_share` on, share by need instead of the Phase 195 rule: every
+    /// think, gifts sized from each ally's shortfall against this army's spare, and asks of its
+    /// own ([`team_share`](self::team_share)). Off in the frozen benchmarks, the stand-ins and
+    /// the adaptive floor (they keep Phase 195's percentage rule where it was on).
+    pub team_need: bool,
     /// Phase 196: power follows tech. Before, the generator tier was the tier of whichever
     /// builder went idle first; the T1 engineers that fill the engineer cap early answered
     /// every later shortfall with T1 generators (80+ per army by 40 minutes), and a
@@ -656,6 +661,7 @@ impl Profile {
             stall_expand: false,
             team_share: true,
             team_share_pct: 25,
+            team_need: true,
             power_tech: false,
             power_site: false,
             power_t1_cap: 0,
@@ -694,6 +700,7 @@ impl Profile {
                 react: false,
                 tech_afford: false,
                 team_share: false,
+                team_need: false,
                 power_site: true,
                 ..normal
             },
@@ -748,6 +755,7 @@ impl Profile {
                 tech_afford: false,
                 // Phase 195: nor team sharing.
                 team_share: false,
+                team_need: false,
                 ..normal
             },
             // Phase 204: the menu's normal sites its generators at the factories.
@@ -929,6 +937,7 @@ profile_knobs!(
     stall_expand,
     team_share,
     team_share_pct,
+    team_need,
     power_tech,
     power_site,
     power_t1_cap,
@@ -981,6 +990,11 @@ impl Profile {
     /// Phase 205: this profile without Phase 205's air war (`air_war` off).
     pub fn before_phase205(self) -> Self {
         Self { air_war: 0, ..self }
+    }
+
+    /// Phase 260: this profile with Phase 195's team sharing rule instead of sharing by need.
+    pub fn before_phase260(self) -> Self {
+        Self { team_need: false, ..self }
     }
 
     /// Profile file listing every key over `base`; keys that differ from it are marked.
@@ -1309,6 +1323,15 @@ impl ScriptedAi {
     pub fn before_phase205(mut self) -> Self {
         if let Brain::Smart(s) = &mut self.brain {
             s.pre205 = true;
+        }
+        self
+    }
+
+    /// Phase 260: plays this AI's profile with Phase 195's team sharing instead of sharing by
+    /// need: the level's pre-change self (rules 42) for `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase260(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre260 = true;
         }
         self
     }
@@ -2138,6 +2161,8 @@ struct Smart {
     pre204: bool,
     /// Phase 205: plays the profile without the air war (`pre205:LEVEL`).
     pre205: bool,
+    /// Phase 260: plays the profile with Phase 195's sharing rule (`pre260:LEVEL`).
+    pre260: bool,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
@@ -2230,6 +2255,7 @@ impl Smart {
             custom: None,
             pre204: false,
             pre205: false,
+            pre260: false,
             team_share: None,
             plan: None,
             plan_resolved: None,
@@ -2272,7 +2298,8 @@ impl Smart {
             self.custom.unwrap_or_else(|| Profile::of(self.eff))
         };
         let p = if self.pre204 { p.before_phase204() } else { p };
-        if self.pre205 { p.before_phase205() } else { p }
+        let p = if self.pre205 { p.before_phase205() } else { p };
+        if self.pre260 { p.before_phase260() } else { p }
     }
 
     fn rand(&mut self) -> u64 {
@@ -6859,8 +6886,8 @@ mod tests {
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
         // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
         // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-        // (power_site, power_t1_cap), +1 in Phase 205 (air_war).
-        assert_eq!(Profile::KNOBS.len(), 78);
+        // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need).
+        assert_eq!(Profile::KNOBS.len(), 79);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -6907,8 +6934,8 @@ mod tests {
             assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
             // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
             // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-            // (power_site, power_t1_cap), +1 in Phase 205 (air_war).
-            assert_eq!(Profile::KNOBS.len(), 78);
+            // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need).
+            assert_eq!(Profile::KNOBS.len(), 79);
         }
         let normal = Profile::of(Difficulty::Normal);
         assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
