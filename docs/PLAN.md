@@ -17005,6 +17005,57 @@ death pose (`TryCopyPose`; needs the wreck palette in `play.rs`). Death scorches
 450 s mean life instead of a per-mark 300–600 s. An airborne Soul Ripper does not play its
 death clip while falling. Death clips longer than 60 s are cut.
 
+#### Follow-up: effect sprite capacity (2026-12-14, `t3/vfx-texture-layers`; presentation only)
+
+**Cause.** `load_effect_library` packed effect sprites into one `texture_2d_array` of 256
+layers (layer 0 = white fallback): most-used first, then idle, per-weapon, nuke and death
+sprites "while there is room", silently. Measured with the new `farust effects sprites` (all
+570 catalog types, seven factions, idle and build emitters): trunk `45af4816` draws 255
+distinct textures, exactly full; the merge with `t3/weapon-fire-class-rename-cybran-uef`
+adds one weapon sprite, so `ring_white_01` fell off and two emitters drew the fallback:
+death `destruction_explosion_concussion_ring_03` (Monkeylord / Megalith) and nuke
+`empfluxwarhead_concussion_ring_01` (Cybran). On the trunk none was on the fallback. Textures
+by first claimant: death 25, nuke 28 (38 used), weapon slots 187 (221 used: UEF 90, Aeon 97,
+Cybran 82, Seraphim 103), primary weapons 0 more (208 used), shield / build / explosion 2,
+idle 14 (53 used). Every considered texture is drawn by a compiled effect; 2 pairs are
+byte-identical files (`electricity_03` = `quantum_beamlines_01`, `plasma_white_add_01` =
+`sparkle_white_add_06`); content units add no FA sprite. A layer is 128² RGBA8 = 64 KiB.
+
+**Fix.** Layers are placed after compiling, only for textures a compiled effect draws, in a
+fixed order: family of the highest-priority user (death, nuke, weapon slot, primary weapon,
+shield / build / explosion, idle), then use count, then path. Byte-identical images share a
+layer. Two array pages of 256 layers (wgpu's default `max_texture_array_layers`, offered by
+every adapter; no higher device limit is requested): layers 256 and up sample a second
+binding, capacity 512. Merged tree now: 256 textures in 255 layers, 0 dropped, GPU 16.0 MiB
+as before (the second page holds one spare layer).
+
+**Guard.** A full array or a missing texture prints `warning: effect sprites: …` with the
+effects on the fallback; `EffectLibrary::sprite_budget` counts them; `farust effects sprites
+--check` fails. Tests: `effects::sprites::tests::every_effect_of_a_seven_faction_match_has_its_sprite_on_fa_data`
+(FA install plus content package; capped at 250 layers it fails naming the 5 dropped idle
+sprites), `place_ranks_by_family_shares_identical_images_and_counts_drops`, and
+`viewer::tests::vfx_sprite_in_second_array_page_draws_like_the_first` (GPU; fails for a page
+split at 255 or 257 or no second page).
+
+**Numbers.** `weapon-fire parity --check` cybran 91 / 91, uef 92 / 92, aeon 76 / 76,
+seraphim 69 / 69 (0 per-weapon emitters on the fallback); `death-fx parity --check` 372 / 372;
+`nuke-fx budget` and `death-fx budget` 0 without a texture layer. Frames, `FARUST_FIXED_TIME=1`,
+merged tree without the fix against the branch: weapon-fire lines of the four factions, death
+strips UEL0201 / URL0402 / XSL0303, nukes of the four factions at 80 and 700 m, six content
+projectile strips: all 21 pixel-identical (8 differ in PNG bytes only, as two runs of one
+binary do). None catches the two rings (one small particle at t = 0, under the hull or before
+the first nuke frame), so no frame shows the fix. `sim-run --ticks 10000 --hash`
+35db8f2bd7a6faf2, `RULES_VERSION` 40. `cargo test --release --no-fail-fast` 1 627 passed,
+0 failed. Perf gate, `taskset -c 0`, 4 alternating pairs at load 88–96: branch PASS 4 / 4,
+trunk 2 / 4 (load-time noise); its scenes do not load the FA library, so `death-fx budget`
+(4 pairs against the merged tree) measured it: user CPU 0.65 s both, peak RSS median
+428.6 → 435.4 MiB (runs spread 425–437).
+
+**Not verified.** No live match. Run on NVIDIA RTX 5080 and Intel Arrow Lake (Mesa) via Vulkan
+only; D3D12 / WARP (the Windows-on-ARM laptop) and Metal were not run, naga 24 translates the
+shader to HLSL and MSL. GL: the VFX shader already fails naga's GLSL writer on the trunk (one
+texture sampled with the clamp and the repeat sampler); unchanged.
+
 ### Phase 218 — Upgrades, deploys and unpacking (done 2026-12-14 on `t3/phase-218-upgrade-deploy-clips`; presentation only; strips await the owner's eye)
 - Scope: structure upgrades (the upgrade clip, hiding the new unit, FA's upgrade effects);
   units that deploy or unpack before they fire (mobile artillery and missile launchers; the
