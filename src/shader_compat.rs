@@ -318,8 +318,11 @@ fn expected(name: &str, target: Target) -> Option<&'static str> {
     EXPECTED.iter().find(|(p, t, _)| name.starts_with(p) && *t == target).map(|(_, _, r)| *r)
 }
 
-/// The whole table: `(shader, [(target, result)])`.
-pub(crate) fn table() -> Vec<(String, Vec<(Target, Result<(), String>)>)> {
+/// One table row: the result per target.
+pub(crate) type Row = Vec<(Target, Result<(), String>)>;
+
+/// The whole table: `(shader, row)`.
+pub(crate) fn table() -> Vec<(String, Row)> {
     shipped_shaders()
         .into_iter()
         .map(|(name, src)| {
