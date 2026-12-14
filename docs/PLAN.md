@@ -16546,12 +16546,85 @@ budget waiver**:
 - Exit per faction: harness rows for all its weapons; frame strips of the ten most common
   ones; the owner's look check.
 
-### Phase 217 — Deaths and wrecks by FA data (planned; presentation only)
+### Phase 217 — Deaths and wrecks by FA data (done 2026-12-14 on `t3/phase-217-deaths-wrecks`; presentation only; owner look check open)
 - Phase 197 audited death explosions; check what is left against FA per unit class:
   `DestructionEffects`, death animation choice, sinking and crashing aircraft, wreck mesh
   and scorch, debris, experimental death sequences, ACU explosion.
 - Exit: table per class; strips for a T1 tank, a T3 bot, a bomber, a destroyer, a
   structure, an experimental and an ACU.
+
+**Measured (FA install, `units.scd` / `lua.scd` / `effects.scd`).** FA's rules, as they run:
+`Unit.OnKilled` forks `PlayAnimationThread('AnimationDeath')` (clip by `ChooseAnimBlock`:
+`num = Random(0, Σweight)`, first entry with `num < 1 + Σweight so far`; rate
+`Random(RateMin×10, RateMax×10)/10` when both are set, else 1), then `DeathThread`: wait
+`Random(0, 0.5)` s → `CreateDestructionEffects` (scalable explosion) → wait for the clip →
+second scalable explosion (`PlayEndAnimDestructionEffects`) → `CreateWreckage` (only if
+`WreckageLayers[layer]`, wreck keeps the death pose via `TryCopyPose`) → wait
+`DeathThreadDestructionWaitTime` → `Destroy`. `defaultexplosions.lua`: the XZ radius runs as
+`SizeX × 0.5` (Lua precedence: `SizeX or 0 + SizeZ or 0`), the XYZ one as `SizeX × 0.333`;
+template `ExplosionEffectsSml01` (< 0.5), `Lrg01` (> 4), else `Med01`; water layer adds
+`WaterSplash01` / `DefaultProjectileWaterImpact`; light `Random(6, 10) × scale` for 1.05–1.45 s;
+debris `GetRandomInt(1 + 5v, 10v)` × `DebrisMisc04`; shake `(30s, s, 0, 0.5)`; scorch on the
+Land layer only (`scale > 1.2`: decal `3 × scale`, else splat `4 × scale`, one of
+`scorch_001..010`, 300–600 s); wreck smoke `DefaultWreckageEffects*` 1 / 2 / all plumes by XYZ
+radius. Blueprint census: land 69 units (21 with death clips, 16 with more than one; unequal
+weights on UAL0106, URL0106), naval 24 (all with several clips), structures 200 (39 clips),
+subs 11 (1), ACUs 4 (0), air 51 (0). 23 of 24 ships, all subs, ACUs and SCUs have no wreck
+blueprint; air wrecks are Land-layer only.
+
+| Class (FA base) | FA does | farust before | now |
+|---|---|---|---|
+| Mobile land (`*LandUnit`, `*WalkingLandUnit`) | explosion after 0–0.5 s; clip by weight at FA rate; second explosion at clip end; wreck at clip end | one capped burst at once; clip `id % n` at mid rate capped at 5 s + 0.25 s | right: FA draws per unit id; clip weights / rates; both explosions; wreck at FA's moment |
+| Structure (`*StructureUnit`, factories, gens …) | XZ < 1: scalable only; else `floor(XYZ × GetRandomInt(2, 5)) + 1` timed `DefaultHitExplosion01`, 0.2–0.7 s apart, shake, +0.5 s, then scalable | one burst + crater | right (`UEB0101`: 3 hits, explosion 2.0 s) |
+| Air (`*AirUnit`) | 50 %: hit + `FireCloudMed01` + debris, falls, explodes on impact (water: `DefaultProjectileWaterImpact`, no wreck); 50 %: explodes in the air | `spawn_explosion` on impact | right as far as the sim allows: the sim always crashes the plane (see sim deltas); airborne → hit + debris, impact → scalable / water impact |
+| CZAR / Ahwassa | `OnAnimTerrainCollision`: hits at scale 5 + debris | generic | bone hits at scale 5 + debris on impact |
+| Sea (`*SeaUnit`) | explosion; `ExplosionThread` (6–20 hits at bones, underwater flash / splash) + `SinkingThread` (8 s ripples / wash); no end-of-clip explosion; hull stays clip + 5 s; no FA wreck | one burst, clip ≤ 5 s, wreck pops up | right: sinking threads, clip at FA rate (Atlantis 0.1–0.2 → up to 60 s, capped), hull stays clip + 5 s, sunk hull rests on the bed |
+| Sub (`*SubUnit`) | with clips: 3 first emitters ×1–3, then flash + splash every 3–7 ticks; hold +10 s | as land | right |
+| Commander | DeathThread scalable explosion + death nuke (Phase 207); no wreck | Phase 207 nuke | nuke unchanged (struck: Phase 207 evidence) + the scalable explosion |
+| Monkeylord / Megalith | scripted 4.7 s thread: flash 4.5, concussion ring, plumes, debris, dust ring of 18 blankets, foot falls, bone hits, `CreateWreckage(0.1)`; no scalable explosion | generic | scripted thread, wreck at 4.7 s |
+| Colossus / Ythotha | hits at Torso ×4 + debris, bone hits 2–2.5 s, Torso ×5 at 6 s, wait clip, wreck; Ythotha spawns the energy being (`seraphim_othuy_spawn_01..04`) | generic | scripted thread incl. the Othuy spawn effect (the being itself is a sim delta) |
+| Scorch | Land layer, sized and timed as above | crater `r × 3.5` under every wreck (+ scorch r ≥ 6) | FA scorch kinds (`DEATH_SCORCH_BASE`, 10 textures, 450 s mean life) at the first explosion; no crater |
+| Death-effect sprites | — | — | FA emitters through `spawn_emitter_fa_metric` with `sprite_edge` (the Phase 207 square-quad rule) |
+
+**Done.** New module `src/death_fx.rs` (plan + runner), `src/death_fx/parity.rs` (gate, budget,
+snapshots), `src/death_fx/tests.rs`. Each death's draws come from a splitmix stream keyed by
+the unit id (never the sim RNG), so peers and replays draw the same. `render_prep` builds a
+`DeathPlan` per vanished unit and plays it as a `DeathRun` (nothing runs while no one dies);
+the Phase 144 path stays behind `FARUST_DEATH_FX=0` (before shots). `decals.rs` stamps the
+death scorch (wrecks of land-layer units; ships and deep water skipped). The 53 FA emitters
+load through the nuke emitter set (`effects.rs`).
+
+**Tests / numbers.** `farust death-fx parity --check`: 372 of 372 FA units within (class from
+each unit script's `Class(...)` base, explosion count and template from raw `SizeX`, clip
+index / rate in FA's range, wreck time in FA's window, scorch width); gate test
+`death_fx::tests::death_parity_on_fa_data` + 15 unit tests. Budget (`death-fx budget`, GPU
+pool budgets, 30 s): 1 T1 tank 181 particles; 10 mixed 2 094; 100 mixed 21 472; 100 UEL0201
+15 735; Monkeylord 4 065; UEB1301 808 — 0 evictions (burst budget 53 248). CPU fallback pool
+(burst 1 536): 100 deaths evict the oldest (46 142 evictions), like nukes. Perf gate, pinned
+`taskset -c 0`, trunk (417472e3) / branch alternating, 4 rounds each, loaded machine:
+`render_crowd` median 1.331 / 1.336 ms, `content_factions` 1.088 / 1.081 ms — no measurable
+difference; both binaries fail single rounds under load (trunk 2 of 4, branch 1 of 4).
+`sim-run --ticks 10000 --hash` 35db8f2bd7a6faf2, `RULES_VERSION` 40, no protocol change.
+`art-audit --check` 194 / 194. `cargo test --release --no-fail-fast` 1 600 passed, 1
+load-sensitive failure (`perf_cmds::tests::hud_inputs_show_feedback_in_the_next_frame`, passes
+alone).
+
+**Not verified.** No live match was watched; FA was not run side by side, so sizes and opacity
+of the death lights, the Monkeylord concussion ring (FA end size 40) and the dust ring are
+judged from snapshots only. Content-faction deaths take the generic path (class and size from
+the sim type) and were not looked at.
+
+**Sim deltas (for a rules phase, not changed).** The sim leaves a wreck (81 % of cost) for
+every non-commander on any layer: FA leaves none for 23 of 24 ships, all subs and SCUs, and
+air units only on the Land layer; overkill > 1 vaporises FA wrecks. FA aircraft explode in
+the air 50 % of the time (no fall, no crash damage); the sim always crashes them. Ythotha's
+energy being (XSL0402) is not spawned. Ship hulls in FA block the water for clip + 5 s.
+Construction eggs hatch at once in the bench (not measured).
+
+**Open for the owner.** Look check of the strips. The wreck shows the bind pose, not the
+death pose (`TryCopyPose`; needs the wreck palette in `play.rs`). Death scorches use the
+450 s mean life instead of a per-mark 300–600 s. An airborne Soul Ripper does not play its
+death clip while falling. Death clips longer than 60 s are cut.
 
 ### Phase 218 — Upgrades, deploys and unpacking (planned; presentation only)
 - Structure upgrades (the upgrade clip, the old unit hiding, FA's upgrade effects), units
