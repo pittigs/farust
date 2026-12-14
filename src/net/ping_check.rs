@@ -564,11 +564,22 @@ mod tests {
     use super::*;
 
     fn check(link: CheckLink, players: usize, turn_ms: u64, delay_ms: u64, slow_peer_ms: u64) -> Vec<PeerReport> {
+        check_turns(link, players, turn_ms, delay_ms, slow_peer_ms, 14)
+    }
+
+    fn check_turns(
+        link: CheckLink,
+        players: usize,
+        turn_ms: u64,
+        delay_ms: u64,
+        slow_peer_ms: u64,
+        turns: u64,
+    ) -> Vec<PeerReport> {
         let cfg = CheckConfig {
             link,
             players,
             turn: Duration::from_millis(turn_ms),
-            turns: 14,
+            turns,
             delay_ms,
             slow_peer_ms,
             frame: Duration::from_millis(16),
@@ -587,8 +598,12 @@ mod tests {
     // How these tests stay independent of machine load: a busy machine adds scheduling delay
     // to every echo (tens of ms seen under parallel builds), so each functional bound is tied
     // to what the test injects (a peer starting late, a delay proxy) with that much room, and
-    // the loopback figures themselves are budgets ([`wall_clock_budget`]).
+    // the loopback figures themselves are budgets ([`wall_clock_budget`]). The smoothed RTT
+    // takes its first sample whole and then moves 1/8 per sample (one ping a second), so a
+    // single stall at link start (~200 ms seen at load 100+) lingers: the late-peer checks
+    // run 30 turns (9 s, ~9 samples) so that it has decayed below their bound.
     use crate::test_support::wall_clock_budget;
+    const LATE_PEER_TURNS: u64 = 30;
 
     /// The owner's report: two games on one machine showed ~100 ms. A loopback pair whose
     /// second peer starts its turn clock 250 ms late now shows a ping well under that wait
@@ -597,7 +612,7 @@ mod tests {
     #[test]
     fn loopback_ping_is_small_while_the_turn_waits_for_a_late_peer() {
         let slow = 250.0;
-        let r = check(CheckLink::Tcp, 2, 300, 0, slow as u64);
+        let r = check_turns(CheckLink::Tcp, 2, 300, 0, slow as u64, LATE_PEER_TURNS);
         for p in &r {
             let ping = p.ping_ms.expect("every peer measured a round trip");
             assert!(ping < slow * 0.5, "the late peer's wait entered the ping: {ping:.2} ms (army {})", p.army);
@@ -643,7 +658,7 @@ mod tests {
     #[test]
     fn a_slow_third_peer_does_not_inflate_the_ping() {
         let slow = 250.0;
-        let r = check(CheckLink::Tcp, 3, 300, 0, slow as u64);
+        let r = check_turns(CheckLink::Tcp, 3, 300, 0, slow as u64, LATE_PEER_TURNS);
         for p in &r {
             assert_eq!(p.players.len(), 2, "army {} sees both other players: {:?}", p.army, p.players);
             let ping = p.ping_ms.unwrap();
