@@ -18839,7 +18839,7 @@ how the AI plays, by kind:
 | group sizes | bomber and gunship wings of 2 or 3, `drop_size` 6, `exp_escort` 8, `guards` 5, `raids` 1 | sized against the target and its cover |
 | reaction thresholds | shield when enemy artillery ≥ 25 DPS or air > 300; counter-battery curves; `mex_danger` 180 | continuous in the threat, no step |
 | economy | `energy_margin` 110, `energy_ratio` 5, `eng_base` 4 / `eng_max` 14, `mex_upgrade_income` 14, `mex_parallel` 1, `fac_t2_income` 15, `fac_t3_income` 35 | payback time of each investment against the others |
-| team sharing | storage ≥ 90 % for 3 thinks, stop below 50 %, 60 s cooldown | need of the ally against the spare of the giver |
+| team sharing | storage ≥ 90 % for 3 thinks, stop below 50 %, 60 s cooldown | need of the ally against the spare of the giver (done in Phase 260) |
 
 Left fixed on purpose (not behaviour): geometry (`GATHER_DIST`, exit lanes, build spacing),
 memory lengths, command and think budgets, map-reading thresholds, and everything the
@@ -18947,20 +18947,230 @@ plateaus; **233** takes an air role per team.
   bombing passes checked against FA captures.
 - Exit: a side-by-side strip per faction bomber (Phase 148 harness); the owner's look check.
 
-### Phase 260 — Team sharing that works like a team (planned; rules and protocol change)
-- Report (owner): "the team sharing is not good done right now". Phase 195 gave a percentage
-  of income per ally; its AI gives a flat 25 % only while its own storage is 90 % full, and
-  "mostly energy and rarely mass".
-- Work: AI sharing by need (the ally's shortfall against the giver's spare; Phase 250's
-  model); asking by ping, answered by AI allies, and AI allies that ask; units as well as
-  resources (engineers lent to a big build, units for an ally's front); a defeated army's
-  units and income to its team as a lobby option; a one-click gift beside the sliders and a
-  line showing who stalls.
-- Open question for the owner: is it how the AI shares, or the panel and its controls?
-- Exit: in 4v4 AI games mass is shared, not only energy; a request is answered within an
-  agreed time; the sharing team does not lose more often than with sharing off.
+### Phase 260 — Team sharing that works like a team (done 2026-12-14 on `t3/phase-260-team-sharing`; rules 42 → 43, protocol 34 → 35; awaits the owner's play check and decisions)
 
-**Order.** 259 at any time. 260's rules, commands and HUD at any time; its AI part after 250.
+**Report (owner).** "the team sharing is not good done right now". It was not said whether
+that is how the AI allies share or the panel, so both were measured and changed. Phase 195
+gave a percentage of income per ally; its AI gave a flat 25 % only while its own storage was
+90 % full, "mostly energy and rarely mass".
+
+**Measured first** (`farust team-share-bench`, extended with a probe; see *Tools*). AI-only
+team games, two levels per team (hard and normal), FA factions, the same seeds on both
+binaries. 2v2: SCMP_015 / 017 / 022 / 031, seeds 1–100, 30 000-tick cap. 4v4: SCMP_001 /
+009, seeds 1–60, 18 000-tick cap. "Floats" means an ally that is not stalled holds at least
+ten ticks of the stalled army's shortfall. An episode is "helped" when the stalled army
+receives any share or gift before the stall ends.
+
+What was wrong, **AI side**:
+- Mass hardly moved. 2v2: 72 mass shared per game against 6 251 energy; 4v4: 2 649 mass
+  against 55 328 energy. The Phase 18 overflow (full storage spills to allies) moved
+  ~100 000 (2v2) and ~424 000 (4v4) energy per game, so the AI rule added little on top.
+- The giver decided from its own storage, not from the ally's need. Mass stall episodes were
+  helped 0 % (2v2) and 1 % (4v4) of the time. In 4v4, 1 728 s of the 5 010 s of mass stall
+  per team (34 %) happened while a teammate floated; for energy 290 of 341 s (85 %).
+- Shares started late and stopped early. The first help came 36.6 s (mass) and 11.5 s
+  (energy) into a 4v4 stall. 5.1 shares per 4v4 game were stopped, 18 % of them while the
+  receiver still ran below 90 % efficiency (2v2: 0.6 per game, 28 %).
+- Nobody asked and nobody answered: an ask was answered for mass in 3 % of the cases (mean
+  1 134 s to the first help) and for energy in 27 % (572 s); see the ask table.
+- Sharing changed nothing in the result. 2v2 share on vs off: team 0 won 43 vs 42 of 100.
+
+What was wrong, **panel side** (walk of `team_share_ui.rs`, `hud.rs`, `controls.rs`
+against FA's `SimUtils.lua` and the diplomacy dialog):
+- No one-off gift of stored mass or energy (FA: `GiveResourcesToPlayer`, a part of what is
+  stored). The panel only set a standing percentage of income.
+- Units could be given only with a hotkey that picked the first human ally, else the first
+  ally: no choice of ally and no button.
+- No line showing which ally stalls on what, so a player could not tell whom to help.
+- No way to ask for mass or energy, and no way to see an ally's ask. FA has no ask button
+  either (players use chat); this is new, not parity.
+- A defeated army's units: already covered by Phase 103's `ShareCondition` lobby option
+  (Destroy, the default and stock FA's behaviour: this install's `lobbyOptions.lua` has no
+  share option and `aibrain.OnDefeat` kills the units; FullShare gives units, and with them
+  their income, to the strongest ally). Nothing built.
+
+**Changed.**
+- Sim (rules 43, protocol 35):
+  - `Command::Gift { to, mass, energy }` (tag 39) moves stored resources now. Each amount is
+    clamped to the giver's stock and the receiver's room; nothing moves to a non-ally, and a
+    gift that moves nothing is rejected.
+  - `Command::Ask { resource, amount }` (tag 40) opens, changes or (amount 0) withdraws an
+    army's ask. It is capped at its storage, closed when shares and gifts have brought the
+    amount, and cleared when the army is defeated or has no ally. Open asks are hashed only
+    while one is open, so games without asks hash as before.
+  - Units: `Command::GiveUnits` (Phase 70) already follows FA's rules (commanders and
+    carried units stay, cargo goes with its transport, orders are cleared, the receiver's
+    unit cap applies). It is now reachable per ally from the panel.
+- AI (`src/skirmish_ai/team_share.rs`, profile knob `team_need`, on for normal and up):
+  - Each think it reads every ally's economy (`Eco`: stock, cap, supply, request,
+    efficiency, and what its started builds still need). The need is the shortfall over the
+    time its committed work lasts, minus its stock, at most its room. The spare is what is
+    left after its own shortfall over the same span. A stalling army has no spare.
+  - The team gives min(Σ need, Σ spare). Each giver's part follows its spare, split by need;
+    a part smaller than one think's shortfall is dropped. Gifts are one-off
+    `Command::Gift`s, so there is no standing share to start late or stop early. No fixed
+    percentage, storage gate, cooldown or minute gate is left.
+  - An open ask is answered by equalising the time both armies' stores last, at most what
+    is left of the ask.
+  - An AI asks once its need went unhelped for its own span while an ally has spare, and
+    withdraws once it has spare itself. That is 5.8 asks per 2v2 game and 30 per 4v4 game,
+    across all armies.
+  - Phase 250 feeds `ShareBrain::own_spare`; `Eco`, `split`, `equalize` and
+    `need_with_ask` are the interface. `src/skirmish_ai.rs` only gained the knob and the
+    `pre260` switch.
+  - Off (`team_need = 0`, the Phase 195 rule bit-identical): `hard52`, `hard19`, the
+    stand-ins, the adaptive floor, Legacy, `easy`, and the new contestant `pre260:LEVEL`.
+  - AI unit gifts: not built and not measured (see *Not verified*). The command is there
+    for players.
+- Panel (Ctrl+Shift+T):
+  - Two ask buttons at the top: ASK: MASS / ASK: ENERGY. The amount is my need, else my
+    room. While open, the button reads CANCEL and the line beside it says "You ask for
+    3.0k energy, got 6".
+  - Per ally, a third line says what it stalls on and what it asks for: amber while it
+    asks, orange while it stalls. Next to it are three buttons: MASS +amount and
+    ENERGY +amount (its need, else half my stock) and UNITS (n), which gives the
+    selected units.
+  - The share badge turns amber while an ally asks; its tooltip lists the asks.
+  - Keys while the panel is open: G gives (the focused resource), A asks, U gives the
+    selected units. Every older control and key is unchanged. All text is in the 11
+    `data/loc/farust/*.lua` files.
+
+**Before / after** (all AIs on the Phase 195 rule = before; all AIs by need = after; per game;
+stall times per team).
+
+| 2v2, 100 games | before | after |
+|---|---|---|
+| mass shared by the AI | 72 | 4 763 |
+| energy shared by the AI | 6 251 | 90 536 |
+| energy spilled by the Phase 18 overflow | 103 597 | 94 425 |
+| mass stall | 2 222 s | 2 221 s |
+| … of it while a teammate floats | 154 s | 103 s |
+| mass stall episodes helped / mean wait | 0 % / — | 29 % / 2.3 s |
+| energy stall | 165 s | 163 s |
+| … of it while a teammate floats | 65 s | 34 s |
+| energy stall episodes helped / mean wait | 13 % / 5.4 s | 63 % / 2.8 s |
+| shares stopped while the receiver still stalls | 0.6 (28 % of stops) | none (gifts) |
+| AI asks / helped / answered in full | 0 | 5.8 / 90 % (3.7 s) / 65 % |
+
+| 4v4, 60 games | before | after |
+|---|---|---|
+| mass shared by the AI | 2 649 | 27 171 |
+| energy shared by the AI | 55 328 | 260 222 |
+| energy spilled by the Phase 18 overflow | 423 990 | 418 397 |
+| mass stall | 5 010 s | 5 017 s |
+| … of it while a teammate floats | 1 728 s | 901 s |
+| mass stall episodes helped / mean wait | 1 % / 36.6 s | 49 % / 1.4 s |
+| unhelped mass stall episode time | 2 844 s | 791 s |
+| energy stall | 341 s | 265 s |
+| … of it while a teammate floats | 290 s | 171 s |
+| energy stall episodes helped / mean wait | 22 % / 11.5 s | 64 % / 3.4 s |
+| shares stopped while the receiver still stalls | 5.1 (18 % of stops) | none (gifts) |
+| AI asks / helped / answered in full | 0 | 30 / 86 % (1.4 s) / 81 % |
+| gift commands | 0 | 4 212 |
+
+Total mass stall did not fall: in these games both allies mostly run short of mass at once
+(the AIs spend all they have), and sharing cannot cover a team-wide shortfall. What fell is
+the stall while a teammate floats.
+
+**Asks** (`--ask-probe`: team 0's first army stops sharing and, from minute 3, asks every
+minute for its need in each resource it has no open ask for, like a player would; the time
+is from the ask to the first help, and to the full amount):
+
+| ask probe | 2v2 before | 2v2 after | 4v4 before | 4v4 after |
+|---|---|---|---|---|
+| mass: helped / mean time | 3 % / 1 134 s | 99 % / 8.4 s | 38 % / 693 s | 100 % / 2.1 s |
+| mass: answered in full / mean time | 1 % / 1 174 s | 65 % / 366 s | 32 % / 884 s | 88 % / 200 s |
+| energy: helped / mean time | 27 % / 572 s | 100 % / 2.7 s | 53 % / 308 s | 67 % / 3.4 s |
+| energy: answered in full / mean time | 18 % / 893 s | 99 % / 21.6 s | 30 % / 597 s | 99 % / 11.4 s |
+
+(4v4: 30 games each.) The 4v4 energy "helped" of 67 % is low because the probe samples
+every 10 ticks: an ask answered by a single gift closes before a partial help is seen, so it
+counts as answered in full, not as helped. A mass ask is helped at once but often answered
+only in part: allies give what they can
+spare, and in most of these games no one spares much mass for long.
+
+**Win rates** (sharing must not make a team lose more often):
+
+| 2v2, 100 games each | team 0 | team 1 | draws |
+|---|---|---|---|
+| all Phase 195, share off | 42 | 58 | 0 |
+| all Phase 195, share on | 43 | 57 | 0 |
+| all by need | 59 | 40 | 1 |
+| team 0 by need vs team 1 Phase 195 | 51 | 49 | 0 |
+| team 0 Phase 195 vs team 1 by need | 50 | 50 | 0 |
+
+With sides swapped, the team that shares by need won 101 of 200 games (50.5 %) against the
+Phase 195 team. Given the side bias (43 / 57), no effect would also give 50 %. The
+"all by need" row differs from the others because the games themselves differ, not
+because of the sides. `farust ai-tune eval hard pre260:hard --teams 2` on SCMP_015 / 017 /
+022, seeds 1–4, both sides: hard 14–10–0 (58 %, 24 games; per map 5–3, 5–3, 4–4).
+In 4v4, all 60 games of every run hit the 18 000-tick cap, so they are compared on which
+team led on kills:
+
+| 4v4, 60 games each, led on kills | team 0 | team 1 |
+|---|---|---|
+| all Phase 195, share off | 23 | 37 |
+| all Phase 195, share on | 27 | 32 (+1 won) |
+| all by need | 30 | 30 |
+| team 0 by need vs Phase 195 | 23 | 37 |
+| team 0 Phase 195 vs by need | 25 | 35 |
+
+The team that shares by need led 58 of 120 games (48 %); no effect either way within the
+noise. So the exit "the sharing team does not lose more often than with sharing off" holds,
+and sharing by need does not yet win games either.
+
+**What a player sees and does.** In a team game, open the share panel (Ctrl+Shift+T or the
+badge). Each ally has a line saying what it stalls on and whether it asks. Next to it, MASS
++n and ENERGY +n give that amount now, and UNITS (n) hands over the selected units. The ask
+buttons at the top ask the allies for what you need; AI allies answer within seconds
+(energy in full in ~20 s, mass in part). When an AI ally asks, the badge on the economy bar
+turns amber, and its tooltip and the ally's line say how much it asks for.
+
+**Checks.** Games without allies are bit-identical to trunk: `sim-run --ticks 10000
+--hash` `35db8f2bd7a6faf2`, golden pins 0 of 6 changed (rules line 43), 20 1v1 bench games
+identical to the trunk binary. The `pre260` 2v2 games are bit-identical to trunk on 8 seeds, and with sharing off the
+by-need AI plays bit-identically to the Phase 195 rule (10 2v2 games).
+Tests: codec round trip for tags 39 / 40, gift and ask sim tests, the AI need tests, the
+panel test, and save / load with a gift and an ask. UI: `ui-audit` at the baseline. Its one
+clipped finding is the Analysis `it` row, which trunk's binary reports as well.
+`loc-lint --strict` 0. `perf-budget --check` passes (every scene hash equals trunk's).
+Re-approved snapshots: `HUD/{Modern,Classic}/TeamShare` and
+`TeamShareBadge`, us and de, 1920x1080 and 1280x800 (16 files).
+
+**Tools.** `farust team-share-bench` gained the probe (stall and float time per team and
+resource, episodes, help time, by minute and by level, stops, asks, gifts), `--pre260`,
+`--pre260-team 0|1` and `--ask-probe`. `farust ai-tune eval` gained `--teams N` (N per side)
+and the contestant `pre260:LEVEL`.
+
+**Versions.** `RULES_VERSION` 43, `PROTOCOL_VERSION` 35, command tags 39 (`Gift`) and 40
+(`Ask`). `LEGACY_BUILDS` gains rules 42 → `c1d280ab` (renumber on merge). The replay header
+(v11), save (v3, saves are replays) and settings schema are unchanged. The balance sample's
+`base_rules` is 43.
+
+**Not verified.**
+- AI unit gifts and engineers lent to an ally's big build: not built and not measured, so it
+  is unknown whether they help. The command is there for players.
+- Played by a human: the panel and the asks were checked only through the UI audit,
+  snapshots and unit tests, not in a played match.
+- Multiplayer: gifts and asks went through the codec round trip and the lockstep
+  determinism tests, not a game between two machines.
+- Replay size: AI gifts add ~4 200 commands to a 30-minute 4v4 replay and ~370 to a 2v2
+  replay; not measured against the rest of the stream.
+- The observer's read-only panel does not show asks.
+- `tests/ai-bands.txt` was not re-pinned; every band test passed.
+
+**Open points for the owner.**
+1. Was the report about the AI's sharing, the panel, or both? Both were changed.
+2. Sharing by need moves 10–60× more mass and halves the stall while a teammate floats, but
+   does not change the win rate measurably. Keep it as it is, or let the AI also lend
+   engineers or units (not measured yet)?
+3. Should AI asks also make a sound or a chat line for the human teammate? Now only the
+   badge, its tooltip and the panel show them.
+4. A defeated ally's units: the lobby default stays Destroy (stock FA). FAF players may
+   expect Full Share; switch the default?
+
+**Order.** 259 at any time. 260 is done (its AI part landed before 250, behind the
+`ShareBrain::own_spare` feed 250 fills).
 Then 250 (after Phase 206's second pass is merged: both rewrite the same AI files), 255,
 251, 258, 252, 253, 257, 254.
 

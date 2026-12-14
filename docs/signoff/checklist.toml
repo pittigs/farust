@@ -1075,6 +1075,75 @@ state = "open"
 note = ""
 
 [[item]]
+id = "p260-share-panel"
+phase = 260
+faction = "all"
+area = "hud"
+kind = "play"
+look = "The share panel in a team game: one line per ally saying what it stalls on and what it asks for, MASS +n / ENERGY +n gifts and UNITS (n) beside the sliders, ASK: MASS / ASK: ENERGY at the top, the badge turning amber while an AI ally asks. Is it clear whom to help and how? Do AI allies answer your asks fast enough?"
+how = "A 2v2 or 4v4 with AI allies (e.g. SCMP_015). Open the panel (Ctrl+Shift+T or the badge) around minute 8, ask for mass and energy, give a gift, select a few units and press UNITS. Keys while open: G gives, A asks, U gives units."
+scene = ""
+source = "Phase 260, owner report (\"the team sharing is not good done right now\"); What a player sees and does."
+state = "open"
+note = ""
+
+[[item]]
+id = "p260-report-scope"
+phase = 260
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Was the report \"the team sharing is not good done right now\" about how the AI allies share, about the panel and its controls, or both? Phase 260 changed both."
+how = "No scene: see the findings split into AI and panel in the Phase 260 section."
+scene = ""
+options = ["the AI's sharing", "the panel", "both", "something else (say what)"]
+source = "Phase 260, open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p260-ai-units"
+phase = 260
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "AI allies now share mass and energy by need (10-60x more mass, half the stall while a teammate floats) but the win rate did not move. Should AI allies also lend engineers to a big build or hand units to an ally's front? Not built and not measured yet."
+how = "No scene: see the before / after and win-rate tables in the Phase 260 section."
+scene = ""
+options = ["keep resources only", "measure and add engineer lending", "measure and add unit gifts"]
+source = "Phase 260, open points for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p260-ask-signal"
+phase = 260
+faction = "all"
+area = "hud"
+kind = "decision"
+look = "When an AI ally asks for mass or energy, only the share badge (amber), its tooltip and the panel line show it. Should an ask also make a sound or a chat line?"
+how = "Play a team game with AI allies and watch for the amber badge."
+scene = ""
+options = ["badge and panel are enough", "add a sound", "add a chat line", "both"]
+source = "Phase 260, open points for the owner (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p260-defeat-default"
+phase = 260
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "A defeated army's units: the lobby option (Phase 103 Share condition) defaults to Destroy, stock FA's behaviour; Full Share gives units and their income to the strongest ally. Keep Destroy as the default, or switch to Full Share as FAF players may expect?"
+how = "Lobby -> game options -> Share condition."
+scene = ""
+options = ["keep Destroy (stock FA)", "default to Full Share"]
+source = "Phase 260, open points for the owner (4)."
+state = "open"
+note = ""
+
+[[item]]
 id = "p111-gamepad"
 phase = 111
 faction = "all"
