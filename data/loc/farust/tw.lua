@@ -1,4 +1,4 @@
--- farust UI strings: 繁體中文 (tw). Phase 90.
+﻿-- farust UI strings: 繁體中文 (tw). Phase 90.
 -- status: machine-translated
 -- Machine translation (AI model), not yet reviewed by a native speaker. Corrections welcome;
 -- Format: FA strings_db (`key="value"`). Local overrides: $XDG_DATA_HOME/farust/loc/<lang>/*.lua.
@@ -1301,3 +1301,7 @@ ui.replays.col_map="地圖"
 ui.replays.search="搜尋地圖、玩家、陣營、勝者、from:YYYY-MM-DD"
 ui.toast.copied="已複製到剪貼簿"
 ui.toast.saved="設定已儲存並套用"
+ui.hud_finish="HUD 外觀"
+ui.opt.finish_solid="不透明"
+ui.opt.finish_glass="透明"
+ui.opt.finish_frost="霧面"

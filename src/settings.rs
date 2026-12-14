@@ -174,6 +174,48 @@ impl UiTheme {
     }
 }
 
+/// Phase 179: Modern HUD surface finish (`solid`, `liquid-glass` = default,
+/// `frosted-ice`). Classic theme always renders solid. Liquid glass is a
+/// deep-tinted translucent fill with an icy top edge (no backdrop-blur pass);
+/// see `docs/HUD-ISSUES.md` Phase 179 notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudFinish {
+    Solid,
+    #[default]
+    LiquidGlass,
+    FrostedIce,
+}
+
+impl HudFinish {
+    pub const ALL: [HudFinish; 3] = [Self::Solid, Self::LiquidGlass, Self::FrostedIce];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::LiquidGlass => "liquid-glass",
+            Self::FrostedIce => "frosted-ice",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "solid" => Some(Self::Solid),
+            "liquid-glass" | "liquid" | "glass" => Some(Self::LiquidGlass),
+            "frosted-ice" | "frosted" | "ice" => Some(Self::FrostedIce),
+            _ => None,
+        }
+    }
+
+    /// Panel fill / border / top-edge highlight for this finish.
+    pub fn panel_colors(self) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        match self {
+            Self::Solid => ([0.04, 0.06, 0.10, 0.86], [0.30, 0.44, 0.64, 0.95], [0.0, 0.0, 0.0, 0.0]),
+            Self::LiquidGlass => ([0.03, 0.06, 0.09, 0.85], [0.72, 0.88, 1.0, 0.62], [1.0, 1.0, 1.0, 0.34]),
+            Self::FrostedIce => ([0.05, 0.10, 0.14, 0.87], [0.82, 0.94, 1.0, 0.72], [1.0, 1.0, 1.0, 0.48]),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub resolution: (u32, u32),
@@ -197,6 +239,8 @@ pub struct Settings {
     pub card_hotkeys: bool,
     /// Phase 27: UI layout & skin theme (`modern` or `classic`).
     pub ui_theme: UiTheme,
+    /// Phase 179: Modern HUD surface finish (`solid`/`liquid-glass`/`frosted-ice`).
+    pub hud_finish: HudFinish,
     /// Phase 37: localization language code (`us`, `de`, `fr`, ...).
     pub language: String,
     /// Phase 26: lightweight TCP rendezvous + relay server (`HOST:PORT`).
@@ -395,6 +439,7 @@ impl Default for Settings {
             last_host: "127.0.0.1:15000".to_string(),
             card_hotkeys: false,
             ui_theme: UiTheme::Modern,
+            hud_finish: HudFinish::LiquidGlass,
             language: "us".to_string(),
             rendezvous_server: crate::rendezvous::DEFAULT_ADDR.to_string(),
             colorblind: false,
@@ -523,7 +568,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 59] = [
+pub const KEYS: [&str; 60] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -541,6 +586,7 @@ pub const KEYS: [&str; 59] = [
     "last_host",
     "card_hotkeys",
     "ui_theme",
+    "hud_finish",
     "language",
     "rendezvous_server",
     "colorblind",
@@ -735,6 +781,10 @@ impl Settings {
             "last_host" => self.last_host = validate_host_addr(v)?,
             "card_hotkeys" => self.card_hotkeys = parse_bool(v)?,
             "ui_theme" => self.ui_theme = UiTheme::parse(v).ok_or_else(|| format!("'{v}' is not modern/classic"))?,
+            "hud_finish" => {
+                self.hud_finish =
+                    HudFinish::parse(v).ok_or_else(|| format!("'{v}' is not solid/liquid-glass/frosted-ice"))?
+            }
             "language" => self.language = validate_language(v)?,
             "rendezvous_server" => self.rendezvous_server = validate_host_addr(v)?,
             "colorblind" => self.colorblind = parse_bool(v)?,
@@ -830,6 +880,7 @@ impl Settings {
             "last_host" => self.last_host.clone(),
             "card_hotkeys" => b(self.card_hotkeys),
             "ui_theme" => self.ui_theme.key().to_string(),
+            "hud_finish" => self.hud_finish.key().to_string(),
             "language" => self.language.clone(),
             "rendezvous_server" => self.rendezvous_server.clone(),
             "colorblind" => b(self.colorblind),
@@ -1136,6 +1187,7 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     };
     env("FARUST_LANG", &mut |v| validate_language(v).map(|c| s.language = c).is_ok());
     env("FARUST_UI_THEME", &mut |v| UiTheme::parse(v).map(|t| s.ui_theme = t).is_some());
+    env("FARUST_HUD_FINISH", &mut |v| HudFinish::parse(v).map(|t| s.hud_finish = t).is_some());
     env("FARUST_UI_SCALE", &mut |v| UiScale::parse(v).map(|u| s.ui_scale = u).is_some());
     env("FARUST_SHADOWS", &mut |v| ShadowQuality::parse(v).map(|q| s.shadow_quality = q).is_some());
     env("FARUST_WATER", &mut |v| WaterQuality::parse(v).map(|q| s.water_quality = q).is_some());
@@ -1639,6 +1691,11 @@ pub fn ui_theme() -> UiTheme {
     effective().ui_theme
 }
 
+/// Phase 179: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
+pub fn hud_finish() -> HudFinish {
+    effective().hud_finish
+}
+
 /// Active localization language (`FARUST_LANG` env var overrides `settings.ini`, default `"us"`).
 pub fn language() -> String {
     effective().language
@@ -1670,6 +1727,7 @@ mod tests {
             last_host: "192.168.1.20:15400".into(),
             card_hotkeys: true,
             ui_theme: UiTheme::Classic,
+            hud_finish: HudFinish::FrostedIce,
             language: "de".into(),
             rendezvous_server: "relay.example.org:15050".into(),
             colorblind: true,

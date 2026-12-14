@@ -9275,3 +9275,27 @@ Linux CPU prep 4.2 → 3.0 / 14.4 → 10.9 ms. Render only; tests 1226 / 0 / 9.
 5. A rare `render.prep_upload` spike (169 ms once in 400 stutter frames on Windows).
 6. macOS: same baseline once the owner's Mac is ready (FA data copied over; Steam has no Mac
    build of FA).
+
+### Phase 179 — In-match HUD IV: Center Dock + Liquid Glass (implemented 2026-12-14; owner play check open)
+Owner picked mockup **A + Liquid Glass** (`docs/ui-mockups/index.html`, variants A–E) over
+keeping the FA corners. UI/input only: `RULES_VERSION`, protocol and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) unchanged.
+- *Center Dock (Modern only).* `HudLayout::compute_scaled` centres the command cluster
+  (unit view | build card | orders, queue/enh above the card) in the space left of a smaller
+  minimap (120–160 px); the unit view is the dock's left segment, bottom-aligned. Too-narrow
+  windows fall back to the pre-179 Modern corners. Classic keeps the Phase 142 FA layout
+  exactly. Empty dock corners no longer swallow world clicks (`over_hud` test updated).
+- *Liquid Glass finish.* New `settings::HudFinish` (`solid`/`liquid-glass` default/
+  `frosted-ice`; `hud_finish` in `settings.ini`, `FARUST_HUD_FINISH`, Options → Interface →
+  HUD Finish, loc in 11 languages). Modern panels (`HudBufs::panel`, `hud_parity::Draw::panel`)
+  render the deep-tinted translucent fill + icy border + top-edge highlight from
+  `HudFinish::panel_colors`; no backdrop-blur pass (contrast gate: fill kept at ≥ 4.5:1 in
+  `ui-audit`). Classic always solid; custom-faction tints unchanged.
+- *Verified:* `cargo test --release` 1247 passed / 1 flaky (`ranked` tampered-report, passes
+  alone) / 9 ignored; `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` clean;
+  `farust loc-lint --strict` 0; `farust ui-audit` counts identical to the Phase 170 baseline
+  (clipped 248, contrast 78, overlap 94, pseudo 42, small_target 120, untranslated 2171).
+  Snapshot: `docs/phase179/modern_dock_glass_1280x720.png`.
+- *Open:* owner play check (readability over snow/water, dock feel); real backdrop-blur pass
+  and Frosted-Ice brightening are follow-ups if wanted; Phases 180+ from the 2026-12-14 plan
+  (top-strip slimming, right-rail collapse, U-35 font chain) not yet done.

@@ -1,4 +1,4 @@
--- farust UI strings: 한국어 (kr). Phase 90.
+﻿-- farust UI strings: 한국어 (kr). Phase 90.
 -- status: machine-translated
 -- Machine translation (AI model), not yet reviewed by a native speaker. Corrections welcome;
 -- Format: FA strings_db (`key="value"`). Local overrides: $XDG_DATA_HOME/farust/loc/<lang>/*.lua.
@@ -1301,3 +1301,7 @@ ui.replays.col_map="맵"
 ui.replays.search="맵, 플레이어, 진영, 승자, from:YYYY-MM-DD 검색"
 ui.toast.copied="클립보드에 복사됨"
 ui.toast.saved="설정이 저장 및 적용됨"
+ui.hud_finish="HUD 마감"
+ui.opt.finish_solid="불투명"
+ui.opt.finish_glass="유리"
+ui.opt.finish_frost="서리"

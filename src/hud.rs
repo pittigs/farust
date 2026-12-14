@@ -783,6 +783,9 @@ pub struct HudLayout {
     /// Phase 90 UI scale.
     pub scale: f32,
     pub classic: bool,
+    /// Phase 179: Modern surface finish (Classic always `Solid`).
+    #[allow(dead_code)] // consumed by layout tests / audit; draw path reads `settings::hud_finish`
+    pub finish: crate::settings::HudFinish,
     /// Additional chrome panels (used in `UiTheme::Classic` top-left econ & top-right clock pods).
     pub top_panels: Vec<[f32; 4]>,
     /// Order / system buttons.
@@ -861,6 +864,13 @@ impl HudLayout {
         let clock = [(w - cw - 6.0).max(econ[0] + econ[2] + 8.0), 6.0, cw, clock_h];
         let top_panels = vec![econ, clock];
 
+        // Phase 179: Modern is a centred bottom dock (unit view | build card |
+        // orders) in the space left of a smaller minimap; Classic keeps the
+        // Phase 142 FA corners exactly.
+        let full_w = CARD_W + MARGIN + ORD_W;
+        let has_uv = !classic && (session.unit_view().is_some() || session.selection_grid_groups().len() >= 2);
+        let dock_total = if has_uv { crate::hud_parity::UV_W + MARGIN + full_w } else { full_w };
+        let finish = if classic { crate::settings::HudFinish::Solid } else { crate::settings::hud_finish() };
         let (minimap, dock_x, orders_x, card_x) = if classic {
             // Phase 142: FA minimap frame is ≈204 px (`mini-map-glow_bmp.dds`).
             let mm_size = (h * 0.24).clamp(128.0, 204.0);
@@ -873,10 +883,19 @@ impl HudLayout {
             // Classic FA puts Orders immediately beside the minimap, followed by Build Card.
             (mm, dx, dx, dx + ORD_W + MARGIN)
         } else {
-            let mm_size = (h * 0.24).clamp(128.0, 204.0);
+            let mm_size = (h * 0.22).clamp(120.0, 160.0);
             let mm = [w - mm_size - 12.0, h - mm_size - 12.0, mm_size, mm_size];
-            (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN)
+            let dock_area = (w - mm_size - 12.0 - MARGIN).max(0.0);
+            if dock_total <= dock_area {
+                let dx = MARGIN + ((dock_area - dock_total) * 0.5).max(0.0);
+                let cx = if has_uv { dx + crate::hud_parity::UV_W + MARGIN } else { dx };
+                (mm, dx, cx + CARD_W + MARGIN, cx)
+            } else {
+                // Too narrow for the dock: fall back to the pre-179 Modern corners.
+                (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN)
+            }
         };
+        let queue_x = if has_uv { card_x } else { dock_x };
 
         let econ_row_h = ((econ[3] - 12.0) * 0.5).max(24.0);
         let econ_rows = [
@@ -923,27 +942,32 @@ impl HudLayout {
                 active,
             });
         }
-        let full_w = CARD_W + MARGIN + ORD_W;
         let mut top = card_y;
-        let queue = QueueLayout::compute(session, dock_x, top, full_w);
+        let queue = QueueLayout::compute(session, queue_x, top, full_w);
         if let Some(q) = &queue {
             top = q.panel[1];
         }
-        let enh = EnhLayout::compute(session, dock_x, top, full_w);
+        let enh = EnhLayout::compute(session, queue_x, top, full_w);
         if let Some(e) = &enh {
             top = e.panel[1];
         }
-        let cluster = [dock_x, top, full_w, h - MARGIN - top];
+        let cluster_w = if classic { full_w } else { dock_total };
+        let cluster = [dock_x, top, cluster_w, h - MARGIN - top];
         let timeline = session.replay_progress().map(|(_, fin)| {
             let bms = session.replay_bookmarks();
             if classic {
                 TimelineLayout::compute_classic(w, h, dock_x + full_w, dock_x, top, bms, fin)
             } else {
-                TimelineLayout::compute(w, h, minimap, dock_x + full_w, card_y, bms, fin)
+                TimelineLayout::compute(w, h, minimap, dock_x + cluster_w, card_y, bms, fin)
             }
         });
 
-        let uv_rect = crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]));
+        let uv_rect = if has_uv {
+            // Phase 179: unit view is the dock's left segment, bottom-aligned.
+            [dock_x, h - MARGIN - crate::hud_parity::UV_H, crate::hud_parity::UV_W, crate::hud_parity::UV_H]
+        } else {
+            crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]))
+        };
         let unit_view = crate::hud_parity::UnitViewLayout::compute(session, uv_rect);
         // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
         let observer_w =
@@ -993,6 +1017,7 @@ impl HudLayout {
             height: h,
             scale,
             classic,
+            finish,
             top_panels,
             buttons,
             minimap,
@@ -2684,8 +2709,13 @@ impl HudBufs<'_> {
                 self.outline(r, 1.5, p.border_outer);
             }
         } else {
-            self.bg(r, [0.04, 0.06, 0.10, 0.86]);
-            self.outline(r, 1.2, [0.30, 0.44, 0.64, 0.95]);
+            // Phase 179: Modern finish (solid / liquid-glass / frosted-ice).
+            let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
+            self.bg(r, fill);
+            self.outline(r, 1.2, brd);
+            if hi[3] > 0.0 {
+                self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+            }
         }
     }
     fn text(&mut self, x: f32, y: f32, scale: f32, s: &str, c: [f32; 4]) {
@@ -4516,8 +4546,15 @@ mod tests {
         assert_eq!(layout.hit_test_button(t1[0] + 2.0, t1[1] + 2.0), Some(HudAction::CardTab(1)));
         let (t2, _) = layout.card.tabs[1];
         assert_eq!(layout.hit_test_button(t2[0] + 2.0, t2[1] + 2.0), None, "empty tab is inert");
-        assert!(layout.over_hud(layout.cluster[0] + 2.0, layout.cluster[1] + 2.0));
+        // Phase 179: the dock's top-left corner above the unit view is empty
+        // chrome and must not swallow clicks; the card panel itself does.
+        assert!(layout.over_hud(layout.card.panel[0] + 2.0, layout.card.panel[1] + 2.0));
+        assert!(!layout.over_hud(layout.cluster[0] + 2.0, layout.cluster[1] + 2.0));
         assert!(!layout.over_hud(640.0, 300.0));
+        // Phase 179 dock: unit view is left of the card, finish is glass (Modern).
+        let uv = layout.unit_view.as_ref().expect("ACU unit view in dock");
+        assert!(uv.panel[0] + uv.panel[2] <= layout.card.panel[0] + 0.5);
+        assert_eq!(layout.finish, crate::settings::HudFinish::LiquidGlass);
         assert!(layout.queue.is_none() && layout.enh.is_none());
         // Everything fits on screen.
         for b in &layout.buttons {
@@ -5008,8 +5045,10 @@ mod tests {
                             )
                         };
                         if *name == "player" {
-                            // In a replay the unit view sits above the timeline (classic).
-                            if l.unit_view.is_some() {
+                            // Classic: in a replay the unit view sits above the timeline.
+                            // Phase 179 Modern: the unit view stays in the dock (already
+                            // in `panels`) and the timeline sits above the dock.
+                            if l.classic && l.unit_view.is_some() {
                                 panels.retain(|(n, _)| n != "unit view");
                                 let r = crate::hud_parity::unit_view_rect(
                                     l.width,

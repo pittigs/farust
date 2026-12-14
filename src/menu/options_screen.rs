@@ -110,6 +110,7 @@ impl OptTab {
                 R::PanelSymbols,
                 R::BattlefieldSymbols,
                 R::UiTheme,
+                R::HudFinish,
                 R::Language,
                 R::DefaultFaction,
                 R::RecordReplays,
@@ -188,6 +189,8 @@ pub enum OptRow {
     UiScale,
     MouseSwap,
     UiTheme,
+    /// Phase 179: Modern HUD surface finish.
+    HudFinish,
     Language,
     DefaultFaction,
     RecordReplays,
@@ -277,6 +280,7 @@ impl OptRow {
             R::UiScale => "ui_scale",
             R::MouseSwap => "mouse_swap",
             R::UiTheme => "ui_theme",
+            R::HudFinish => "hud_finish",
             R::Language => "language",
             R::DefaultFaction => "default_faction",
             R::RecordReplays => "record_replays",
@@ -328,6 +332,7 @@ impl OptRow {
             | R::SteamAppId
             | R::UiScale
             | R::UiTheme
+            | R::HudFinish
             | R::Language
             | R::DefaultFaction => RowKind::Cycle,
             R::Gamma => RowKind::Slider(settings::GAMMA_MIN_X100, settings::GAMMA_MAX_X100, 1),
@@ -423,6 +428,7 @@ impl OptRow {
             R::UiScale => ("ui.ui_scale", "UI Scale"),
             R::MouseSwap => ("ui.mouse_swap", "Swap Mouse Buttons"),
             R::UiTheme => ("ui.ui_theme", "UI Theme"),
+            R::HudFinish => ("ui.hud_finish", "HUD Finish"),
             R::Language => ("ui.language", "Language"),
             R::DefaultFaction => ("ui.default_faction", "Default Faction"),
             R::RecordReplays => ("ui.opt.record_replays", "Record Replays"),
@@ -738,6 +744,10 @@ impl MenuState {
                 let i = UiTheme::ALL.iter().position(|t| *t == d.ui_theme).unwrap_or(0);
                 d.ui_theme = UiTheme::ALL[(i + 1) % UiTheme::ALL.len()];
             }
+            OptRow::HudFinish => {
+                let i = settings::HudFinish::ALL.iter().position(|t| *t == d.hud_finish).unwrap_or(0);
+                d.hud_finish = settings::HudFinish::ALL[(i + 1) % settings::HudFinish::ALL.len()];
+            }
             OptRow::Language => {
                 let langs = crate::loc::available_languages();
                 let i = langs.iter().position(|(c, _)| c == &d.language).unwrap_or(0);
@@ -1013,6 +1023,11 @@ impl MenuState {
                     OptRow::UiTheme => match d.ui_theme {
                         settings::UiTheme::Modern => tr("ui.opt.theme_modern", "MODERN"),
                         settings::UiTheme::Classic => tr("ui.opt.theme_classic", "CLASSIC"),
+                    },
+                    OptRow::HudFinish => match d.hud_finish {
+                        settings::HudFinish::Solid => tr("ui.opt.finish_solid", "SOLID"),
+                        settings::HudFinish::LiquidGlass => tr("ui.opt.finish_glass", "LIQUID GLASS"),
+                        settings::HudFinish::FrostedIce => tr("ui.opt.finish_frost", "FROSTED ICE"),
                     },
                     OptRow::Language => crate::loc::language_display_name(lang),
                     OptRow::DefaultFaction => faction_label(d.default_faction),

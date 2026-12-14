@@ -149,8 +149,13 @@ impl Draw<'_> {
                 self.outline([r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0], 1.0, p.border_inner);
             }
             None => {
-                self.bg(r, [0.04, 0.06, 0.10, 0.88]);
-                self.outline(r, 1.2, [0.30, 0.44, 0.64, 0.95]);
+                // Phase 179: Modern finish (solid / liquid-glass / frosted-ice).
+                let (fill, brd, hi) = crate::settings::hud_finish().panel_colors();
+                self.bg(r, fill);
+                self.outline(r, 1.2, brd);
+                if hi[3] > 0.0 {
+                    self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
+                }
             }
         }
     }
