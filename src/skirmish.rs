@@ -1278,7 +1278,16 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      the target and on the way), else on remembered eco; mobile anti-air in the land army
 ///      while the enemy flies; T2 / T3 air factory upgrades. Changes every game with one of
 ///      those AIs.
-pub const RULES_VERSION: u32 = 42;
+/// 43 = Phase 260 team sharing by need: `Command::Gift` moves stored mass / energy to an ally
+///      now (clamped to what is stored and to the ally's room, never destroying resources),
+///      `Command::Ask` opens an army's request for a resource, answered once allies gave the
+///      amount (shares and gifts count; open asks are hashed while any is open); the hard /
+///      normal AI (and what builds on them) shares by need: every think it gives each ally
+///      the part of its shortfall its own spare covers, and asks while it is short and an
+///      ally has spare (profile knob `team_need`; Phase 195's percentage rule otherwise).
+///      Games without allies, and team games where nobody gifts or asks, simulate exactly
+///      as rules 42.
+pub const RULES_VERSION: u32 = 43;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -4036,6 +4045,19 @@ pub enum Command {
         to: ArmyId,
         resource: u8,
         pct: u8,
+    },
+    /// Phase 260: give ally `to` up to `mass` / `energy` (milli) from storage now (FA
+    /// `GiveResourcesToPlayer`); clamped to what is stored and to the room the ally has.
+    Gift {
+        to: ArmyId,
+        mass: i64,
+        energy: i64,
+    },
+    /// Phase 260: ask allies for `amount` (milli) of `resource`; 0 withdraws the ask. One
+    /// open ask per army and resource; it closes once allies gave the amount.
+    Ask {
+        resource: u8,
+        amount: i64,
     },
 }
 
@@ -8183,6 +8205,8 @@ impl Skirmish {
             }
             Command::GiveUnits { units, to } => self.give_units(army, &units, to) > 0,
             Command::SetShare { to, resource, pct } => self.apply_set_share(army, to, resource, pct),
+            Command::Gift { to, mass, energy } => self.apply_gift(army, to, [mass, energy]),
+            Command::Ask { resource, amount } => self.apply_ask(army, resource, amount),
             Command::MoveWaypoint { units, index, x, y } => {
                 let p = self.clamp_cmd(x, y);
                 let mut any = false;
@@ -9114,6 +9138,12 @@ impl Skirmish {
                     let give = share.min(room).max(0);
                     *cur += give;
                     left -= give;
+                    // Phase 260 telemetry (not hashed).
+                    let ov = &mut self.team_shares.overflow_in;
+                    if ov.len() <= ai {
+                        ov.resize(ai + 1, [0, 0]);
+                    }
+                    ov[ai][usize::from(!is_mass)] += give;
                 }
             }
         }

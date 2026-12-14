@@ -850,7 +850,7 @@ impl PendingOrderTracker {
                 self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
             }
             // Phase 195: the team-share panel shows the setting itself; no unit to acknowledge.
-            Command::SetShare { .. } => {}
+            Command::SetShare { .. } | Command::Gift { .. } | Command::Ask { .. } => {}
             Command::Mutate { units, .. }
             | Command::Deploy { units, .. }
             | Command::SwapHardpoint { units, .. }
