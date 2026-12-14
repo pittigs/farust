@@ -18250,3 +18250,78 @@ snapshot is not byte-stable even trunk against trunk (strategic zoom), so it pro
   samples, spread over dozens of call sites); Phase 139 ground contact
   (`sample_terrain_mesh_height`, ~19 % of the render_crowd frame: up to nine samples per unit
   per frame, also for units that did not move).
+
+### Shader backend compatibility (done 2026-12-14)
+
+Branch `t3/gl-shader-compat`, presentation only. Trigger: the Phase 217 follow-up found that the
+VFX shader does not translate to GLSL, so wgpu's GL backend had no effects pipeline.
+
+**Measured.** `shader_compat::tests::every_shader_translates_to_every_backend` takes every WGSL
+source the renderer builds (32 variants: shadow receiver off / on, FA build looks off / on, the
+water reflection passes) and validates and translates each with naga 24.0.0 (the one wgpu 24
+uses) and wgpu's writer options per backend. `FARUST_SHADER_TABLE=1` prints the full table.
+Trunk `620af834`:
+
+| shaders | SPIR-V 1.0 (Vulkan) | HLSL 5.1 (D3D12, FXC) | MSL 2.1 (Metal) | GLSL ES 3.00 | GLSL ES 3.10 | GLSL 3.30 | GLSL 4.50 |
+|---|---|---|---|---|---|---|---|
+| scene, sky, legacy water, legacy bubble shield, bloom, tonemap, FXAA, HUD, menus, terrain ×4, decals ×2, water, wakes, shore waves, FA bubble shield (19) | ok | ok | ok | ok | ok | ok | ok |
+| VFX / particle render | ok | ok | ok | **error** → ok | **error** → ok | **error** → ok | **error** → ok |
+| units ×4, unit water reflections ×4, shadow casters, phase shell (10, skinned) | ok | ok | ok | n/a ¹ | ok | n/a ¹ | ok |
+| GPU particles, GPU culling (compute) | ok | ok | ok | n/a ² | ok | n/a ² | ok |
+
+¹ The bone matrices are a vertex-stage storage buffer; GLSL ES 3.00 / GLSL 3.30 have none.
+² Compute needs GLSL ES 3.10 / 4.30; both pipelines are created only with
+`DownlevelFlags::COMPUTE_SHADERS` (CPU particles / CPU culling otherwise).
+
+**Fixed.** The VFX shader sampled each sprite page with the clamp and the repeat sampler; GLSL
+has only combined image samplers (naga: "A image was used with multiple samplers"). Bindings
+5 / 6 now hold the same two page views and are read only with the repeat sampler, 1 / 4 only
+with the clamp one. No shader hash is pinned for VFX; the three pinned shaders
+(`shader.*_shadows_off`) are unchanged. The test stays: any new failing cell fails it, an
+`EXPECTED` cell that starts to translate fails it too, and
+`inventory_covers_every_shader_module_call_site` counts the `ShaderSource::Wgsl` call sites per
+file, so a new shader must join the list.
+
+**Same pixels on Vulkan** (`FARUST_FIXED_TIME=1`, trunk binary against the branch, RTX 5080):
+weapon-fire lines of the four FA factions, death strips UEL0201 / URL0402 / XSL0303, UEF and
+Cybran nukes at 80 and 700 m, six content projectile strips (21 frames). The scene area is
+identical; the only differences are the HUD strip y 32–54 (UEF / Aeon lines) and 6–13 px of
+Δ ≤ 9 in the 700 m nuke frames, and two trunk runs differ in the same places (HUD; 7–9 px). A
+probe build drawing the repeat path magenta changes all four weapon-fire lines (28 k–319 k px),
+so these frames do draw through the new bindings.
+
+**Executed on GL** (`WGPU_BACKEND=gl`, headless offscreen frames only, no window):
+- Mesa 26.3.2 Intel Arrow Lake (EGL surfaceless, GL 4.6 core → GLSL 4.50) and llvmpipe (EGL
+  on Wayland): the trunk binary panics creating `vfx_pipeline` (`play --snapshot`,
+  `weapon-fire snapshot`); the branch renders. On Intel: `play --snapshot`, the 21 frames
+  above and `shield-fx snapshot` (6 frames, personal shields = the skinned phase shell): mean
+  absolute difference to the Vulkan frames 0.21–0.30 of 255; the GPU particle self-test passes
+  (compute particles on). llvmpipe `play --snapshot`: 0.47.
+- NVIDIA 620.85 (EGL) hands wgpu a GL 3.3 core context; wgpu 24's own indirect-draw validation
+  compute shader cannot be written for GLSL 3.30, so `request_device` fails inside wgpu
+  ("Parent device is lost") before any farust shader is built, trunk and branch alike. Not
+  fixable here (wgpu always builds that pipeline on native); the same GPU has Vulkan.
+- Not run: a GLES 3.0 / 3.1 context (Mesa gives wgpu desktop GL 4.6), D3D12 / FXC and Metal:
+  HLSL and MSL are only translated by naga, not compiled by a driver.
+
+**What an adapter without the requirements does today.** Every device is requested with
+`Limits::default()` (WebGPU defaults: 8192² textures, 256 array layers, 8 storage buffers per
+stage, 128 MiB storage bindings, compute 256 invocations) and no required feature
+(`TIMESTAMP_QUERY` only when offered). Fallbacks exist for GPU particles
+(`gpu_particles::supported`, CPU pool), GPU culling (`CullSupport::of`, CPU culling), MSAA 4×
+(`hdr_msaa4_supported`) and GPU timings. Below the default limits (every GLES 3.0 / WebGL2-class
+adapter: no storage buffers) `request_device` fails and the game exits at startup with "failed
+to request GPU device"; that is also where the skinned shaders could not translate. A GLES 3.1
+adapter without vertex-stage storage buffers (`DownlevelFlags::VERTEX_STORAGE` missing) would
+create the device and then fail creating the unit pipelines (derived from wgpu, not run).
+Supporting such adapters means bones in a texture plus lower requested limits: a separate
+decision, not needed for any machine farust targets today.
+
+**Checks.** `cargo test --release --no-fail-fast` 1 656 passed, 1 failed
+(`net::broadcast::…twenty_relay_observers…`, load; passes alone), 22 ignored; `effects sprites
+--check` 0 dropped; `weapon-fire parity --check` uef 92 / 92, aeon 76 / 76, cybran 91 / 91,
+seraphim 69 / 69; `death-fx parity --check` 372 / 372; `shield-fx parity --check` 30 / 30;
+`sim-run --ticks 10000 --hash` 35db8f2bd7a6faf2, `RULES_VERSION` 40. Perf gate, `taskset -c 0`,
+4 alternating pairs at load 93–107: branch PASS 4 / 4, trunk 3 / 4 (sim_battle load +28 %);
+frame ms means trunk → branch sim_battle 1.167 → 1.160, render_crowd 1.108 → 1.103,
+content_factions 0.927 → 0.928, menu_shell 4.521 → 4.548.
