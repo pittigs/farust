@@ -2,16 +2,38 @@
 //!
 //! Runs only for profiles with `air_ctl` (1: on water maps, 2: everywhere) / `drops > 0`;
 //! older profiles — and `air_ctl = 1` on land maps — keep the Phase 19 air cover and strikes.
+//!
+//! Phase 205 (`air_war`, a share of the army's mobile mass): the air control on every map,
+//! opened only once the land army can hold the first wave, air factories by income, an air
+//! scout, interceptors only while the enemy flies, strike aircraft within the share and
+//! bomber targets chosen by the anti-air that covers them.
 
 use super::*;
 
 /// Smallest bomber wing that flies a run / gunship group that raids.
 const BOMB_WING: usize = 3;
 const GUN_WING: usize = 3;
+/// Phase 205: from this air share on the air war opens at two thirds of attack strength and
+/// the first air factory goes before further expansion; below it (normal, a light air war)
+/// at full attack strength, in the build order's own place (keeps normal below hard).
+pub(super) const AIR_WAR_FULL: i64 = 15;
+/// Phase 205: under the air war two planes make a wing (FA's early bomber pairs).
+const WAR_WING: usize = 2;
 /// Ticks a bomber run may chase one target before it is re-picked.
 const RUN_TICKS: u64 = 900;
 /// Ticks a drop may wait for its passengers before it is called off.
 const BOARD_TICKS: u64 = 600;
+/// Phase 205: the air war opens at the latest here (12 min) even if the land army never
+/// reached attack strength.
+const AIR_OPEN_TICK: u64 = 7_200;
+/// Phase 205: mass income (per second) of the air share one air factory spends.
+const AIR_FAC_MASS: i64 = 8;
+/// Phase 205: most air factories the share asks for.
+const AIR_FAC_MAX: i64 = 4;
+/// Phase 205: ticks before a lost air scout is replaced.
+const AIR_SCOUT_WAIT: u64 = 1_800;
+/// Phase 205: most bombers + gunships kept.
+const STRIKE_MAX: usize = 16;
 
 /// Phase 80 air and drop state.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -30,6 +52,16 @@ pub(super) struct AirOps {
     pub raids: u32,
     /// Air control in effect this think (`air_ctl` resolved for the map).
     pub on: bool,
+    /// Phase 205: the air war is open (the land army reached attack strength once, the
+    /// enemy flew, or [`AIR_OPEN_TICK`] passed) and the tick it opened.
+    pub open: Option<u64>,
+    /// Phase 205: the air scout, when it was lost, and its route.
+    pub scout: Option<UnitId>,
+    pub scout_lost: u64,
+    pub route: Vec<(i64, i64)>,
+    pub route_idx: usize,
+    /// Phase 205: remembered-eco cell the bomber wing raids when no target is in sight.
+    pub bomb_cell: Option<(i64, i64)>,
 }
 
 /// One transport drop: board → fly → unload.
@@ -134,6 +166,11 @@ impl Smart {
             }
         };
         let count = |t: Task| self.tasks.values().filter(|x| **x == t).count();
+        let war = v.p.air_war > 0;
+        // Phase 205: one air scout as soon as an air factory stands, replaced after a while.
+        if war && let Some(s) = self.air_scout_pick(v, fac) {
+            return Some(s);
+        }
         let fighters = self.task_units(v, Task::AirDef);
         let my_aa: i64 = fighters.iter().map(|u| ai_threat::unit_power(u).aa as i64).sum();
         if self.enemy_air_seen > 0 && my_aa * 3 < self.enemy_air_seen as i64 * 4 {
@@ -157,13 +194,19 @@ impl Smart {
                 return Some(t);
             }
         }
-        if fighters.len() < if v.p.micro { 4 } else { 3 } {
+        // Phase 205: no standing fighter screen while the enemy does not fly.
+        if !war && fighters.len() < if v.p.micro { 4 } else { 3 } {
             return best(0, false).or_else(|| best(1, false));
         }
         let (bombers, gunships) = (count(Task::Bomber), count(Task::Gunship));
-        if bombers + gunships < 12 {
+        if war && (bombers + gunships >= STRIKE_MAX || !self.air_share_left(v, bombers + gunships)) {
+            return None;
+        }
+        if war || bombers + gunships < 12 {
             let fleet = self.fleet.enemy.is_some_and(|(.., t)| v.tick < t + 1_800);
-            let gun = gunships < bombers && by.contains_key(&2);
+            // Phase 205: a full bomber wing first (alternating from the first plane split a
+            // few early planes into two classes that never reached a wing).
+            let gun = gunships < bombers && by.contains_key(&2) && (!war || bombers >= WAR_WING);
             return if gun { best(2, false) } else { best(1, fleet) }.or_else(|| best(1, false));
         }
         None
@@ -230,7 +273,8 @@ impl Smart {
         let tick = v.tick;
         let p = v.p;
         let bombers = self.task_units(v, Task::Bomber);
-        if bombers.len() < BOMB_WING {
+        let wing = if p.air_war > 0 { WAR_WING } else { BOMB_WING };
+        if bombers.len() < wing {
             self.air.bomb = None;
             let ids: Vec<UnitId> = bombers
                 .iter()
@@ -243,6 +287,7 @@ impl Smart {
             return;
         }
         let power: i64 = bombers.iter().map(|u| ai_threat::unit_power(u).surface as i64).sum();
+        let war = p.air_war > 0;
         let alive = |id: UnitId| v.w.unit(id).is_some_and(|u| u.alive && !v.w.are_allies(self.army, u.army));
         if self.air.bomb.is_some_and(|(id, t)| !alive(id) || tick > t + RUN_TICKS) {
             self.air.bomb = None;
@@ -259,15 +304,40 @@ impl Smart {
                     if bombers.len() >= 6 { 2_000 } else { 0 }
                 } else if k.naval && fleet {
                     k.power.surface as i64 / 2
+                } else if war && k.role == Role::Engineer {
+                    // Phase 205: engineers are the softest eco target.
+                    k.eco as i64 * 3
                 } else if k.structure {
-                    k.eco as i64
+                    let mut val = k.eco as i64;
+                    if war {
+                        if k.role == Role::Extractor {
+                            val *= 2;
+                        }
+                        // Isolated: at most one other known enemy structure within 25 m.
+                        let near = v
+                            .contacts
+                            .iter()
+                            .filter(|o| o.structure && o.id != k.id && d2(o.pos, k.pos) <= sq(25 * U))
+                            .count();
+                        if near <= 1 {
+                            val += val / 2;
+                        }
+                    }
+                    val
                 } else {
                     0
                 };
                 if val <= 0 {
                     continue;
                 }
-                let aa = tm.sum(&tm.anti_air, k.pos, 30 * U);
+                let mut aa = tm.sum(&tm.anti_air, k.pos, 30 * U);
+                // Phase 205: flak on the way counts too (a third and two thirds of the route).
+                if war {
+                    for f in [1, 2] {
+                        let pt = (v.start.0 + (k.pos.0 - v.start.0) * f / 3, v.start.1 + (k.pos.1 - v.start.1) * f / 3);
+                        aa += tm.sum(&tm.anti_air, pt, 25 * U);
+                    }
+                }
                 if aa * 100 > power * 50 {
                     continue;
                 }
@@ -278,6 +348,9 @@ impl Smart {
             }
             self.air.bomb = best.map(|b| (b.1, tick));
             self.air.runs += u32::from(self.air.bomb.is_some());
+            if self.air.bomb.is_some() {
+                self.air.bomb_cell = None;
+            }
         }
         match self.air.bomb {
             Some((target, _)) => {
@@ -292,6 +365,25 @@ impl Smart {
                 if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target, queue: false }) {
                     self.mark(&ids, tick);
                 }
+            }
+            None if p.air_war > 0 => {
+                // Phase 205: nothing in sight — raid remembered eco without flak (the wing
+                // finds its targets there), else fly home.
+                let c = centroid(&bombers).unwrap_or(v.start);
+                if self.air.bomb_cell.is_some_and(|t| d2(c, t) <= sq(18 * U)) {
+                    self.air.bomb_cell = None;
+                }
+                if self.air.bomb_cell.is_none() {
+                    self.air.bomb_cell = self.raid_cell(v, power, c);
+                    self.air.runs += u32::from(self.air.bomb_cell.is_some());
+                }
+                let (goal, mode) = match self.air.bomb_cell {
+                    Some(t) => (t, 0),
+                    None => (v.start, 1),
+                };
+                let ids: Vec<UnitId> =
+                    bombers.iter().filter(|u| self.needs(u, goal, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
+                self.push_group(out, ids, goal, mode, tick);
             }
             None => {
                 let ids: Vec<UnitId> = bombers
@@ -308,7 +400,8 @@ impl Smart {
         let tick = v.tick;
         let p = v.p;
         let guns = self.task_units(v, Task::Gunship);
-        if guns.len() < GUN_WING {
+        let wing = if p.air_war > 0 { WAR_WING } else { GUN_WING };
+        if guns.len() < wing {
             self.air.gun = None;
             let ids: Vec<UnitId> = guns
                 .iter()
@@ -368,6 +461,180 @@ impl Smart {
         let ids: Vec<UnitId> =
             guns.iter().filter(|u| self.needs(u, goal, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
         self.push_group(out, ids, goal, mode, tick);
+    }
+
+    /// Phase 205: the remembered enemy eco cell a strike wing of `power` at `from` raids
+    /// when nothing is in sight: no anti-air at it or on the way above half the wing's
+    /// power, no defences above 60 %; outlying eco first.
+    fn raid_cell(&self, v: &View, power: i64, from: (i64, i64)) -> Option<(i64, i64)> {
+        let tm = self.tm();
+        let enemy = v.focus.map(|f| f.1);
+        let mut best: Option<(i64, (i64, i64))> = None;
+        for i in 0..tm.len() {
+            let eco = tm.eco[i] as i64;
+            if eco <= 0 {
+                continue;
+            }
+            let pt = tm.center(i);
+            let mut aa = tm.sum(&tm.anti_air, pt, 30 * U);
+            for f in [1, 2] {
+                let mid = (from.0 + (pt.0 - from.0) * f / 3, from.1 + (pt.1 - from.1) * f / 3);
+                aa += tm.sum(&tm.anti_air, mid, 25 * U);
+            }
+            if aa * 100 > power * 50 || tm.defense[i] as i64 * 100 > power * 60 {
+                continue;
+            }
+            let score = eco * 1_000 / (dist(from, pt) / U + 64) + enemy.map(|e| dist(pt, e) / U).unwrap_or(0) - aa;
+            if best.is_none_or(|(bs, bp)| score > bs || (score == bs && pt < bp)) {
+                best = Some((score, pt));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Phase 205: opens the air war once the land army first reached two thirds of attack
+    /// strength (`min_attack_power`, all of it for a light air war: its first wave can be
+    /// held), launched a push, the enemy flew, or [`AIR_OPEN_TICK`] passed. Latched.
+    pub(super) fn air_war_gate(&mut self, v: &View) {
+        if self.air.open.is_some() {
+            return;
+        }
+        let land: i64 = v
+            .combat
+            .iter()
+            .filter(|u| matches!(self.tasks.get(&u.id), Some(Task::Army | Task::Guard)))
+            .map(|u| ai_threat::unit_power(u).surface as i64)
+            .sum();
+        if self.behaviour.attacks > 0
+            || land * 3 >= v.p.min_attack_power * if v.p.air_war >= AIR_WAR_FULL { 2 } else { 3 }
+            || self.enemy_air_seen > 0
+            || v.tick >= AIR_OPEN_TICK
+        {
+            self.air.open = Some(v.tick);
+        }
+    }
+
+    /// Phase 205: air factories the share asks for (0 while the air war is closed).
+    pub(super) fn air_war_factories(&self, inc: i64, p: &Profile) -> u32 {
+        if self.air.open.is_none() {
+            return 0;
+        }
+        (1 + inc * p.air_war / 100 / AIR_FAC_MASS).clamp(1, AIR_FAC_MAX) as u32
+    }
+
+    /// Phase 205: whether combat aircraft stay inside the profile's share of the army's
+    /// mobile mass (the first wing is always allowed).
+    fn air_share_left(&self, v: &View, strike: usize) -> bool {
+        if strike < BOMB_WING {
+            return true;
+        }
+        let cat = v.w.catalog();
+        let (mut air, mut land) = (0i64, 0i64);
+        for u in &v.combat {
+            let m = cat.get(&u.type_id).map(|t| t.cost_mass).unwrap_or(0);
+            if u.domain == NavDomain::Air {
+                if u.role != Role::Experimental {
+                    air += m;
+                }
+            } else {
+                land += m;
+            }
+        }
+        air * 100 < v.p.air_war * (air + land)
+    }
+
+    /// Own unarmed aircraft that are not transports (air scouts).
+    fn air_scouts<'a>(&self, v: &View<'a>) -> Vec<&'a Unit> {
+        let cat = v.w.catalog();
+        v.w.units()
+            .filter(|u| {
+                u.army == self.army
+                    && u.alive
+                    && u.domain == NavDomain::Air
+                    && u.role == Role::Mobile
+                    && u.weapons.is_empty()
+                    && u.drone_of.is_none()
+                    && cat.get(&u.type_id).is_some_and(|t| t.ext.transport.is_none())
+            })
+            .collect()
+    }
+
+    /// Phase 205: the air scout type to build now, if one is due.
+    fn air_scout_pick(&self, v: &View, fac: &Unit) -> Option<String> {
+        if !self.air_scouts(v).is_empty() || (self.air.scout_lost > 0 && v.tick < self.air.scout_lost + AIR_SCOUT_WAIT)
+        {
+            return None;
+        }
+        let queued = v.factories.iter().any(|f| {
+            f.build.as_ref().is_some_and(|b| {
+                v.w.catalog().get(&b.unit_type).is_some_and(|t| t.domain == NavDomain::Air && t.weapons.is_empty())
+            })
+        });
+        if queued {
+            return None;
+        }
+        producible(v.w, v.f, fac, &v.f.air_units)
+            .into_iter()
+            .filter(|t| {
+                t.domain == NavDomain::Air
+                    && t.role == Role::Mobile
+                    && t.weapons.is_empty()
+                    && t.ext.transport.is_none()
+                    && t.tier <= fac.tier.min(3)
+            })
+            .max_by_key(|t| (t.tier, std::cmp::Reverse(t.id.clone())))
+            .map(|t| t.id.clone())
+    }
+
+    /// Phase 205: the air scout flies the enemy bases first, then the enemy's likely
+    /// expansions (mass points far from our start, nearest the enemy first), around again
+    /// with a fresh route when it is done.
+    pub(super) fn plan_air_scout(&mut self, v: &View, out: &mut Out) {
+        let tick = v.tick;
+        if let Some(id) = self.air.scout
+            && !v.w.unit(id).is_some_and(|u| u.alive && u.army == self.army)
+        {
+            self.air.scout = None;
+            self.air.scout_lost = tick.max(1);
+            self.air.route.clear();
+            self.air.route_idx = 0;
+        }
+        let scouts = self.air_scouts(v);
+        let Some(s) = scouts.iter().min_by_key(|u| u.id) else { return };
+        self.air.scout = Some(s.id);
+        if self.air.route_idx >= self.air.route.len() {
+            let mut route: Vec<(i64, i64)> = Vec::new();
+            if let Some((_, fs)) = v.focus {
+                route.push(fs);
+            }
+            for &(_, es) in &v.enemy_starts {
+                if !route.contains(&es) {
+                    route.push(es);
+                }
+            }
+            let anchor = v.focus.map(|f| f.1).unwrap_or(v.start);
+            let mut pts: Vec<(i64, i64)> =
+                v.w.mass_points().iter().copied().filter(|&m| d2(m, v.start) > sq(120 * U)).collect();
+            pts.sort_by_key(|&m| (d2(m, anchor), m));
+            route.extend(pts.into_iter().step_by(2).take(10));
+            if route.is_empty() {
+                route.push(v.start);
+            }
+            self.air.route = route;
+            self.air.route_idx = 0;
+        }
+        if !out.room() || self.recent(s.id, tick, 30) {
+            return;
+        }
+        let wp = self.air.route[self.air.route_idx];
+        let arrived = d2(pos(s), wp) <= sq(20 * U);
+        if arrived {
+            self.air.route_idx += 1;
+        }
+        if arrived || s.orders.is_empty() {
+            let wp = self.air.route.get(self.air.route_idx).copied().unwrap_or(v.start);
+            self.push_group(out, vec![s.id], wp, 1, tick);
+        }
     }
 
     /// Phase 80 transport drops (island maps, [`Smart::land_locked`]): an idle

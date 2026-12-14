@@ -1268,7 +1268,17 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      reclaims a T1 generator that touches no adjacency partner once T2 / T3 power carries
 ///      the drain; in a mass stall no more T1 generators are under way at once than the mass
 ///      income feeds. Changes every game with one of those AIs.
-pub const RULES_VERSION: u32 = 41;
+/// 42 = Phase 205 AI air war (AI only, no sim rule changed): `normal` (`air_war` 10) and the
+///      tuned hard and what builds on it (Nemesis, Fortress; `air_war` 20) fight in the air on
+///      every map: the first air factory once the land army reaches two thirds of attack
+///      strength (or the enemy flies, or 12 minutes pass), ahead of further expansion; more
+///      air factories with income; an air scout; interceptors only while the enemy flies;
+///      bombers and gunships within a share of the army's mobile mass, bombers in pairs on
+///      engineers, extractors and isolated structures their wing outguns the anti-air of (at
+///      the target and on the way), else on remembered eco; mobile anti-air in the land army
+///      while the enemy flies; T2 / T3 air factory upgrades. Changes every game with one of
+///      those AIs.
+pub const RULES_VERSION: u32 = 42;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
