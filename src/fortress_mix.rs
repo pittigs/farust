@@ -129,7 +129,7 @@ fn mobile(t: &UnitType) -> bool {
     !t.role.is_structure() && t.speed_per_tick > 0
 }
 
-fn only_aa(t: &UnitType) -> bool {
+pub fn only_aa(t: &UnitType) -> bool {
     t.weapons.iter().any(|w| w.anti_air) && !t.weapons.iter().any(|w| w.anti_surface)
 }
 

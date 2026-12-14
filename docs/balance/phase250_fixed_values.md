@@ -1,0 +1,167 @@
+# Phase 250 — fixed values in the skirmish AI
+
+The owner (2026-12-14): "please dont set anything fix, fix means scripted and predictable so it
+should adjust how much air is needed and so on", and "do a check if there are any fixed values
+which should not be fixed".
+
+This table sorts the AI's literals and profile knobs into two kinds:
+
+- **Decides behaviour.** The value says how much of something the AI builds, or when it starts.
+  These are shares, caps, income gates, minute gates and fixed bonuses.
+- **Not a decision.** Geometry, memory lengths, think and command budgets, map-reading
+  thresholds, units of measure, and tool and probe settings.
+
+Every row that decides behaviour names where it lives and what it decides. It also names the
+phase that moves it onto the need model: either Phase 250 (done here) or a later phase of
+arc AK.
+
+**Scope.** "Moved" holds only for profiles with `need` on: normal, hard, Nemesis and Fortress.
+The old value stays in the code and still decides for profiles with `need` off. Those are
+`hard52`, `hard19`, the stand-ins, the adaptive floor, Legacy and easy, plus every `pre250:`
+contestant. They are benchmarks and are bit-identical on purpose.
+
+## Counts
+
+| | values |
+| --- | --- |
+| decides behaviour | 92 |
+| — moved onto the need model in Phase 250 | 40 |
+| — left, for Phase 251 (air and land follow the game) | 6 |
+| — left, for Phase 252 (army groups) | 14 |
+| — left, for Phase 253 (commander) | 2 |
+| — left, for Phase 255 (economy under stall, payback) | 16 |
+| — left, for Phase 256 / 257 (fortress, siege) | 7 |
+| — left, for Phase 258 (defence for every level) | 1 |
+| — left, no phase yet (strategic weapons and tech gates) | 6 |
+| not a decision (kept fixed on purpose) | about 120 (listed by kind below) |
+
+The need model has its own weights, 56 per set in three sets. They are data in
+`data/ai/needs.weights`, so they are not fixed values in the sense above. `ai-tune eval`
+tunes them with `needs:FILE:CONTESTANT`. Each one is a gain on something measured in the game
+(mass seen, killed and spent; the map; the income), not an amount or a time.
+
+## Moved onto the need model (Phase 250)
+
+| value (trunk) | where | what it decided | now |
+| --- | --- | --- | --- |
+| `max_land_fac` 8 | profile | most land factories | land factories follow the land, siege and mobile-AA shares of the income (`need_factories`) |
+| `fac_per_income` 3 | profile | one land factory per 3 mass/s | same |
+| float: +1 land factory up to `max_land_fac` + 2 | `compute_wants` (Phase 155) | factories on a mass float | +1 factory for the group of arms (land / air / naval) furthest below its share |
+| `air_war` 20 (hard) / 10 (normal) | profile | air share of the income, in % | the air and fighter shares of the split |
+| `AIR_FAC_MASS` 8 | `air.rs` | mass/s one air factory spends | each factory's measured output (`fac_rate`) |
+| `AIR_FAC_MAX` 4 | `air.rs` | most air factories | no cap |
+| `AIR_OPEN_TICK` 7 200 (12 min) | `air.rs` | latest opening of the air war | no minute gate: air opens when the split first asks for an air factory |
+| attack strength × 2/3 | `air_war_gate` | air war opens once the land army could attack | same as above |
+| `air_income` 14 | profile, `compute_wants` | income gate of the first air factory (no air war) | the payback rule: a new factory must repay its mass within `fac_payback_s` |
+| second air factory at 45 mass/s | `compute_wants` | income gate | the air share |
+| `STRIKE_MAX` 16 | `air.rs` | most bombers and gunships | no cap; strike aircraft are built while the air arm is short of its share |
+| 12 strikers without the air war | `air_ctl_choice` | cap | same |
+| `AIR_WAR_FULL` 15 → first air factory jumps the queue | `pick_job_any` | build order | weight `air_first` |
+| naval yard from 10 mass/s and 2 land factories; second at 30 mass/s | `compute_wants` | income gates | the navy share; navy only with a sea lane to an enemy (`naval_reach`) |
+| `naval_income` 8, `naval_fac_income` 15, `max_naval_fac` 3 | profile, `navy_wants` | naval factory counts | navy share (`need_factories`) |
+| island air: from 8 mass/s, 2 + income/30 factories, at most 4 | `compute_wants` | air on maps without a land route | `air_unreachable` weight: air need when no enemy start is reachable by land |
+| 16 ships | `naval_choice` | cap per naval factory path | navy arm short of its share |
+| `FLEET_CAP` 30 | `navy.rs` | cap on the fleet | same |
+| `pd_income` 10 / 8 / 5 | profile, `compute_wants` | income gate of the first point defence | defence share (`need_wants`: as many more as the arm's spending is short of its share) |
+| point defence cap 5 (tech) / 2 | `compute_wants` | cap | no cap |
+| +1 point defence per 300 hit peak while attacked | `compute_wants` | reaction | `def_hit` weight, fading with `hit_fade_s` |
+| turtle: +2 + income/20 point defence, at most 10 | `compute_wants` | turtle walls | Fortress weight set (`def_vs_land`, `def_hit`, `base_def`) |
+| static AA once any enemy air was seen, from 3 mass/s | `compute_wants` | gate | anti-air share from the enemy strike and fighter mass seen |
+| static AA 1 + air seen / 250, at most 5 (tech) / 1 | `compute_wants` | count, cap | the static part (`aa_static`) of the anti-air share |
+| shield: turtle from 15 / 35 mass/s, tech from 30 / 60 | `compute_wants` | income gates | the shield part of the defence share, from the enemy artillery and air seen (`shield_vs_siege`, `shield_vs_air`) |
+| react shield: from 20 mass/s, enemy artillery ≥ 25 DPS or air > 300, second at 50 | `compute_wants` | thresholds | same |
+| +30 artillery weight once 250 defence was seen | `land_choice` | composition bonus | siege arm from the defence and artillery seen (`siege_vs_def`, `siege_vs_siege`) |
+| Phase 155 counter-battery curve | `land_choice` | composition bonus | same |
+| +40 mobile AA weight once any enemy air was seen | `land_choice` | composition bonus | anti-air arm |
+| AA on seen air (intel) | `intel_wants` | static AA by sighting | anti-air arm (intel still reports the sightings) |
+| `fortress.share_early` 12 % | Fortress profile | defence share of the income, early | defence + static AA share of the split |
+| `fortress.share_mid` 35 % | Fortress profile | defence share, mid game | same |
+| `fortress.share_attacked` +15 | Fortress profile | while attacked | `def_hit` (Fortress set 400) |
+| `fortress.share_calm` −10 | Fortress profile | while quiet | the fading of `def_hit`, and the seen land army fading |
+| `fortress.early_tick` 3 000, `mid_tick` 9 000 | Fortress profile | minute gates of those shares | none |
+| `fortress.support_aa` 10 % | Fortress profile | mobile AA in the army | the anti-air arm |
+| `fortress.support_arty` 15 % | Fortress profile | artillery in the army | the siege arm |
+| `fortress.support_shield` 8 % | Fortress profile | mobile shields in the army | the shield part of the defence share × `mobile_shield` |
+| turtle support curves (Phase 206b: AA 10–30 % with air, shields with artillery) | `fort_support_pick` | composition | the anti-air and siege arms |
+| fixed land factory order land → air → naval | `pick_job_any` | which factory goes up first | the factory furthest below its want goes first (this was a plain bug under the split: the naval yard never came) |
+
+## Left for later phases
+
+| value | where | what it decides | phase |
+| --- | --- | --- | --- |
+| `BOMB_WING` 3, `WAR_WING` 2, `GUN_WING` 3 | `air.rs` | smallest wing that flies | 252 (group sizes; they are minimums, not caps, so Phase 250 left them) |
+| `RUN_TICKS` 900 | `air.rs` | how long a bomber run chases one target | 251 (bomber returns) |
+| bomber target values (engineer × 3, extractor × 2, isolated + ½, ACU from 6 bombers) | `plan_bombers` | target choice | 251 (target by returns; see the bomber note below) |
+| bomber AA screen (AA ≤ ½ of the wing's power) | `plan_bombers` | target choice | 251 |
+| `AIR_SCOUT_WAIT` 1 800 | `air.rs` | replace a lost air scout | 251 |
+| `drops` / `drop_size` 6 | profile | transport drops | 251 |
+| `attack_ratio` 110, `retreat_ratio` 180 | profile | attack and retreat | 252 |
+| `min_attack_power` 900, `wave_units`, `wave_grow` | profile | first wave | 252 |
+| `hurt_pct` 25, `defend_urgent` 80 | profile | retreat and defend | 252 |
+| `guards` 5, `ISLAND_LAND_GUARDS` 12 | profile, `skirmish_ai.rs` | base guards | 252 |
+| `raids` 1, `raid_start` 2 400 / `RAID_START` | profile | raids, minute gate | 252 |
+| `exp_escort` 8, `exp_retreat` 35 | profile | experimental escort and retreat | 252 |
+| `mex_danger` 180 | profile | extractor sites given up near threat | 252 |
+| `fleet_power` 600 | profile | fleet sortie strength | 252 |
+| `ACU_LEASH` 60 m, `ACU_MEX_RANGE` | `skirmish_ai.rs` | how far the commander plays | 253 |
+| no commander upgrade at all; `fortress.acu_upgrade_income` 20 | Fortress | ACU upgrade gate | 253 |
+| `energy_margin` 110, `energy_ratio` 5, `max_pgen_batch` 4 | profile | power building | 255 |
+| `eng_base` 4, `eng_max` 14, `eng_parallel` 3 | profile | engineer counts | 255 |
+| `mex_upgrade_income` 14, `mex_parallel` 1, `mex_t3_income` 35 | profile | extractor upgrades | 255 |
+| `fac_t2_income` 15, `fac_t3_income` 35 | profile | factory tech gates | 255 (251 for air tiers) |
+| `STALL_TICKS` 1 200, `stall_expand` | `skirmish_ai.rs` | stall handling | 255 |
+| `POWER_*` (afford 120 s, assists 6, engineers 2 / income 50 / max 6, T1 tech 10, tech factories 2) | `skirmish_ai.rs` | power tech | 255 |
+| `PACE_AFTER` 2 400, `PACE_MEX` 4 | `skirmish_ai.rs` | opening pace | 255 |
+| `power_t1_cap` 20 | profile | power before tech | 255 |
+| `arty` / `arty_income` 250 (Fortress 180), `ARTY_MAX_COST` | profile, `strategic.rs` | heavy artillery gate | 257 |
+| `fortress.firebase_income` 30, `firebase_max` 4, `firebase_threat` 400 | Fortress | firebases | 257 |
+| `fortress.push_power` 2 200, `push_ratio` 150, `push_cooldown` 1 200 | Fortress | Fortress pushes | 256 |
+| `fortress.crew_tick` 2 400, `crew_per_income` 12, `crew_max` 10 | Fortress | repair crew | 256 |
+| Fortress T3 AA at 15 min, TMD at 12 min | `fortress.rs` | minute gates | 256 |
+| point defence against land spam | — | (the split does not raise defence for a land rush; see below) | 258 |
+| `exp_income` 100, `exp_max` 3, `EXP_MAX_COST` | profile, `strategic.rs` | experimentals | no phase yet |
+| `nuke_income` 200, `NUKE_*`, `SILO_FULL` | profile, `strategic.rs` | nukes | no phase yet |
+| `smd_tick` 21 000 (Fortress 15 000), `SMD_PERIOD` | profile, `strategic.rs` | anti-nuke minute gate | no phase yet |
+| radar from 6 mass/s, mass storage from 18 | `compute_wants` | tech gates | no phase yet |
+| TML from 35 mass/s (micro + tech) | `compute_wants` | gate | no phase yet |
+| `team_share_pct` 25 | profile | team share | done by Phase 260 (`team_need`) for profiles with it on |
+
+**Point defence against land spam.** Phase 250 does not raise point defence against a land
+rush. Every weight that did so cost 15–20 points against `pre250:hard`:
+
+| weights | score against `pre250:hard`, 80 games |
+| --- | --- |
+| `def_vs_ratio` 150 | 41 % |
+| `def_hit` 300 | 40 % |
+| `base_def` 40, `def_vs_land` 100, `def_vs_ratio` 300 | 41 % |
+| shipped | 56–66 % |
+
+The reason is that static defence loses mass against a land army in this engine. The hard set
+therefore builds point defence only where its base was hit lately (`def_hit`). PLAN Phase 258
+("being outgunned on an approach raises the defence need there") is where this belongs.
+
+## Not a decision (kept fixed on purpose)
+
+| kind | examples |
+| --- | --- |
+| units and indices | `U`, `ROLES`, `SEEN_*`, `DIR`, `KNOBS` |
+| geometry | `DEFEND_RADIUS`, `GATHER_DIST`, `ISLAND_REACH`, `EXIT_LANE`, `EXIT_MARGIN`, `POWER_ROW_ANCHORS`, `SHORE_REACH`, `HOME_REACH`, `BOMBARD_REACH`, `RECLAIM_REACH`, build rings (8–16), `POI_MERGE`, `ARRIVE`, `SMALL_MAP`, `SEA_MIN_AREA`, Fortress radii |
+| memory lengths | `FLEET_MEMORY`, `DEATH_MEMORY`, `RESEEN`, `BLIP_STALE`, `STRUCT_MEMORY`, `EXP_MEMORY`, `POWER_STALE`, intel budget windows; the need model's `fade_mobile_s` / `fade_struct_s` are weights |
+| command and think budgets | `think`, `max_cmds`, `reorder`, `JOB_GRACE`, `GOAL_EVERY`, `SWAPS_PER_THINK`, `EXP_RETARGET`, `ISSUE_TIMEOUT`, `RETRY_AFTER`, `BOARD_TICKS` |
+| map reading | sea lane areas, land reach, `POI_MAX`, the need model's contested-mass-point test (within a quarter of the distance) |
+| team sharing hysteresis | `STREAK`, `MIN_HOLD`, `COOLDOWN` (Phase 260) |
+| adaptive and Nemesis | `EVAL_TICKS`, `LEVEL_MAX`, `AVG_SAMPLES`, `TRADE_SAMPLES`, `HISTORY`, `UNCAPPED` |
+| tools and probes | `air_probe`, `intel_probe`, `power_probe`, `respond` sample times and thresholds |
+| bloom fields | `GATE_JOB_GAP`, `NODE_LEAD_PCT`, `E_PER_M`, `DRONES_PER_NODE`, `FRONT_FOE`, `LEASH_PCT`, `INSIDE_PCT`, `GATE_SAVE` (faction rules, Phase 125) |
+| need model bookkeeping | splash impact reach (+2 m), impact window (2 thinks + 3 ticks), forgetting at 5 % of a sighting's mass |
+
+## Variation
+
+These used to be fixed and are now drawn, deterministically (lockstep, replays and saves stay
+exact):
+
+- **A leaning per army.** Each arm's need is multiplied by 1000 ± `lean` (hard 250, normal
+  300). The draw comes from the need model's own generator, seeded from the world seed and
+  the army. The AI's main generator is never touched when `need` is 0.
+- **Close calls by weighted chance.** When arms are within `close` (150 ‰) of the best, the
+  factory's arm is drawn among them, weighted by need. A clear lead is always taken.

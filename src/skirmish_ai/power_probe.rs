@@ -40,6 +40,9 @@ struct ArmyLog {
     build_refused: u64,
     /// Phase 204 (`--layout`): the army's structure boxes per sample.
     layout: Vec<String>,
+    /// Phase 250: wall time of this army's `think` calls (ns) and the ticks they ran.
+    think_ns: u128,
+    ticks: u64,
 }
 
 fn teams_by_axis(map: &MapContext, n: usize) -> Vec<u8> {
@@ -83,8 +86,11 @@ fn play(
     let mut logs = vec![ArmyLog::default(); n];
     let samples: Vec<u64> = SAMPLE_MIN.iter().map(|m| m * 60 * TICK_HZ).filter(|t| *t <= max_ticks).collect();
     while w.tick() < max_ticks && w.result().is_none() {
-        for ai in &mut ais {
+        for (ai, log) in ais.iter_mut().zip(logs.iter_mut()) {
+            let t0 = std::time::Instant::now();
             ai.think(&mut w);
+            log.think_ns += t0.elapsed().as_nanos();
+            log.ticks += 1;
         }
         w.step();
         let tick = w.tick();
@@ -425,6 +431,12 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 log.t1_after_t2
             );
             println!("refused\t{map}\t{s}\t{a}\t{key}\t{}", log.build_refused);
+            // Phase 250: AI cost (wall clock; pin the process to one core to compare).
+            println!(
+                "think\t{map}\t{s}\t{a}\t{key}\ttotal_ms {}\tus_per_tick {:.1}",
+                log.think_ns / 1_000_000,
+                log.think_ns as f64 / 1_000.0 / log.ticks.max(1) as f64
+            );
             for l in &log.layout {
                 println!("box\t{map}\t{s}\t{a}\t{key}\t{l}");
             }

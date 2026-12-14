@@ -33,6 +33,10 @@ exp_escort = 10
 # counter-artillery, TMD, point defence against experimentals); new firebases raise their
 # guns in their own build lane.
 intel = 3
+# Phase 250: the need model with the `fortress` weight set (data/ai/needs.weights): the
+# same split as hard with more weight on static defence and anti-air; the defence budget
+# (fortress.share_*) and the army's support share (fortress.support_*) follow it.
+need = 3
 
 # --- fortress knobs ------------------------------------------------------------------------
 # Ring radii (world units): inner gate and outer firebase on each approach path.

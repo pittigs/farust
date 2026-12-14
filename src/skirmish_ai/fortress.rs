@@ -793,6 +793,9 @@ pub struct Fortress {
     /// Phase 206b: the game-ending plan chosen from scouting, and when.
     pub finisher: Option<Finisher>,
     pub finisher_tick: u64,
+    /// Phase 250: the need model's static share (defence plus the static part of anti-air,
+    /// permille of the income) replacing [`share_pct`]; `None` with `need` off.
+    pub need_share: Option<i64>,
     pub stats: Stats,
     pub log: Vec<String>,
 }
@@ -806,7 +809,10 @@ impl Fortress {
 
     /// Budget (whole mass) the defence may have committed at this point.
     fn budget(&self, c: &Cfg, tick: u64) -> i64 {
-        c.allowance + self.income_acc / SCALE * share_pct(c, tick, self.last_hit) / 100
+        match self.need_share {
+            Some(s) => c.allowance + self.income_acc / SCALE * s / 1_000,
+            None => c.allowance + self.income_acc / SCALE * share_pct(c, tick, self.last_hit) / 100,
+        }
     }
 
     fn main_group(&self) -> Option<usize> {
@@ -1064,6 +1070,11 @@ impl Smart {
         let dt = tick.saturating_sub(f.last_tick);
         f.last_tick = tick;
         f.income_acc += v.inc_m.max(0) * dt as i64;
+        // Phase 250: the defence budget follows the need model's split.
+        f.need_share = self.needs.on.then(|| {
+            let n = &self.needs;
+            n.share[needs::DEF] + n.share[needs::AA] * n.w.aa_static / 1_000
+        });
         // Attacks: re-weight the approach they came through, learn uncovered directions.
         if bt.power > 0
             && let Some(hp) = bt.pos
@@ -2491,7 +2502,11 @@ impl Smart {
                 .map(|t| t.id.clone())
         };
         let turtle = self.fort.as_ref().is_some_and(|f| f.turtle);
-        let (aa_pct, shield_pct, arty_pct) = if turtle {
+        let (aa_pct, shield_pct, arty_pct) = if self.needs.on {
+            // Phase 250: anti-air and artillery come from the need model's land arms; mobile
+            // shields hold their part of the shield share.
+            (0, self.needs.shield_part * self.needs.w.mobile_shield / 10_000, 0)
+        } else if turtle {
             // Phase 206b: the support shares follow what the scouts saw — anti-air with the
             // enemy air force (10 % at first sight, up to 30 %), mobile shields against
             // enemy artillery, artillery only as a siege tool against seen defences (none

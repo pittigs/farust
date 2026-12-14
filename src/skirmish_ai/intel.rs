@@ -616,7 +616,13 @@ impl Smart {
         let (w, f) = (v.w, v.f);
         let inc = v.inc_m_s();
         let tick = v.tick;
-        if self.intel.seen(SEEN_AIR) && self.intel.since(SEEN_AIR, tick) < 3_000 && has(w, &f.anti_air) && inc >= 3 {
+        // Phase 250: with the need model the anti-air arm decides (it follows the air seen).
+        if !self.needs.on
+            && self.intel.seen(SEEN_AIR)
+            && self.intel.since(SEEN_AIR, tick) < 3_000
+            && has(w, &f.anti_air)
+            && inc >= 3
+        {
             v.want.aa = v.want.aa.max(1 + u32::from(lvl >= 2 && inc >= 20));
         }
         if self.intel.seen(SEEN_TML) && has(w, &f.tac_defense) && inc >= 10 {

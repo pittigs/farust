@@ -1356,7 +1356,15 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      firebase's guns their own build lane. Phase 206b turtles the Fortress (perimeter first,
 ///      answers by scouted threat, no T1 artillery bonus once enemy defences are seen, endgame
 ///      by scouting). Changes every game with one of those AIs.
-pub const RULES_VERSION: u32 = 45;
+/// 46 = Phase 250 need model (AI only, no sim rule changed): normal, hard, Nemesis and the
+///      Fortress split their mass income across land, air, anti-air, static defence, siege,
+///      navy, economy and tech by need (enemy mass seen, fading; the returns of their own
+///      spending; the map; the income) instead of fixed shares, caps and income or minute
+///      gates; factory counts, unit choice and static wants follow the split; a seeded
+///      leaning per army; factories go up in order of how far each kind is below its want.
+///      Easy, the benchmarks, stand-ins, the adaptive floor and Legacy are unchanged.
+///      Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 46;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

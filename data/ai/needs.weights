@@ -1,0 +1,106 @@
+# Phase 250: the need model's weights (src/skirmish_ai/needs.rs).
+#
+# One section per weight set; the profile knob `need` picks it (1 hard, 2 normal, 3 fortress).
+# Every set starts from the first section's values and lists what it changes. Needs and
+# shares are permille, times seconds. These are data for self-play tuning (`farust ai-tune`),
+# not behaviour fixed in code: what the AI builds comes out of the need of each arm, which
+# moves with what the army saw of the enemy, what its own spending returned, the map and the
+# income. Embedded at build time and part of the net handshake's AI digest.
+
+[hard]
+# --- what every arm starts from (before anything is seen) ---
+base_land = 500
+base_air = 150
+base_aa = 0
+base_def = 0
+base_siege = 30
+base_navy = 200
+base_eco = 200
+base_tech = 50
+# --- what the enemy seen asks for: need per enemy share of the mass seen (permille) ---
+land_vs_land = 300
+# outnumbered on the ground: the enemy land army seen against the own (land, siege, defence)
+land_vs_ratio = 300
+# evidence (mass) the outnumbered ratio starts from: own and enemy ground armies weigh this much more
+ratio_prior = 300
+land_vs_siege = 200
+# more land where many mass points lie between the armies (share of the map's points)
+land_contested = 150
+# land need kept when no enemy start is reachable by land
+land_unreachable = 100
+def_vs_land = 0
+def_vs_ratio = 0
+# static defence while the base was hit lately (fades with hit_fade_s)
+def_hit = 100
+hit_fade_s = 90
+aa_vs_air = 1500
+aa_vs_fighter = 400
+siege_vs_def = 1200
+siege_vs_siege = 300
+navy_vs_navy = 800
+air_vs_navy = 200
+# air when land does not reach; air on far maps (distance against the map diagonal)
+air_unreachable = 400
+air_far = 600
+# air need against the anti-air seen: share of anti-air in the mass seen, against a prior
+# worth prior_mass of evidence while little is known
+air_aa_gain = 3000
+prior_aa = 150
+prior_mass = 2000
+# air need against the anti-air seen per own aircraft mass (spent lately or standing)
+air_aa_ratio = 800
+# economy: free mass points
+eco_free = 200
+# --- memory of what was seen (half-lives) ---
+fade_mobile_s = 120
+fade_struct_s = 600
+# --- returns: need times (killed / spent), softened and bounded ---
+returns_gain = 500
+returns_prior = 1500
+returns_min = 500
+returns_max = 2000
+# --- variation: leaning per arm drawn at match start (+-), close-call margin ---
+lean = 250
+close = 150
+# --- turning shares into factories and units ---
+# one more factory once the budget above the standing factories fills this part of one
+fac_fill = 500
+# factory capacity kept above the budget (factories idle between orders)
+fac_slack = 1300
+# more factory capacity per outnumbered (the stall then gives the factories more of the mass)
+fac_press = 1000
+# a new factory only once its arms' spare budget would pay its own mass back within this
+fac_payback_s = 60
+# growth room of the army when its arms compare their recent spending (seconds of income),
+# and how long spending is remembered (half-life)
+army_pad_s = 20
+flow_half_s = 120
+# part of the anti-air arm built as structures, and as fighters when an air factory stands
+aa_static = 300
+aa_fighter = 400
+# part of the defence arm held in shields, by the artillery and aircraft seen
+shield_vs_siege = 600
+shield_vs_air = 300
+# part of the shield share held as mobile shields in the land army (Fortress support)
+mobile_shield = 0
+# the first air factory goes before further expansion once the split asks for one (1 = yes)
+air_first = 1
+
+[normal]
+base_air = 100
+air_first = 0
+lean = 300
+fac_slack = 1100
+
+[fortress]
+base_land = 450
+base_def = 250
+base_siege = 60
+def_vs_land = 400
+def_hit = 400
+aa_vs_air = 2000
+aa_static = 600
+siege_vs_def = 1500
+shield_vs_siege = 800
+shield_vs_air = 500
+mobile_shield = 300

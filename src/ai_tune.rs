@@ -50,6 +50,12 @@ pub enum Kind {
     /// Phase 206b: `pre206b:<contestant>` — the Fortress as the first Phase 206 pass left it
     /// (before the turtle and adaptation rework); every other level plays unchanged.
     Pre206b(Box<Contestant>),
+    /// Phase 250: `pre250:<contestant>` — that contestant without the need model (its
+    /// rules-45 self).
+    Pre250(Box<Contestant>),
+    /// Phase 250: `needs:<file>:<contestant>` — that contestant's need model with the weights
+    /// of another weight file (the set its profile picks).
+    Needs(Box<Contestant>, Box<crate::skirmish_ai::needs::Weights>),
 }
 
 impl Contestant {
@@ -68,6 +74,18 @@ impl Contestant {
         if let Some(rest) = spec.strip_prefix("pre260:") {
             let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
             return Ok(Self { name: spec.to_string(), kind: Kind::Pre260(Box::new(inner)) });
+        }
+        if let Some(rest) = spec.strip_prefix("pre250:") {
+            let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Pre250(Box::new(inner)) });
+        }
+        if let Some(rest) = spec.strip_prefix("needs:") {
+            let (file, rest) = rest.split_once(':').ok_or("needs:<weight file>:<contestant>")?;
+            let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
+            let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            let set = inner.profile().need.max(1);
+            let w = crate::skirmish_ai::needs::weights_from(&src, set).map_err(|e| format!("{file}: {e}"))?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Needs(Box::new(inner), Box::new(w)) });
         }
         if let Some(rest) = spec.strip_prefix("pre206b:") {
             let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
@@ -123,6 +141,8 @@ impl Contestant {
             Kind::Pre260(c) => c.profile().before_phase260(),
             Kind::Pre206(c) => c.profile().before_phase206(),
             Kind::Pre206b(c) => c.profile(),
+            Kind::Pre250(c) => c.profile().before_phase250(),
+            Kind::Needs(c, _) => c.profile(),
         }
     }
 
@@ -139,6 +159,8 @@ impl Contestant {
             Kind::Pre260(c) => c.ai(army).before_phase260(),
             Kind::Pre206(c) => c.ai(army).before_phase206(),
             Kind::Pre206b(c) => c.ai(army).before_phase206b(),
+            Kind::Pre250(c) => c.ai(army).before_phase250(),
+            Kind::Needs(c, w) => c.ai(army).with_need_weights(**w),
         }
     }
 }
@@ -951,6 +973,10 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     if args.get(2).is_some_and(|a| a == "intel") {
         // Phase 206: the scouting / intel / reaction probe.
         return crate::skirmish_ai::intel_probe::cmd(args, options);
+    }
+    if args.get(2).is_some_and(|a| a == "respond") {
+        // Phase 250: the need model's answers to scripted opponents.
+        return crate::skirmish_ai::respond::cmd(args, options);
     }
     if args.get(2).is_some_and(|a| a == "air") {
         // Phase 205: the air war probe.

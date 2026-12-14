@@ -139,7 +139,12 @@ impl Smart {
     /// weighted against what the enemy fields.
     pub(super) fn fleet_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
         let navy = self.tasks.values().filter(|t| **t == Task::Naval).count();
-        if navy >= FLEET_CAP {
+        // Phase 250: with the need model the navy arm's share decides, not a cap.
+        if self.needs.on {
+            if !self.need_navy_short(v) {
+                return None;
+            }
+        } else if navy >= FLEET_CAP {
             return None;
         }
         let subs = self.fleet.subs_seen > 0 && v.tick < self.fleet.subs_seen + 3 * FLEET_MEMORY;

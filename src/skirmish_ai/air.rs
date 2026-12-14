@@ -173,7 +173,17 @@ impl Smart {
         }
         let fighters = self.task_units(v, Task::AirDef);
         let my_aa: i64 = fighters.iter().map(|u| ai_threat::unit_power(u).aa as i64).sum();
-        if self.enemy_air_seen > 0 && my_aa * 3 < self.enemy_air_seen as i64 * 4 {
+        let need = self.needs.on;
+        // Phase 250 scripted anti-air: no interceptors at level 0, a standing screen by level.
+        let script_aa = (self.script == Some(Script::Aa)).then(|| self.script_level.unwrap_or(2) as usize);
+        if let Some(l) = script_aa
+            && l > 0
+            && fighters.len() < 2 * l
+            && let Some(f) = best(0, false)
+        {
+            return Some(f);
+        }
+        if !need && script_aa != Some(0) && self.enemy_air_seen > 0 && my_aa * 3 < self.enemy_air_seen as i64 * 4 {
             return best(0, false).or_else(|| best(2, false));
         }
         if v.p.drops > 0
@@ -199,10 +209,33 @@ impl Smart {
             return best(0, false).or_else(|| best(1, false));
         }
         let (bombers, gunships) = (count(Task::Bomber), count(Task::Gunship));
-        if war && (bombers + gunships >= STRIKE_MAX || !self.air_share_left(v, bombers + gunships)) {
+        // Phase 250: the need model picks fighters (the anti-air arm) or strike aircraft (the
+        // air arm), whichever is further below its share; neither while both are full and
+        // the mass does not float. No cap on the count.
+        if need {
+            let mut arms = Vec::new();
+            if by.contains_key(&0) {
+                arms.push(needs::AA);
+            }
+            if by.contains_key(&1) || by.contains_key(&2) {
+                arms.push(needs::AIR);
+            }
+            let mut short = self.need_arms_short(v, &arms);
+            if short.is_empty() {
+                if !v.mass_float() {
+                    return None;
+                }
+                short = arms.iter().map(|&a| (a, self.needs.share[a].max(1))).collect();
+            }
+            match self.needs.pick(&short) {
+                Some(needs::AA) => return best(0, false),
+                Some(_) => {}
+                None => return None,
+            }
+        } else if war && (bombers + gunships >= STRIKE_MAX || !self.air_share_left(v, bombers + gunships)) {
             return None;
         }
-        if war || bombers + gunships < 12 {
+        if war || need || bombers + gunships < 12 {
             let fleet = self.fleet.enemy.is_some_and(|(.., t)| v.tick < t + 1_800);
             // Phase 205: a full bomber wing first (alternating from the first plane split a
             // few early planes into two classes that never reached a wing).
@@ -496,7 +529,7 @@ impl Smart {
     /// strength (`min_attack_power`, all of it for a light air war: its first wave can be
     /// held), launched a push, the enemy flew, or [`AIR_OPEN_TICK`] passed. Latched.
     pub(super) fn air_war_gate(&mut self, v: &View) {
-        if self.air.open.is_some() {
+        if self.air.open.is_some() || self.needs.on {
             return;
         }
         let land: i64 = v

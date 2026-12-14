@@ -31,6 +31,10 @@
 # Phase 206: intel 2 (real scouts kept and replaced: two land scouts, one air scout and a
 # second from 20 minutes; an interest list re-scouted by staleness; radar from 4 mass/s,
 # T2 radar from 50 mass/s and omni from 150; anti-air and TMD answers to what was seen).
+# Phase 250: need 1 (the need model with the `hard` weight set of data/ai/needs.weights: the
+# mass income split across land, air, anti-air, static defence, siege and navy by what was
+# seen of the enemy, what the own spending returned and the map; factories, unit choice and
+# the static defence wants follow the split instead of fixed shares, caps and gates).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -108,3 +112,4 @@ power_tech = 1  # hard52 0
 power_site = 1  # hard52 0
 air_war = 20  # hard52 0
 intel = 2  # hard52 0
+need = 1  # hard52 0
