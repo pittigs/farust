@@ -10,6 +10,22 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v44 — current (protocol v35, replay header v11, save v3, settings schema 20)
 
+- **Phase 272: weapon-fire scenes for air, sea and mixed targets** (render tooling only;
+  no rules or protocol change).
+  - `farust weapon-fire snapshot` gained `--scene` kinds for every kind of shot the sim
+    can fire: ground, air and air-to-air, air-to-ground, artillery, tactical missiles,
+    ships and torpedoes, depth charges, shields being hit and missile defence, alongside
+    the existing ground line, `--air`, `--water` and `bomb-snapshot`.
+  - New check `farust weapon-fire coverage [--check]`: every weapon (unit, slot, shot
+    kind) of all seven factions with the scene that shows it. On the owner's install with
+    the content package enabled it lists 434 weapons, all with a scene (UEF 93, Cybran 90,
+    Aeon 77, Seraphim 71, Bloom 38, Lattice 34, Rustborn 31).
+  - One contact sheet per faction under `docs/phase272/`, looked at frame by frame. Two
+    scene faults were found and fixed (a spawned shield never raised its bubble without
+    power; aircraft hung at the top edge of the air scenes). Four findings are open for
+    the owner's look check or decision (content-faction beam pillar, a UEF destroyer's
+    firing glow, missile defence timing, faint Lattice shots); all are listed in
+    `docs/PLAN.md` and as sign-off rows.
 - **Phase 274: server hardening I — connections and limits** (server and client; no
   protocol or rules change, current builds keep working both ways).
   - The rendezvous caps connections (1024 total, 512 per address), serves them with a

@@ -1113,6 +1113,24 @@ pub(crate) fn fire_line_at(
     centre: Option<(i64, i64)>,
     air: bool,
 ) -> Result<(Skirmish, Holds, (i64, i64)), String> {
+    fire_line_scene(cat, map, faction, units, centre, if air { "air" } else { "ground" })
+}
+
+/// Phase 272: [`fire_line_at`] with a named scene. The target follows the scene: a held
+/// interceptor (`air`, `air-to-air`), a tank (`ground`, `air-to-ground`, `artillery`,
+/// `missile`, `shield`), a frigate (`torpedo`, `ship`) or a submarine (`depth-charge`).
+/// The `shield` scene also places the target army's shield generator over its tanks.
+/// Presentation only, like [`fire_line`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fire_line_scene(
+    cat: &Catalog,
+    map: &crate::skirmish::MapContext,
+    faction: &str,
+    units: &[String],
+    centre: Option<(i64, i64)>,
+    scene: &str,
+) -> Result<(Skirmish, Holds, (i64, i64)), String> {
+    let air = scene == "air" || scene == "air-to-air";
     let fi = cat.faction_index(faction).ok_or_else(|| format!("no faction {faction}"))?;
     let fe = cat.faction_index("uef").unwrap_or(0);
     let mut w = Skirmish::on_map(cat.clone(), map, &[(0, fi), (1, fe)], 7)?;
@@ -1136,14 +1154,41 @@ pub(crate) fn fire_line_at(
         let b = (x, centre.1 + d / 2);
         let me = w.spawn_unit(0, ty, a).ok_or_else(|| format!("cannot place {ty}"))?;
         // Phase 214: ships fire at a held UEF frigate (a tank cannot stand in open water).
+        // Phase 272: depth charges fire at a held submarine, the shield scene's tanks sit
+        // under the target army's shield generator.
+        let sub_ty = cat
+            .faction_roster(fe)
+            .into_iter()
+            .find(|u| {
+                u.domain == crate::flowfield::NavDomain::Naval && u.ext.categories.iter().any(|c| c == "SUBMERSIBLE")
+            })
+            .map(|u| u.id.clone());
         let tgt_ty = if air {
             "UEA0102"
-        } else if t.domain == crate::flowfield::NavDomain::Naval {
+        } else if scene == "depth-charge" {
+            sub_ty.as_deref().unwrap_or("UES0103")
+        } else if t.domain == crate::flowfield::NavDomain::Naval || scene == "torpedo" || scene == "ship" {
             "UES0103"
         } else {
             "UEL0201"
         };
         let tgt = w.spawn_unit(1, tgt_ty, b).ok_or("cannot place target")?;
+        if scene == "shield" {
+            // Phase 272: a spawned shield only raises while its army has power (the
+            // shield-fx bench tops the stores up the same way); without this the scene
+            // showed a bare generator and no bubble to be hit.
+            w.bench_set_resources(0, 50_000 * SCALE, 90_000 * SCALE);
+            w.bench_set_resources(1, 50_000 * SCALE, 90_000 * SCALE);
+            let shield_ty = cat.factions.get(fe).map(|f| f.shield.clone()).unwrap_or_default();
+            if !shield_ty.is_empty()
+                && let Some(sg) = w.spawn_unit(1, &shield_ty, (b.0, b.1 - 6 * SCALE))
+            {
+                if let Some(u) = w.bench_unit_mut(sg) {
+                    u.fire_state = FireState::HoldFire;
+                }
+                hold.push((sg, (b.0, b.1 - 6 * SCALE)));
+            }
+        }
         if let Some(u) = w.bench_unit_mut(tgt) {
             // A target no gun kills inside one tick (the hold refills it every tick).
             u.fire_state = FireState::HoldFire;
@@ -1230,6 +1275,125 @@ pub(crate) fn water_centre(map: &crate::skirmish::MapContext, n: usize) -> Optio
     best.map(|(_, (x, z))| ((x * SCALE as f32) as i64, (z * SCALE as f32) as i64))
 }
 
+/// Phase 272: the kind of shot one sim weapon fires, named by the scene that shows it.
+pub fn scene_kind(domain: crate::flowfield::NavDomain, w: &crate::skirmish::WeaponType) -> &'static str {
+    use crate::flowfield::NavDomain;
+    if w.fire.bomb.is_some() {
+        "bomb"
+    } else if w.fire.missile.is_some() {
+        "tactical-missile"
+    } else if w.fire.arty.is_some() {
+        "artillery"
+    } else if w.beam {
+        "beam"
+    } else if w.sub_only {
+        "depth-charge"
+    } else if w.naval_only {
+        "torpedo"
+    } else if domain == NavDomain::Air && w.anti_air && !w.anti_surface {
+        "air-to-air"
+    } else if domain == NavDomain::Air {
+        "air-to-ground"
+    } else if w.anti_air && !w.anti_surface {
+        "anti-air"
+    } else if domain == NavDomain::Naval {
+        "ship-gun"
+    } else if w.kamikaze {
+        "kamikaze"
+    } else {
+        "direct-fire"
+    }
+}
+
+/// Phase 272: the snapshot scene that shows a shot kind (`None` = no scene, a finding).
+pub fn scene_for_kind(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "direct-fire" | "beam" | "kamikaze" => "snapshot (ground line)",
+        "anti-air" => "snapshot --air",
+        "air-to-air" => "snapshot --scene air-to-air",
+        "air-to-ground" => "snapshot --scene air-to-ground",
+        "bomb" => "bomb-snapshot",
+        "artillery" => "snapshot --scene artillery",
+        "tactical-missile" => "snapshot --scene missile",
+        "torpedo" => "snapshot --water --scene torpedo",
+        "depth-charge" => "snapshot --water --scene depth-charge",
+        "ship-gun" => "snapshot --water --scene ship",
+        "missile-defence" => "snapshot --scene missile-defence",
+        "shield-hit" => "snapshot --scene shield",
+        _ => return None,
+    })
+}
+
+/// Phase 272: every weapon the sim can fire, per faction, and the scene that shows it.
+fn cmd_coverage(args: &[String]) -> Result<(), String> {
+    let game_dir = game_dir_arg(args);
+    let mut mod_list = crate::mods::active()?;
+    if let Some(dir) = flag(args, "--content") {
+        mod_list.push(crate::mods::Mod::load_dir(Path::new(&dir))?);
+    }
+    let cat = Catalog::load_with_mods(&game_dir, &mod_list)?;
+    let want: Vec<String> = flag(args, "--factions")
+        .map(|s| s.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect())
+        .unwrap_or_else(|| {
+            ["uef", "cybran", "aeon", "seraphim", "bloom", "lattice", "rustborn"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        });
+    let mut out = String::new();
+    let mut uncovered: Vec<String> = Vec::new();
+    let (mut tot, mut tot_cov) = (0usize, 0usize);
+    for key in &want {
+        let Some(fi) = cat.faction_index(key) else {
+            out.push_str(&format!("{key}: faction not in catalog (content not enabled?)\n"));
+            uncovered.push(format!("{key}: faction missing"));
+            continue;
+        };
+        let (mut n, mut cov) = (0usize, 0usize);
+        out.push_str(&format!("== {key} ==\n"));
+        for t in cat.faction_roster(fi) {
+            for (i, w) in t.weapons.iter().enumerate() {
+                let kind = scene_kind(t.domain, w);
+                let slot = if w.bp_slot != NO_BP_SLOT { w.bp_slot } else { u8::try_from(i).unwrap_or(NO_BP_SLOT) };
+                let scene = scene_for_kind(kind);
+                n += 1;
+                match scene {
+                    Some(s) => {
+                        cov += 1;
+                        out.push_str(&format!("{} slot {} {} [{}] -> {}\n", t.id, slot, w.label, kind, s));
+                    }
+                    None => {
+                        out.push_str(&format!("{} slot {} {} [{}] -> NO SCENE\n", t.id, slot, w.label, kind));
+                        uncovered.push(format!("{key} {} slot {} {} [{}]", t.id, slot, w.label, kind));
+                    }
+                }
+            }
+            if t.ext.intercept_tactical || t.ext.intercept_strategic {
+                n += 1;
+                cov += 1;
+                out.push_str(&format!(
+                    "{} intercept {} [missile-defence] -> {}\n",
+                    t.id,
+                    if t.ext.intercept_strategic { "strategic" } else { "tactical" },
+                    scene_for_kind("missile-defence").unwrap_or("NO SCENE")
+                ));
+            }
+        }
+        out.push_str(&format!("{key}: {cov}/{n} weapons with a scene\n"));
+        tot += n;
+        tot_cov += cov;
+    }
+    out.push_str(&format!("total: {tot_cov}/{tot} weapons with a scene; {} without\n", tot - tot_cov));
+    print!("{out}");
+    if let Some(path) = flag(args, "--out") {
+        std::fs::write(&path, &out).map_err(|e| format!("{path}: {e}"))?;
+    }
+    if args.iter().any(|a| a == "--check") && !uncovered.is_empty() {
+        return Err(format!("weapon-fire coverage: {} without a scene:\n{}", uncovered.len(), uncovered.join("\n")));
+    }
+    Ok(())
+}
+
 fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     let game_dir = game_dir_arg(args);
     let faction = flag(args, "--faction").unwrap_or_else(|| "cybran".into()).to_ascii_lowercase();
@@ -1251,8 +1415,13 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     let cat = Catalog::load(&game_dir)?;
     let map = crate::skirmish::MapContext::load(&game_dir, &map_id)?;
     let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &cat);
+    // Phase 272: `--scene KIND` picks the target kind (see [`fire_line_scene`]); the sea
+    // scenes put the line on open water unless a centre is given.
+    let scene = flag(args, "--scene")
+        .unwrap_or_else(|| if args.iter().any(|a| a == "--air") { "air".into() } else { "ground".into() });
+    let sea_scene = matches!(scene.as_str(), "torpedo" | "depth-charge" | "ship");
     // Phase 214: `--water` puts the line on open water (ships), `--centre X,Z` (m) anywhere.
-    let at = if args.iter().any(|a| a == "--water") {
+    let at = if args.iter().any(|a| a == "--water") || sea_scene {
         Some(water_centre(&map, units.len()).ok_or_else(|| format!("{map_id}: no open water for the line"))?)
     } else {
         flag(args, "--centre").and_then(|s| {
@@ -1261,8 +1430,63 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
             Some((m(x)?, m(z)?))
         })
     };
-    let air = args.iter().any(|a| a == "--air");
-    let (mut w, hold, centre) = fire_line_at(&cat, &map, &faction, &units, at, air)?;
+    // Phase 272: missile defence is staged the other way round — the faction's tactical
+    // missile launcher (army 0) fires at held tanks while the `--units` defences (army 1)
+    // stand over them and intercept.
+    let defence_units: Vec<String> = if scene == "missile-defence" { units.clone() } else { Vec::new() };
+    let line_units: Vec<String> = if scene == "missile-defence" {
+        let fi = cat.faction_index(&faction).ok_or_else(|| format!("no faction {faction}"))?;
+        let launcher = cat.factions.get(fi).map(|f| f.tac_missile.clone()).unwrap_or_default();
+        if launcher.is_empty() {
+            return Err(format!("{faction}: no tactical missile launcher for the missile-defence scene"));
+        }
+        vec![launcher]
+    } else {
+        units.clone()
+    };
+    let (mut w, mut hold, centre) = fire_line_scene(&cat, &map, &faction, &line_units, at, &scene)?;
+    if scene == "missile-defence" {
+        let targets: Vec<(i64, i64)> =
+            hold.iter().filter(|&&(id, _)| w.unit(id).is_some_and(|u| u.army == 1)).map(|&(_, p)| p).collect();
+        for (i, du) in defence_units.iter().enumerate() {
+            let Some(&(tx, tz)) = targets.get(i % targets.len().max(1)) else { break };
+            let pos = (tx, tz - 5 * SCALE);
+            if let Some(id) = w.spawn_unit(1, du, pos) {
+                if let Some(u) = w.bench_unit_mut(id) {
+                    u.fire_state = FireState::HoldFire;
+                }
+                hold.push((id, pos));
+            }
+        }
+        w.rebuild_spatial();
+    }
+    if matches!(scene.as_str(), "shield" | "missile-defence") {
+        // Phase 272: power and storage out of view for both armies (the Phase 220
+        // shield bench's staging): a shield's upkeep and a silo's missile build draw
+        // on income, not only on the topped-up stores.
+        for army in 0..2u8 {
+            for (k, ty) in ["UEB1301", "UEB1301", "UEB1106", "UEB1105", "UEB1105"].iter().enumerate() {
+                let pos = (centre.0 + (k as i64 - 2) * 12 * SCALE, centre.1 - 90 * SCALE + i64::from(army) * 8 * SCALE);
+                let _ = w.spawn_unit(army, ty, pos);
+            }
+        }
+        w.rebuild_spatial();
+    }
+    // Phase 272: a tactical launcher fires only on a launch order, and only once it has
+    // built a missile; the missile-defence scene re-issues the order at its target.
+    let md_pairs: Vec<(u32, (i64, i64))> = if scene == "missile-defence" {
+        let target = hold.iter().find(|&&(id, _)| w.unit(id).is_some_and(|u| u.army == 1)).map(|&(_, p)| p);
+        match target {
+            Some(t) => hold
+                .iter()
+                .filter(|&&(id, _)| w.unit(id).is_some_and(|u| u.army == 0))
+                .map(|&(id, _)| (id, t))
+                .collect(),
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     let face = |w: &Skirmish, id: u32| -> Option<(i64, i64)> {
         let me = w.unit(id)?;
         w.units()
@@ -1272,9 +1496,21 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     };
     let step = |w: &mut Skirmish| {
         w.step();
+        if matches!(scene.as_str(), "shield" | "missile-defence") {
+            // Keep the scene's armies powered: a shield only raises and a tactical
+            // launcher only builds its missiles while its army has stores (see
+            // `fire_line_scene`).
+            w.bench_set_resources(0, 50_000 * SCALE, 90_000 * SCALE);
+            w.bench_set_resources(1, 50_000 * SCALE, 90_000 * SCALE);
+        }
         for &(id, pos) in &hold {
             let f = face(w, id);
             w.bench_hold(id, pos, f, true);
+        }
+        for &(unit, p) in &md_pairs {
+            // After the hold (which clears orders): launch at the held target; the
+            // order is refused until a missile is built, so it is re-issued each tick.
+            w.issue(0, crate::skirmish::Command::LaunchMissile { unit, x: p.0, y: p.1 });
         }
     };
     for _ in 0..warmup {
@@ -1292,6 +1528,11 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
         let mut cam = crate::play::initial_army_camera(&s.world, &map.scmap, 0, aspect);
         let (cx, cz) = (centre.0 as f32 / SCALE as f32, centre.1 as f32 / SCALE as f32);
         cam.target = [cx, crate::play::sample_terrain_y(&map.scmap, cx, cz), cz];
+        if matches!(scene.as_str(), "air" | "air-to-air" | "air-to-ground") {
+            // Phase 272: held aircraft fly ~18 m up; a ground-level camera centre put
+            // them at the top edge of the frame, out of the shot.
+            cam.target[1] += 9.0;
+        }
         cam.distance = distance;
         cam.pitch = pitch;
         cam.yaw = 0.0;
@@ -1311,7 +1552,8 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
         )?;
         paths.push(path);
     }
-    let strip = out.join(format!("{faction}_fire_{tag}.png"));
+    let strip =
+        out.join(format!("{faction}_fire_{}_{tag}.png", flag(args, "--scene").unwrap_or_else(|| "line".into())));
     compose(&paths, &strip)?;
     for p in &paths {
         let _ = std::fs::remove_file(p);
@@ -1526,12 +1768,15 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         // Phase 259: bombs against FA (release point, fall, string, damage per pass).
         Some("bombs") => crate::bomb_parity::cmd(args, &game_dir_arg(args)),
         Some("bomb-snapshot") => cmd_bomb_snapshot(args),
+        Some("coverage") => cmd_coverage(args),
         _ => Err("usage: farust weapon-fire parity [GAME_DIR] [--faction F] [--units A,B] [--out FILE] [--check] | \
+                  weapon-fire coverage [GAME_DIR] [--factions A,B] [--content DIR] [--out FILE] [--check] | \
                   weapon-fire bombs [GAME_DIR] [--content DIR] [--out FILE] | \
                   weapon-fire bomb-snapshot [GAME_DIR] [--units A,B] [--content DIR] [--out DIR] [--tag T] [--size WxH] \
                   [--distance M] [--pitch RAD] [--map M] [--keep-frames] | \
                   weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B] [--out DIR] [--tag T] [--size WxH] \
-                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z] [--air]"
+                  [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z] [--air] \
+                  [--scene ground|air|air-to-air|air-to-ground|artillery|missile|torpedo|depth-charge|ship|shield|missile-defence]"
             .into()),
     }
 }
@@ -2094,6 +2339,97 @@ mod tests {
         // ... and the cap holds a huge (modded) beam.
         b.bp.thickness = 5.0;
         assert!((crate::render_prep::fa_beam_width(&b, 1.0, 0.0) - crate::render_prep::FA_BEAM_MAX_W).abs() < 1e-6);
+    }
+
+    /// Phase 272: every shot kind the classifier can name has a scene, and the classifier
+    /// follows the fire model before the target flags.
+    #[test]
+    fn scene_kind_names_every_kind_and_each_has_a_scene() {
+        use crate::flowfield::NavDomain;
+        use crate::skirmish::{ArtySpec, BombSpec, Burst, FireModel, MissileFlight, WeaponType};
+        let base = WeaponType {
+            label: "Gun".into(),
+            damage: SCALE,
+            range: 20 * SCALE,
+            reset: 10,
+            splash_radius: 0,
+            muzzle_velocity: 0,
+            anti_air: false,
+            anti_surface: true,
+            turret_yaw_bone: None,
+            turret_pitch_bone: None,
+            turret_yaw_speed: 0,
+            firing_tolerance: 35,
+            beam: false,
+            lead_target: false,
+            emp: false,
+            kamikaze: false,
+            stun: None,
+            forward_arc_mrad: 0,
+            rof_milli: 1000,
+            naval_only: false,
+            sub_only: false,
+            burst: Burst::SINGLE,
+            energy_required: 0,
+            energy_drain_per_tick: 0,
+            energy_charge_first: false,
+            fire: FireModel::default(),
+            bp_slot: NO_BP_SLOT,
+        };
+        let kinds = [
+            (NavDomain::Land, base.clone(), "direct-fire"),
+            (NavDomain::Land, WeaponType { beam: true, ..base.clone() }, "beam"),
+            (NavDomain::Land, WeaponType { anti_air: true, anti_surface: false, ..base.clone() }, "anti-air"),
+            (NavDomain::Air, WeaponType { anti_air: true, anti_surface: false, ..base.clone() }, "air-to-air"),
+            (NavDomain::Air, base.clone(), "air-to-ground"),
+            (NavDomain::Naval, base.clone(), "ship-gun"),
+            (NavDomain::Naval, WeaponType { naval_only: true, ..base.clone() }, "torpedo"),
+            (NavDomain::Land, WeaponType { sub_only: true, naval_only: true, ..base.clone() }, "depth-charge"),
+            (
+                NavDomain::Land,
+                WeaponType {
+                    fire: FireModel {
+                        arty: Some(ArtySpec {
+                            high_arc: true,
+                            velocity: 0,
+                            reduce_dist: 0,
+                            randomness_milli: 0,
+                            fragments: 0,
+                            fragment_center: false,
+                            fragment_ring: 0,
+                        }),
+                        ..FireModel::default()
+                    },
+                    ..base.clone()
+                },
+                "artillery",
+            ),
+            (
+                NavDomain::Land,
+                WeaponType {
+                    fire: FireModel {
+                        missile: Some(MissileFlight { v0: 0, accel: 0, vmax: 0, tracking: true }),
+                        ..FireModel::default()
+                    },
+                    ..base.clone()
+                },
+                "tactical-missile",
+            ),
+            (
+                NavDomain::Air,
+                WeaponType {
+                    fire: FireModel { bomb: Some(BombSpec { threshold: 0 }), ..FireModel::default() },
+                    ..base.clone()
+                },
+                "bomb",
+            ),
+        ];
+        for (domain, w, want) in &kinds {
+            assert_eq!(scene_kind(*domain, w), *want);
+            assert!(scene_for_kind(want).is_some(), "{want} has no scene");
+        }
+        assert!(scene_for_kind("missile-defence").is_some() && scene_for_kind("shield-hit").is_some());
+        assert!(scene_for_kind("no-such-kind").is_none());
     }
 
     #[test]
