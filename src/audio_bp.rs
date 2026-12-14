@@ -171,9 +171,23 @@ pub struct UnitAudio {
     pub motion_type: String,
     pub structure: bool,
     pub submersible: bool,
+    /// Blueprint `SizeX` (FA's death-explosion count reads it).
+    pub size_x: f32,
 }
 
 impl UnitAudio {
+    /// `StructureUnit.CreateDestructionEffects` → `CreateTimedStuctureUnitExplosion`: how many
+    /// times a dying structure plays `DeathExplosion` for the random draw `k` (2..=5). FA's
+    /// `GetAverageBoundingXZRadius` is `(SizeX or 0 + SizeZ or 0) * 0.5`, which Lua reads as
+    /// `SizeX * 0.5` (likewise the XYZ radius `SizeX * 0.333`); the loop `for i = 0, n` runs
+    /// `n + 1` times. Mobile units and structures with `SizeX < 2` play it never.
+    pub fn death_explosions(&self, k: u32) -> u32 {
+        if !self.structure || self.size_x * 0.5 < 1.0 || self.cue("DeathExplosion").is_none() {
+            return 0;
+        }
+        (self.size_x * 0.333 * k as f32).floor() as u32 + 1
+    }
+
     pub fn cue(&self, key: &str) -> Option<&str> {
         self.keys.get(key).map(|s| s.cue.as_str())
     }
@@ -358,6 +372,7 @@ pub fn unit_audio(root: &Value) -> UnitAudio {
         motion_type: root.get("Physics").and_then(|p| p.get_str("MotionType")).unwrap_or("").to_string(),
         structure: has("STRUCTURE"),
         submersible: has("SUBMERSIBLE"),
+        size_x: root.get_f64("SizeX").unwrap_or(0.0).max(0.0) as f32,
     }
 }
 
@@ -388,6 +403,20 @@ mod tests {
                         Fire = Sound { Bank = 'A', Cue = 'Over' }, FireUnderWater = Sound { Bank = 'A', Cue = 'Under' } } },
         },
     }"#;
+
+    #[test]
+    fn structure_death_explosions_follow_fa_lua() {
+        let mut u = UnitAudio { structure: true, size_x: 6.0, ..UnitAudio::default() };
+        assert_eq!(u.death_explosions(5), 0, "no DeathExplosion key");
+        u.keys.insert("DeathExplosion".into(), SoundRef { bank: "B".into(), cue: "X".into() });
+        assert_eq!(u.death_explosions(2), 4); // floor(6 x 0.333 x 2) + 1
+        assert_eq!(u.death_explosions(5), 10);
+        u.size_x = 1.5;
+        assert_eq!(u.death_explosions(5), 0, "SizeX x 0.5 < 1");
+        u.size_x = 6.0;
+        u.structure = false;
+        assert_eq!(u.death_explosions(5), 0, "mobile units never");
+    }
 
     #[test]
     fn unit_and_weapon_keys_follow_fa_precedence() {

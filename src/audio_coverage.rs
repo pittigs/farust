@@ -121,6 +121,7 @@ const W_SPECIAL: &str = "unit-specific script moment the sim does not model";
 const W_NOT_FIRED: &str = "the sim never fires this weapon (death, dummy or defence weapon)";
 const W_NO_CHARGE: &str = "FA plays it only when MuzzleChargeDelay > 0; this weapon has none";
 const W_FA_MOTION: &str = "FA's Unit.OnKilled plays it only for that MotionType (Hover on water / AmphibiousFloating on land); this unit has another";
+const W_DEATH_EXPL: &str = "FA plays it only for structures with SizeX >= 2 (StructureUnit.CreateDestructionEffects); this unit is mobile or smaller";
 const W_WEAPON_OPEN: &str = "FA's weapon code reads the unit's Audio.Open, never the weapon's";
 
 /// The runtime's handling of `key` in `ctx` (FA items).
@@ -162,10 +163,12 @@ pub fn now_rule(ctx: Ctx, key: &str) -> Rule {
             | "EnhanceEnd"
             | "NuclearLaunchDetected",
         ) => Rule::Played,
-        (Ctx::Unit, "Destroyed") => Rule::Approx("at death; FA waits for the death animation (+5 s ships, +10 s subs)"),
-        (Ctx::Unit, "DeathExplosion") => {
-            Rule::Approx("structure death: 2-5 plays 0.2-0.7 s apart, timing from a hash of the unit id")
+        (Ctx::Unit, "Destroyed") => {
+            Rule::Approx("at death, ships +5 s and subs +10 s as FA; FA also waits for the death animation")
         }
+        (Ctx::Unit, "DeathExplosion") => Rule::Approx(
+            "structure death: floor(SizeX x 0.333 x 2..5) + 1 plays 0.2-0.7 s apart (draws from a hash of the unit, never the sim RNG); FA starts them after the death animation",
+        ),
         (Ctx::Unit, "EnhanceFail") => Rule::Approx("enhancement order dropped before it completed"),
         (Ctx::Unit, "StartReclaim" | "ReclaimLoop") => Rule::Approx("engineer holding a reclaim order and not moving"),
         (Ctx::Unit, "Activate" | "Open") => Rule::Approx("a weapon starts to unpack (FA: the unpack sequence)"),
@@ -368,6 +371,9 @@ fn now_verdict(u: &UnitAudio, ctx: Ctx, key: &str, cue: &str, w: Option<(&Weapon
     };
     if ctx == Ctx::Unit && wrong_motion {
         return Status::Waived(W_FA_MOTION);
+    }
+    if ctx == Ctx::Unit && key == "DeathExplosion" && u.death_explosions(5) == 0 {
+        return Status::Waived(W_DEATH_EXPL);
     }
     let reachable = match (ctx, key) {
         // The resolver must return this cue for some layer the unit can be on.

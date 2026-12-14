@@ -2322,11 +2322,19 @@ impl GameAudio {
                             format!("{fac}_select_vehicle"),
                         ]
                     }
-                    VoiceBank::Fa(fac) => vec![
-                        format!("{}_Select_{cat}", fac.select_name()),
-                        format!("{}_Select_Vehicle", fac.select_name()),
-                        UI_TOGGLE.to_string(),
-                    ],
+                    VoiceBank::Fa(fac) => {
+                        // Phase 221: the unit's own blueprint `UISelection` (FA `selection.lua`),
+                        // then the Phase 150 category voice.
+                        let own = self.bp.as_deref().and_then(|b| b.unit(&u.type_id)?.cue("UISelection"));
+                        own.map(str::to_string)
+                            .into_iter()
+                            .chain([
+                                format!("{}_Select_{cat}", fac.select_name()),
+                                format!("{}_Select_Vehicle", fac.select_name()),
+                                UI_TOGGLE.to_string(),
+                            ])
+                            .collect()
+                    }
                 };
                 self.play_first(&names, SPEC_SELECT, None, 1.0);
             }
@@ -2651,25 +2659,25 @@ impl GameAudio {
                             });
                         }
                     }
-                    // FA `CreateTimedStuctureUnitExplosion`: structures of radius >= 1
-                    // explode radius x (2..5) times, 0.2-0.7 s apart.
-                    if b.structure
-                        && d.s.radius >= 1.0
+                    // FA `CreateTimedStuctureUnitExplosion`: a structure of `SizeX >= 2` plays
+                    // `DeathExplosion` floor(SizeX x 0.333 x 2..5) + 1 times, 0.2-0.7 s apart
+                    // (the draws from a hash of the unit; never the sim RNG).
+                    let h = mix_hash(
+                        u64::from(d.stamp) ^ (u64::from(d.pos[0].to_bits()) << 20) ^ u64::from(d.pos[2].to_bits()),
+                    );
+                    let n = u64::from(b.death_explosions(2 + (h % 4) as u32)).min(16);
+                    if n > 0
                         && let Some(c) = b.cue("DeathExplosion")
                     {
-                        let h = mix_hash(
-                            u64::from(d.stamp) ^ (u64::from(d.pos[0].to_bits()) << 20) ^ u64::from(d.pos[2].to_bits()),
-                        );
-                        let n = ((d.s.radius * (2 + h % 4) as f32) as u64).clamp(1, 6);
                         let mut at = tick;
                         for i in 0..n {
-                            at += 2 + (mix_hash(h ^ i) % 6);
                             self.delayed.push(Delayed {
                                 due_tick: at,
                                 cue: c.to_string(),
                                 pos: d.pos,
                                 event: "structure-explosion",
                             });
+                            at += 2 + (mix_hash(h ^ i) % 6);
                         }
                     }
                 }
@@ -2849,10 +2857,20 @@ impl GameAudio {
             }
             let prev_inbound = self.enemy_nukes.get(&p.id).copied();
             if prev_inbound.is_none() {
-                let c = bank.announcer_cues(
+                let mut c = bank.announcer_cues(
                     AnnouncerEvent::StrategicLaunchDetected,
                     AnnouncerEvent::StrategicLaunchDetected.default_cues(),
                 );
+                // Phase 221: FA's nuke weapon hands every enemy brain the launcher's own
+                // `Audio.NuclearLaunchDetected` line (FA banks only: content factions keep
+                // their own voices).
+                if matches!(bank, VoiceBank::Fa(_))
+                    && let Some(own) = world
+                        .unit(p.shooter)
+                        .and_then(|u| self.bp.as_deref()?.unit(&u.type_id)?.cue("NuclearLaunchDetected"))
+                {
+                    c.insert(0, own.to_string());
+                }
                 self.announcer.enqueue(AnnouncerEvent::StrategicLaunchDetected, c, now);
             }
             let halfway = p.ticks_lived * 2 >= p.total_ticks.max(1);
