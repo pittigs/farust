@@ -63,7 +63,8 @@ pub struct Side {
     pub first_t2: u64,
     pub first_t3: u64,
     /// Fortress only: defences built / lost / rebuilt, firebases, commander upgrades.
-    pub fort: Option<[u32; 5]>,
+    /// Phase 206: then firebases whose first gun stood and firebases given up before one did.
+    pub fort: Option<[u32; 7]>,
     /// Wall-clock time in `ScriptedAi::think` and the number of AI updates (one per
     /// `think` ticks) — reported only, never fed back into a game.
     pub ai_ns: u128,
@@ -101,7 +102,15 @@ struct Track {
     siege_unit: BTreeMap<UnitId, bool>,
 }
 
+/// Phase 206 `--pre206`: every AI plays its rules-42 self (no scouting / intel layer).
+static PRE206: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn new_ai(d: Difficulty, army: ArmyId) -> ScriptedAi {
+    let ai = new_ai_at(d, army);
+    if PRE206.load(std::sync::atomic::Ordering::Relaxed) { ai.before_phase206() } else { ai }
+}
+
+fn new_ai_at(d: Difficulty, army: ArmyId) -> ScriptedAi {
     match d {
         // The Nemesis a player without a model meets: the base portfolio.
         Difficulty::Nemesis => crate::nemesis::session::equip(army, None, 100),
@@ -293,15 +302,32 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
     for (i, ai) in ais.iter().enumerate() {
         if let Some(f) = ai.fortress() {
             let st = &f.stats;
-            let e = sides[side_of(i as ArmyId)].fort.get_or_insert([0; 5]);
+            let e = sides[side_of(i as ArmyId)].fort.get_or_insert([0; 7]);
             e[0] += st.def_built;
             e[1] += st.def_lost;
             e[2] += st.rebuilt;
             e[3] += st.firebases;
             e[4] += st.acu_upgrades;
+            e[5] += st.fb_guns_up;
+            e[6] += st.fb_lost_before_guns;
         }
     }
-    let report = base_report.then(|| ais.iter().find_map(|a| a.fortress().map(|f| f.report(&w)))).flatten();
+    let report = base_report
+        .then(|| {
+            ais.iter().find_map(|a| {
+                a.fortress().map(|f| {
+                    // Phase 206: the scouting timeline next to the base report.
+                    let (notes, [lost, visits, pois]) = a.intel_report();
+                    let mut r = f.report(&w);
+                    r.push_str(&format!("intel: scouts lost {lost}, places visited {visits}, interest list {pois}\n"));
+                    for (t, n) in notes {
+                        r.push_str(&format!("  {:>3}:{:02} {n}\n", t / 600, t / 10 % 60));
+                    }
+                    r
+                })
+            })
+        })
+        .flatten();
     let won = match w.result() {
         Some(GameResult::Victory(a)) => Some(side_of(a) == 0),
         _ => None,
@@ -424,6 +450,26 @@ pub fn render(games: &[Game]) -> String {
         let gs: Vec<&Game> = games.iter().filter(|g| (&g.subject, &g.opponent) == (a, b)).collect();
         add_row(&mut s, (a, b, "all"), &gs);
     }
+    // Phase 206: firebases planned, with their first gun standing, given up before one stood.
+    for (a, b) in &subj {
+        let f: [u32; 7] = games
+            .iter()
+            .filter(|g| (&g.subject, &g.opponent) == (a, b))
+            .filter_map(|g| g.side[0].fort)
+            .fold([0; 7], |mut acc, x| {
+                for (k, v) in acc.iter_mut().zip(x) {
+                    *k += v;
+                }
+                acc
+            });
+        if f[3] > 0 || f[0] > 0 {
+            let _ = writeln!(
+                s,
+                "firebases {a} vs {b}: planned {}, first gun standing {}, given up before a gun stood {}; defences built {} lost {}",
+                f[3], f[5], f[6], f[0], f[1]
+            );
+        }
+    }
     let _ = writeln!(
         s,
         "columns: win/loss/limit % of games (limit = time limit or draw); len = mean game length; d10/d20/d30 = \
@@ -439,7 +485,12 @@ pub fn render(games: &[Game]) -> String {
     for g in games {
         let fort = g.side[0]
             .fort
-            .map(|f| format!(" fort built {} lost {} rebuilt {} firebases {} acu-upg {}", f[0], f[1], f[2], f[3], f[4]))
+            .map(|f| {
+                format!(
+                    " fort built {} lost {} rebuilt {} firebases {} (guns up {}, given up before guns {}) acu-upg {}",
+                    f[0], f[1], f[2], f[3], f[5], f[6], f[4]
+                )
+            })
             .unwrap_or_default();
         let _ = writeln!(
             s,
@@ -496,6 +547,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--synthetic" => synthetic = true,
             "--base-report" => base_report = true,
             "--trace" => TRACE.store(true, std::sync::atomic::Ordering::Relaxed),
+            "--pre206" => PRE206.store(true, std::sync::atomic::Ordering::Relaxed),
             "--json" => json = Some(value(args, &mut i, a)?.into()),
             "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for fortress-report")),
