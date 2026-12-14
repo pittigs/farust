@@ -17507,6 +17507,14 @@ taken in "Owner decisions, 2026-12-12" (136 backstep, 112 ids at release, 178 ma
 211 (no owner item), and planned phases 240–247 (future work, not sign-off rows); 206 is
 planned but asks the owner a question, so it has a row.
 
+**Checks.** `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean;
+`cargo test --release --no-fail-fast` 1628 passed, 0 failed, 22 ignored (no flake tripped);
+`farust signoff check` passes; `loc-lint --strict` 0; `ui-audit` 0 findings on
+`HUD/*/Signoff`; `ui-snapshots --check` 498 within tolerance (12 new approved Signoff
+thumbnails, us/de × 3 sizes × 2 themes, no FA art); `sim-run --ticks 10000 --hash`
+`35db8f2bd7a6faf2`; perf gate, 3 alternating pinned trunk/branch pairs: PASS on all four
+scenes in every run, branch within the trunk's own run-to-run spread.
+
 **Not verified.**
 - Nobody pressed the keys in a live window: the key handling, the note hand-off and the
   panel are unit-tested and drawn headless; the switch from one row's window to the next,
