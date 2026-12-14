@@ -1252,6 +1252,51 @@ source = "Phase 137, Not seen in a running game by anyone yet: owner play check 
 state = "open"
 note = ""
 
+# ---------------------------------------------------------------- AI power (Phase 204)
+
+[[item]]
+id = "p204-ai-base-power"
+phase = 204
+faction = "all"
+area = "ai"
+kind = "play"
+look = "The AI now puts its generators flush against its factories and in compact rows, and stops piling up T1 generators once T2 / T3 power stands. Does the base look right, and can its units still get out?"
+how = "Play against a normal and a hard AI for 20 minutes and scout its base at 10 and 20 min; or look at the before / after stills under /tmp/p204-stills if they still exist."
+scene = ""
+scratch = "/tmp/p204-stills/aeon-10min-after.png"
+tool = "farust ai-tune power"
+source = "Phase 204, owner report 2026-12-13 (generators not next to the factories, too many low-tier ones); decision 1 (the proposed exit numbers)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p204-normal-stronger"
+phase = 204
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "With the power changes the normal AI is clearly stronger: +12 to +18 points against hard and nemesis in the matrix, and easy fell further behind every level (3 to 10 %). Keep that or restore the old gaps?"
+how = "No scene: a tuning decision. See the matrix in the Phase 204 section."
+scene = ""
+options = ["keep normal as it is now", "tune normal down to the old gap", "also lift easy"]
+source = "Phase 204, decisions for the owner (2) and (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p204-balance-sample-gate"
+phase = 204
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The balance-patch sample (sample-striker) now fails one of its own gates: uef vs cybran moves 50.0 to 66.7 %, over its 15-point limit (4 of 24 games), because the unpatched pairing now starts at 50 %. Leave the sample or change it?"
+how = "farust balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic"
+scene = ""
+options = ["leave the sample as is", "re-tune the sample's gates"]
+source = "Phase 204, decisions for the owner (5)."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- shields
 
 [[item]]

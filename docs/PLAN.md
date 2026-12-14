@@ -15403,30 +15403,227 @@ refused already).
 3. Fortress Cybran has no T3 shield slot now (ED2–ED5 are upgrades). An "upgrade the ED1
    to ED3+" step for Fortress / the AIs is not done.
 
-### Phase 204 — AI power: generators at the factories, tiers at every level (planned; AI only)
+### Phase 204 — AI power: generators at the factories, tiers at every level (done 2026-12-14, branch `t3/phase-204-ai-power`; rules 40 → 41; AI only)
 
 **Report (owner, 2026-12-13).** "the ai is building the energy wrong": not next to the
 factories, and too many low-tier generators.
 
-**Known state.** Phase 196 fixed the tier choice for `hard` (and what builds on it) only;
+**Known state (before).** Phase 196 fixed the tier choice for `hard` (and what builds on it) only;
 `normal`, `easy` and the benchmarks were left. Generator spacing was left open twice
-(Phase 199, item B4). Phase 203 changes who may build T2 / T3 power, so do this after it or
-together with it.
+(Phase 199, item B4). Phase 203 changed who may build T2 / T3 power; this phase is on top of it.
+
+**Measured first** (`farust ai-tune power`, new columns, see *Tools*). Maps: SCMP_009 (8 armies,
+seeds 1–4) and SCMP_013 / SCMP_023 / SCMP_004 (2 armies, seeds 1–7), 18 000-tick cap, each
+level against itself. Cells: mean T1 / T2 / T3 generators · T1 share of energy income ·
+**adjacent** (generators that touch an own structure they give or take an adjacency effect
+with, by the sim's own `adjacency.pair_effects` and `touches_edge`) · land-factory exits
+sealed by own buildings / land factories. The four FA factions pooled:
+
+| level | min | before (rules 40) | after (rules 41) |
+|---|---|---|---|
+| easy | 10 | 2.2/0/0 · 37 % · 0 % · 0/104 | 2.3/0/0 · 37 % · 100 % · 0/104 |
+| easy | 30 | 2.3/0/0 · 39 % · 0 % · 0/60 | 2.3/0/0 · 40 % · 100 % · 0/58 |
+| normal | 10 | 14.7/0/0 · 83 % · 9 % · 19/197 | 14.4/0/0 · 82 % · 98 % · 0/197 |
+| normal | 20 | 26.8/0.9/0 · 57 % · 9 % · 47/169 | 23.3/1.3/0 · 48 % · 94 % · 4/159 |
+| normal | 30 | 32.4/2.8/0 · 38 % · 13 % · 42/152 | 25.4/3.7/0 · 24 % · 92 % · 9/109 |
+| hard | 10 | 18.2/0/0 · 87 % · 6 % · 17/255 | 18.9/0/0 · 88 % · 91 % · 4/258 |
+| hard | 20 | 21.5/1.2/0 · 48 % · 13 % · 40/285 | 22.0/1.2/0 · 45 % · 97 % · 26/311 |
+| hard | 30 | 21.3/2.8/0.2 · 21 % · 20 % · 38/216 | 22.6/2.1/0.2 · 27 % · 98 % · 23/173 |
+| fortress | 10 | 20.3/0/0 · 89 % · 6 % · 23/253 | 19.9/0/0 · 86 % · 90 % · 5/254 |
+| fortress | 20 | 23.3/0.7/0 · 61 % · 9 % · 46/353 | 21.7/0.9/0 · 54 % · 95 % · 7/338 |
+| fortress | 30 | 23.2/2.5/0.5 · 22 % · 17 % · 45/260 | 22.6/2.3/0.4 · 26 % · 96 % · 7/224 |
+| nemesis | 10 | 19.2/0/0 · 87 % · 7 % · 24/258 | 19.1/0/0 · 88 % · 91 % · 6/248 |
+| nemesis | 20 | 22.5/1.1/0 · 48 % · 12 % · 43/312 | 21.6/1.1/0 · 48 % · 93 % · 16/275 |
+| nemesis | 30 | 22.7/2.2/0.3 · 26 % · 18 % · 23/181 | 22.9/2.0/0.4 · 24 % · 94 % · 15/158 |
+
+Content factions (probe only, same games): adjacent at 10 min 28–39 % → 48–52 % (`normal`
+to `nemesis`; `easy` 66 → 67 %), touching any own structure 53–65 % → 97–100 %; their
+root / field placement rules decide where most of their generators may stand.
+
+Findings before the work:
+- *Siting* was the real fault at every level: 6–9 % of the FA generators touched an
+  adjacency partner at 10 min (the ring search spaced them one cell apart around an anchor).
+- *Too many T1*: `normal` only. It went on building T1 generators after its first T2 engineer
+  (16.7 per army) and reached 32 by 30 min (38 % of its energy from T1). `hard`, Fortress and
+  Nemesis were already at 21–26 % T1 share at 30 min (Phase 196).
+- *Easy* is **not** a "sixty T1 generators" case: 2.2 T1 generators, never a T2 one, 37 % of a
+  small income (the rest is the commander and hydros). Nothing to cap; it is struck here with
+  this evidence. Easy also never builds a T2 engineer, so "a T2 / T3 generator needs a T2 / T3
+  engineer" does not arise for it.
+
+**Proposed exit numbers** (owner asleep; proposed here and met; the four FA factions pooled):
+1. At 10 min at least **75 %** of the generators adjacent, at every level. Met: 90–100 %.
+2. T1 share of energy income: `normal` ≤ 55 % at 20 min and ≤ 30 % at 30 min (met: 48 / 24 %);
+   `hard`, Fortress, Nemesis ≤ 60 % / ≤ 30 % (met: 45 / 27, 54 / 26, 48 / 24 %; `hard` and
+   Nemesis were already inside before, Fortress was 61 % at 20 min); `easy` a count instead of a
+   share: ≤ 6 T1 generators at 30 min (met: 2.3).
+3. No level below 45 % score against its pre-change self (below). Met: 50.4–54.2 %.
+4. `tests/ai-bands.txt` holds without a re-pin (met), Phase 203's refused build orders stay 0
+   (met: 0.0 at every level in the matrix).
+
+Per faction the T1 share spreads more (e.g. `hard` Aeon 34 % at 30 min, Nemesis UEF 56 % at
+20 min); the bounds are for the pool.
 
 **Work.**
-- Measure first with `farust ai-tune power` per level and faction: T1 / T2 / T3 counts,
-  the share of energy from T1, and a new figure: the share of generators that touch a
-  factory or another adjacency partner.
-- Siting: generators go flush to a factory side while a free side exists (FA adjacency:
-  cheaper production), then in compact rows; never scattered singles in the base lanes.
-- Tier rule for the levels Phase 196 skipped, scaled to the level (an easy AI may be late,
-  but it does not build sixty T1 generators).
-- Late game: reclaim T1 generators that no longer touch anything once T2 / T3 power
-  carries the drain.
+- *Siting* (`Profile::power_site`, `power_site` in `skirmish_ai.rs`), every generator tier, in
+  order:
+  1. flush against a land / air factory side, the factory with the least generator discount
+     first (FA players ring their factories with T1 power too);
+  2. T2 / T3: flush against shields, radar, silos (`find_adj_site`'s second step);
+  3. compact rows: flush against the army's 24 generators / energy storages nearest the anchor;
+  4. the old ring search.
+  No step uses a factory's roll-off lane (`exit_lanes`: the factory's width plus 2 m each side,
+  16 m deep south of it, kept as reserved ground for the ring search too), and a factory's own
+  south side is never a slot. Used by the power job (`power_tech`), the non-`power_tech` energy
+  path and the opening script's `Pgen` step.
+- *Tiers for the levels Phase 196 skipped.* `normal` with Phase 196's `power_tech` was measured
+  and **not** kept: 42.9 % score against its pre-change self (240 games; with a T1 fill-in rule
+  42.7 %), while siting alone was 50.0 %. Instead `normal` gets `power_t1_cap = 20`: once a T2 /
+  T3 generator stands or is under way, no T1 generator beyond 20 (standing + planned); further
+  shortfalls wait for a T2 / T3 builder; an energy emergency still gets one. T1 generators built
+  after the first T2 engineer: 16.7 → 11.2 per army. A T2 / T3 generator is only started by a
+  T2 / T3 engineer (Phase 203's builder rule); `normal` makes its own T2 engineer (first at
+  9.3 min before, 9.6 min after, mean over 52 armies; 4 armies in games that ended early got
+  none), so no extra engineer rule was needed. `easy` is unchanged (see above).
+- *Late game* (`lone_pgens`): an idle T1 engineer reclaims a T1 generator that touches no
+  adjacency partner, one per think, only when no generator is wanted or planned, no energy
+  emergency, storage at least half full, T2 / T3 output alone covers the drain, the income stays
+  above the AI's energy target without that generator (one T1's output of margin), and no other
+  engineer is already reclaiming a generator.
+- *Mass pacing* (`t1_mass_paced`; found by the evaluation, see below): past the opening (4 min),
+  an army still on fewer than 4 extractors, in a mass stall, with a free extractor site, keeps no
+  more T1 generators under way at once than its mass income feeds (income / 3 mass/s, at least
+  two); the other engineers go for extractors. Not for root / field factions (as Phase 155's
+  stall discipline).
+- *Who gets it.* `easy`, `normal` (with the cap), `hard` (`data/ai/hard.profile`
+  `power_site = 1`) and what builds on it (Fortress, Nemesis). Not: `hard52`, `hard19`, the
+  stand-ins and the adaptive floor (frozen in their profile files), the legacy AI, the coach
+  suite. `Profile::before_phase204()` gives any profile its rules-40 power.
+- *Rules.* `RULES_VERSION` 40 → 41 (doc comment); `LEGACY_BUILDS` entry for rules 40 =
+  `417472e3` (the trunk commit this branch starts from, the last rules-40 commit); sample
+  balance patch and season `base_rules = 41`. Protocol unchanged.
+- *Golden re-pin* (`scripts/golden-rebaseline.sh`): `sim.selftest_10k` unchanged
+  (`35db8f2bd7a6faf2`); `ai.hard52_vs_normal_4242` `4d53f0831cc8987f` → `76069a3891b89eb8`,
+  `ai.hard_vs_normal_4242` `ed7bc288228c0d60` → `6db88a759ac44fda` (siting; the hand-made test
+  catalog has no T2 generator, so the cap never applies, and the pacing does not trigger there).
+- *Test fixture.* `rendezvous::tournament_srv::tests::eight_player_headless_bracket_runs_to_a_champion`
+  plays two identical `normal` AIs per match on a symmetric map, decided at the tick limit by
+  materiel. With generators flush against the factory both sides built alike and every match was
+  a draw at any limit (300–600 tried; single elimination has no draws). Every second start's
+  extractor now stands 16 m further away. No game rule changed.
 
-**Exit.** Per level, on the Phase 196 map set: at least an agreed share of generators
-adjacent at 10 min; T1 share of energy income at 20 / 30 min under an agreed bound; no
-level's win rate against its pre-change self drops below 45 %.
+**Strength** (`farust ai-tune eval LEVEL pre204:LEVEL`, new contestant prefix `pre204:` = the
+same level with `before_phase204()`; checked identical to the rules-40 binary on SCMP_023
+seeds 1–2 for all five levels). SCMP_009 / 013 / 023 / 004, seeds 401–430, mirror factions,
+both sides, 240 games each, 36 000-tick cap:
+
+| level | W – L – D | score | lowest map | lowest faction |
+|---|---|---|---|---|
+| easy | 23 – 17 – 200 | 51.2 % | SCMP_004 47.5 % | Cybran 49.2 % |
+| normal | 130 – 110 – 0 | 54.2 % | SCMP_009 43.3 % | Aeon 46.4 % |
+| hard | 124 – 113 – 3 | 52.3 % | SCMP_013 48.3 % | Seraphim 44.6 % |
+| fortress | 110 – 108 – 22 | 50.4 % | SCMP_013 40.0 % | UEF 42.2 % |
+| nemesis | 124 – 112 – 4 | 52.5 % | SCMP_013 41.7 % | Aeon 50.0 % |
+
+The evaluation found one real regression on the way. Before the mass pacing, `hard` scored
+46.7 % (240 games, seeds 301–330), Fortress 46.5 %, and on SCMP_023 (Varga Pass) `hard` only
+33 % (140 games; Cybran 1–19). Cause: with a flush site always free, every engineer got a
+generator job at once; on SCMP_023 Cybran sat on 3 extractors from minute 4 to 10 while nine T1
+generators crawled on 7 mass/s (10-min mass income 7 vs 20 before). The pacing brought Cybran
+back to 11 extractors / 27 mass/s and `hard` on SCMP_023 to 55.6 % (80 games, seeds 331–370).
+A first pacing that applied from the first minute on every map broke three tests: the Nemesis
+guard band (`phase135.guard_early` 17 / 18 against ≤ 50 %, with plain `hard` beating the Phase 134
+timed-push stand-in 15 / 15 against the 4–11 band), the Bloom AI's cocoons on FA data
+(`phase124.bloom_cocoon_samples_fa` 0) and `adaptive_tracks_the_opponent_within_its_limits`. The
+gated pacing (past 4 min, under 4 extractors, a free site, not root / field factions) passes all
+three without a re-pin, and leaves SCMP_023 at the same 44 – 35 – 1.
+
+**Level matrix** (`farust ai-tune matrix --diff tests/ai-matrix/rules-40.txt`, 960 games,
+stored as `tests/ai-matrix/rules-41.txt`). Refused build orders per game: 0.0 at every level.
+Pooled rows (row level's score):
+
+| | rules 40 | rules 41 | Δ |
+|---|---|---|---|
+| easy vs normal | 16.7 | 3.1 | −13.6 |
+| easy vs hard | 11.5 | 8.3 | −3.2 |
+| easy vs fortress | 21.9 | 10.4 | −11.5 |
+| easy vs nemesis | 12.5 | 9.4 | −3.1 |
+| normal vs hard | 9.4 | 21.9 | +12.5 |
+| normal vs fortress | 13.0 | 17.7 | +4.7 |
+| normal vs nemesis | 8.3 | 26.0 | **+17.7** (largest) |
+| hard vs fortress | 35.4 | 48.4 | +13.0 |
+| hard vs nemesis | 49.0 | 52.1 | +3.1 |
+| fortress vs nemesis | 60.9 | 60.4 | −0.5 |
+
+`normal` gained the most (the cap and siting; it plays nearer `hard` now), `easy` lost ground
+against everything (its own play is unchanged apart from siting; the others got stronger).
+One map, three seeds: faction pairings move ±20 points on noise (100 of 160 changed).
+
+**Tests** (new): `power_site_rings_the_factory_then_builds_rows_and_keeps_the_exit_open`
+(24 T1 placements: the first 12 touch the factory, none in the lane, all in rows, the probe's
+sealed-exit check reports 0 of 1; with the knob off none touches);
+`lone_t1_generators_are_reclaimed_only_when_t2_power_carries_the_drain` (probe cases, plus 3 000
+ticks of play: the lone generator is reclaimed and the army never stalls on energy);
+`normal_caps_its_t1_generators_once_t2_power_stands` (cap, emergency, and the mass pacing: past
+the opening / in it, stall / none, free mass point / none, with and without `power_site`).
+Updated: knob count 77; the Phase 155 level checks (menu levels have `power_site`, benchmarks
+and the adaptive floor do not, `hard` keeps `power_tech`, `normal` has the cap); the allied
+ping test measures over non-guard tanks (which tanks guard depends on the layout).
+
+**Tools.** `farust ai-tune power` prints `adj_pct touch_pct fac_pct sealed_exits land_facs`;
+`--layout` prints every own structure box per sample; `--ai` takes any eval contestant
+(`pre204:hard`). `farust play --snapshot` takes `--camera-army N` (frame that army's start)
+and `--camera-pitch RAD`, and `--ai-pre204` plays the rules-40 AIs.
+
+**Checks** (branch head): `cargo fmt --check`, `cargo clippy --release -- -D warnings`,
+`cargo build --release` clean.
+- `cargo test --release --no-fail-fast`: 1 587 passed, 2 failed, 21 ignored. Both pass alone:
+  `net::broadcast::…twenty_relay_observers…` (known flake) and
+  `hud::tests::phase175_panels_slide_within_150ms_and_snap_under_reduced_motion` (reads the
+  process-wide reduced-motion setting other tests change in parallel; no file on its path
+  changed here; it also failed once in an earlier full run of this branch and passed in another).
+  Every `tests/ai-bands.txt` band test passes without a re-pin.
+- `cargo test --release -- --ignored phase129_fc_001 phase129_fc_002 phase129_fc_003`: 3 passed.
+- `farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `scripts/golden-rebaseline.sh --check`: every pin matches.
+- `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: **one gate fails**,
+  "no pairing moves more than 15 points further from 50 %": uef vs cybran 50.0 → 66.7 % (+16.7,
+  4 of 24 games). The sample's other gate, "expected: uef vs cybran up", passes on the same
+  numbers: the unpatched pairing now starts at 50 %, so the sample's own buff reads as moving
+  away from it. On rules 40 (base_rules set back to 40 in a copy) all gates pass (16.7 → 41.7 %).
+  No AI or sample data was changed to pass it (as Phase 190 did with the same sample).
+- Perf gate (`taskset -c 0 … perf-budget --check tests/perf-budget-baseline.json`, alternating
+  trunk = rules-40 build / branch, two pairs): `sim_battle` 1.223 / 1.218 ms trunk, 1.226 /
+  1.212 ms branch (baseline 1.140), no measurable change. The gate itself fails on
+  `content_factions` frame in three of the four runs (+9.6 to +10.4 %; trunk and branch alike):
+  a machine-level drift against the baseline, not this branch.
+
+**Stills** (FA art, not committed): SCMP_004, hard vs hard, seed 1, army 0 top-down at 10 and
+20 min, before (`--ai-pre204`) / after, for UEF, Cybran, Aeon, Seraphim. Before: generators in
+a spaced grid around the base; after: every factory ringed, adjacency beams on each.
+
+**Not verified.**
+- Generators are never measured against a human-like base layout; "adjacent" is the sim's
+  adjacency rule, not FA's look.
+- The pathing check is the probe's sealed-exit test (no open main-component cell next to the
+  factory exit) plus one unit test; units walking around generator rows were not timed.
+- Content factions: adjacency rose (28–39 → 48–52 %) but stays well under the FA figure; their
+  win rates against their pre-change selves were not measured (only FA mirrors).
+- Strength on maps outside the four evaluation maps and SCMP_016 (matrix).
+- Easy was not given a tier rule (it never techs); whether it should is a design question.
+
+**Open points for the owner.**
+1. The exit numbers above are proposals: adjacency ≥ 75 % at 10 min; T1 share ≤ 55 / 30 %
+   (`normal`) and ≤ 60 / 30 % (`hard`, Fortress, Nemesis) at 20 / 30 min; `easy` ≤ 6 T1.
+2. `normal`'s cap is 20 T1 generators; it plays stronger now (+12 to +18 points against
+   `hard` / Nemesis in the matrix). Keep, or lower its other knobs to hold the old gap?
+3. `easy` fell further behind every other level in the matrix (3–10 % score); it was already the
+   floor. Leave it?
+4. Fortress is weakest on SCMP_013 against its pre-change self (40 %, 60 games); Phase 206 will
+   re-measure Fortress.
+5. Factory exits sealed by the AI's own buildings at 10 min: 83 of 1 067 before, 15 of 1 061
+   after; `hard` still has 26 of 311 at 20 min. Not traced to generators; factory and defence
+   placement is Phase 230's (base layout) area.
 
 ### Phase 205 — AI air war (planned; AI only)
 

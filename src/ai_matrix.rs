@@ -348,7 +348,7 @@ fn split(s: &str) -> Vec<String> {
 /// The contestant for a menu level. `nemesis` is what the menu plays before any learning
 /// (`nemesis::session::equip` without a setup): the `hard` profile with an `auto` portfolio
 /// plan per match. A bare `Difficulty::Nemesis` would be plain `hard` (same profile).
-fn level_contestant(l: &str) -> Result<Contestant, String> {
+pub(crate) fn level_contestant(l: &str) -> Result<Contestant, String> {
     let d = l.parse::<Difficulty>()?;
     Ok(if d == Difficulty::Nemesis {
         Contestant { name: "nemesis".into(), kind: Kind::Plan("auto".into()) }

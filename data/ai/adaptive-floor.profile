@@ -39,3 +39,7 @@ wave_grow = 2
 # `normal` base gained in that phase.
 react = 0
 tech_afford = 0
+# Phase 204: frozen — without the generator siting and the T1 generator cap the `normal` base
+# gained in that phase.
+power_site = 0
+power_t1_cap = 0
