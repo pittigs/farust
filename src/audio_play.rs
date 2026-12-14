@@ -2497,6 +2497,10 @@ impl GameAudio {
                                 }
                                 if snd.shield_on != old.shield_on {
                                     push(b.cue(if snd.shield_on { "ShieldOn" } else { "ShieldOff" }), "shield-toggle");
+                                } else if snd.shield_on && t.shield_hp == 0 && u.shield_hp > 0 {
+                                    // FA `shield.lua`: a collapsed shield re-enters its OnState
+                                    // after recharging, which calls `OnShieldEnabled` (`ShieldOn`).
+                                    push(b.cue("ShieldOn"), "shield-toggle");
                                 }
                                 if snd.cargo > old.cargo {
                                     push(b.cue("Load"), "transport-load");
@@ -3485,6 +3489,21 @@ impl GameAudio {
             }
             SimEvent::MissileLaunched { pos, is_nuke, army, source } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
+                // Phase 221: silo missiles carry no shooter; the launch names it, so the
+                // missile's `ExistLoop` and `Impact*` come from the launcher's blueprint.
+                if let Some(src) = world.unit(*source) {
+                    let d = |t: &ProjTrack| (t.pos.0 - pos.0).abs() + (t.pos.1 - pos.1).abs();
+                    if let Some(t) = self
+                        .projs
+                        .values_mut()
+                        .filter(|t| {
+                            t.army == *army && t.is_missile && t.is_nuke == *is_nuke && t.shooter_type.is_none()
+                        })
+                        .min_by_key(|t| d(t))
+                    {
+                        t.shooter_type = Some(src.type_id.clone());
+                    }
+                }
                 // Phase 221: the launcher's own missile weapon `Fire` (Phase 152 mapped the
                 // T2 / T3 silo cues per faction).
                 let own = world
@@ -5339,5 +5358,111 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             Err(r) => panic!("mix-check failed:\n{r}"),
         };
         assert!(report.contains("clipped 0"), "{report}");
+    }
+
+    /// Phase 221: a Monkeylord's microwave laser plays `BeamStart`, holds `BeamLoop` while it
+    /// fires (across target changes) and plays `BeamStop` once it stops (FA `CollisionBeam`
+    /// ambient + `BeamStop`).
+    #[test]
+    fn beam_loop_starts_and_stops_with_the_beam_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Some(wa) = ga.bp.as_deref().and_then(|b| b.weapon("URL0402", 0).cloned()) else { return };
+        let (Some(start), Some(looping), Some(stop)) = (wa.cue("BeamStart"), wa.cue("BeamLoop"), wa.cue("BeamStop"))
+        else {
+            return;
+        };
+        let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
+        let mut w = Skirmish::on_map(catalog, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
+        let s0 = w.armies()[0].start;
+        let at = (s0.0 + 60 * SCALE, s0.1);
+        w.spawn_unit(1, "URL0402", at).expect("monkeylord");
+        for i in 0..4 {
+            w.spawn_unit(0, "UEL0201", (at.0 + (14 + 2 * i) * SCALE, at.1 + 3 * SCALE)).expect("tank");
+        }
+        w.rebuild_spatial();
+        ga.set_map(&map.scmap);
+        let mut s = PlaySession::new(w, 0, true, 1);
+        let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+        for _ in 0..600 {
+            ga.before_step(&s);
+            if s.world.result().is_none() {
+                s.step_sim();
+            }
+            let mut cam = play::battle_snapshot_camera(&s.world, &map.scmap, 16.0 / 9.0);
+            cam.distance = 90.0;
+            ga.after_step(&mut s, &cam);
+            let _ = ga.engine.render(fpt);
+        }
+        let log: Vec<String> = ga.trace.iter().map(|e| format!("{} {} {}", e.tick, e.cue, e.event)).collect();
+        let at_of = |cue: &str, ev: &str| ga.trace.iter().find(|e| e.cue == cue && e.event == ev).map(|e| e.tick);
+        let t_start = at_of(start, "beam-start").unwrap_or_else(|| panic!("no {start}:\n{}", log.join("\n")));
+        let t_loop = at_of(looping, "weapon-loop").unwrap_or_else(|| panic!("no {looping}:\n{}", log.join("\n")));
+        let t_stop = at_of(stop, "beam-stop").unwrap_or_else(|| panic!("no {stop}:\n{}", log.join("\n")));
+        assert!(t_start <= t_loop && t_loop < t_stop, "{t_start} {t_loop} {t_stop}");
+        // Switching from one tank to the next keeps the one beam running.
+        let starts = ga.trace.iter().filter(|e| e.event == "beam-start").count();
+        assert_eq!(starts, 1, "beam restarted on retarget:\n{}", log.join("\n"));
+    }
+
+    /// Phase 221: the nuke sequence — the launcher's own missile `Fire`, the missile's
+    /// `ExistLoop` while it flies, the faction's strategic impact.
+    #[test]
+    fn nuke_launch_flight_and_impact_sequence_on_fa_data() {
+        let gd = crate::scd::default_game_dir();
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Some(bp) = ga.bp.clone() else { return };
+        let Some(fire) = bp.missile_weapon("UEB2305", true).and_then(|w| w.fire(FaLayer::Land)) else { return };
+        let Some(flight) = bp
+            .missile_weapon("UEB2305", true)
+            .and_then(|w| bp.projectile(w.projectile.as_deref()?))
+            .and_then(|k| k.get("ExistLoop"))
+            .map(|r| r.cue.clone())
+        else {
+            return;
+        };
+        let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
+        let mut w = Skirmish::on_map(catalog, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
+        let s0 = w.armies()[0].start;
+        let silo = w.spawn_unit(0, "UEB2305", (s0.0 + 30 * SCALE, s0.1)).expect("silo");
+        w.script_unit_mut(silo).unwrap().silo_missiles = 1;
+        w.rebuild_spatial();
+        let (cx, cy) = (map.size.0 / 2, map.size.1 / 2);
+        ga.set_map(&map.scmap);
+        let mut s = PlaySession::new(w, 0, true, 1);
+        let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+        let scale = SCALE as f32;
+        for t in 0..1500 {
+            if t == 50 {
+                s.world.issue(0, crate::skirmish::Command::LaunchMissile { unit: silo, x: cx, y: cy });
+            }
+            ga.before_step(&s);
+            if s.world.result().is_none() {
+                s.step_sim();
+            }
+            // Follow the missile (else the silo).
+            let at = s.world.projectiles().find(|p| p.is_nuke).map(|p| (p.pos.x, p.pos.y)).unwrap_or((cx, cy));
+            let mut cam = play::battle_snapshot_camera(&s.world, &map.scmap, 16.0 / 9.0);
+            cam.target = [at.0 as f32 / scale, cam.target[1], at.1 as f32 / scale];
+            cam.distance = 90.0;
+            ga.after_step(&mut s, &cam);
+            let _ = ga.engine.render(fpt);
+            if ga.trace.iter().any(|e| e.event == "impact" && e.bus == "Sfx" && e.cue.contains("Nuke")) {
+                break;
+            }
+        }
+        let log: Vec<String> = ga.trace.iter().map(|e| format!("{} {} {}", e.tick, e.cue, e.event)).collect();
+        let at_of = |f: &dyn Fn(&TraceEntry) -> bool| ga.trace.iter().find(|e| f(e)).map(|e| e.tick);
+        let t_fire = at_of(&|e| e.cue == fire && e.event == "missile-launch");
+        let t_flight = at_of(&|e| e.cue == flight && e.event == "flight-loop");
+        let t_impact = at_of(&|e| e.event == "impact" && e.cue.contains("Nuke"));
+        match (t_fire, t_flight, t_impact) {
+            (Some(a), Some(b), Some(c)) => assert!(a <= b && b < c, "{a} {b} {c}"),
+            _ => panic!("nuke sequence {t_fire:?} {t_flight:?} {t_impact:?}:\n{}", log.join("\n")),
+        }
     }
 }

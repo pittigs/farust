@@ -297,7 +297,7 @@ pub const USAGE: &[&str] = &[
     "  farust asset install DIR|FILE.farc [--sha256 HEX] [--mods-dir DIR] [--enable]   (hash-verified install)",
     "  farust asset view DIR UNIT_ID [--distance D] [--anim CLIP] [--anim-time T] [--armies '#RRGGBB,..'] [--telephoto] --snapshot OUT.png",
     "  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]",
-    "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--battle UNITS] [--out WAV] | audio coverage --keys [--faction F] [--items] [--check]",
+    "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP [--battle UNITS]> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--battle UNITS] [--out WAV] | audio coverage --keys [--faction F] [--items] [--check]",
     "  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]",
     "  farust view-map <NAME> [GAME_DIR] [--size WxH] [--snapshot OUT.png]",
     "  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]",
@@ -1426,8 +1426,14 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
             } else if let Some(map_name) = flag_str(args, "--skirmish") {
                 let catalog = skirmish::Catalog::load(&game_dir)?;
                 let map = skirmish::MapContext::load(&game_dir, map_name)?;
-                let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
-                let world = skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?;
+                // Phase 221: `--battle N` traces an N-unit 2v2 fight (as `mix-check --battle`).
+                let world = match flag_usize(args, "--battle") {
+                    Some(n) => perf_cmds::spawn_team_battle(&catalog, &map, n, None)?,
+                    None => {
+                        let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
+                        skirmish::Skirmish::on_map(catalog, &map, &setup, seed)?
+                    }
+                };
                 let scmap = map.scmap.clone();
                 (play::PlaySession::new(world, 0, true, 1), scmap)
             } else {

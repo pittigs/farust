@@ -151,16 +151,21 @@ impl WeaponAudio {
         self.collision_beam || self.keys.contains_key("BeamStart") || self.keys.contains_key("BeamLoop")
     }
 
-    /// Ticks a beam stays on after one shot: `ceil(BeamLifetime × 10)`, or the weapon's
-    /// reload (`reset_ticks`) for a continuous beam (FA holds it while the weapon fires).
+    /// Ticks a beam stays on after one shot: `ceil(BeamLifetime × 10)`, or for a continuous
+    /// beam the weapon's reload (`reset_ticks`) plus [`BEAM_RETARGET_TICKS`] (FA holds it while
+    /// the weapon fires; the sim's shot-to-shot gap when the target changes must not cut it).
     pub fn beam_window_ticks(&self, reset_ticks: u32) -> u32 {
         if self.beam_lifetime > 0.0 {
             ((self.beam_lifetime * 10.0).ceil() as u32).max(1)
         } else {
-            reset_ticks.max(1) + 1
+            reset_ticks.max(1) + BEAM_RETARGET_TICKS
         }
     }
 }
+
+/// A continuous beam bridges a retarget this long (0.6 s; farust's choice, FA keeps the beam
+/// entity alive across targets).
+pub const BEAM_RETARGET_TICKS: u32 = 6;
 
 /// One unit blueprint's sound data.
 #[derive(Debug, Clone, Default, PartialEq)]
