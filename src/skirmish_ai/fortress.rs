@@ -1993,7 +1993,7 @@ impl Smart {
                     + usize::from(x.build.as_ref().is_some_and(|j| tiered(&j.unit_type)))
             })
             .sum();
-        if have + queued >= want || !out.room() {
+        if have + queued >= want || !out.room() || v.w.at_unit_cap(self.army) {
             return;
         }
         // Never the factory the tech-up is about to upgrade (it must stay idle for it).

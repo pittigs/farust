@@ -5350,6 +5350,7 @@ impl Smart {
         let mut power_short = self.power_engineers_short(v);
         let (mut job_short, job_tier) = self.job_engineers_short(v);
         let top_land = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.tier).max().unwrap_or(1);
+        let at_cap = v.w.at_unit_cap(self.army);
         let mut facs = v.factories.clone();
         if p.busy_fac > 0 {
             // Phase 82: only the oldest `busy_fac` factories take new orders.
@@ -5381,6 +5382,11 @@ impl Smart {
                     self.mark(&[fac.id], tick);
                     self.upgrade_reserve = None;
                 }
+                continue;
+            }
+            // Phase 206: at the unit cap the sim refuses every production order, so send
+            // none (on water maps a capped army sent one per factory per reorder window).
+            if at_cap {
                 continue;
             }
             // Phase 155 stall discipline, production side: while mass-stalled with an
