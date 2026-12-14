@@ -22,7 +22,7 @@ use crate::skirmish::{ArmySetup, Catalog, FireState, NO_BP_SLOT, Skirmish};
 /// Measured draws by blueprint weapon slot: `(drawn, fire cycle ticks, anti-air only)`.
 type SlotDraws = BTreeMap<u8, (Drawn, u32, bool)>;
 /// Units held in place by the snapshot scene: `(unit, position)`.
-type Holds = Vec<(u32, (i64, i64))>;
+pub(crate) type Holds = Vec<(u32, (i64, i64))>;
 
 /// FA's drawn look of one weapon, read from the install.
 #[derive(Debug, Clone, PartialEq)]
@@ -757,7 +757,7 @@ fn default_units(faction: &str) -> Vec<String> {
 
 /// Builds the firing line: each shooter (army 0) with a held, non-firing UEF T1 tank (army 1; a UEF frigate for ships)
 /// in front of it at 70 % of its shortest surface weapon reach (so every gun fires).
-fn fire_line(
+pub(crate) fn fire_line(
     cat: &Catalog,
     map: &crate::skirmish::MapContext,
     faction: &str,
@@ -844,7 +844,7 @@ pub(crate) fn compose(frames: &[PathBuf], out: &Path) -> Result<(), String> {
 /// Phase 214: the open-water point nearest the map centre where a firing line of `n` units
 /// fits (terrain at least 4 m under the water over ±25 m along the line and ±7 m per unit
 /// across it), for ships (`weapon-fire snapshot --water`).
-fn water_centre(map: &crate::skirmish::MapContext, n: usize) -> Option<(i64, i64)> {
+pub(crate) fn water_centre(map: &crate::skirmish::MapContext, n: usize) -> Option<(i64, i64)> {
     let w = &map.scmap.water;
     if !w.has_water {
         return None;
