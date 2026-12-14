@@ -2611,7 +2611,16 @@ mod tests {
 
         // 3. Dropping/closing the registration immediately expires the code.
         reg.close();
-        let gone = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap_err();
+        // The server drops the room when it sees the control stream close; under load a
+        // join can arrive first and is then refused with "host control connection lost".
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let gone = loop {
+            let e = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap_err();
+            if e.contains("unknown or expired") || Instant::now() >= deadline {
+                break e;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(gone.contains("unknown or expired"), "{gone}");
     }
 
