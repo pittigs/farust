@@ -1273,15 +1273,18 @@ pub enum Faction {
 
 impl Faction {
     pub fn from_unit_id(unit_id: &str) -> Self {
-        let up = unit_id.to_ascii_uppercase();
-        if up.starts_with("UA") || up.starts_with("XA") || up.starts_with("DA") {
-            Faction::Aeon
-        } else if up.starts_with("UR") || up.starts_with("XR") || up.starts_with("DR") {
-            Faction::Cybran
-        } else if up.starts_with("XS") || up.starts_with("US") || up.starts_with("DS") {
-            Faction::Seraphim
-        } else {
-            Faction::Uef
+        // Follow-up to Phase 214: no upper-case copy (this runs per firing unit and per shell
+        // in every frame through [`per_weapon_fx`]); same answer as before.
+        let b = unit_id.as_bytes();
+        let (first, second) = match b {
+            [f, s, ..] => (f.to_ascii_uppercase(), s.to_ascii_uppercase()),
+            _ => return Faction::Uef,
+        };
+        match (first, second) {
+            (b'U' | b'X' | b'D', b'A') => Faction::Aeon,
+            (b'U' | b'X' | b'D', b'R') => Faction::Cybran,
+            (b'X' | b'U' | b'D', b'S') => Faction::Seraphim,
+            _ => Faction::Uef,
         }
     }
 

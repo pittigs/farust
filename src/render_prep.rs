@@ -3322,8 +3322,10 @@ fn update_unit_vis<'a>(
                 // Every FA beam weapon of the unit that is still within its beam window
                 // (`cooldown` restarts at `reset` on each shot, so `reset - cooldown` is the
                 // ticks since that weapon last fired).
+                // The unit's slot list is looked up once, not once per weapon.
+                let slots = effects.by_slot.get(&u.type_id).map_or(&[][..], Vec::as_slice);
                 for ws in &u.weapons {
-                    let Some(bfx) = effects.weapon_slot_fx(&u.type_id, ws.bp_slot) else {
+                    let Some(bfx) = slots.iter().find(|s| s.slot == ws.bp_slot).map(|s| &s.fx) else {
                         continue;
                     };
                     // Phase 215: FA's charge flash (`FxChargeMuzzleFlash`), `MuzzleChargeDelay`
