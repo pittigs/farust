@@ -351,7 +351,7 @@ pub const USAGE: &[&str] = &[
     "  farust fortress-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--subjects fortress,hard] [--opponents hard,normal,nemesis] [--factions uef,cybran,..] [--max-ticks N] [--threads K] [--team] [--synthetic] [--base-report] [--json FILE]  (Phase 199: Fortress AI character and win-rate report)",
     "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
     "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)",
-    "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
+    "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--camera-army N] [--camera-pitch RAD] [--ai-pre204] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
     "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]",
     "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)",
     "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)",
@@ -1878,6 +1878,8 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--rejoin-grace"
             || a == "--rejoin"
             || a == "--camera-dist"
+            || a == "--camera-army"
+            || a == "--camera-pitch"
             || a == "--out"
             || a == "--png"
             || a == "--preview-png"
@@ -2527,6 +2529,12 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                     .unwrap_or_default();
                 session.ais.insert(0, skirmish_ai::ScriptedAi::with_difficulty(session.human_army, d));
             }
+            // Phase 204: the AIs as they were before that phase (before / after stills).
+            if has_flag(args, "--ai-pre204") {
+                for ai in &mut session.ais {
+                    *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).before_phase204();
+                }
+            }
             for _ in 0..snapshot_ticks {
                 if session.world.result().is_some() {
                     break;
@@ -2562,6 +2570,18 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         let mut cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
         if let Some(d) = flag_str(args, "--camera-dist").and_then(|s| s.parse::<f32>().ok()).filter(|v| *v > 5.0) {
             cam.distance = d;
+        }
+        // Phase 204: frame an army's base (its start) at a given pitch, for top-down stills.
+        if let Some(a) = flag_usize(args, "--camera-army")
+            && let Some(start) = session.world.army(a as u8).map(|x| x.start)
+        {
+            let (x, z) = (start.0 as f32 / sim::SCALE as f32, start.1 as f32 / sim::SCALE as f32);
+            cam.target = [x, play::sample_terrain_y(&map.scmap, x, z), z];
+            cam.yaw = 0.0;
+        }
+        if let Some(p) = flag_str(args, "--camera-pitch").and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite())
+        {
+            cam.pitch = p.clamp(0.1, 1.55);
         }
         let adapter = play::render_skirmish_snapshot(
             Some(&game_dir),

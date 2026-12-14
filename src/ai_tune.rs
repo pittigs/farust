@@ -36,6 +36,9 @@ pub enum Kind {
     /// Phase 131: `plan/<name>` — the portfolio template for whichever faction the
     /// side plays in a given game.
     Plan(String),
+    /// Phase 204: `pre204:<contestant>` — that contestant without Phase 204's power
+    /// changes (its pre-change self; menu level names play as in the matrix).
+    Pre204(Box<Contestant>),
 }
 
 impl Contestant {
@@ -51,6 +54,10 @@ impl Contestant {
     /// (`plan/<name>`, or `plan/<faction>/<name>` for that faction's exact template —
     /// the form `ai-tune --start` optimises), or the path of a profile file.
     pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Some(rest) = spec.strip_prefix("pre204:") {
+            let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Pre204(Box::new(inner)) });
+        }
         if let Some(rest) = spec.strip_prefix("plan/") {
             if let Some((faction, name)) = rest.split_once('/') {
                 let t = crate::skirmish_ai::strategy_template(faction, name)
@@ -84,6 +91,7 @@ impl Contestant {
             // (tune `plan/<faction>/<name>` for a specific faction's template).
             Kind::Plan(name) => crate::skirmish_ai::strategy_template("uef", name)
                 .map_or_else(|| Profile::of(Difficulty::Hard), |t| t.profile),
+            Kind::Pre204(c) => c.profile().before_phase204(),
         }
     }
 
@@ -95,6 +103,7 @@ impl Contestant {
             Kind::Plan(name) => ScriptedAi::with_difficulty(army, Difficulty::Hard)
                 .with_plan(name)
                 .unwrap_or_else(|_| ScriptedAi::with_difficulty(army, Difficulty::Hard)),
+            Kind::Pre204(c) => c.ai(army).before_phase204(),
         }
     }
 }

@@ -12,14 +12,14 @@
 #            shader.*     -> viewer::tests::shadows_off_uses_the_pre_phase_shaders
 # CI also checks `farust sim-run --ticks 10000 --hash` against sim.selftest_10k.
 
-rules = 40
+rules = 41
 
 # Phase 4 synthetic sim, 10 000 ticks, default seed (`farust sim-run --ticks 10000 --hash`).
 sim.selftest_10k = 35db8f2bd7a6faf2
 # Test-catalog AI matches, seed 4242, 3000 ticks, vs `normal`: the frozen Phase 52 `hard52`
 # and the self-play tuned `hard` (data/ai/hard.profile).
-ai.hard52_vs_normal_4242 = 4d53f0831cc8987f
-ai.hard_vs_normal_4242 = ed7bc288228c0d60
+ai.hard52_vs_normal_4242 = 76069a3891b89eb8
+ai.hard_vs_normal_4242 = 6db88a759ac44fda
 # Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
 shader.terrain_shadows_off = 891d5b040099d9d7
 shader.instanced_shadows_off = d932e5eb33e87773
@@ -34,3 +34,4 @@ shader.decal_shadows_off = fdb44c4968236615
 # rules 30 -> 31 (2026-12-10, on f7aa732): ai.hard52_vs_normal_4242 was f9502286a3d8983f, ai.hard_vs_normal_4242 was 6458c9db98840f4c
 # rules 38 -> 39 (2026-12-13, Phase 190 merged onto roadmap 39fc06c9, pins unchanged by rules 35-38; Phase 190: structures and started sites block their footprints, movers steer round them, builders step off and take a straight last approach, group-move stand-ins stay apart, factory roll-offs never land in sealed pockets): ai.hard52_vs_normal_4242 was 3ec3a211ef82bf93, ai.hard_vs_normal_4242 was aab91d9762e6cd5b
 # rules 39 -> 40 (2026-12-13, Phase 203: builders build only what their blueprint allows): no pin moved (the ai.* matches play the hand-made test catalog, whose builders have no roster and never used the faction-slot hole)
+# rules 40 -> 41 (2026-12-14, Phase 204 AI power: generator siting, normal T1 cap, lone T1 reclaim, T1 mass pacing on a poor start; the pins first moved on 55e8396b): ai.hard52_vs_normal_4242 was 4d53f0831cc8987f, ai.hard_vs_normal_4242 was ed7bc288228c0d60

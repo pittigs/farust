@@ -1440,7 +1440,16 @@ mod tests {
 
     fn world(hs: &Handshake) -> Result<Skirmish, String> {
         let grid = PathGrid::new(64, 64, 4 * SCALE);
-        let mass = hs.setups.iter().map(|s| (s.start.0 - 5 * SCALE, s.start.1 - 5 * SCALE)).collect();
+        // Each start's extractor at its own distance: the bracket's mirror matches are
+        // decided at the tick limit by materiel, and two identical AIs on a symmetric map
+        // build alike (Phase 204: generators flush against the factory left every match a
+        // draw at any limit). The second and fourth starts walk 16 m further to their mass.
+        let mass = hs
+            .setups
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.start.0 - (5 + 16 * (i as i64 % 2)) * SCALE, s.start.1 - 5 * SCALE))
+            .collect();
         Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, &hs.setups, hs.seed)
     }
 
