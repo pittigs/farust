@@ -28,6 +28,9 @@
 # gunships up to a fifth of the army's mobile mass, mobile anti-air while the enemy flies).
 # Phase 260: team_need 1 (share by need: gifts sized from an ally's shortfall against this
 # army's spare every think, and asks of its own, instead of Phase 195's 25 % rule).
+# Phase 206: intel 2 (real scouts kept and replaced: two land scouts, one air scout and a
+# second from 20 minutes; an interest list re-scouted by staleness; radar from 4 mass/s,
+# T2 radar from 50 mass/s and omni from 150; anti-air and TMD answers to what was seen).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -104,3 +107,4 @@ team_need = 1  # hard52 0
 power_tech = 1  # hard52 0
 power_site = 1  # hard52 0
 air_war = 20  # hard52 0
+intel = 2  # hard52 0

@@ -21,10 +21,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::ai_tune::parse_seed_list;
+use crate::fortress_mix::{Mix, MixTrack};
 use crate::jobs;
 use crate::sim::SCALE;
 use crate::skirmish::{ArmyId, Catalog, GameOptions, GameResult, MapContext, Role, Skirmish, UnitId};
-use crate::skirmish_ai::{Difficulty, ScriptedAi};
+use crate::skirmish_ai::{Difficulty, Script, ScriptedAi};
 
 const MIN: u64 = 600;
 /// "At the base": within this many world units of the start.
@@ -63,7 +64,8 @@ pub struct Side {
     pub first_t2: u64,
     pub first_t3: u64,
     /// Fortress only: defences built / lost / rebuilt, firebases, commander upgrades.
-    pub fort: Option<[u32; 5]>,
+    /// Phase 206: then firebases whose first gun stood and firebases given up before one did.
+    pub fort: Option<[u32; 7]>,
     /// Wall-clock time in `ScriptedAi::think` and the number of AI updates (one per
     /// `think` ticks) — reported only, never fed back into a game.
     pub ai_ns: u128,
@@ -84,6 +86,8 @@ pub struct Game {
     pub hash: String,
     pub side: [Side; 2],
     pub base_report: Option<String>,
+    /// Phase 206b `--mix`: what each side built and what its kills came from.
+    pub mix: Option<[Mix; 2]>,
 }
 
 /// Last sample of a live unit: army, position, mass value, defence, siege, kills.
@@ -101,7 +105,61 @@ struct Track {
     siege_unit: BTreeMap<UnitId, bool>,
 }
 
-fn new_ai(d: Difficulty, army: ArmyId) -> ScriptedAi {
+/// Phase 206 `--pre206`: every AI plays its rules-42 self (no scouting / intel layer).
+static PRE206: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Phase 206b `--mix`: track what each side builds and what its kills come from.
+static MIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Phase 206b: who plays a side — a level, optionally its pre-change self
+/// (`pre206:LEVEL`, `pre206b:fortress`) or a scripted opponent (`script:air`, …: `hard`
+/// committed to one plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Who {
+    pub level: Difficulty,
+    pub pre206: bool,
+    pub pre206b: bool,
+    pub script: Option<Script>,
+}
+
+impl Who {
+    pub fn level(level: Difficulty) -> Self {
+        Self { level, pre206: false, pre206b: false, script: None }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        if let Some(k) = s.strip_prefix("script:") {
+            return Ok(Self { script: Some(Script::parse(k)?), ..Self::level(Difficulty::Hard) });
+        }
+        if let Some(l) = s.strip_prefix("pre206b:") {
+            return Ok(Self { pre206b: true, ..Self::level(l.parse()?) });
+        }
+        if let Some(l) = s.strip_prefix("pre206:") {
+            return Ok(Self { pre206: true, ..Self::level(l.parse()?) });
+        }
+        Ok(Self::level(s.parse()?))
+    }
+
+    pub fn name(&self) -> String {
+        match (self.script, self.pre206, self.pre206b) {
+            (Some(sc), ..) => format!("s:{}", sc.name()),
+            (None, true, _) => format!("p206:{}", self.level.name()),
+            (None, _, true) => format!("p206b:{}", self.level.name()),
+            _ => self.level.name().to_string(),
+        }
+    }
+}
+
+fn new_ai(d: Who, army: ArmyId) -> ScriptedAi {
+    let ai = match d.script {
+        Some(sc) => ScriptedAi::with_script(army, sc),
+        None => new_ai_at(d.level, army),
+    };
+    let ai = if d.pre206b { ai.before_phase206b() } else { ai };
+    if d.pre206 || PRE206.load(std::sync::atomic::Ordering::Relaxed) { ai.before_phase206() } else { ai }
+}
+
+fn new_ai_at(d: Difficulty, army: ArmyId) -> ScriptedAi {
     match d {
         // The Nemesis a player without a model meets: the base portfolio.
         Difficulty::Nemesis => crate::nemesis::session::equip(army, None, 100),
@@ -114,8 +172,16 @@ fn new_ai(d: Difficulty, army: ArmyId) -> ScriptedAi {
 /// `--trace`: per-minute economy / army lines on stderr (diagnostics only).
 static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, base_report: bool) -> Game {
+#[cfg(test)]
+pub fn play(w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, base_report: bool) -> Game {
+    let who: Vec<Who> = levels.iter().map(|d| Who::level(*d)).collect();
+    play_who(w, &who, max_ticks, team, base_report)
+}
+
+/// [`play`] with [`Who`] per army.
+pub fn play_who(mut w: Skirmish, levels: &[Who], max_ticks: u64, team: bool, base_report: bool) -> Game {
     let mut ais: Vec<ScriptedAi> = levels.iter().enumerate().map(|(i, d)| new_ai(*d, i as ArmyId)).collect();
+    let mut mix = MIX.load(std::sync::atomic::Ordering::Relaxed).then(MixTrack::default);
     let side_of = |a: ArmyId| if team { usize::from(a % 2 == 1) } else { usize::from(a != 0) };
     let starts: Vec<(i64, i64)> = w.armies().iter().map(|a| a.start).collect();
     let mut sides: [Side; 2] = Default::default();
@@ -130,6 +196,9 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
         }
         w.step();
         let tick = w.tick();
+        if let Some(m) = mix.as_mut() {
+            m.tick(&w, &side_of, &starts, BASE_R);
+        }
         for (i, ai) in ais.iter().enumerate() {
             let b = ai.behaviour();
             if b.attacks > attacks[i] {
@@ -288,20 +357,37 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
         s.mass_total += (a.mass_from_income + a.mass_from_reclaim) / SCALE;
     }
     for (i, d) in levels.iter().enumerate() {
-        sides[side_of(i as ArmyId)].ai_updates += w.tick() / crate::skirmish_ai::Profile::of(*d).think.max(1);
+        sides[side_of(i as ArmyId)].ai_updates += w.tick() / crate::skirmish_ai::Profile::of(d.level).think.max(1);
     }
     for (i, ai) in ais.iter().enumerate() {
         if let Some(f) = ai.fortress() {
             let st = &f.stats;
-            let e = sides[side_of(i as ArmyId)].fort.get_or_insert([0; 5]);
+            let e = sides[side_of(i as ArmyId)].fort.get_or_insert([0; 7]);
             e[0] += st.def_built;
             e[1] += st.def_lost;
             e[2] += st.rebuilt;
             e[3] += st.firebases;
             e[4] += st.acu_upgrades;
+            e[5] += st.fb_guns_up;
+            e[6] += st.fb_lost_before_guns;
         }
     }
-    let report = base_report.then(|| ais.iter().find_map(|a| a.fortress().map(|f| f.report(&w)))).flatten();
+    let report = base_report
+        .then(|| {
+            ais.iter().find_map(|a| {
+                a.fortress().map(|f| {
+                    // Phase 206: the scouting timeline next to the base report.
+                    let (notes, [lost, visits, pois]) = a.intel_report();
+                    let mut r = f.report(&w);
+                    r.push_str(&format!("intel: scouts lost {lost}, places visited {visits}, interest list {pois}\n"));
+                    for (t, n) in notes {
+                        r.push_str(&format!("  {:>3}:{:02} {n}\n", t / 600, t / 10 % 60));
+                    }
+                    r
+                })
+            })
+        })
+        .flatten();
     let won = match w.result() {
         Some(GameResult::Victory(a)) => Some(side_of(a) == 0),
         _ => None,
@@ -310,13 +396,14 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
         map: String::new(),
         seed: w.seed(),
         faction: String::new(),
-        subject: levels[0].name().into(),
-        opponent: levels[1].name().into(),
+        subject: levels[0].name(),
+        opponent: levels[1].name(),
         won,
         ticks: w.tick(),
         hash: w.hash_hex(),
         side: sides,
         base_report: report,
+        mix: mix.map(|m| m.sides),
     }
 }
 
@@ -424,6 +511,26 @@ pub fn render(games: &[Game]) -> String {
         let gs: Vec<&Game> = games.iter().filter(|g| (&g.subject, &g.opponent) == (a, b)).collect();
         add_row(&mut s, (a, b, "all"), &gs);
     }
+    // Phase 206: firebases planned, with their first gun standing, given up before one stood.
+    for (a, b) in &subj {
+        let f: [u32; 7] = games
+            .iter()
+            .filter(|g| (&g.subject, &g.opponent) == (a, b))
+            .filter_map(|g| g.side[0].fort)
+            .fold([0; 7], |mut acc, x| {
+                for (k, v) in acc.iter_mut().zip(x) {
+                    *k += v;
+                }
+                acc
+            });
+        if f[3] > 0 || f[0] > 0 {
+            let _ = writeln!(
+                s,
+                "firebases {a} vs {b}: planned {}, first gun standing {}, given up before a gun stood {}; defences built {} lost {}",
+                f[3], f[5], f[6], f[0], f[1]
+            );
+        }
+    }
     let _ = writeln!(
         s,
         "columns: win/loss/limit % of games (limit = time limit or draw); len = mean game length; d10/d20/d30 = \
@@ -439,7 +546,12 @@ pub fn render(games: &[Game]) -> String {
     for g in games {
         let fort = g.side[0]
             .fort
-            .map(|f| format!(" fort built {} lost {} rebuilt {} firebases {} acu-upg {}", f[0], f[1], f[2], f[3], f[4]))
+            .map(|f| {
+                format!(
+                    " fort built {} lost {} rebuilt {} firebases {} (guns up {}, given up before guns {}) acu-upg {}",
+                    f[0], f[1], f[2], f[3], f[5], f[6], f[4]
+                )
+            })
             .unwrap_or_default();
         let _ = writeln!(
             s,
@@ -496,6 +608,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--synthetic" => synthetic = true,
             "--base-report" => base_report = true,
             "--trace" => TRACE.store(true, std::sync::atomic::Ordering::Relaxed),
+            "--pre206" => PRE206.store(true, std::sync::atomic::Ordering::Relaxed),
+            "--mix" => MIX.store(true, std::sync::atomic::Ordering::Relaxed),
             "--json" => json = Some(value(args, &mut i, a)?.into()),
             "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for fortress-report")),
@@ -508,8 +622,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         }
         i += 1;
     }
-    let parse_levels = |s: &str| -> Result<Vec<Difficulty>, String> {
-        s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::parse).collect()
+    let parse_levels = |s: &str| -> Result<Vec<Who>, String> {
+        s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(Who::parse).collect()
     };
     let subjects = parse_levels(&subjects)?;
     let opponents = parse_levels(&opponents)?;
@@ -540,7 +654,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         map: usize,
         seed: u64,
         faction: String,
-        levels: Vec<Difficulty>,
+        levels: Vec<Who>,
         report: bool,
     }
     let mut jobs_v = Vec::new();
@@ -553,7 +667,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             for f in &fkeys {
                 for s in &subjects {
                     for o in &opponents {
-                        let levels = if team { vec![*s, *o, Difficulty::Hard, *o] } else { vec![*s, *o] };
+                        let levels = if team { vec![*s, *o, Who::level(Difficulty::Hard), *o] } else { vec![*s, *o] };
                         let report = base_report && jobs_v.is_empty();
                         jobs_v.push(Job { idx: jobs_v.len(), map: mi, seed, faction: f.clone(), levels, report });
                     }
@@ -591,7 +705,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                         )?;
                         w.attach_map(m);
                         let w = w.with_options(options);
-                        let mut g = play(w, &j.levels, max_ticks, team, j.report);
+                        let mut g = play_who(w, &j.levels, max_ticks, team, j.report);
                         g.map = m.map_id.clone();
                         g.faction = j.faction.clone();
                         Ok(g)
@@ -623,6 +737,23 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         t0.elapsed().as_secs_f64()
     );
     print!("{}", render(&games));
+    if games.iter().any(|g| g.mix.is_some()) {
+        // Per (subject vs opponent) and per (subject vs opponent, faction).
+        let mut rows = Vec::new();
+        for g in &games {
+            if let Some(m) = &g.mix {
+                rows.push((format!("{} v {}", g.subject, g.opponent), m[0].clone(), m[1].clone(), g.ticks));
+                rows.push((
+                    format!("{} v {} {}", g.subject, g.opponent, &g.faction[..g.faction.len().min(4)]),
+                    m[0].clone(),
+                    m[1].clone(),
+                    g.ticks,
+                ));
+                rows.push((format!("[opp] {} v {}", g.opponent, g.subject), m[1].clone(), m[0].clone(), g.ticks));
+            }
+        }
+        print!("{}", crate::fortress_mix::render(&rows));
+    }
     if let Some(r) = games.iter().find_map(|g| g.base_report.clone()) {
         println!("\nbase report ({} seed {} {}):\n{r}", games[0].map, games[0].seed, games[0].faction);
     }
@@ -672,6 +803,18 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contestants_parse() {
+        assert_eq!(Who::parse("fortress").unwrap(), Who::level(Difficulty::Fortress));
+        let b = Who::parse("pre206b:fortress").unwrap();
+        assert!(b.pre206b && !b.pre206 && b.level == Difficulty::Fortress);
+        assert!(Who::parse("pre206:hard").unwrap().pre206);
+        let s = Who::parse("script:air").unwrap();
+        assert_eq!((s.script, s.level), (Some(Script::Air), Difficulty::Hard));
+        assert_eq!(s.name(), "s:air");
+        assert!(Who::parse("script:nothing").is_err());
+    }
 
     /// Phase 199 content smoke (CI has no FA data): a Fortress plays each original content
     /// faction against hard on the synthetic three-faction arena, plans its rings, builds

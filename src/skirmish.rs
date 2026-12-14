@@ -1342,7 +1342,21 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      bombs fall one by one along the flight line; bomb weapons reach their drop distance;
 ///      bomber runs lead by the fall time and break off by reach plus a turn. Changes every
 ///      game in which a bomber drops a bomb.
-pub const RULES_VERSION: u32 = 44;
+/// 45 = Phase 206 scouting and reactions, Fortress second pass (AI only, no sim rule
+///      changed): from `normal` up (`intel` 1 / 2 / 3 for normal / hard and Nemesis / Fortress)
+///      the AI builds its faction's real land scouts and keeps land and air scouts out, with a
+///      production budget and replacement delays per level; land scouts and the extra air
+///      scouts work an interest list (enemy starts, seen enemy structures, stale radar blips,
+///      expansions) by staleness, weight and distance, avoid places scouts died at, known
+///      defences and flak, and explore the stalest cells when nothing is due; the first air
+///      scout keeps its rules-44 route; radar upgrades with income (and shields, Fortress only);
+///      anti-air answers seen enemy aircraft and TMD a seen launcher; the Fortress adds react
+///      slots (anti-air, shore torpedo defence and sonar, shields and artillery against
+///      artillery, TMD against launchers, point defence against experimentals) and gives a new
+///      firebase's guns their own build lane. Phase 206b turtles the Fortress (perimeter first,
+///      answers by scouted threat, no T1 artillery bonus once enemy defences are seen, endgame
+///      by scouting). Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 45;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

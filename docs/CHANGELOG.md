@@ -8,7 +8,44 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v44 — current (protocol v35, replay header v11, save v3, settings schema 20)
+### rules v45 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 206: Fortress AI, second pass — scouting and reacting** (rules bump; AI only;
+  replays of rules 44 play in the archived build `1c495b1`).
+  - The AIs from normal up build real scout units (normal 1, hard 2, Fortress up to 3) and
+    replace them. They keep a list of places to look at again (enemy starts, structures
+    they saw, where their units died, expansions), and idle scouts go to the part of the
+    map seen longest ago. The first air scout keeps its Phase 205 route; hard and Fortress
+    send more along the list. Seraphim keeps its old scouting (its scout is also a line unit).
+  - Land maps, four FA factions: share of the map seen at 10 minutes normal 42 → 44 %,
+    hard 50 → 53 %, Fortress 37 → 43 %; scout trips by 20 minutes 3.5 / 3.3 / 2.5 →
+    7.4 / 9.3 / 12.0.
+  - They react to what they saw: anti-air while enemy aircraft were seen in the last five
+    minutes, missile defence once an enemy launcher was seen, radar upgrades by income.
+  - Fortress builds the guns of a firebase first and sends its builders only with an escort
+    (first gun standing in 10 of 29 firebases against hard, before 6 of 26). It upgrades
+    shields along the chain (Cybran up to URB4207, UEF to UEB4301).
+  - No production orders while the army is at its unit cap.
+  - Each level against its pre-change self (240 games): normal 48.1 %, hard 53.8 %, Fortress
+    52.5 %, Nemesis 51.9 %. Fortress still loses to normal more often than hard does. Details
+    and open points in `docs/PLAN.md`.
+- **Phase 206b: Fortress plays a turtle** (AI only; no rules bump).
+  - Fortress fortifies its perimeter first and keeps building: 4 / 18 / 35 defences in its
+    base at 10 / 20 / 30 minutes against hard (before 3 / 13 / 26; hard 2 / 5 / 8), with
+    walls, T2 point defence and anti-air rings and core shields later.
+  - It answers what it scouted: anti-air by enemy air seen (within about 20 s of the first
+    aircraft), torpedo defence by enemy fleet size, point defence where it was hit, shields
+    against artillery fire, missile defence from 8 minutes or once a launcher is seen.
+  - Its army takes less T1 artillery (no bonus once enemy defences are seen) and drops T1
+    tanks once T3 stands. Its endgame (experimentals, nukes, heavy artillery or a T3 army)
+    is picked from what it scouted.
+  - Outposts only at extractor clusters near home; firebases from 24 mass/s.
+  - It is weaker than before against the other AIs (matrix: easy 87.5 → 81.2 %, normal
+    74.0 → 63.0 %, hard 52.1 → 44.8 %); the trade-off is an open owner decision.
+  - Tools: `fortress-report --mix`, contestants `pre206b:fortress` (the previous Fortress)
+    and scripted opponents `script:air|navy|land|arty|tml|turtle`.
+
+### rules v44 (protocol v35, replay header v11, save v3, settings schema 20)
 
 - **Phase 259: bombs fall like bombs** (rules bump; replays of rules 43 play in the archived
   build `50b8728`).
