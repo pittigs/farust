@@ -593,6 +593,8 @@ pub struct UnitDisplayInfo {
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
+    /// Phase 220: every shield the type can raise (blueprint and enhancements), FA's look.
+    pub shield_visuals: Vec<crate::shield_fx::ShieldVisual>,
     /// `Air.BankFactor` (`0` for non-air units), `Air.Winged`, `Air.MaxAirspeed`.
     pub bank_factor: f32,
     pub winged: bool,
@@ -804,6 +806,7 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         tarmacs: crate::tarmacs::parse_tarmacs(bp),
         weapons: parse_weapon_display_info(bp),
         personal_shield,
+        shield_visuals: crate::shield_fx::visuals_from_bp(bp),
         bank_factor: air_f("BankFactor").abs(),
         winged: air.and_then(|a| a.get("Winged")).is_some_and(|v| matches!(v, Value::Bool(true))),
         max_airspeed: air_f("MaxAirspeed").max(0.0),

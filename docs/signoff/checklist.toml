@@ -1252,6 +1252,65 @@ source = "Phase 137, Not seen in a running game by anyone yet: owner play check 
 state = "open"
 note = ""
 
+# ---------------------------------------------------------------- shields
+
+[[item]]
+id = "p220-shield-looks"
+phase = 220
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Each FA faction's shield bubble under fire: the bubble look per faction, the impact patch where a shot hits, the bubble gone while the shield is down and back at once. The Aeon bubble may be too dark on a bright map."
+how = "Build a T2 or T3 shield per faction and shoot at it; or look at the crops under /tmp/p220 if they still exist."
+scene = ""
+scratch = "/tmp/p220/crop_aeon_0.png"
+tool = "farust shield-fx parity --check"
+source = "Phase 220, Open for the owner: look check of the strips (Aeon darkness above all)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p220-personal-shields"
+phase = 220
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Personal shields (Obsidian, Titan, ACU / SCU shield upgrades) are drawn as a shell on the unit's own body, not as a bubble."
+how = "Spawn an Aeon Obsidian (UAL0202) and a UEF Titan (UEL0303) and shoot at them."
+scene = ""
+scratch = "/tmp/p220/crop_personal.png"
+source = "Phase 220, table row 'Personal on the unit's mesh'."
+state = "open"
+note = ""
+
+[[item]]
+id = "p220-aeon-sky-cube"
+phase = 220
+faction = "aeon"
+area = "combat"
+kind = "decision"
+look = "The Aeon shield reflects a sky gradient made from the fog colour, so it is darker than FA's on a bright map. Wire the map's real sky cube into it?"
+how = "Compare an Aeon shield on a bright map with FA."
+scene = ""
+options = ["keep the gradient", "use the map's sky cube"]
+source = "Phase 220, Open for the owner."
+state = "open"
+note = ""
+
+[[item]]
+id = "p220-shield-rules-first"
+phase = 220
+faction = "all"
+area = "combat"
+kind = "decision"
+look = "Two shield rules differ from FA and change fights most: one splash shell drains a shield once for every unit under it (FA: once per shell), and nukes are absorbed by shields (FA: strategic missiles pass through). Do these two go first in the rules arc?"
+how = "No scene: a rules decision. See the sim deltas 8 and 9 in the Phase 220 section."
+scene = ""
+options = ["yes, first in Arc AG", "with the rest of the shield rules later"]
+source = "Phase 220, Open for the owner; Sim deltas 8 and 9."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- sound
 
 [[item]]

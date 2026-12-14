@@ -132,6 +132,9 @@ pub(crate) struct UnitDrawList {
     /// Phase 202: translucent construction ghosts `(batch, instance)` (FA's `SeraphimBuild`):
     /// not culled, cast no shadow, drawn alpha-blended after the opaque units.
     pub translucent: Vec<(u32, GpuUnitInstance)>,
+    /// Phase 220: records (indices into [`Self::records`]) of units whose personal shield FA
+    /// draws as a translucent shell on their own mesh (`PhaseShield`).
+    pub phase_shell: Vec<usize>,
 }
 
 /// Normalized frustum planes + eye + LOD policy: the cull inputs shared by the CPU and GPU paths.
@@ -314,6 +317,21 @@ impl UnitDrawList {
     pub(crate) fn push_translucent(&mut self, key: &str, inst: GpuUnitInstance) {
         let b = self.batch(key);
         self.translucent.push((b, inst));
+    }
+
+    /// Phase 220: draws record `rec` again as a `PhaseShield` shell (see [`Self::phase_shell`]).
+    pub(crate) fn push_phase_shell(&mut self, rec: usize) {
+        self.phase_shell.push(rec);
+    }
+
+    /// Phase 220: `(batch, instance)` of each phase shell (the record's finest LOD, posed).
+    pub(crate) fn phase_shell_instances(&self) -> Vec<(u32, GpuUnitInstance)> {
+        self.phase_shell
+            .iter()
+            .filter_map(|&i| self.records.get(i))
+            .filter(|r| r.lod[0] != DEAD_BATCH && r.lod[0] != NO_BATCH)
+            .map(|r| (r.lod[0], r.inst))
+            .collect()
     }
 
     /// [`Self::push_always`] into batch `b` (from [`Self::batch`]).
