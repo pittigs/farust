@@ -94,6 +94,10 @@ const EXIT_MARGIN: i64 = 2 * U;
 /// Phase 204: own generators / energy storages (nearest the anchor) a compact row may
 /// extend from.
 const POWER_ROW_ANCHORS: usize = 24;
+/// Phase 204 (`t1_mass_paced`): the opening's end (4 min) and the count of standing
+/// extractors below which an army counts as stuck on a poor start.
+const PACE_AFTER: u64 = 2_400;
+const PACE_MEX: u32 = 4;
 /// Phase 203: engineers of a needed tier queued at once when a wanted structure has no
 /// builder that may start it.
 const JOB_ENGINEERS: usize = 1;
@@ -3648,7 +3652,7 @@ impl Smart {
         };
         let one = w.catalog().get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(1).max(1);
         let build = |s: &Self, v: &mut View, t: u8| -> Option<Work> {
-            if t == 1 && Self::t1_mass_paced(v) {
+            if t == 1 && s.t1_mass_paced(v) {
                 return None;
             }
             let ty = types[(t - 1) as usize].clone();
@@ -3916,13 +3920,24 @@ impl Smart {
             .collect()
     }
 
-    /// Phase 204 (`power_site`): in a mass stall, no more T1 generators under way at once
-    /// than the mass income feeds (a T1 generator takes about 3 mass/s from one T1
-    /// builder; at least two). Without it, flush siting gave every engineer a site at
-    /// once, and on a poor start (SCMP_023 Cybran: 3 extractors) nine generators crawled
-    /// for minutes while no engineer went for the next extractor.
-    fn t1_mass_paced(v: &View) -> bool {
-        v.p.power_site && v.mass_stall() && v.planned_gen[1] as i64 >= (v.inc_m_s() / 3).max(2)
+    /// Phase 204 (`power_site`): the Varga Pass trap. Past the opening (`PACE_AFTER`) an
+    /// army still on fewer than `PACE_MEX` extractors, in a mass stall, with an extractor
+    /// site free for the taking, keeps no more T1 generators under way at once than its
+    /// mass income feeds (a T1 generator takes about 3 mass/s from one T1 builder; at least
+    /// two); the other engineers go for the extractors. Without it, flush siting gave every
+    /// engineer a generator site at once, and on SCMP_023 (Cybran: 3 extractors from minute
+    /// 4 to 10) nine generators crawled for minutes while no engineer left for the next
+    /// extractor. Root / field factions keep their own economy order (as Phase 155's stall
+    /// discipline).
+    fn t1_mass_paced(&self, v: &View) -> bool {
+        v.p.power_site
+            && v.tick >= PACE_AFTER
+            && v.mass_stall()
+            && v.have[Role::Extractor.code() as usize] < PACE_MEX
+            && v.planned_gen[1] as i64 >= (v.inc_m_s() / 3).max(2)
+            && v.w.root_rule(self.army).is_none()
+            && !self.field_faction(v.w)
+            && self.best_mex(v, v.start, false, None).is_some()
     }
 
     /// Phase 204: the army has a T2 / T3 generator standing or under way and at least
@@ -4210,7 +4225,7 @@ impl Smart {
                 // is under way; the shortfall waits for a T2 / T3 builder (not in an emergency).
                 let capped = !t2
                     && !t3
-                    && (Self::t1_mass_paced(v) || v.p.power_t1_cap > 0 && !v.energy_emergency() && self.t1_capped(v));
+                    && (self.t1_mass_paced(v) || v.p.power_t1_cap > 0 && !v.energy_emergency() && self.t1_capped(v));
                 if has(w, &ty) && !capped {
                     let a = self.pgen_anchor(v);
                     if let Some(s) = self.power_site(v, &ty, a) {
@@ -7046,13 +7061,20 @@ mod tests {
         assert_eq!(job(cap, false, false).as_deref(), Some("RP"), "no T2 power yet");
         assert_eq!(job(cap, true, true).as_deref(), Some("RP"), "an emergency still gets one");
 
-        // Mass pacing (`t1_mass_paced`): in a mass stall at 6 mass/s, two T1 generators
-        // under way are all the income feeds; the next engineer gets other work. Normal
-        // (T1 path) and hard (`power_tech`), and never without `power_site`.
+        // Mass pacing (`t1_mass_paced`): past the opening on two extractors, in a mass stall
+        // at 6 mass/s, two T1 generators under way are all the income feeds; the next
+        // engineer gets other work while a mass point is free. Normal (T1 path) and hard
+        // (`power_tech`); never in the opening and never without `power_site`.
         for (d, site, paced) in
             [(Difficulty::Normal, true, true), (Difficulty::Hard, true, true), (Difficulty::Hard, false, false)]
         {
-            for (under_way, stall) in [(2u32, true), (1, true), (2, false)] {
+            for (under_way, stall, free_mex, opening) in [
+                (2u32, true, true, false),
+                (1, true, true, false),
+                (2, false, true, false),
+                (2, true, false, false),
+                (2, true, true, true),
+            ] {
                 let (w, eng) = world(0, false);
                 let mut p = Profile::of(d);
                 p.power_site = site;
@@ -7069,12 +7091,21 @@ mod tests {
                 v.energy_cap = 5_000 * U;
                 v.energy = 0;
                 v.planned_gen[1] = under_way;
+                v.tick = if opening { PACE_AFTER - 1 } else { PACE_AFTER };
+                if !free_mex {
+                    // Every mass point already taken or targeted: nothing to send engineers to.
+                    v.tgt_mass.extend(0..w.mass_points().len());
+                }
                 s.compute_wants(&mut v);
                 v.want.pgens = v.want.pgens.max(1);
                 let t1 = matches!(s.pick_job(&mut v, w.unit(eng).unwrap(), false),
                     Some(Work::Build(items)) if items.first().is_some_and(|(ty, _)| ty == "RP"));
-                let want_t1 = !(paced && stall && under_way >= 2);
-                assert_eq!(t1, want_t1, "{d} power_site {site}: {under_way} under way, mass stall {stall}");
+                let want_t1 = !(paced && stall && free_mex && !opening && under_way >= 2);
+                assert_eq!(
+                    t1, want_t1,
+                    "{d} power_site {site}: {under_way} under way, mass stall {stall}, free mass point {free_mex}, \
+                     opening {opening}"
+                );
             }
         }
     }
