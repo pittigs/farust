@@ -2013,7 +2013,9 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShare"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/TeamShareObserver"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShareBadge"));
-        assert_eq!(rep1.drawn, 34 * 2 * 4, "34 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Signoff"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Signoff"));
+        assert_eq!(rep1.drawn, 36 * 2 * 4, "36 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);
