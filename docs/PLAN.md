@@ -17157,7 +17157,9 @@ pinned `taskset -c 0`, trunk (45af4816) / branch alternating, 3 rounds each: all
 `render_crowd` median 1.052 / 1.053 ms, `content_factions` 0.908 / 0.898 ms, `sim_battle`
 1.137 / 1.137 ms — no measurable difference. New shaders are not hash-pinned (nothing to
 re-pin). `sim-run --ticks 10000 --hash` 35db8f2bd7a6faf2, `RULES_VERSION` 40, no protocol
-change. `art-audit --check` 194 / 194. TESTS_PLACEHOLDER
+change. `art-audit --check` 194 / 194. `cargo test --release --no-fail-fast` 1 630 passed, 0 failed, 21 ignored;
+`cargo clippy --release -- -D warnings` and `cargo fmt --check` clean. `FARUST_SHIELD_FX` is in
+the env-var inventory and `docs/SETTINGS.md`.
 
 **Not verified.** No live match was watched and FA was not run side by side. The mesh shader
 clock is taken to be in ticks (inferred from the impact fades ending inside the 5 s entity
