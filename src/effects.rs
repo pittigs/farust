@@ -11,6 +11,8 @@ use crate::dds_decode::{RgbaImage, decode_dds_rgba8, resize_rgba_bilinear};
 use crate::jobs::{default_thread_count, par_map_ordered};
 use crate::scd;
 
+pub mod sprites;
+
 /// Maximum sprite layers packed into the GPU `texture_2d_array` (wgpu default limit = 256).
 pub const MAX_VFX_TEX_LAYERS: usize = 256;
 /// Uniform tile edge size for each layer in the GPU VFX texture array.
@@ -2058,6 +2060,8 @@ pub struct EffectLibrary {
     /// pick a draw mode that keeps the quad's outline invisible, as FA's blend does.
     pub sprite_edges: Vec<SpriteEdge>,
     pub texture_array: Option<VfxTextureArray>,
+    /// Follow-up to Phase 217: which sprite textures the effects draw and which found a layer.
+    pub sprite_budget: sprites::SpriteBudget,
 }
 
 /// Phase 207: what a sprite's border holds (see [`sprite_edge`]).
@@ -2773,6 +2777,16 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         }
     }
 
+    let mut candidates: BTreeSet<String> = sprite_freq.keys().cloned().collect();
+    for p in idle_only.iter().chain(&slot_only).chain(&nuke_only) {
+        match parsed_bps.get(p) {
+            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => candidates.insert(e.texture.clone()),
+            Some(EffectBp::Beam(b)) if !b.texture.is_empty() => candidates.insert(b.texture.clone()),
+            Some(EffectBp::Trail(t)) if !t.repeat_texture.is_empty() => candidates.insert(t.repeat_texture.clone()),
+            _ => false,
+        };
+    }
+
     // Select up to MAX_VFX_TEX_LAYERS - 1 most-used sprite textures (layer 0 = fallback).
     let mut sprite_ranked: Vec<(String, usize)> = sprite_freq.into_iter().collect();
     sprite_ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -2856,6 +2870,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
 
     // Decode sprite layers in parallel and resize to uniform VFX_TEX_SIZE x VFX_TEX_SIZE.
     let sprite_names: Vec<String> = sprite_ranked.into_iter().map(|(p, _)| p).collect();
+    let tried: BTreeSet<String> = sprite_names.iter().cloned().collect();
     let decoded_sprites: Vec<Option<(String, RgbaImage)>> = par_map_ordered(&sprite_names, threads, |_, path| {
         let bytes = raw_dds.get(path)?;
         let img = decode_dds_rgba8(bytes).ok()?;
@@ -3009,7 +3024,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         std::array::from_fn(|i| factory_beam_paths[i].iter().filter_map(|p| compile_beam(p)).collect());
     let build_sparks = std::array::from_fn(|i| compile_emitters(&build_spark_paths[i], 2));
 
-    EffectLibrary {
+    let mut lib = EffectLibrary {
         by_unit,
         by_slot,
         shield_hit,
@@ -3035,7 +3050,10 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
             .collect(),
         sprite_edges: layers.iter().map(sprite_edge).collect(),
         texture_array: Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers }),
-    }
+        sprite_budget: sprites::SpriteBudget::default(),
+    };
+    lib.sprite_budget = sprites::audit(&mut lib, MAX_VFX_TEX_LAYERS, &candidates, &tried, 0);
+    lib
 }
 
 // ---------------------------------------------------------------------------
@@ -4038,6 +4056,9 @@ fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
 pub fn cmd_effects(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "strip") {
         return cmd_effects_strip(args);
+    }
+    if args.get(2).is_some_and(|a| a == "sprites") {
+        return sprites::cmd(args);
     }
     let do_check = args.iter().any(|a| a == "--check");
     let do_coverage = args.iter().any(|a| a == "--coverage");
