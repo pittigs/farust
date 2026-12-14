@@ -173,6 +173,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         "=0 draws all weapon fire the old per-unit way; a faction list (`cybran`, `cybran,uef,aeon`, `all`) picks the per-weapon factions (Phases 208 / 214 before / after shots)",
     ),
     env("FARUST_NUKE_FX", Class::Dev, "=0 draws nukes as the Phase 144 burst (Phase 207 before / after shots)"),
+    env(
+        "FARUST_DEATH_FX",
+        Class::Dev,
+        "=0 draws unit deaths as the Phase 144 burst and crater (Phase 217 before / after shots)",
+    ),
     env("FARUST_AEON_POOL", Class::Dev, "=0 turns off the Aeon build mercury pool (Phase 159 before / after shots)"),
     env(
         "FARUST_BUILD_LOOKS",
