@@ -592,12 +592,24 @@ pub(super) mod tests {
             })
         };
         let mut watchers: Vec<_> = (0..15).map(|i| spawn_watcher(i < 2)).collect();
-        // Five more join once a third of the match is on the server (they catch up).
+        // Five more join once a third of the match is on the server (they catch up). The
+        // server's own count, not the uploader's: a busy server can still be reading turns the
+        // uploader already sent, and a watcher joins at what the server has released.
         let total_turns = hs.tick_limit / TURN_TICKS;
+        let released = || {
+            crate::rendezvous::list_broadcasts(&rv_addr, 64)
+                .ok()
+                .and_then(|l| l.into_iter().find(|b| b.code == code))
+                .map_or(0, |b| b.released)
+        };
         let t0 = Instant::now();
-        while stats.uploaded.load(Ordering::Relaxed) < total_turns / 3 {
-            assert!(t0.elapsed() < Duration::from_secs(60), "broadcast never got going");
-            std::thread::sleep(Duration::from_millis(2));
+        while released() < total_turns / 3 {
+            assert!(
+                t0.elapsed() < Duration::from_secs(120),
+                "broadcast never got going (uploaded {})",
+                stats.uploaded.load(Ordering::Relaxed)
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
         watchers.extend((0..5).map(|_| spawn_watcher(false)));
 
