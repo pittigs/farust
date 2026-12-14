@@ -227,13 +227,13 @@ impl Sampler {
             let probe = self.probe_army == Some(c.army);
             match c.kind {
                 AskChangeKind::Open => {
-                    if !self.open_asks.contains_key(&key) {
+                    if let std::collections::btree_map::Entry::Vacant(v) = self.open_asks.entry(key) {
                         if probe {
                             pr.p_asks[c.resource as usize] += 1;
                         } else {
                             pr.asks += 1;
                         }
-                        self.open_asks.insert(key, (c.tick, false));
+                        v.insert((c.tick, false));
                     }
                 }
                 AskChangeKind::Answered => {
