@@ -8,7 +8,29 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v42 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v43 — current (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 206: Fortress AI, second pass — scouting and reacting** (rules bump; AI only;
+  replays of rules 42 play in the archived build `3f45cb1`).
+  - The AIs from normal up build real scout units (normal 1, hard 2, Fortress up to 3) and
+    replace them. They keep a list of places to look at again (enemy starts, structures
+    they saw, where their units died, expansions), and idle scouts go to the part of the
+    map seen longest ago. The first air scout keeps its Phase 205 route; hard and Fortress
+    send more along the list. Seraphim keeps its old scouting (its scout is also a line unit).
+  - Land maps, four FA factions: share of the map seen at 10 minutes normal 42 → 44 %,
+    hard 50 → 53 %, Fortress 37 → 43 %; scout trips by 20 minutes 3.5 / 3.3 / 2.5 →
+    7.4 / 9.3 / 12.0.
+  - They react to what they saw: anti-air while enemy aircraft were seen in the last five
+    minutes, missile defence once an enemy launcher was seen, radar upgrades by income.
+  - Fortress builds the guns of a firebase first and sends its builders only with an escort
+    (first gun standing in 10 of 29 firebases against hard, before 6 of 26). It upgrades
+    shields along the chain (Cybran up to URB4207, UEF to UEB4301).
+  - No production orders while the army is at its unit cap.
+  - Each level against its pre-change self (240 games): normal 48.1 %, hard 53.8 %, Fortress
+    52.5 %, Nemesis 51.9 %. Fortress still loses to normal more often than hard does. Details
+    and open points in `docs/PLAN.md`.
+
+### rules v42 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 205: AI air war** (rules bump; AI only; replays of rules 41 play in the archived
   build `3fc4566`).

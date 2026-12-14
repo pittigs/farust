@@ -1556,6 +1556,77 @@ state = "open"
 note = ""
 
 [[item]]
+id = "p206-fortress-play"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Play one match against Fortress: does it scout (scout units around the map, again and again), does it react (anti-air once you fly, missile defence once you build a launcher), and is it a fortress (rings of defences, shields, firebase guns before its builders walk out)?"
+how = "Play a land map (e.g. SCMP_023) against Fortress for 25 minutes; fly a few aircraft at minute 10 and watch its scouts. Or look at the stills under /tmp/p206-stills if they still exist."
+scene = "map SCMP_023; armies uef cybran; skirmish; ai fortress"
+scratch = "/tmp/p206-stills/uef-fortress-vs-hard-base-25m.png"
+tool = "farust ai-tune intel"
+source = "Phase 206, owner reports 2026-12-13 (\"the fortress ai is really bad\") and 2026-12-14 (\"it needs much more scouts\")."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-exit-numbers"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Proposed exit numbers for scouting and reacting: scouts and map knowledge above the rules-42 level at 5 / 10 / 20 / 30 min; the first counter to enemy air within 90 s of its build for normal / hard and pre-built for Fortress; Fortress' counter to artillery, missiles and nukes pre-built; navy counter within 300 s; Fortress at least 50 % against its pre-change self with no map below 45 %. Accept them?"
+how = "No scene: see the before / after tables in the Phase 206 section (farust ai-tune intel)."
+scene = ""
+options = ["accept", "raise them", "lower them"]
+source = "Phase 206, open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-fortress-vs-normal"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Fortress now scouts, reacts and builds firebase guns, and beats its pre-change self (52.5 %), but it still loses to normal more often than hard does (58 % vs 72 % on fixed sides, 64.6 % vs 75.0 % with sides swapped), and it is 6 points weaker against hard in the level matrix. Keep it a defensive level, or tune it to attack more?"
+how = "No scene: see the re-measure of Phase 199's weak points in the Phase 206 section (farust fortress-report)."
+scene = ""
+options = ["keep it as it is", "tune it to attack more", "decide after playing it"]
+source = "Phase 206, open points for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-hard-cybran"
+phase = 206
+faction = "cybran"
+area = "ai"
+kind = "decision"
+look = "hard and Nemesis Cybran mirrors score about 30 % against their rules-42 selves (all other factions 44 to 71 %). The cause was not found. Accept for now, or make it a follow-up before release?"
+how = "No scene: see the evaluation table in the Phase 206 section (farust ai-tune eval hard pre206:hard)."
+scene = ""
+options = ["accept for now", "follow-up phase"]
+source = "Phase 206, open points for the owner (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-bloom-cocoon-band"
+phase = 206
+faction = "bloom"
+area = "ai"
+kind = "decision"
+look = "The band phase124.bloom_cocoon_samples_fa ([1, -]) now reads 0: its single cocoon came from one game (Bloom vs Seraphim) that Seraphim hard now wins earlier. Over 12 games the cocoon rate is unchanged (29 vs 30 samples). Re-pin it to 0 for rules 43, or widen the test to more seeds?"
+how = "No scene: a test decision. See Tests in the Phase 206 section."
+scene = ""
+options = ["re-pin to 0 for rules 43", "widen the test to more seeds", "fix the mutation planner first"]
+source = "Phase 206, open points for the owner (4)."
+state = "open"
+note = ""
+
+[[item]]
 id = "p203-produce-hole"
 phase = 203
 faction = "all"
