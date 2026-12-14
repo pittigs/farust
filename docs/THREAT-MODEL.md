@@ -75,6 +75,10 @@ per name, invite 30/10 min per name, queue join 12/min per name, report
 | Admin request (93) | `src/rendezvous_moderation.rs:619` | frame cap; reply ≤5000 lines | none | refused unless the peer is loopback (`serve_admin`, `src/rendezvous_moderation.rs:1296`); then bans, reports, name clearing, audit (365 days) with the admin token | 15 s |
 | Relay node hello (95), then auth and status | `src/rendezvous_relay.rs:174` | address ≤255 chars; capacity 1..=100 000; ≤64 nodes | none (the relay key's HMAC is the gate) | one node entry and a long-lived control stream; nodes are dropped after 20 s of silence | handshake 5 s, then 20 s silence limit |
 | ServerInfo query (105) | `src/rendezvous_ops.rs:77` | 3-byte payload | none | replies with name (≤48), MOTD (≤240), build and six counters | 15 s |
+| WireHello (107, Phase 276) | `decode_msg` (`MSG_WIRE_HELLO`) | frame cap; 11-byte payload (wire u16, rules u32, protocol u32) | server-info class per address | replies with the server's wire version, its build's game version and whether it knows the caller's version; no state held | 15 s |
+| RegisterV2 / LookupV2 (109, 110, Phase 276) | `decode_msg` | as Register / Lookup plus 8 version bytes | as Register / Lookup | a room stores its host's version; a lookup for another version is refused with both versions in plain words | as Register / Lookup |
+| Lobby publish / query v2 (111, 112, 115, Phase 276) | `src/rendezvous_lobby.rs` decode | as 48 / 51 plus 8 version bytes; list v2 adds 8 bytes per listing | as 48 / 51 | publish stamps the listing's version; query returns only listings of the caller's exact version (other versions are not disclosed beyond their absence) | 15 s |
+| QueueJoinV3 / report v3 (113, 114, Phase 276) | `src/rendezvous_match.rs` decode | as 29 / 36 plus 8 version bytes | queue join per name and per address; report needs a valid ticket | the queue only pairs equal versions; a result under a version the server does not know is voided unrated with the reason, never rated | as QueueJoin |
 | UDP registration datagram | `decode_rv_reg` (`src/udp_transport.rs:167`) on the rendezvous UDP socket | exact datagram (14 + code bytes, code ≤32) | none | host role needs the room token and stores the observed address; client role stores `(code, token) → address` for 60 s with no map size cap; both get an ack with the observed address (`encode_rv_ack:182`) | entries pruned to 60 s on insert |
 
 Messages that are only legal inside a session (Ping, Unregister,
@@ -237,9 +241,12 @@ section of `docs/PLAN.md`.
     server-info p50 of 20.09 ms on an idle server. Fix: blocking accept or
     a wake-up socket for shutdown (Phase 277).
 13. **The rendezvous must be the players' build, IPv6 is not announced.**
-    Already recorded in `docs/PLAN.md` (Phase 273 arc notes); addressed by
-    Phase 276. The version-mismatch errors at least name which side is
-    older.
+    Closed by Phase 276 (the IPv6 announcement half stays open): lobbies,
+    listings, the queue and reports carry the players' version and only
+    equal versions meet; ranked results and replay storage for a version
+    the server does not know are refused with the reason. The new messages
+    (107–115) are in the table above; all are covered by the frame cap and
+    the Phase 274 per-address limits of their message class.
 14. **Admin requests have no attempt limit.** They are loopback-only
     (`src/rendezvous_moderation.rs:1296`) and the token is 16–256
     characters, so this is local defence in depth only. Fix: count failed

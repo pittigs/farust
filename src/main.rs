@@ -400,7 +400,7 @@ pub const USAGE: &[&str] = &[
     "env:",
     "  FA_PATH             override for the game install dir",
     "  FARUST_VAULT_DIR    override replay vault directory",
-    "  FARUST_RENDEZVOUS   override rendezvous server host:port (default 127.0.0.1:15050)",
+    "  FARUST_RENDEZVOUS   override rendezvous server host:port (default: play.frontierrift.eu:15050, then 127.0.0.1:15050)",
     "  FARUST_FORCE_RELAY  =1 forces client relay fallback through rendezvous server",
     "  FARUST_UI_THEME     modern | classic (old-school FA console layout + faction skins)",
     "  FARUST_LANG         localization language code override (e.g. us, de, fr)",

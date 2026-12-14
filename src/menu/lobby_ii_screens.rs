@@ -897,6 +897,8 @@ mod tests {
             rating_min: 1400,
             rating_max: 1600,
             age_secs: 1,
+            rules: 0,
+            protocol: 0,
         }
     }
 

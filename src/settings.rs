@@ -461,7 +461,9 @@ impl Default for Settings {
             card_hotkeys: false,
             ui_theme: UiTheme::Modern,
             language: "us".to_string(),
-            rendezvous_server: crate::rendezvous::DEFAULT_ADDR.to_string(),
+            // Phase 276: empty = nothing set; the built-in default list
+            // (public server, then 127.0.0.1:15050) is used instead.
+            rendezvous_server: String::new(),
             colorblind: false,
             mouse_swap: false,
             subtitles: true,
@@ -821,7 +823,9 @@ impl Settings {
             "card_hotkeys" => self.card_hotkeys = parse_bool(v)?,
             "ui_theme" => self.ui_theme = UiTheme::parse(v).ok_or_else(|| format!("'{v}' is not modern/classic"))?,
             "language" => self.language = validate_language(v)?,
-            "rendezvous_server" => self.rendezvous_server = validate_host_addr(v)?,
+            "rendezvous_server" => {
+                self.rendezvous_server = if v.trim().is_empty() { String::new() } else { validate_host_addr(v)? }
+            }
             "colorblind" => self.colorblind = parse_bool(v)?,
             "mouse_swap" => self.mouse_swap = parse_bool(v)?,
             "subtitles" => self.subtitles = parse_bool(v)?,
@@ -1857,8 +1861,26 @@ pub fn language() -> String {
 }
 
 /// Active rendezvous server address (`FARUST_RENDEZVOUS` env var overrides `settings.ini`).
+/// Phase 276: with nothing set (empty, or the pre-276 loopback default an
+/// untouched install saved), the first entry of the built-in default list
+/// is returned; use [`effective_rendezvous_list`] to try them all. An
+/// explicit setting (including an explicit public address) always wins.
 pub fn effective_rendezvous(override_s: Option<&Settings>) -> String {
-    with_env(override_s.cloned().unwrap_or_else(input_settings)).rendezvous_server
+    effective_rendezvous_list(override_s)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| crate::rendezvous::DEFAULT_ADDR.to_string())
+}
+
+/// Phase 276: every rendezvous address to try, in order.
+pub fn effective_rendezvous_list(override_s: Option<&Settings>) -> Vec<String> {
+    if let Ok(v) = std::env::var("FARUST_RENDEZVOUS")
+        && !v.trim().is_empty()
+    {
+        return vec![v.trim().to_string()];
+    }
+    let s = with_env(override_s.cloned().unwrap_or_else(input_settings));
+    crate::rendezvous::resolve_server_addrs(&s.rendezvous_server)
 }
 
 #[cfg(test)]
@@ -2200,7 +2222,7 @@ mod tests {
 
         let (s, w) = Settings::parse("ui_theme=retro\nrendezvous_server=badaddr\n");
         assert_eq!(s.ui_theme, UiTheme::Modern);
-        assert_eq!(s.rendezvous_server, crate::rendezvous::DEFAULT_ADDR);
+        assert_eq!(s.rendezvous_server, "", "Phase 276: an invalid value falls back to 'nothing set'");
         assert_eq!(w.len(), 2, "{w:?}");
 
         let (c, cw) = Settings::parse("ui_theme=classic\nlanguage=DE\nrendezvous_server=10.0.0.5:15050\n");

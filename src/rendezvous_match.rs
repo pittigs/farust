@@ -58,6 +58,10 @@ const MSG_PROFILE: u8 = 43;
 const MSG_PROFILE_SET: u8 = 44;
 const MSG_PROFILE_STATE: u8 = 45;
 const MSG_PROFILE_EXPORT: u8 = 46;
+/// Phase 276: `QueueJoin` carrying the player's game version (id 113).
+pub(super) const MSG_QUEUE_JOIN_V3: u8 = 113;
+/// Phase 276: `Report` carrying the match's game version (id 114).
+const MSG_MATCH_REPORT_V3: u8 = 114;
 pub(super) const MSG_PROFILE_EXPORT_DATA: u8 = 47;
 
 /// Longest player name (ASCII letters, digits, `_`, `-`, `.`).
@@ -251,12 +255,29 @@ pub(super) enum MmMsg {
         ticket: u64,
         army: u8,
     },
+    /// Phase 276: queue join carrying the player's game version.
+    QueueJoinV3 {
+        mode: QueueMode,
+        name: String,
+        key: u64,
+        faction: u8,
+        profile: ProfileChoice,
+        version: GameVersion,
+    },
     /// `factions`: the faction key of every army (empty = a Phase 83 report).
     Report {
         match_id: u64,
         ticket: u64,
         report: MatchReport,
         factions: Vec<String>,
+    },
+    /// Phase 276: report carrying the match's game version.
+    ReportV3 {
+        match_id: u64,
+        ticket: u64,
+        report: MatchReport,
+        factions: Vec<String>,
+        version: GameVersion,
     },
     Result(MatchResolution),
     RatingsQuery {
@@ -334,6 +355,29 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &MmMsg) {
             if v2 {
                 out.push(profile.byte());
             }
+        }
+        MmMsg::QueueJoinV3 { mode, name, key, faction, profile, version } => {
+            out.push(MSG_QUEUE_JOIN_V3);
+            out.push(mode.byte());
+            write_str(out, name);
+            out.extend_from_slice(&key.to_le_bytes());
+            out.push(*faction);
+            out.push(profile.byte());
+            write_game_version(out, *version);
+        }
+        MmMsg::ReportV3 { match_id, ticket, report, factions, version } => {
+            out.push(MSG_MATCH_REPORT_V3);
+            for v in [*match_id, *ticket] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend([report.army, report.outcome.byte()]);
+            out.extend_from_slice(&report.final_tick.to_le_bytes());
+            out.extend_from_slice(&report.final_hash.to_le_bytes());
+            write_count(out, factions.len());
+            for f in factions.iter().take(255) {
+                write_str(out, f);
+            }
+            write_game_version(out, *version);
         }
         MmMsg::QueueStatus(s) => {
             out.push(MSG_QUEUE_STATUS);
@@ -461,6 +505,27 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
                 _ => ProfileChoice::Keep,
             },
         },
+        MSG_QUEUE_JOIN_V3 => MmMsg::QueueJoinV3 {
+            mode: QueueMode::from_byte(read_u8(data, pos)?)?,
+            name: read_str(data, pos)?,
+            key: read_u64(data, pos)?,
+            faction: read_u8(data, pos)?,
+            profile: ProfileChoice::from_byte(read_u8(data, pos)?)?,
+            version: read_game_version(data, pos)?,
+        },
+        MSG_MATCH_REPORT_V3 => {
+            let match_id = read_u64(data, pos)?;
+            let ticket = read_u64(data, pos)?;
+            let report = MatchReport {
+                army: read_u8(data, pos)?,
+                outcome: MatchOutcome::from_byte(read_u8(data, pos)?),
+                final_tick: read_u64(data, pos)?,
+                final_hash: read_u64(data, pos)?,
+            };
+            let n = read_u8(data, pos)? as usize;
+            let factions = (0..n).map(|_| read_str(data, pos)).collect::<Result<_, _>>()?;
+            MmMsg::ReportV3 { match_id, ticket, report, factions, version: read_game_version(data, pos)? }
+        }
         MSG_QUEUE_STATUS => MmMsg::QueueStatus(QueueStatus {
             queued: read_u32(data, pos)?,
             window: read_u32(data, pos)?,
@@ -887,6 +952,8 @@ struct Queued {
     tx: mpsc::Sender<RvMsg>,
     /// Phase 106: queued as a member of this party (matched only with all members, on one team).
     party: Option<PartyTag>,
+    /// Phase 276: only players of the same version are matched together.
+    version: GameVersion,
 }
 
 /// Phase 106: a party queue join (`id` from the social registry, `size` members).
@@ -928,6 +995,7 @@ fn units(queue: &[Queued], mode: QueueMode) -> Vec<Unit> {
         unit.since = unit.idxs.iter().map(|&i| queue[i].since).max().expect("member");
     }
     out.retain(|u| queue[u.idxs[0]].party.is_none_or(|p| u.idxs.len() == p.size));
+    out.retain(|u| u.idxs.iter().all(|&i| queue[i].version == queue[u.idxs[0]].version));
     out
 }
 
@@ -945,6 +1013,8 @@ struct Seat {
 
 struct PendingMatch {
     mode: QueueMode,
+    /// Phase 276: the version every seat queued with.
+    version: GameVersion,
     map_id: String,
     seed: u64,
     seats: Vec<Seat>,
@@ -1079,6 +1149,7 @@ impl Matchmaker {
         profile: ProfileChoice,
         tx: mpsc::Sender<RvMsg>,
         party: Option<PartyTag>,
+        version: GameVersion,
     ) -> Result<u64, String> {
         if !valid_name(name) {
             return Err(format!("invalid name '{name}' (1-{MAX_NAME_LEN} letters, digits, '_', '-', '.')"));
@@ -1119,6 +1190,7 @@ impl Matchmaker {
             since: Instant::now(),
             tx,
             party,
+            version,
         });
         Ok(conn)
     }
@@ -1140,7 +1212,7 @@ impl Matchmaker {
         let q = inner.queue.iter().find(|q| q.conn == conn)?;
         let waited = q.since.elapsed();
         Some(QueueStatus {
-            queued: inner.queue.iter().filter(|o| o.mode == q.mode).count() as u32,
+            queued: inner.queue.iter().filter(|o| o.mode == q.mode && o.version == q.version).count() as u32,
             window: self.cfg.window(waited) as u32,
             waited_ms: waited.as_millis().min(u32::MAX as u128) as u32,
         })
@@ -1165,6 +1237,7 @@ impl Matchmaker {
                         .iter()
                         .enumerate()
                         .filter(|&(bi, _)| bi != ai)
+                        .filter(|&(_bi, b)| inner.queue[b.idxs[0]].version == inner.queue[a.idxs[0]].version)
                         .filter_map(|(bi, b)| {
                             let diff = (a.mu - b.mu).abs();
                             let wb = self.cfg.window(now.duration_since(b.since));
@@ -1200,6 +1273,7 @@ impl Matchmaker {
     }
 
     fn create_match(&self, inner: &mut MmInner, mode: QueueMode, players: Vec<Queued>, now: Instant) {
+        let players_version = players.first().map_or(GameVersion::LOCAL, |q| q.version);
         // Team split: 1v1 = anchor vs opponent; 2v2 = the split with the smallest mu gap that
         // keeps every party on one team (Phase 106).
         let (team_a, team_b): (Vec<Queued>, Vec<Queued>) = if players.len() == 4 {
@@ -1263,6 +1337,7 @@ impl Matchmaker {
         }
         let m = PendingMatch {
             mode,
+            version: players_version,
             map_id,
             seed,
             seats,
@@ -1557,7 +1632,10 @@ impl Matchmaker {
             };
             if m.resolved.is_none() {
                 let name = m.seats[k].name.clone();
-                if !m.running() {
+                if !m.version.known_by_server() {
+                    let v = m.version;
+                    self.void(m, match_id, format!("server does not know rules v{} / protocol v{}: ranked result not rated — the server build must be updated to judge this version (unranked play is unaffected)", v.rules, v.protocol));
+                } else if !m.running() {
                     self.void(m, match_id, format!("{name} reported before the match started"));
                 } else if m.seats[k].report.is_some_and(|r| r != report) {
                     let reason = format!("{name} sent two different reports");
@@ -1666,9 +1744,10 @@ pub(super) fn serve_queue(
     faction: u8,
     profile: ProfileChoice,
     party: Option<PartyTag>,
+    version: GameVersion,
 ) {
     let (tx, rx) = mpsc::channel::<RvMsg>();
-    let conn = match mm.enqueue(mode, &name, key, faction, profile, tx, party) {
+    let conn = match mm.enqueue(mode, &name, key, faction, profile, tx, party, version) {
         Ok(c) => c,
         Err(e) => {
             let _ = send_msg(&mut stream, &RvMsg::Error(e));
@@ -1823,8 +1902,29 @@ impl QueueSession {
         faction: Option<u8>,
         profile: ProfileChoice,
     ) -> Result<(Self, QueueStatus), String> {
-        let msg = MmMsg::QueueJoin { mode, name: name.to_string(), key, faction: faction.unwrap_or(u8::MAX), profile };
-        Self::open(rendezvous_addr, name, RvMsg::Mm(msg))
+        // Phase 276: versioned join first; a pre-276 server answers
+        // `unknown rendezvous message` and gets the old join instead.
+        let v3 = MmMsg::QueueJoinV3 {
+            mode,
+            name: name.to_string(),
+            key,
+            faction: faction.unwrap_or(u8::MAX),
+            profile,
+            version: GameVersion::LOCAL,
+        };
+        match Self::open(rendezvous_addr, name, RvMsg::Mm(v3)) {
+            Err(e) if e.contains("unknown rendezvous message") => {
+                let msg = MmMsg::QueueJoin {
+                    mode,
+                    name: name.to_string(),
+                    key,
+                    faction: faction.unwrap_or(u8::MAX),
+                    profile,
+                };
+                Self::open(rendezvous_addr, name, RvMsg::Mm(msg))
+            }
+            r => r,
+        }
     }
 
     /// Phase 106: joins the `mode` queue as a member of `party` (the leader queued it; every
@@ -1845,6 +1945,29 @@ impl QueueSession {
             party,
         };
         Self::open(rendezvous_addr, name, RvMsg::Social(msg))
+    }
+
+    /// Phase 276: joins with this build's game version; a pre-276 server
+    /// answers `unknown rendezvous message`, and the caller may fall back
+    /// to [`Self::join`] (that server only ever served its own build).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn join_versioned(
+        rendezvous_addr: &str,
+        mode: QueueMode,
+        name: &str,
+        key: u64,
+        faction: Option<u8>,
+        version: GameVersion,
+    ) -> Result<(Self, QueueStatus), String> {
+        let msg = MmMsg::QueueJoinV3 {
+            mode,
+            name: name.to_string(),
+            key,
+            faction: faction.unwrap_or(u8::MAX),
+            profile: ProfileChoice::Keep,
+            version,
+        };
+        Self::open(rendezvous_addr, name, RvMsg::Mm(msg))
     }
 
     fn open(rendezvous_addr: &str, name: &str, join: RvMsg) -> Result<(Self, QueueStatus), String> {
@@ -1934,7 +2057,54 @@ pub fn report_result_with_factions(
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
     let factions = factions.to_vec();
-    send_msg(&mut s, &RvMsg::Mm(MmMsg::Report { match_id: a.match_id, ticket: a.ticket, report, factions }))?;
+    send_msg(
+        &mut s,
+        &RvMsg::Mm(MmMsg::ReportV3 {
+            match_id: a.match_id,
+            ticket: a.ticket,
+            report,
+            factions: factions.clone(),
+            version: GameVersion::LOCAL,
+        }),
+    )?;
+    let r = wait_for(&mut s, timeout, "the match result", |m| match m {
+        RvMsg::Mm(MmMsg::Result(r)) => Ok(Some(r)),
+        other => Err(format!("unexpected report reply {other:?}")),
+    });
+    match r {
+        Err(e) if e.contains("unknown rendezvous message") => {
+            let (mut s2, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
+            let _ = s2.set_nodelay(true);
+            let _ = s2.set_write_timeout(Some(Duration::from_secs(5)));
+            let _ = s2.set_read_timeout(Some(Duration::from_millis(250)));
+            send_msg(&mut s2, &RvMsg::Mm(MmMsg::Report { match_id: a.match_id, ticket: a.ticket, report, factions }))?;
+            wait_for(&mut s2, timeout, "the match result", |m| match m {
+                RvMsg::Mm(MmMsg::Result(r)) => Ok(Some(r)),
+                other => Err(format!("unexpected report reply {other:?}")),
+            })
+        }
+        r => r,
+    }
+}
+
+/// Phase 276: reports a result under an explicit game version (tests and
+/// future builds whose version differs from this server build's own).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn report_result_versioned(
+    rendezvous_addr: &str,
+    a: &MatchAssignment,
+    report: MatchReport,
+    version: GameVersion,
+    timeout: Duration,
+) -> Result<MatchResolution, String> {
+    let (mut s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
+    send_msg(
+        &mut s,
+        &RvMsg::Mm(MmMsg::ReportV3 { match_id: a.match_id, ticket: a.ticket, report, factions: Vec::new(), version }),
+    )?;
     wait_for(&mut s, timeout, "the match result", |m| match m {
         RvMsg::Mm(MmMsg::Result(r)) => Ok(Some(r)),
         other => Err(format!("unexpected report reply {other:?}")),
@@ -2017,6 +2187,14 @@ pub(super) fn fuzz_samples() -> Vec<MmMsg> {
         faction: 255,
         profile: ProfileChoice::OptIn,
     });
+    v.push(MmMsg::QueueJoinV3 {
+        mode: QueueMode::OneVsOne,
+        name: "Bob_2".into(),
+        key: 77,
+        faction: 1,
+        profile: ProfileChoice::Keep,
+        version: GameVersion::LOCAL,
+    });
     v.push(MmMsg::QueueStatus(QueueStatus { queued: 3, window: 180, waited_ms: 2500 }));
     v.push(MmMsg::QueueLeave);
     v.push(MmMsg::Matched(MatchAssignment {
@@ -2034,6 +2212,7 @@ pub(super) fn fuzz_samples() -> Vec<MmMsg> {
     v.push(MmMsg::MatchJoined { match_id: 1, ticket: 2, army: 3 });
     let report = MatchReport { army: 2, outcome: MatchOutcome::Draw, final_tick: 300, final_hash: 0xdead };
     v.push(MmMsg::Report { match_id: 1, ticket: 2, report, factions: Vec::new() });
+    v.push(MmMsg::ReportV3 { match_id: 1, ticket: 2, report, factions: Vec::new(), version: GameVersion::LOCAL });
     v.push(MmMsg::Report {
         match_id: 1,
         ticket: 2,
@@ -2275,6 +2454,54 @@ mod tests {
         join_q.leave();
         host_q.leave();
         [host, join]
+    }
+
+    /// Phase 276: two versions share one server without meeting; the same
+    /// version matches; an unknown version's ranked result is refused with
+    /// the reason, while the match itself was allowed to form.
+    #[test]
+    fn queue_only_matches_same_version_and_unknown_version_result_is_refused() {
+        let (srv, dir) = test_server("v276", |_| {});
+        let rv = srv.local_addr().to_string();
+        let other = GameVersion { rules: 43, protocol: 34 };
+        let (mut qa, _) = QueueSession::join_versioned(&rv, QueueMode::OneVsOne, "OldA", 11, None, other).unwrap();
+        let (mut qb, _) =
+            QueueSession::join_versioned(&rv, QueueMode::OneVsOne, "NewA", 12, None, GameVersion::LOCAL).unwrap();
+        // Different versions: nobody is matched.
+        assert!(qa.wait_matched(Duration::from_millis(700), &mut |_| {}).is_err());
+        assert!(qb.wait_matched(Duration::from_millis(100), &mut |_| {}).is_err());
+        // Same version partners arrive and both pairs match.
+        let (mut qc, _) = QueueSession::join_versioned(&rv, QueueMode::OneVsOne, "OldB", 13, None, other).unwrap();
+        let ma = qa.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        let mc = qc.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        assert_eq!(ma.match_id, mc.match_id);
+        let (mut qd, _) =
+            QueueSession::join_versioned(&rv, QueueMode::OneVsOne, "NewB", 14, None, GameVersion::LOCAL).unwrap();
+        let mb = qb.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        let md = qd.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        assert_eq!(mb.match_id, md.match_id);
+        assert_ne!(ma.match_id, mb.match_id);
+        // Finish the unknown-version match setup, then report it.
+        let (host, mut host_q, join, mut join_q) = if ma.is_host() { (ma, qa, mc, qc) } else { (mc, qc, ma, qa) };
+        host_q.send_hosted(&host, "ABCD-EFGH").unwrap();
+        assert_eq!(join_q.wait_code(&join, Duration::from_secs(5)).unwrap(), "ABCD-EFGH");
+        join_q.send_joined(&join, join.army).unwrap();
+        join_q.leave();
+        host_q.leave();
+        qb.leave();
+        qd.leave();
+        let rep = |army| MatchReport { army, outcome: MatchOutcome::Team(0), final_tick: 300, final_hash: 0x777 };
+        let (rv2, h, j) = (rv.clone(), host.clone(), join.clone());
+        let th = std::thread::spawn(move || {
+            report_result_versioned(&rv2, &h, rep(0), other, Duration::from_secs(10)).unwrap()
+        });
+        let res_join = report_result_versioned(&rv, &j, rep(1), other, Duration::from_secs(10)).unwrap();
+        let res_host = th.join().unwrap();
+        assert_eq!(res_host, res_join);
+        assert!(!res_host.rated && res_host.reason.contains("does not know rules v43"), "{res_host:?}");
+        assert!(query_ratings(&rv, None, "OldA", 10).unwrap().is_empty(), "an unknown version rates nobody");
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn report_both(rv: &str, seats: &[MatchAssignment; 2], reports: [MatchReport; 2]) -> Vec<MatchResolution> {
