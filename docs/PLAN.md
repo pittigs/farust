@@ -19801,3 +19801,76 @@ nothing is fixed in this phase):
 Open points: the 512 MiB idle point needs more client addresses than one loopback client
 has ports; valid replay and mod upload fill rates were not measured (invalid uploads were);
 relay bulk throughput has no byte limit to measure against; no remote host was contacted.
+
+## Phase 274 — Hardening I: connections and limits (done 2026-12-14; server and client, no protocol or rules change)
+
+Implements the high findings of Phase 273 in the audit's order, plus the cheap medium
+findings. No wire change: rules 44 / protocol 35 clients and servers interoperate with the
+new build. Every limit is a flag and a `FR_*` variable (see `docs/SELF-HOSTING.md`), every
+refusal is counted on the metrics endpoint and answered with a plain error.
+
+What changed:
+
+- **Finding 1 (closed):** the rendezvous admits at most 1024 connections in total and 512
+  per address (defaults); over the cap the socket is dropped at accept, before a thread or
+  buffer exists, and handler threads (512 KiB stacks, released by a drop guard) exist only
+  for admitted connections — a bounded design instead of one unbounded thread per accept.
+  The accept loop is blocking now; `shutdown` wakes it with a throwaway connection, so the
+  20 ms poll latency is gone.
+- **Finding 2 (closed):** broadcast buffering has a shared global budget of 192 MiB with a
+  32 MiB per-broadcast cap below it (was 64 × 96 MiB ≈ 6 GiB). Bytes are accounted on one
+  shared counter and released when a broadcast is dropped.
+- **Finding 3 (closed):** the in-rendezvous splice caps concurrent tunnels (256), closes a
+  tunnel that moves no byte for 120 s (the timeout is per read, so moving traffic is never
+  cut), and closes a tunnel after 256 MiB in total, with per-tunnel byte accounting shared
+  by both directions. The relay node takes the same idle and byte limits on top of its
+  existing tunnel capacity. Refusals and limit-ends are counted in metrics.
+- **Finding 4 (closed):** every first-message class has a per-address rate limit (lookups
+  and server info 1200/min, replay uploads 30/min, mod publishes 20/min, broadcast opens
+  60/min, most others 300–600/min, queue joins 600/min per address on top of the per-name
+  limit, so fresh names cannot walk around it — finding 9 paired). The check runs before
+  any parse, disk work or lock, and the replay parse itself now runs outside the store
+  lock, which is held only for the quota check and the write.
+- **Medium, cheap (done):** the first frame has 5 s per read instead of 15 s for every
+  class (finding 6); a host control stream silent for 90 s gives its room up (finding 5 —
+  the queue keeps its server-pushed status, so a half-open queue client is ended by the
+  failed write, and no client-message idle rule was added there because a waiting player
+  legitimately sends nothing); the UDP client map is capped at 4096 entries (finding 10);
+  the 20 ms accept poll is removed (finding 12); `docs/RENDEZVOUS-DATA.md` now says uploads
+  are refused past the quota, matching the code.
+- **Client:** `connect_with_timeout`, the lobby `connect_any` and the UDP channel connect
+  now try every resolved address side by side with a 250 ms stagger; the first success
+  wins and the total wait is unchanged.
+
+Defaults and why: a player holds a handful of connections, so 512 per address covers a
+whole venue behind one NAT; 200 tournament lobbies need 200 host control streams, far
+under the 1024 total; the 192 MiB broadcast budget plus a few MiB per thousand
+connections fits the 512 MiB container with room for the stores.
+
+Before / after (`farust server-load-check` against a server started on 127.0.0.1 for the
+run; the machine was very busy — load average 30–40 on 20 cores from other agents' builds
+and AI games — so read the numbers as noisy; the info and relay runs were repeated):
+
+| Test | Phase 273 (before) | Phase 274 (after) |
+| --- | --- | --- |
+| Server-info latency, idle | p50 20.09 ms, p95 20.30 ms (accept poll) | p50 0.77–0.90 ms, p95 2.4–30.6 ms (3 runs; the 30 ms run was under load 40) |
+| Idle connections | 28 225 held, RSS 211 MiB, server never refused | 2000 opened from one address: 752 refused at the cap (`connections_refused_total`), RSS flat (3.6–3.7 MiB during the probe, about 31 MiB after churn), info answered in 2.5 ms during the flood |
+| Slow senders | 1000 held, info 2.2 ms, each holds a thread 15 s | 500 held, info answered (69 ms once under load 40); first frame now times out after 5 s per read |
+| Lobby / queue churn | 300 ok in about 6 s each | 200 ok in 0.39 s / 0.28 s (includes the removed accept poll) |
+| Replay upload flood | 3 × 8 MiB invalid, 0.01–0.02 s each | 3 × 8 MiB invalid, 0.02–0.07 s each, nothing written |
+| Relay added latency | p50 +0.038 ms, p95 +0.267 ms | run 1: p50 +0.052 ms, p95 +2.570 ms; run 2: p50 −0.033 ms, p95 −1.517 ms (relayed faster than direct — noise dominates; not worse) |
+| Connect through a name with a dead first address | about 4 s (sequential timeout; public-server observation) | under 300 ms by construction and test (250 ms stagger; the local unit test uses a refused loopback address — a silently dropping address could not be simulated on this machine without firewall rights, and no other machine may be contacted) |
+
+Tests: new tests cover the connection cap (refused at the cap, real lookups answer after
+the flood drains), the per-address class limit (a lookup flood is refused and counted),
+the shared broadcast budget (two broadcasts together stay under it), the tunnel byte cap
+(a splice over budget ends), and the side-by-side connect (a dead first address is skipped
+in under 300 ms).
+
+Also done: finding 7 — invite codes and room tokens now come from the OS random source
+(the relay secrets' reader), not from the clock-based mixer alone.
+
+Left for later phases: the rest of finding 8 (mod publish decode still under the mod
+lock; the rate and quota check now runs before it), finding 11 (reply page sizes),
+finding 14 (admin attempt counting), and finding 13 / IPv6 announcements (Phase 276).
+Nothing here needed a wire change, so nothing is owed to Phase 275/276 on that account.

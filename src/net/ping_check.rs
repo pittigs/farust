@@ -252,6 +252,8 @@ impl LocalRelay {
             public_addr: None,
             key,
             capacity: 64,
+            tunnel_idle_secs: 0,
+            tunnel_max_mb: 0,
         })?;
         let t0 = Instant::now();
         while srv.server_info().relay_nodes == 0 {

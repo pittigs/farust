@@ -358,7 +358,28 @@ pub enum Action {
     /// Party and game invites.
     Invite,
     QueueJoin,
+    /// Phase 274: queue joins counted per address (fresh names must not
+    /// bypass the per-name limit; the allowance is venue-sized).
+    QueueJoinIp,
     Report,
+    // Phase 274: one action per remaining first-message class, keyed by address.
+    Lookup,
+    ServerInfo,
+    RelayRequest,
+    Punch,
+    ReplayUpload,
+    ReplayDownload,
+    ModPublish,
+    ModQuery,
+    RatingsQuery,
+    ProfileAccess,
+    LobbyQuery,
+    LobbyPublish,
+    BroadcastOpen,
+    BroadcastQuery,
+    TournamentAccess,
+    SocialHello,
+    GenericQuery,
 }
 
 impl Action {
@@ -369,7 +390,28 @@ impl Action {
             Self::FriendRequest => (20, Duration::from_secs(600)),
             Self::Invite => (30, Duration::from_secs(600)),
             Self::QueueJoin => (12, Duration::from_secs(60)),
+            Self::QueueJoinIp => (600, Duration::from_secs(60)),
             Self::Report => (10, Duration::from_secs(3600)),
+            // Phase 274 defaults (per address per minute): far above normal
+            // play (a client polls or looks up a few times a minute), far
+            // below connection-speed floods.
+            Self::Lookup => (1200, Duration::from_secs(60)),
+            Self::ServerInfo => (1200, Duration::from_secs(60)),
+            Self::RelayRequest => (300, Duration::from_secs(60)),
+            Self::Punch => (1200, Duration::from_secs(60)),
+            Self::ReplayUpload => (30, Duration::from_secs(60)),
+            Self::ReplayDownload => (300, Duration::from_secs(60)),
+            Self::ModPublish => (20, Duration::from_secs(60)),
+            Self::ModQuery => (600, Duration::from_secs(60)),
+            Self::RatingsQuery => (600, Duration::from_secs(60)),
+            Self::ProfileAccess => (300, Duration::from_secs(60)),
+            Self::LobbyQuery => (600, Duration::from_secs(60)),
+            Self::LobbyPublish => (300, Duration::from_secs(60)),
+            Self::BroadcastOpen => (60, Duration::from_secs(60)),
+            Self::BroadcastQuery => (600, Duration::from_secs(60)),
+            Self::TournamentAccess => (300, Duration::from_secs(60)),
+            Self::SocialHello => (300, Duration::from_secs(60)),
+            Self::GenericQuery => (600, Duration::from_secs(60)),
         }
     }
     pub fn label(self) -> &'static str {
@@ -378,7 +420,25 @@ impl Action {
             Self::FriendRequest => "friend requests",
             Self::Invite => "invites",
             Self::QueueJoin => "queue joins",
+            Self::QueueJoinIp => "queue joins from this address",
             Self::Report => "reports",
+            Self::Lookup => "invite lookups",
+            Self::ServerInfo => "server-info queries",
+            Self::RelayRequest => "relay requests",
+            Self::Punch => "hole-punch requests",
+            Self::ReplayUpload => "replay uploads",
+            Self::ReplayDownload => "replay downloads",
+            Self::ModPublish => "mod publishes",
+            Self::ModQuery => "mod queries",
+            Self::RatingsQuery => "ratings queries",
+            Self::ProfileAccess => "profile requests",
+            Self::LobbyQuery => "lobby queries",
+            Self::LobbyPublish => "lobby publishes",
+            Self::BroadcastOpen => "broadcast opens",
+            Self::BroadcastQuery => "broadcast queries",
+            Self::TournamentAccess => "tournament requests",
+            Self::SocialHello => "friend sessions",
+            Self::GenericQuery => "server requests",
         }
     }
 }

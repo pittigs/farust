@@ -1862,6 +1862,19 @@ source = "Phase 261: owner play check (readability over snow/water, dock feel); 
 state = "open"
 note = ""
 
+[[item]]
+id = "p274-default-limits"
+phase = 274
+faction = "all"
+area = "server"
+kind = "decision"
+look = "Are the Phase 274 default server limits right for the public server (1024 connections in total, 512 per address, 256 relay tunnels, 192 MiB shared broadcast buffer, per-class rate limits)?"
+how = "Read the defaults and their reasons in docs/SELF-HOSTING.md (Server limits, Phase 274) and the before / after numbers in docs/PLAN.md."
+options = ["keep the defaults", "change some of them (say which)"]
+source = "Phase 274: the default limits ship in code; the owner may want other values on the public server before the next deploy."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]

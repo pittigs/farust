@@ -10,6 +10,20 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v44 — current (protocol v35, replay header v11, save v3, settings schema 20)
 
+- **Phase 274: server hardening I — connections and limits** (server and client; no
+  protocol or rules change, current builds keep working both ways).
+  - The rendezvous caps connections (1024 total, 512 per address), serves them with a
+    bounded number of handler threads, and accepts without the old 20 ms poll, so
+    server-info answers in about 1 ms instead of 20 ms.
+  - Broadcasts share one 192 MiB buffer budget (32 MiB each); relay tunnels are capped
+    (256 in the rendezvous, an idle limit of 120 s and 256 MiB per tunnel on both relay
+    paths); every message class has a per-address rate limit; invite codes and tokens
+    come from OS randomness. All limits are flags and `FR_*` variables, refusals are
+    counted in the metrics endpoint. Details and before / after numbers in
+    `docs/PLAN.md`, the finding-by-finding status in `docs/THREAT-MODEL.md`.
+  - Connecting to a server name with several addresses (IPv4 and IPv6) now tries them
+    side by side with a 250 ms stagger, so a dead address no longer costs a full
+    timeout (about 4 s before, under 300 ms now).
 - **Phase 273: threat model and load numbers** (audit; no behaviour change). New tool:
   `farust server-load-check --addr 127.0.0.1:PORT` measures idle and slow connections, lobby
   and queue churn, replay upload floods and UDP reply size against a local server, and

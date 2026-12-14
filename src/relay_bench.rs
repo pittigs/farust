@@ -309,6 +309,8 @@ pub fn cmd_relay_bench(args: &[String]) -> Result<(), String> {
             public_addr: Some(format!("127.0.0.1:{relay_port}")),
             key: key.clone(),
             capacity: 1000,
+            tunnel_idle_secs: 0,
+            tunnel_max_mb: 0,
         })?;
         let stats = node.stats();
         let m = crate::rendezvous::MetricsServer::start(
@@ -495,6 +497,8 @@ mod tests {
             public_addr: None,
             key,
             capacity: 64,
+            tunnel_idle_secs: 0,
+            tunnel_max_mb: 0,
         })
         .unwrap();
         let t0 = Instant::now();
