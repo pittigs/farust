@@ -1219,11 +1219,18 @@ struct Uniforms {
 // guarantees 256 layers per array).
 @group(0) @binding(4) var t_vfx_hi: texture_2d_array<f32>;
 
-fn vfx_sample(s: sampler, uv: vec2<f32>, layer: u32) -> vec4<f32> {
+fn vfx_sample_clamp(uv: vec2<f32>, layer: u32) -> vec4<f32> {
     if (layer >= 256u) {
-        return textureSampleLevel(t_vfx_hi, s, uv, i32(layer - 256u), 0.0);
+        return textureSampleLevel(t_vfx_hi, s_vfx_clamp, uv, i32(layer - 256u), 0.0);
     }
-    return textureSampleLevel(t_vfx, s, uv, i32(layer), 0.0);
+    return textureSampleLevel(t_vfx, s_vfx_clamp, uv, i32(layer), 0.0);
+}
+
+fn vfx_sample_repeat(uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    if (layer >= 256u) {
+        return textureSampleLevel(t_vfx_hi, s_vfx_repeat, uv, i32(layer - 256u), 0.0);
+    }
+    return textureSampleLevel(t_vfx, s_vfx_repeat, uv, i32(layer), 0.0);
 }
 
 struct VsIn {
@@ -1289,7 +1296,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Phase 207: mode 10 = additive sprite masked by its alpha (FA's `SrcAlpha, One` blend;
     // sprites whose shape is only in alpha, e.g. white RGB + ring alpha).
     if (in.mode >= 9.5) {
-        let tex = vfx_sample(s_vfx_clamp, in.uv, in.tex_layer);
+        let tex = vfx_sample_clamp(in.uv, in.tex_layer);
         let a = tex.a * in.color.a;
         let out_rgb = tex.rgb * in.color.rgb * a * 1.85;
         if (max(out_rgb.r, max(out_rgb.g, out_rgb.b)) < 0.004) {
@@ -1325,9 +1332,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (in.mode >= 3.5) {
         var tex: vec4<f32>;
         if (in.mode >= 5.5) {
-            tex = vfx_sample(s_vfx_repeat, in.uv, in.tex_layer);
+            tex = vfx_sample_repeat(in.uv, in.tex_layer);
         } else {
-            tex = vfx_sample(s_vfx_clamp, in.uv, in.tex_layer);
+            tex = vfx_sample_clamp(in.uv, in.tex_layer);
         }
         let is_add = (in.mode >= 4.5 && in.mode < 5.5) || (in.mode >= 6.5);
         let rgb = tex.rgb * in.color.rgb;
