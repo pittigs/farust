@@ -329,7 +329,7 @@ fn play(
     who: &[Contestant; 2],
     max_ticks: u64,
     options: GameOptions,
-) -> Result<(Vec<Log>, String), String> {
+) -> Result<(Vec<Log>, String, u64), String> {
     let n = factions.len();
     let setups: Vec<ArmySetup> = (0..n)
         .map(|i| {
@@ -375,7 +375,7 @@ fn play(
         Some(crate::skirmish::GameResult::Draw) => "draw".into(),
         None => "time".into(),
     };
-    Ok((logs, format!("{result} at {}", w.tick())))
+    Ok((logs, format!("{result} at {}", w.tick()), w.commands_rejected()))
 }
 
 fn minutes(t: Option<u64>) -> String {
@@ -457,9 +457,9 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     // Pooled sums per (ai, faction, minute): armies, then every numeric column.
     let mut pool: BTreeMap<(String, String, u64), (u32, [f64; 20])> = BTreeMap::new();
     for r in out {
-        let (m, s, f, (logs, result)) = r?;
+        let (m, s, f, (logs, result, rejected)) = r?;
         let map = &loaded[m].map_id;
-        println!("game\t{map}\t{s}\t{result}");
+        println!("game\t{map}\t{s}\t{result}\trejected_commands {rejected}");
         for (a, log) in logs.iter().enumerate() {
             let key = &catalog.factions[f[a]].key;
             let name = &who[a % 2].name;
@@ -587,7 +587,7 @@ mod tests {
         let map = MapContext::load(&gd, "SCMP_016").expect("SCMP_016");
         let f = [cat.faction_index("uef").unwrap(), cat.faction_index("aeon").unwrap()];
         let who = |s: &str| crate::ai_matrix::level_contestant(s).or_else(|_| Contestant::parse(s)).unwrap();
-        let (logs, _) =
+        let (logs, ..) =
             play(&cat, &map, &f, 1, &[who("hard"), who("hard")], 12_000, GameOptions::default()).expect("game");
         for (a, l) in logs.iter().enumerate() {
             let open = l.air_open.unwrap_or_else(|| panic!("army {a}: the air war never opened"));
@@ -607,8 +607,22 @@ mod tests {
                 );
             }
         }
-        let (old, _) =
+        let (old, ..) =
             play(&cat, &map, &f, 1, &[who("pre205:hard"), who("pre205:hard")], 6_000, GameOptions::default()).unwrap();
         assert!(old.iter().all(|l| l.built[0] == 0 && l.air_open.is_none()), "pre205:hard plays the rules-41 air");
+    }
+
+    #[test]
+    fn docked_aircraft_get_no_orders() {
+        // Aircraft docked in air staging are carried, and the sim rejects every order for a
+        // carried unit. The air planner re-sent "go home" / strike orders to docked planes
+        // (Cybran hard vs Fortress, SCMP_016 seed 4: 3 rejected commands by tick 12 900).
+        let Some((cat, gd)) = fa() else { return };
+        let map = MapContext::load(&gd, "SCMP_016").expect("SCMP_016");
+        let c = cat.faction_index("cybran").unwrap();
+        let who = |s: &str| crate::ai_matrix::level_contestant(s).unwrap();
+        let (_, result, rejected) =
+            play(&cat, &map, &[c, c], 4, &[who("hard"), who("fortress")], 13_000, GameOptions::default()).unwrap();
+        assert_eq!(rejected, 0, "the AIs sent orders the sim rejected ({result})");
     }
 }

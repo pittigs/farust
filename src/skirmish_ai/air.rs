@@ -219,7 +219,7 @@ impl Smart {
         let tick = v.tick;
         let p = v.p;
         // --- fighter screen ---
-        let fighters = self.task_units(v, Task::AirDef);
+        let fighters = self.flying(v, Task::AirDef);
         if !fighters.is_empty() {
             let mut assets: Vec<(i64, i64)> = Vec::new();
             if self.phase == Phase::Attack {
@@ -272,7 +272,7 @@ impl Smart {
     fn plan_bombers(&mut self, v: &View, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
-        let bombers = self.task_units(v, Task::Bomber);
+        let bombers = self.flying(v, Task::Bomber);
         let wing = if p.air_war > 0 { WAR_WING } else { BOMB_WING };
         if bombers.len() < wing {
             self.air.bomb = None;
@@ -399,7 +399,7 @@ impl Smart {
     fn plan_gunships(&mut self, v: &View, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
-        let guns = self.task_units(v, Task::Gunship);
+        let guns = self.flying(v, Task::Gunship);
         let wing = if p.air_war > 0 { WAR_WING } else { GUN_WING };
         if guns.len() < wing {
             self.air.gun = None;
@@ -544,6 +544,18 @@ impl Smart {
     }
 
     /// Own unarmed aircraft that are not transports (air scouts).
+    /// Phase 205: the aircraft of task `t` the air planner may order. Under the air war an
+    /// aircraft docked in air staging (carried) is left alone until it takes off again: the
+    /// sim rejects every order for a carried unit, and the planner used to re-send "go home"
+    /// to docked bombers every few seconds. Without the air war the rules-41 list is kept.
+    fn flying<'a>(&self, v: &View<'a>, t: Task) -> Vec<&'a Unit> {
+        let mut units = self.task_units(v, t);
+        if v.p.air_war > 0 {
+            units.retain(|u| u.carried_by.is_none());
+        }
+        units
+    }
+
     fn air_scouts<'a>(&self, v: &View<'a>) -> Vec<&'a Unit> {
         let cat = v.w.catalog();
         v.w.units()
@@ -600,7 +612,7 @@ impl Smart {
             self.air.route_idx = 0;
         }
         let scouts = self.air_scouts(v);
-        let Some(s) = scouts.iter().min_by_key(|u| u.id) else { return };
+        let Some(s) = scouts.iter().filter(|u| u.carried_by.is_none()).min_by_key(|u| u.id) else { return };
         self.air.scout = Some(s.id);
         if self.air.route_idx >= self.air.route.len() {
             let mut route: Vec<(i64, i64)> = Vec::new();
