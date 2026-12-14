@@ -1300,6 +1300,163 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Phase 259: `weapon-fire bomb-snapshot`: one bombing pass per bomber on a real map, seen
+/// from the side of the run. A bomber at cruise speed 140 m short of three held enemy T1
+/// tanks is ordered to attack the middle one; every tick from the first release to just after
+/// the last burst is drawn through one renderer state (so impacts and their emitters show),
+/// and frames at release, mid-fall, landing and the burst go into one strip per bomber.
+fn cmd_bomb_snapshot(args: &[String]) -> Result<(), String> {
+    let game_dir = game_dir_arg(args);
+    let units: Vec<String> = flag(args, "--units")
+        .map(|s| s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
+        .unwrap_or_else(|| ["UEA0103", "URA0103", "UAA0103", "XSA0103"].iter().map(|s| s.to_string()).collect());
+    let out = PathBuf::from(flag(args, "--out").unwrap_or_else(|| "bomb-snapshot".into()));
+    let tag = flag(args, "--tag").unwrap_or_else(|| "after".into());
+    let size = flag(args, "--size")
+        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))))
+        .unwrap_or((960, 600));
+    let distance = flag(args, "--distance").and_then(|d| d.parse::<f32>().ok()).unwrap_or(30.0);
+    let pitch = flag(args, "--pitch").and_then(|d| d.parse::<f32>().ok()).unwrap_or(0.12);
+    let map_id = flag(args, "--map").unwrap_or_else(|| "SCMP_001".into());
+    std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let mut mod_list = crate::mods::active()?;
+    if let Some(dir) = flag(args, "--content") {
+        mod_list.push(crate::mods::Mod::load_dir(Path::new(&dir))?);
+    }
+    let cat = Catalog::load_with_mods(&game_dir, &mod_list)?;
+    let map = crate::skirmish::MapContext::load(&game_dir, &map_id)?;
+    let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &cat);
+    for unit in &units {
+        let id =
+            cat.types.keys().find(|k| k.eq_ignore_ascii_case(unit)).cloned().ok_or(format!("{unit}: no such unit"))?;
+        let fe = cat.faction_index("uef").unwrap_or(0);
+        let fb = cat.faction_index("cybran").unwrap_or(1);
+        let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, fe), (1, fb)], 7)?;
+        for a in [0u8, 1] {
+            w.remove_initial_commander(a);
+        }
+        let (mw, mh) = map.size;
+        let c = (mw / 2, mh / 2);
+        let targets: Vec<u32> = [-6i64, 0, 6]
+            .iter()
+            .filter_map(|&dx| w.spawn_unit(1, crate::bomb_parity::TARGET, (c.0 + dx * SCALE, c.1)))
+            .collect();
+        let start = (c.0, c.1 - 140 * SCALE);
+        let b = w.spawn_unit(0, &id, start).ok_or(format!("{id}: cannot spawn"))?;
+        for &t in &targets {
+            if let Some(u) = w.bench_unit_mut(t) {
+                u.fire_state = crate::skirmish::FireState::HoldFire;
+                u.max_hp = 1_000_000_000;
+                u.hp = u.max_hp;
+            }
+        }
+        w.bench_hold(b, start, Some(c), false);
+        if let Some(u) = w.bench_unit_mut(b) {
+            u.cur_speed = u.speed;
+        }
+        let mid = targets.get(1).copied().ok_or("no target")?;
+        w.issue(0, crate::skirmish::Command::Attack { units: vec![b], target: mid, queue: false });
+        w.rebuild_spatial();
+        let hold: Vec<(u32, (i64, i64))> =
+            targets.iter().filter_map(|&t| w.unit(t).map(|u| (t, (u.pos.x, u.pos.y)))).collect();
+        let step = |w: &mut Skirmish| {
+            w.step();
+            for &(t, p) in &hold {
+                w.bench_hold(t, p, None, true);
+            }
+        };
+        // Run to just before the first release.
+        let mut release = None;
+        for _ in 0..400 {
+            let probe = {
+                let mut p = w.clone();
+                step(&mut p);
+                p.projectiles().any(|p| p.army == 0)
+            };
+            if probe {
+                release = Some(w.tick() + 1);
+                break;
+            }
+            step(&mut w);
+        }
+        let r0 = release.ok_or(format!("{id}: no bomb released in 40 s"))?;
+        // Burst ticks: the last projectile of the pass vanishes.
+        let mut frames = Vec::new();
+        let mut last_land = None;
+        let aspect = size.0 as f32 / size.1 as f32;
+        let mut cam = None;
+        let mut session = crate::play::PlaySession::new(w.clone(), 0, false, 1);
+        session.ais.clear();
+        session.selected.clear();
+        for k in 0..120u64 {
+            let tick = session.world.tick();
+            if tick > r0 + 2 && session.world.projectiles().all(|p| p.army != 0) && last_land.is_none() {
+                last_land = Some(tick);
+            }
+            if last_land.is_some_and(|l| tick > l + 8) {
+                break;
+            }
+            let cam_now = cam.get_or_insert_with(|| {
+                let mut c = crate::play::initial_army_camera(&session.world, &map.scmap, 0, aspect);
+                let bp = session.world.unit(b).map_or(start, |u| (u.pos.x, u.pos.y));
+                // Framed between the target and the release point, nearer the target.
+                let tg = (c_x(mid, &session.world), c_y(mid, &session.world));
+                let (x, z) = (
+                    (tg.0 + (bp.0 - tg.0) / 10) as f32 / SCALE as f32,
+                    (tg.1 + (bp.1 - tg.1) / 10) as f32 / SCALE as f32,
+                );
+                c.target = [x, crate::play::sample_terrain_y(&map.scmap, x, z) + 7.0, z];
+                c.distance = distance;
+                c.pitch = pitch;
+                c.yaw = std::f32::consts::FRAC_PI_2;
+                c.min_distance = c.min_distance.min(distance);
+                c.max_distance = c.max_distance.max(distance);
+                c
+            });
+            let path = out.join(format!("{}_{tag}_t{k:03}.png", id.to_ascii_lowercase()));
+            crate::play::render_skirmish_snapshot_fixed(
+                Some(&game_dir),
+                &session,
+                &map,
+                &meshes,
+                size.0,
+                size.1,
+                &path,
+                Some(cam_now.clone()),
+                Some(1.0 + k as f32 * 0.1),
+            )?;
+            frames.push((tick, path));
+            session.interp.borrow_mut().capture_before_step(&session.world);
+            session.world.step();
+            for &(t, p) in &hold {
+                session.world.bench_hold(t, p, None, true);
+            }
+        }
+        let land = last_land.unwrap_or(r0 + 30);
+        let fall = land.saturating_sub(r0);
+        let picks = [r0, r0 + fall / 3, r0 + 2 * fall / 3, land.saturating_sub(1), land + 1, land + 4];
+        let chosen: Vec<PathBuf> =
+            picks.iter().filter_map(|&t| frames.iter().find(|f| f.0 >= t).map(|f| f.1.clone())).collect();
+        let strip = out.join(format!("{}_{tag}.png", id.to_ascii_lowercase()));
+        compose(&chosen, &strip)?;
+        if !args.iter().any(|a| a == "--keep-frames") {
+            for (_, p) in &frames {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        println!("{} (release tick {r0}, last burst tick {land})", strip.display());
+    }
+    Ok(())
+}
+
+fn c_x(id: u32, w: &Skirmish) -> i64 {
+    w.unit(id).map_or(0, |u| u.pos.x)
+}
+
+fn c_y(id: u32, w: &Skirmish) -> i64 {
+    w.unit(id).map_or(0, |u| u.pos.y)
+}
+
 fn cmd_parity(args: &[String]) -> Result<(), String> {
     let game_dir = game_dir_arg(args);
     let faction = flag(args, "--faction").unwrap_or_else(|| "cybran".into()).to_ascii_lowercase();
@@ -1348,8 +1505,11 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
         Some("parity") => cmd_parity(args),
         // Phase 259: bombs against FA (release point, fall, string, damage per pass).
         Some("bombs") => crate::bomb_parity::cmd(args, &game_dir_arg(args)),
+        Some("bomb-snapshot") => cmd_bomb_snapshot(args),
         _ => Err("usage: farust weapon-fire parity [GAME_DIR] [--faction F] [--units A,B] [--out FILE] [--check] | \
                   weapon-fire bombs [GAME_DIR] [--content DIR] [--out FILE] | \
+                  weapon-fire bomb-snapshot [GAME_DIR] [--units A,B] [--content DIR] [--out DIR] [--tag T] [--size WxH] \
+                  [--distance M] [--pitch RAD] [--map M] [--keep-frames] | \
                   weapon-fire snapshot [GAME_DIR] [--faction F] [--units A,B] [--out DIR] [--tag T] [--size WxH] \
                   [--distance M] [--pitch RAD] [--frames N] [--warmup TICKS] [--map M] [--water | --centre X,Z]"
             .into()),

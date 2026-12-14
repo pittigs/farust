@@ -501,6 +501,7 @@ mod tests {
             flash: Vec::new(),
             charge: Vec::new(),
             charge_lead: 0,
+            impact_scale: 1.0,
         };
         fx.impact.push(emitter_with(""));
         lib.by_unit.insert("UEL0201".into(), fx);

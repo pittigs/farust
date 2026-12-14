@@ -257,6 +257,17 @@ pub fn measure_run(cat: &Catalog, bomber: &str, moving: bool) -> Option<RunStats
         let tot: f64 = first.windows(2).map(|p| m(p[1].1.0 - p[0].1.0).hypot(m(p[1].1.1 - p[0].1.1))).sum();
         st.spacing = tot / (first.len() - 1) as f64;
     }
+    if std::env::var("FARUST_BOMB_TRACE").is_ok_and(|v| v.eq_ignore_ascii_case(bomber)) {
+        for i in &first {
+            let (ox, oy) = (m(i.1.0 - i.2.0), m(i.1.1 - i.2.1));
+            eprintln!(
+                "{bomber} moving={moving} t+{:.1}s impact along {:+.1} across {:+.1} m",
+                (i.0 - r0) as f64 / TICK_HZ as f64,
+                ox * ux + oy * uy,
+                -ox * uy + oy * ux
+            );
+        }
+    }
     if !first.is_empty() {
         let n = first.len() as f64;
         let (cx, cy) = first.iter().fold((0.0, 0.0), |a, i| (a.0 + m(i.1.0 - i.2.0), a.1 + m(i.1.1 - i.2.1)));

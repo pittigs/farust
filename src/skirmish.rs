@@ -931,6 +931,53 @@ pub struct FireModel {
     /// The weapon's stun buff `TargetAllow` as a tier mask (bit 1–3 = `TECH1`–`TECH3`, bit 4
     /// = `EXPERIMENTAL`, bit 5 = `COMMAND`); 0 = every mobile unit.
     pub stun_tiers: u8,
+    /// Phase 259 (rules 43): an FA free-fall bomb.
+    pub bomb: Option<BombSpec>,
+}
+
+/// Phase 259 (rules 43): an FA bomb (`NeedToComputeBombDrop` or `WeaponCategory = 'Bomb'`,
+/// `MuzzleVelocity = 0`, on a winged aircraft). It leaves the bomber with the bomber's ground
+/// velocity and falls under FA's engine gravity ([`BOMB_GRAVITY`]), so it lands
+/// `velocity × fall time` ahead of the release point. The weapon releases a string when the
+/// point where the string's middle bomb will land is within `threshold` (+ the target's
+/// radius) of where the target will be then; the rest of the string follows on the weapon's
+/// salvo timing whether or not the target is still there (FA drops the whole salvo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BombSpec {
+    /// `BombDropThreshold` (milli); [`BOMB_DEFAULT_THRESHOLD`] when the blueprint has none.
+    pub threshold: i64,
+}
+
+/// Phase 259: a bomb about to leave: where it lands, its fall time and drop height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BombDrop {
+    pub land: (i64, i64),
+    pub fall: u32,
+    pub height: i64,
+}
+
+/// Phase 259: FA's engine gravity, 4.9 m/s², in milli per tick² at [`TICK_HZ`] = 10.
+pub const BOMB_GRAVITY: i64 = 49;
+
+/// Phase 259: release tolerance of a bomb blueprint without `BombDropThreshold` (the content
+/// package's bombers): 3 m, FA's T1 bomber value.
+pub const BOMB_DEFAULT_THRESHOLD: i64 = 3 * SCALE;
+
+/// Phase 259: ticks a bomb takes to fall `h` (milli) from level flight: `sqrt(2h / g)`,
+/// rounded to whole ticks, at least one.
+pub fn bomb_fall_ticks(h: i64) -> u32 {
+    let h = i128::from(h.max(0));
+    let t100 = isqrt(2 * h * 10_000 / i128::from(BOMB_GRAVITY));
+    ((t100 + 50) / 100).clamp(1, 600) as u32
+}
+
+/// Phase 259: ground reach (milli) of a bomb string released from `elevation` at
+/// `speed_per_tick`: where its middle bomb lands, plus the release tolerance. Bomb weapons
+/// acquire targets out to at least this distance (FA's engine releases by the computed
+/// drop, not by `MaxRadius`: the Notha's drop distance is 40.7 m against a `MaxRadius` 40).
+pub fn bomb_reach(speed_per_tick: i64, elevation: i64, burst: &Burst, threshold: i64) -> i64 {
+    let ticks = i64::from(bomb_fall_ticks(elevation)) + i64::from(burst.last_offset() / 2);
+    speed_per_tick.max(0) * ticks + threshold
 }
 
 /// Phase 193: FA engine ballistics of an artillery shell (`RULEUBA_HighArc` / `LowArc`).
@@ -1278,7 +1325,15 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      the target and on the way), else on remembered eco; mobile anti-air in the land army
 ///      while the enemy flies; T2 / T3 air factory upgrades. Changes every game with one of
 ///      those AIs.
-pub const RULES_VERSION: u32 = 42;
+/// 43 = Phase 259 bombs fall like bombs: a winged bomber's bomb weapon (`MuzzleVelocity` 0,
+///      not kamikaze) is released at the tick its string's middle comes closest to the target
+///      (within `BombDropThreshold` plus the target radius) after the fall time from the
+///      bomber's altitude at FA gravity (4.9 m/s²); the bomb inherits the bomber's velocity and
+///      lands where the bomber would have been that much later, strings of `MuzzleSalvoSize`
+///      bombs fall one by one along the flight line; bomb weapons reach their drop distance;
+///      bomber runs lead by the fall time and break off by reach plus a turn. Changes every
+///      game in which a bomber drops a bomb.
+pub const RULES_VERSION: u32 = 43;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -1951,15 +2006,20 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         0
     };
     let firing_tolerance = deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
-    let beam = t.get("BeamLifetime").is_some() || t.get_bool("ContinuousBeam").unwrap_or(false) || muzzle_velocity <= 0;
     let lead_target = t.get_bool("LeadTarget").unwrap_or(true);
     let emp = t.get_str("DamageType") == Some("EMP");
     let stun = weapon_stun(t);
     let kamikaze = t.get_str("WeaponCategory") == Some("Kamikaze");
+    let is_bomb = t.get_bool("NeedToComputeBombDrop").unwrap_or(false) || t.get_str("WeaponCategory") == Some("Bomb");
+    // Phase 259 (rules 43): a winged aircraft's bomb with `MuzzleVelocity = 0` falls; it is
+    // no longer taken for a beam.
+    let bomb = (is_winged_air && is_bomb && muzzle_velocity <= 0 && !kamikaze).then(|| BombSpec {
+        threshold: t.get_f64("BombDropThreshold").filter(|&v| v > 0.0).map_or(BOMB_DEFAULT_THRESHOLD, q),
+    });
+    let beam = bomb.is_none()
+        && (t.get("BeamLifetime").is_some() || t.get_bool("ContinuousBeam").unwrap_or(false) || muzzle_velocity <= 0);
     let forward_arc_mrad = if is_winged_air {
         let yaw_range = t.get_f64("TurretYawRange");
-        let is_bomb =
-            t.get_bool("NeedToComputeBombDrop").unwrap_or(false) || t.get_str("WeaponCategory") == Some("Bomb");
         if let Some(yr) = yaw_range.filter(|&r| (10.0..179.0).contains(&r)) {
             deg_to_mrad(yr)
         } else if is_bomb || !t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) {
@@ -2015,6 +2075,7 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         unpack_locks_motion: unpacks && t.get_bool("WeaponUnpackLocksMotion").unwrap_or(false),
         repack_wait: (t.get_f64("WeaponRepackTimeout").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32,
         stun_tiers,
+        bomb,
     };
     Some(WeaponType {
         label,
@@ -2431,6 +2492,13 @@ impl UnitType {
         } else {
             phys.and_then(|p| p.get_f64("MaxSpeed")).map(per_tick).unwrap_or(0).max(0)
         };
+        // Phase 259 (rules 43): a bomb string reaches as far as it is thrown.
+        let mut weapons = weapons;
+        for w in weapons.iter_mut() {
+            if let Some(b) = w.fire.bomb {
+                w.range = w.range.max(bomb_reach(speed_per_tick, elevation, &w.burst, b.threshold));
+            }
+        }
         let motion_spec = MotionSpec::from_blueprint(
             role,
             domain,
@@ -10905,7 +10973,23 @@ impl Skirmish {
                 }
                 MoveIntent::Engage { goal, target_vel, target_air } => {
                     let is_bomber_run = u.motion.bomber && !target_air;
-                    let lead_ticks = if target_air { 4 } else { 2 };
+                    // Phase 259 (rules 43): a bomb run steers for where the target will be when
+                    // the string lands, and extends past it far enough to turn and line up a
+                    // run as long as the bombs are thrown.
+                    let bomb_run = is_bomber_run
+                        .then(|| {
+                            u.weapons.iter().find(|w| w.fire.bomb.is_some()).map(|w| {
+                                let lead = i64::from(bomb_fall_ticks(u.altitude.max(SCALE)))
+                                    + i64::from(w.burst.last_offset() / 2);
+                                (lead, isqrt(w.range_sq))
+                            })
+                        })
+                        .flatten();
+                    let lead_ticks = match bomb_run {
+                        Some((lead, _)) => lead,
+                        None if target_air => 4,
+                        None => 2,
+                    };
                     let tp = (
                         (goal.0 + target_vel.0 * lead_ticks).clamp(0, max_x),
                         (goal.1 + target_vel.1 * lead_ticks).clamp(0, max_y),
@@ -10927,7 +11011,16 @@ impl Skirmish {
                             is_bomber_run && u.weapons.iter().any(|w| w.anti_surface && w.cooldown > 0);
                         if d <= trigger && (passed || bomber_dropped) {
                             let min_t = if is_bomber_run { 14 } else { 5 };
-                            let ticks = (break_dist / max_v.max(1)).clamp(min_t, 50) as u16;
+                            // Phase 259: past the target by the bomb reach plus a turn diameter.
+                            let (break_dist, max_t) = match bomb_run {
+                                Some((_, reach)) => {
+                                    let omega = u.motion.combat_turn_mrad.max(u.motion.turn_rate_mrad).max(1);
+                                    let turn_d = 2 * max_v.max(1) * 1_000 / omega;
+                                    (break_dist.max(reach + turn_d), 100)
+                                }
+                                None => (break_dist, 50),
+                            };
+                            let ticks = (break_dist / max_v.max(1)).clamp(min_t, max_t) as u16;
                             u.air_breakoff_ticks = ticks;
                         }
                     }
@@ -13256,6 +13349,11 @@ impl Skirmish {
                         continue;
                     }
                 }
+                // Phase 259 (rules 43): the rest of a bomb string falls on its salvo timing.
+                if w.fire.bomb.is_some() && w.shot_idx > 0 {
+                    self.bomb_salvo_next(id, wi, &w);
+                    continue;
+                }
                 if w.energy_debt > 0 {
                     continue;
                 }
@@ -13273,9 +13371,21 @@ impl Skirmish {
                 {
                     continue;
                 }
+                // Phase 259 (rules 43): a bomb string leaves only when its middle bomb will land
+                // on the target (FA `NeedToComputeBombDrop` / `BombDropThreshold`).
+                let bomb_drop = match w.fire.bomb.filter(|_| !t_air) {
+                    Some(b) => {
+                        let (vel, my_alt) = self.units.get(&id).map_or(((0, 0), 0), |u| (u.vel, u.altitude));
+                        let Some(d) = self.bomb_release(pos, vel, my_alt, &w, tp, t_vel, tr, b) else {
+                            continue;
+                        };
+                        Some(d)
+                    }
+                    None => None,
+                };
                 let alive = self.units.get(&tid).is_some_and(|t| t.alive);
                 let reach = isqrt(w.range_sq) + tr;
-                let reach_sq = (reach as i128) * (reach as i128);
+                let reach_sq = if bomb_drop.is_some() { i128::MAX } else { (reach as i128) * (reach as i128) };
                 if combat::can_fire(0, alive, Some(reach_sq), dist_sq(pos, tp), Some(w.damage)) {
                     if !self.try_pay_scrap_ammo(id) {
                         continue;
@@ -13375,7 +13485,10 @@ impl Skirmish {
                         });
                         break;
                     }
-                    if w.splash_radius > 0 {
+                    if let Some(drop) = bomb_drop {
+                        self.spawn_bomb(id, army, pos, drop, &w);
+                        self.tag_bomb(id, &w, stun);
+                    } else if w.splash_radius > 0 {
                         self.launch_area_shell(id, army, pos, tp, &w, t_vel, t_air, tid);
                         if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                             // Phase 55: renderers resolve the shell look from its shooter.
@@ -13520,11 +13633,26 @@ impl Skirmish {
                     continue;
                 }
             }
+            // Phase 259 (rules 43): bombs on the ground point fall like bombs on a unit.
+            if w.fire.bomb.is_some() && w.shot_idx > 0 {
+                self.bomb_salvo_next(id, wi, &w);
+                continue;
+            }
+            let bomb_drop = match w.fire.bomb {
+                Some(b) => {
+                    let vel = self.units.get(&id).map_or((0, 0), |u| u.vel);
+                    let Some(d) = self.bomb_release(pos, vel, alt, &w, g, (0, 0), 0, b) else {
+                        continue;
+                    };
+                    Some(d)
+                }
+                None => None,
+            };
             if w.energy_debt > 0
                 || !w.anti_surface
                 || w.kamikaze
                 || w.naval_only
-                || d2 > w.range_sq
+                || (d2 > w.range_sq && bomb_drop.is_none())
                 || (min_sq > 0 && d2 < min_sq)
                 || (w.fire.unpacks && w.unpacked <= w.fire.unpack_ticks)
             {
@@ -13562,7 +13690,10 @@ impl Skirmish {
                 heavy: w.splash_radius > 0,
                 anti_air: false,
             });
-            if w.splash_radius > 0 {
+            if let Some(drop) = bomb_drop {
+                self.spawn_bomb(id, army, pos, drop, &w);
+                self.tag_bomb(id, &w, w.stun);
+            } else if w.splash_radius > 0 {
                 self.launch_area_shell(id, army, pos, g, &w, (0, 0), false, 0);
                 if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                     p.shooter = id;
@@ -13667,6 +13798,137 @@ impl Skirmish {
                 p.speed = (d / i64::from(ticks.max(1)) / 2).max(1);
             }
         }
+    }
+
+    /// Phase 259 (rules 43): where a bomb released now from `pos` (bomber velocity `vel` per
+    /// tick, `alt` above the ground) would land, if the string it starts falls on the target
+    /// at `tp` (velocity `t_vel`, radius `tr`): the middle bomb of the string, released
+    /// `last_offset / 2` ticks later, must land within the threshold (+ `tr`) of where the
+    /// target will be then (led by its velocity when the weapon leads). `None` = not yet.
+    #[allow(clippy::too_many_arguments)]
+    fn bomb_release(
+        &self,
+        pos: (i64, i64),
+        vel: (i64, i64),
+        alt: i64,
+        w: &WeaponState,
+        tp: (i64, i64),
+        t_vel: (i64, i64),
+        tr: i64,
+        b: BombSpec,
+    ) -> Option<BombDrop> {
+        if vel == (0, 0) {
+            return None;
+        }
+        let (fall, land, h) = self.bomb_fall(pos, vel, alt);
+        let mid = i64::from(w.burst.offset(w.burst.total_events() - 1) / 2);
+        let t = i64::from(fall) + mid;
+        let middle = (pos.0 + vel.0 * t, pos.1 + vel.1 * t);
+        let aim = if w.lead_target { (tp.0 + t_vel.0 * t, tp.1 + t_vel.1 * t) } else { tp };
+        let tol = (b.threshold + tr) as i128;
+        let now = dist_sq(middle, aim);
+        // Inside the window, the tick the string lands closest (the next tick would be closer:
+        // wait for it).
+        let next = dist_sq((middle.0 + vel.0, middle.1 + vel.1), (aim.0 + t_vel.0, aim.1 + t_vel.1));
+        (now <= tol * tol && next >= now).then_some(BombDrop { land, fall, height: h })
+    }
+
+    /// Phase 259: fall of a bomb leaving `pos` at `vel` (per tick) `alt` above the ground:
+    /// `(ticks, landing point, drop height)`; the height runs from the bomber down to the
+    /// ground where it lands (two passes for the slope).
+    fn bomb_fall(&self, pos: (i64, i64), vel: (i64, i64), alt: i64) -> (u32, (i64, i64), i64) {
+        let top = self.terrain.height_at(pos.0, pos.1) + alt.max(0);
+        let mut h = alt.max(SCALE);
+        let mut fall = bomb_fall_ticks(h);
+        for _ in 0..2 {
+            let t = i64::from(fall);
+            let land = self.clamp_to_map(pos.0 + vel.0 * t, pos.1 + vel.1 * t);
+            h = (top - self.terrain.height_at(land.0, land.1)).max(SCALE);
+            fall = bomb_fall_ticks(h);
+        }
+        let t = i64::from(fall);
+        (fall, self.clamp_to_map(pos.0 + vel.0 * t, pos.1 + vel.1 * t), h)
+    }
+
+    /// Phase 259: a falling bomb of weapon `w` from the bomber at `pos`: it flies its ground
+    /// line at the bomber's speed for the fall time and bursts like a shell (splash damage,
+    /// explosion event) where it lands.
+    fn spawn_bomb(&mut self, shooter: UnitId, army: ArmyId, pos: (i64, i64), d: BombDrop, w: &WeaponState) {
+        self.spawn_projectile_full(
+            army,
+            Vec2 { x: pos.0, y: pos.1 },
+            Vec2 { x: d.land.0, y: d.land.1 },
+            SCALE,
+            w.damage,
+            w.splash_radius,
+            false,
+            false,
+            false,
+            false,
+        );
+        if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+            p.shooter = shooter;
+            p.total_ticks = d.fall.max(1);
+            p.arc_height = 0;
+            p.drop_alt = d.height;
+            p.speed = (isqrt(dist_sq(pos, d.land)) / i64::from(d.fall.max(1))).max(1);
+        }
+    }
+
+    /// Phase 259: the shell record of a bomb just spawned (as [`Self::launch_area_shell`]'s
+    /// callers tag theirs): shooter look, stun, scrap wreck.
+    fn tag_bomb(&mut self, id: UnitId, w: &WeaponState, stun: Option<(u32, i64)>) {
+        let wreck = if self.salvage_active {
+            self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).map_or(0, |t| t.ext.salv.wreck_bomb_mass)
+        } else {
+            0
+        };
+        if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+            p.weapon_slot = w.bp_slot;
+            p.shell.stun_tiers = w.fire.stun_tiers;
+            if let Some((ticks, radius)) = stun {
+                p.stun_ticks = ticks;
+                p.stun_radius = radius;
+            }
+            p.wreck_mass = wreck;
+        }
+    }
+
+    /// Phase 259 (rules 43): the next bomb of a string under way (`w.shot_idx > 0`): it
+    /// leaves now along the bomber's track, target or not.
+    fn bomb_salvo_next(&mut self, id: UnitId, wi: usize, w: &WeaponState) {
+        let Some((army, pos, vel, alt, last)) =
+            self.units.get(&id).map(|u| (u.army, (u.pos.x, u.pos.y), u.vel, u.altitude, u.last_shot))
+        else {
+            return;
+        };
+        if !self.try_pay_scrap_ammo(id) {
+            return;
+        }
+        let (shots, next_cd, next_idx) = w.burst_next();
+        let tick = self.tick;
+        {
+            let me = self.units.get_mut(&id).unwrap();
+            me.weapons[wi].cooldown = next_cd;
+            me.weapons[wi].shot_idx = next_idx;
+            me.last_shot = Some((last.map_or(0, |l| l.0), tick));
+            me.last_shot_slot = w.bp_slot;
+        }
+        self.shots_fired += 1;
+        let (fall, land, height) = self.bomb_fall(pos, vel, alt);
+        let gz = self.terrain.height_at(land.0, land.1);
+        self.emit_event(SimEvent::WeaponFired {
+            from: (pos.0, pos.1, alt + SCALE),
+            to: (land.0, land.1, gz),
+            army,
+            heavy: true,
+            anti_air: false,
+        });
+        let mut wd = w.clone();
+        wd.damage *= shots;
+        self.spawn_bomb(id, army, pos, BombDrop { land, fall, height }, &wd);
+        let stun = w.stun;
+        self.tag_bomb(id, &wd, stun);
     }
 
     /// Phase 193: the impact points of an exploding shell — its target, or its fragments.
@@ -13915,8 +14177,10 @@ impl Skirmish {
         for pid in pids {
             let p = self.projectiles.get_mut(&pid).unwrap();
             p.ticks_lived += 1;
+            // Phase 259: a bomb lands when its fall time is up, not when it nears its point.
             let done = p.ticks_lived >= p.total_ticks
-                || dist_sq((p.pos.x, p.pos.y), (p.target.x, p.target.y)) <= (p.speed as i128) * (p.speed as i128);
+                || (p.drop_alt == 0
+                    && dist_sq((p.pos.x, p.pos.y), (p.target.x, p.target.y)) <= (p.speed as i128) * (p.speed as i128));
             if done {
                 p.pos = p.target;
                 exploded.push(pid);
@@ -16667,6 +16931,82 @@ pub(crate) mod tests {
             "bomber flew over rather than hovering (longest stay over target {hover_ticks} ticks)"
         );
         assert!(w.shots_fired() >= 2, "bomber completed multiple bombing runs (shots={})", w.shots_fired());
+        assert!(w.unit(target).unwrap().hp < w.unit(target).unwrap().max_hp, "target damaged");
+    }
+
+    #[test]
+    fn bomb_fall_ticks_follow_fa_gravity() {
+        // sqrt(2h / 4.9): 18 m 2.71 s, 20 m 2.86 s, 25 m 3.19 s.
+        assert_eq!(bomb_fall_ticks(18 * SCALE), 27);
+        assert_eq!(bomb_fall_ticks(20 * SCALE), 29);
+        assert_eq!(bomb_fall_ticks(25 * SCALE), 32);
+        assert_eq!(bomb_fall_ticks(0), 1, "at least one tick");
+        let burst = Burst { racks: 1, events: 5, event_shots: 1, event_delay: 2, rack_interval: 0 };
+        // 1 m/tick: fall 27 ticks + half the 8-tick string, plus the 3 m tolerance.
+        assert_eq!(bomb_reach(SCALE, 18 * SCALE, &burst, 3 * SCALE), 34 * SCALE);
+    }
+
+    /// Phase 259 (rules 43): a bomber releases a string ahead of a still target; every bomb
+    /// falls from the bomber's altitude for FA's fall time, inherits its velocity, and the
+    /// string lands along the flight line, centred on the target.
+    #[test]
+    fn bombs_fall_ahead_of_the_bomber_as_a_string_centred_on_the_target() {
+        let mut w = wall_world();
+        let bomber = UnitType::from_blueprint(
+            "RBOMB5",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','BOMBER'}, Defense = { MaxHealth = 300 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 10, MinAirspeed = 10, TurnSpeed = 0.7, CombatTurnSpeed = 0.7, BankFactor = 3, BreakOffDistance = 30, BreakOffTrigger = 20, Winged = true }, Weapon = { { Label = 'Bomb', Damage = 60, DamageRadius = 2.5, MaxRadius = 40, RateOfFire = 0.25, MuzzleVelocity = 0, MuzzleSalvoSize = 5, MuzzleSalvoDelay = 0.2, BombDropThreshold = 3, NeedToComputeBombDrop = true, WeaponCategory = 'Bomb', Turreted = false } } }",
+            )
+            .unwrap(),
+        );
+        let wt = &bomber.weapons[0];
+        assert!(!wt.beam, "a bomb is not a beam weapon");
+        assert_eq!(wt.fire.bomb, Some(BombSpec { threshold: 3 * SCALE }));
+        w.catalog.types.insert("RBOMB5".into(), bomber);
+        let target_pos = (160 * SCALE, 128 * SCALE);
+        let target = w.spawn_unit(1, "RF", target_pos).unwrap();
+        let b = w.spawn_unit(0, "RBOMB5", (40 * SCALE, 128 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![b], target, queue: false });
+
+        // id -> (spawn tick, start, landing, fall ticks, drop height)
+        let mut bombs: std::collections::BTreeMap<u32, (u32, (i64, i64), (i64, i64), u32, i64)> = Default::default();
+        for t in 0..200u32 {
+            w.step();
+            for p in w.projectiles() {
+                if p.drop_alt > 0 {
+                    bombs.entry(p.id).or_insert((
+                        t,
+                        (p.start.x, p.start.y),
+                        (p.target.x, p.target.y),
+                        p.total_ticks,
+                        p.drop_alt,
+                    ));
+                }
+            }
+        }
+        let first: Vec<_> = bombs.values().take(5).copied().collect();
+        assert_eq!(first.len(), 5, "a whole string of five bombs left ({} bombs)", bombs.len());
+        for (k, &(tick, start, land, fall, h)) in first.iter().enumerate() {
+            assert_eq!(fall, 27, "bomb {k} falls 18 m in 27 ticks");
+            assert!((17 * SCALE..=19 * SCALE).contains(&h), "bomb {k} dropped from the bomber's altitude ({h})");
+            let throw = isqrt(dist_sq(start, land));
+            assert!((25 * SCALE..=29 * SCALE).contains(&throw), "bomb {k} carried forward 27 m ({throw})");
+            if k > 0 {
+                let (pt, ps, pl, _, _) = first[k - 1];
+                assert_eq!(tick - pt, 2, "bombs 0.2 s apart");
+                let gap = isqrt(dist_sq(pl, land));
+                assert!((1_700..=2_300).contains(&gap), "landings 2 m apart along the track ({gap})");
+                // Along the flight line: the landing step is parallel to the release step.
+                let (ax, ay) = (start.0 - ps.0, start.1 - ps.1);
+                let (bx, by) = (land.0 - pl.0, land.1 - pl.1);
+                assert!((ax * by - ay * bx).abs() <= 400_000, "string along the flight line");
+            }
+        }
+        let mid = first[2].2;
+        let miss = isqrt(dist_sq(mid, target_pos));
+        let tr = w.unit(target).unwrap().radius;
+        assert!(miss <= 3 * SCALE + tr, "middle bomb lands on the target ({miss} milli off)");
         assert!(w.unit(target).unwrap().hp < w.unit(target).unwrap().max_hp, "target damaged");
     }
 
