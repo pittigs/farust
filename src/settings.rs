@@ -1709,8 +1709,9 @@ pub fn input_settings() -> Settings {
 }
 
 /// Phase 175a: lock-free cached HUD display flags, tagged with the [`generation`] they were
-/// read at (`gen << 8 | flags`; bit 0 = known, bit 1 = Classic theme, bit 2 = card_hotkeys),
-/// so a [`set_active`] racing a reader can never leave stale flags behind.
+/// read at (`gen << 8 | flags`; bit 0 = known, bit 1 = Classic theme, bit 2 = card_hotkeys,
+/// bit 3 = reduced_motion, bit 4 = faf_all_queues_shift), so a [`set_active`] racing a reader
+/// can never leave stale flags behind.
 static HUD_SETTINGS_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn hud_settings_flags() -> u8 {
@@ -1721,7 +1722,11 @@ fn hud_settings_flags() -> u8 {
         return c as u8;
     }
     let s = effective();
-    let f = 1 | u8::from(s.ui_theme == UiTheme::Classic) << 1 | u8::from(s.card_hotkeys) << 2;
+    let f = 1
+        | u8::from(s.ui_theme == UiTheme::Classic) << 1
+        | u8::from(s.card_hotkeys) << 2
+        | u8::from(s.reduced_motion) << 3
+        | u8::from(s.faf_all_queues_shift) << 4;
     HUD_SETTINGS_CACHE.store(cur_gen << 8 | u64::from(f), Relaxed);
     f
 }
@@ -1747,7 +1752,8 @@ pub fn faf_smart_select() -> bool {
     effective().faf_smart_select
 }
 pub fn faf_all_queues_shift() -> bool {
-    effective().faf_all_queues_shift
+    // Read every frame by the pending-order overlays: the cached flag.
+    hud_settings_flags() & 16 != 0
 }
 pub fn faf_reclaim_labels() -> bool {
     effective().faf_reclaim_labels
@@ -1789,7 +1795,8 @@ pub fn persist_hints(enabled: bool, seen: &str) {
 /// Phase 169: menus skip transitions and backdrop drift (`reduced_motion`,
 /// `FARUST_REDUCED_MOTION`).
 pub fn reduced_motion() -> bool {
-    effective().reduced_motion
+    // Asked several times per HUD frame: the cached flag, not a settings clone per call.
+    hud_settings_flags() & 8 != 0
 }
 
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).

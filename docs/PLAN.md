@@ -17383,3 +17383,75 @@ was followed.
   players for two weeks with telemetry and the feedback capture on, a daily triage, fixes
   only. No tag `v1.0.0` without the owner's explicit go (standing).
 - Exit: no open blocker from the playtest; the launch review (121) can start.
+
+### Perf headroom after Phases 201–219 (done 2026-12-14)
+**Status.** Done on `t3/perf-headroom-frame-time` (from `7cdc8e0b`). Render / sim speed only:
+`sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`, every perf-budget scene hash, the golden
+pins and `RULES_VERSION` / protocol are unchanged; `tests/perf-budget-baseline.json` is not
+touched. All numbers are alternating rounds (`taskset -c 0`, `perf-budget --rounds 3` per
+run, binaries A B A B …), median of the per-pair ratios, on the shared box (load 20–40).
+
+**Where the time went** (frame_ms against the baseline commit `f76e534`):
+
+| merge (first parent) | sim_battle | render_crowd | content_factions | scene hashes |
+| --- | --- | --- | --- | --- |
+| `4ea1124` (Phases 191–200) | +1.3 % | — | +1.6 % (render +3.8, sim +0.1) | = baseline |
+| `1f12948` (Phase 190, rules 39) | +3.6 % | — | +5.7 % (sim +11.6) | change |
+| `d3c7569` (before 201) | +4.9 % | −1.2 % | +8.3 % (render +1.1, sim +14.3) | |
+| `189e9e2` (208, 210/211) | +4.9 % | −1.6 % | +7.8 % | |
+| `40bee89` (202, 228) | +5.0 % | −0.3 % | +8.5 % | |
+| `5066d76` (209, 212) | +5.0 % | +0.1 % | +9.2 % | |
+| `9dc7912` (207) | +5.1 % | +0.5 % | +9.1 % | |
+| `7cdc8e0` trunk (214) | +5.1 % | −0.7 % | +9.5 % (render +2.8, sim +15.0) | |
+
+Most of it is Phase 190, in the sim: started construction sites now block the path grid, so
+every site start rebuilds the region graph of up to three layers (content scene: 6 → 14
+`hpath.build` per run, ~0.5 ms each; flow fields 3 → 7), and sim_battle plays a different
+battle (rules 39: 257 vs 283 units alive at the end, 6 443 vs 6 122 shots). Phases 201–219
+added ~1–2 % render on the content scene; render_crowd stayed flat.
+
+**Optimised** (all output-identical; gains from alternating pairs against the commit before):
+- `NavHierarchy::build` ~4× faster (`hpath.build` 0.188 → 0.045 per frame-equivalent):
+  padded per-cluster flood fill, fully open clusters filled directly, link scan only on
+  cluster borders with runs of the same pair pushed once. Equivalence test against the old
+  grid walk on random grids.
+- `atan2_mrad` (8 % of sim_battle, 128-bit CORDIC + 128-bit division) and `isqrt` take a
+  64-bit path when the inputs fit (exact; equivalence tests). With the item above:
+  sim_battle −5.7 %, content_factions −6.4 %.
+- `settings::reduced_motion` / `faf_all_queues_shift` cloned the whole `Settings` and
+  re-applied every environment override per call (several times per HUD frame); now cached
+  bits of the generation-tagged HUD flags. content_factions render ≈ −8 % (derived: −14.6 %
+  together with the next item, −7.1 % for that item alone).
+- HUD layer buffers start at last frame's size (were regrown by doubling to ~15 k elements
+  every frame): content_factions render −7.1 %, render_crowd −2.0 %; render_crowd peak heap
+  +0.25 MB (+1.4 %).
+- `StrategicIconAtlas::rect` built its key with three allocations per icon per frame; now a
+  reused buffer (tests against the formatted lookup): render_crowd −14.4 %.
+- Tried and dropped: a per-type memo in `command_card::own_gates` (no measurable gain).
+
+**Result** (6 pairs against trunk; the baseline commit in the same rounds):
+
+| scene | branch vs trunk | baseline vs trunk | branch vs baseline (8 direct pairs) |
+| --- | --- | --- | --- |
+| sim_battle | −5.0 % | −5.0 % | −0.2 % |
+| render_crowd | −17.1 % | −2.2 % | −15.8 % |
+| content_factions | −16.5 % (render −20.9, sim −13.2) | −8.2 % | −6.8 % |
+| menu_shell | −2.3 % | +0.8 % | — |
+
+Output proof: 486 `ui-snapshots` (all HUD / menu screens, `FARUST_FIXED_TIME=1`) and the
+`play --synthetic --snapshot` frame byte-identical to trunk; 8-army 7-faction hard-AI games
+on SCMP_009 (content pack) end on the same state hash (seed 3 / 4 000 ticks `e3f7bedf26034cbc`,
+seed 5 / 12 000 ticks / 1 388 kills `e45947725a245a96`); `icon-audit --json --all` identical. The `play SCMP_009 --camera-dist 600`
+snapshot is not byte-stable even trunk against trunk (strategic zoom), so it proves nothing.
+
+**Left / for the owner.**
+- The absolute gate (`perf-budget --check`) is not usable on this box under load: single runs
+  at load 27–39 put the *baseline commit's own binary* at render_crowd +19 % (FAIL) and
+  menu_shell load +165 %, trunk at +21 / +39 / +44 %. Alternating pairs are the signal.
+- The baseline JSON was pinned on rules 34; four scene hashes have changed since (rules 39 and
+  the HUD); re-pinning is the owner's call. render_crowd's hash also depends on which scenes
+  ran before it in the same process (same in trunk and branch).
+- Remaining hot spots: `BTreeMap<u32, _>` unit / formation lookups (~20 % of sim_battle
+  samples, spread over dozens of call sites); Phase 139 ground contact
+  (`sample_terrain_mesh_height`, ~19 % of the render_crowd frame: up to nine samples per unit
+  per frame, also for units that did not move).

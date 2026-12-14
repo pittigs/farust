@@ -99,6 +99,11 @@ impl PathGrid {
         self.blocked[idx] != 0
     }
 
+    /// Row-major blocked flags (non-zero = blocked), `width * height` long.
+    pub(crate) fn blocked_cells(&self) -> &[u8] {
+        &self.blocked
+    }
+
     pub fn blocked_count(&self) -> usize {
         self.blocked.iter().filter(|&&b| b != 0).count()
     }

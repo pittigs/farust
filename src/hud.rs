@@ -1954,16 +1954,18 @@ fn build_hud_geometry_layers(
     // Phase 90: everything below is drawn in logical pixels; the cursor follows suit.
     let cursor_l = session.ui.cursor_px.map(|(x, y)| layout.to_logical(x, y));
 
-    let mut mm_v = Vec::with_capacity(8);
-    let mut mm_i = Vec::with_capacity(12);
-    let mut v = Vec::with_capacity(512);
-    let mut i = Vec::with_capacity(768);
-    let mut ic_v = Vec::with_capacity(128);
-    let mut ic_i = Vec::with_capacity(192);
-    let mut fg_v = Vec::with_capacity(1024);
-    let mut fg_i = Vec::with_capacity(1536);
-    let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(if ttf_fonts.is_some() { 1024 } else { 0 });
-    let mut ttf_i: Vec<u32> = Vec::with_capacity(if ttf_fonts.is_some() { 1536 } else { 0 });
+    // Perf: start each layer at last frame's size on this thread (no doubling reallocs).
+    let cap = HUD_LAYER_CAP.with(std::cell::Cell::get);
+    let mut mm_v = Vec::with_capacity(cap[0].max(8));
+    let mut mm_i = Vec::with_capacity(cap[5].max(12));
+    let mut v = Vec::with_capacity(cap[1].max(512));
+    let mut i = Vec::with_capacity(cap[6].max(768));
+    let mut ic_v = Vec::with_capacity(cap[2].max(128));
+    let mut ic_i = Vec::with_capacity(cap[7].max(192));
+    let mut fg_v = Vec::with_capacity(cap[3].max(1024));
+    let mut fg_i = Vec::with_capacity(cap[8].max(1536));
+    let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(if ttf_fonts.is_some() { cap[4].max(1024) } else { 0 });
+    let mut ttf_i: Vec<u32> = Vec::with_capacity(if ttf_fonts.is_some() { cap[9].max(1536) } else { 0 });
     if let Some(f) = &ttf_fonts {
         f.set_raster_scale(layout.scale);
     }
@@ -3262,7 +3264,27 @@ fn build_hud_geometry_layers(
         }
     }
 
+    HUD_LAYER_CAP.with(|c| {
+        c.set([
+            mm_v.len(),
+            v.len(),
+            ic_v.len(),
+            fg_v.len(),
+            ttf_v.len(),
+            mm_i.len(),
+            i.len(),
+            ic_i.len(),
+            fg_i.len(),
+            ttf_i.len(),
+        ])
+    });
     HudGeometry::new([mm_v, v, ic_v, fg_v, ttf_v], [mm_i, i, ic_i, fg_i, ttf_i], dots)
+}
+
+thread_local! {
+    /// Perf: the HUD layer sizes (`[mm, bg, ic, fg, ttf]` vertices, then indices) of the last
+    /// full HUD built on this thread: the next frame's buffers start at that capacity.
+    static HUD_LAYER_CAP: std::cell::Cell<[usize; 10]> = const { std::cell::Cell::new([0; 10]) };
 }
 
 impl HudGeometry {

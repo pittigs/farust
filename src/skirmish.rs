@@ -5090,6 +5090,20 @@ pub fn isqrt(v: i128) -> i64 {
     if v <= 0 {
         return 0;
     }
+    if let Ok(v) = u64::try_from(v)
+        && v <= i64::MAX as u64
+    {
+        // The same steps in 64 bits (the f64 estimate is the same number, and every square
+        // below stays under 2^64).
+        let mut x = (v as f64).sqrt() as u64;
+        while x * x > v {
+            x -= 1;
+        }
+        while (x + 1) * (x + 1) <= v {
+            x += 1;
+        }
+        return x as i64;
+    }
     let mut x = (v as f64).sqrt() as i128;
     while x * x > v {
         x -= 1;
@@ -5102,6 +5116,53 @@ pub fn isqrt(v: i128) -> i64 {
 
 fn dist_sq(a: (i64, i64), b: (i64, i64)) -> i128 {
     combat::dist_sq(a.0, a.1, b.0, b.1)
+}
+
+#[cfg(test)]
+mod isqrt_tests {
+    /// The 128-bit steps [`super::isqrt`] used for every input before its 64-bit path.
+    fn isqrt_wide(v: i128) -> i64 {
+        if v <= 0 {
+            return 0;
+        }
+        let mut x = (v as f64).sqrt() as i128;
+        while x * x > v {
+            x -= 1;
+        }
+        while (x + 1) * (x + 1) <= v {
+            x += 1;
+        }
+        x as i64
+    }
+
+    #[test]
+    fn isqrt_64_bit_path_matches_the_128_bit_steps() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let m = i64::MAX as i128;
+        let r = 3_037_000_499i128; // isqrt(i64::MAX)
+        let mut cases: Vec<i128> =
+            vec![-5, 0, 1, 2, 3, 4, 15, 16, 17, m, m - 1, m + 1, r * r, r * r - 1, (r + 1) * (r + 1)];
+        for k in 1..63u32 {
+            let p = 1i128 << k;
+            cases.extend([p - 1, p, p + 1]);
+        }
+        for k in 0..300_000u64 {
+            let bits = 1 + (k % 63) as u32;
+            let v = (next() as i128) & ((1i128 << bits) - 1);
+            cases.push(v);
+            let s = v & 0xffff_ffff;
+            cases.extend([s * s, s * s - 1, s * s + 1]);
+        }
+        for v in cases {
+            assert_eq!(super::isqrt(v), isqrt_wide(v), "isqrt({v})");
+        }
+    }
 }
 
 /// A small-group A* job: the unit, its path request and the goal it routes to.
