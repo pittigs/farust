@@ -319,7 +319,8 @@ impl FrameState {
         });
         for i in &self.impacts {
             let age_ticks = ((t - i.born) * TICKS_PER_SEC).max(0.0);
-            let inst = impact_instance(i.centre, i.size, i.dir, age_ticks, i.owner);
+            let cybran = matches!(i.look, ImpactLook::CybranSection);
+            let inst = impact_instance(i.centre, i.size, i.dir, age_ticks, i.owner, cybran);
             match i.look {
                 ImpactLook::Section => self.impacts_add.push(inst),
                 ImpactLook::CybranSection => self.impacts_alpha.push(inst),
@@ -355,9 +356,17 @@ pub fn basis_from_dir(dir: [f32; 3]) -> ([f32; 3], [f32; 3], [f32; 3]) {
     (x, y, z)
 }
 
-fn impact_instance(centre: [f32; 3], size: f32, dir: [f32; 3], age_ticks: f32, owner: u32) -> GpuUnitInstance {
+fn impact_instance(
+    centre: [f32; 3],
+    size: f32,
+    dir: [f32; 3],
+    age_ticks: f32,
+    owner: u32,
+    cybran: bool,
+) -> GpuUnitInstance {
     let (x, y, z) = basis_from_dir(dir);
-    GpuUnitInstance::from_basis(centre, x, y, z, [size; 3], [1.0; 4], [age_ticks, 0.0, 0.0, clock_seed(owner)])
+    let look = if cybran { 1.0 } else { 0.0 };
+    GpuUnitInstance::from_basis(centre, x, y, z, [size; 3], [1.0; 4], [age_ticks, look, 0.0, clock_seed(owner)])
 }
 
 fn norm(v: [f32; 3]) -> [f32; 3] {
@@ -632,11 +641,11 @@ fn shield_uef(uv: vec2<f32>, t: f32, hp: f32, time: f32) -> vec4<f32> {
 
 // ShieldCybranPS(0.17); P0 `FourUVTexShiftScaleVS( 1,1,2,1, -0.01,0, -0.002,0, 0,0.0012, 0.001,-0.0015 )`,
 // P1 `ShieldPositionNormalOffsetVS( 0.01, 1,1,4,1, 0.01,0, -0.002,0, 0,0.0012, 0.001,-0.003 )`.
-fn shield_cybran(uv: vec2<f32>, t: f32, hp: f32, pass: f32) -> vec4<f32> {
+fn shield_cybran(uv: vec2<f32>, t: f32, hp: f32, pass_id: f32) -> vec4<f32> {
     var s = vec4<f32>(1.0, 1.0, 2.0, 1.0);
     var sh0 = vec4<f32>(-0.01, 0.0, -0.002, 0.0);
     var sh1 = vec4<f32>(0.0, 0.0012, 0.001, -0.0015);
-    if (pass > 0.5) {
+    if (pass_id > 0.5) {
         s = vec4<f32>(1.0, 1.0, 4.0, 1.0);
         sh0 = vec4<f32>(0.01, 0.0, -0.002, 0.0);
         sh1 = vec4<f32>(0.0, 0.0012, 0.001, -0.003);
@@ -1380,6 +1389,20 @@ mod tests {
 
     fn bp(text: &str) -> Value {
         crate::blueprint::parse_blueprint(text).unwrap()
+    }
+
+    #[test]
+    fn shield_shaders_parse_and_validate() {
+        for (name, src) in [("bubble", SHIELD_FA_WGSL), ("phase", PHASE_SHELL_WGSL)] {
+            let module =
+                wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+            wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
     }
 
     #[test]
