@@ -97,6 +97,40 @@ pub fn atan2_mrad(y: i64, x: i64) -> i64 {
     if x == 0 && y == 0 {
         return 0;
     }
+    // Below 2^40 (every on-map delta) the CORDIC terms stay under 2^62 after the 2^20 scale
+    // and the ~1.65 gain, so 64-bit arithmetic gives exactly the 128-bit result.
+    const NARROW: u64 = 1 << 40;
+    if x.unsigned_abs() < NARROW && y.unsigned_abs() < NARROW { atan2_mrad_narrow(y, x) } else { atan2_mrad_wide(y, x) }
+}
+
+/// [`atan2_mrad`] in `i64` for `|x|, |y| < 2^40` (no `(0, 0)`).
+fn atan2_mrad_narrow(y: i64, x: i64) -> i64 {
+    let (mut x, mut y) = (x, y);
+    let mut ang: i64 = 0;
+    if x < 0 {
+        ang = if y >= 0 { PI_NRAD as i64 } else { -(PI_NRAD as i64) };
+        x = -x;
+        y = -y;
+    }
+    x <<= 20;
+    y <<= 20;
+    for (i, &a) in CORDIC_ATAN_NRAD.iter().enumerate() {
+        let (dx, dy) = (y >> i, x >> i);
+        if y > 0 {
+            x += dx;
+            y -= dy;
+            ang += a as i64;
+        } else {
+            x -= dx;
+            y += dy;
+            ang -= a as i64;
+        }
+    }
+    (ang + 500_000).div_euclid(1_000_000)
+}
+
+/// [`atan2_mrad`] in `i128` (any input; no `(0, 0)`).
+fn atan2_mrad_wide(y: i64, x: i64) -> i64 {
     let (mut x, mut y) = (x as i128, y as i128);
     let mut ang: i128 = 0;
     if x < 0 {
@@ -159,6 +193,38 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn narrow_atan2_matches_the_wide_one() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let lim = (1i64 << 40) - 1;
+        let edges = [0, 1, -1, 2, -2, 999, -1000, 1 << 20, -(1 << 20), lim, -lim, lim - 1, -(lim - 1)];
+        for &y in &edges {
+            for &x in &edges {
+                if (x, y) != (0, 0) {
+                    assert_eq!(atan2_mrad_narrow(y, x), atan2_mrad_wide(y, x), "({y}, {x})");
+                }
+            }
+        }
+        for k in 0..200_000u64 {
+            // Magnitudes from a few milli-units up to the 2^40 limit.
+            let bits = 1 + (k % 40) as u32;
+            let m = (1i64 << bits) - 1;
+            let (y, x) = ((next() as i64) % (m + 1), (next() as i64) % (m + 1));
+            if (x, y) != (0, 0) {
+                assert_eq!(atan2_mrad_narrow(y, x), atan2_mrad_wide(y, x), "({y}, {x})");
+            }
+        }
+        // Wide inputs still take the 128-bit path.
+        assert_eq!(atan2_mrad(i64::MIN, i64::MIN), atan2_mrad_wide(i64::MIN, i64::MIN));
+        assert_eq!(atan2_mrad(1 << 40, -3), atan2_mrad_wide(1 << 40, -3));
+    }
 
     #[test]
     fn rof_one_per_second_is_ten_ticks() {

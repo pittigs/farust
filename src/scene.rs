@@ -296,14 +296,24 @@ pub struct StrategicIconAtlas {
 impl StrategicIconAtlas {
     /// Rect of `name` in `state` (falls back to the rest state, then the default icon).
     pub fn rect(&self, name: &str, state: crate::strategic_icons::IconState) -> IconRect {
-        let base = normalize_icon_base_name(name);
-        if let Some(&r) = self.rects.get(&format!("{base}:{}", state.key())) {
-            return r;
+        thread_local! {
+            /// Perf: the `"{base}:{state}"` lookup key, rebuilt in place (asked per icon per frame).
+            static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
         }
-        if let Some(&r) = self.rects.get(&format!("{base}:rest")) {
-            return r;
-        }
-        self.default_rect
+        KEY.with(|k| {
+            let mut k = k.borrow_mut();
+            k.clear();
+            push_icon_base_name(&mut k, name);
+            let base_len = k.len();
+            k.push(':');
+            k.push_str(state.key());
+            if let Some(&r) = self.rects.get(k.as_str()) {
+                return r;
+            }
+            k.truncate(base_len);
+            k.push_str(":rest");
+            self.rects.get(k.as_str()).copied().unwrap_or(self.default_rect)
+        })
     }
 
     /// Uv rect of `name` (rest or selected).
@@ -466,6 +476,11 @@ pub struct WeaponDisplayInfo {
 pub struct DeathAnimInfo {
     pub path: String,
     pub rate: f32,
+    /// Phase 217: `Weight`, `AnimationRateMin` / `Max` (FA's `ChooseAnimBlock` and rate roll;
+    /// both rates 1 when absent).
+    pub weight: f32,
+    pub rate_min: f32,
+    pub rate_max: f32,
 }
 
 /// Phase 77: one entry of a blueprint's `Display.Mesh.LODs` chain (unit or prop). Paths are
@@ -519,6 +534,8 @@ pub struct UnitDisplayInfo {
     pub icon_fade_in_zoom: f32,
     /// `Display.AnimationDeath[]` clips (played before the wreck appears).
     pub death_anims: Vec<DeathAnimInfo>,
+    /// Phase 217: size, class, wreck and script fields FA's death threads read.
+    pub death: crate::death_fx::DeathBp,
     /// `Display.AnimationBuild` (factory build arms / engineer open).
     pub build_anim: Option<String>,
     /// `Display.AnimationBuildRate` (`1.0` when absent).
@@ -675,7 +692,16 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
                     let path = e.get_str("Animation").and_then(norm_asset_path)?;
                     let lo = e.get_f64("AnimationRateMin").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
                     let hi = e.get_f64("AnimationRateMax").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(lo);
-                    Some(DeathAnimInfo { path, rate: ((lo + hi) * 0.5).clamp(0.1, 10.0) as f32 })
+                    let both = e.get_f64("AnimationRateMin").is_some() && e.get_f64("AnimationRateMax").is_some();
+                    let (rmin, rmax) = if both { (lo as f32, hi as f32) } else { (1.0, 1.0) };
+                    let weight = e.get_f64("Weight").filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0) as f32;
+                    Some(DeathAnimInfo {
+                        path,
+                        rate: ((lo + hi) * 0.5).clamp(0.1, 10.0) as f32,
+                        weight,
+                        rate_min: rmin,
+                        rate_max: rmax,
+                    })
                 })
                 .collect()
         })
@@ -741,6 +767,8 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
     UnitDisplayInfo {
         lods,
         icon_fade_in_zoom,
+        // The unit id (its script) is set by the renderer, which knows it.
+        death: crate::death_fx::parse_death_bp("", bp),
         walk_anim: anim_str("AnimationWalk"),
         idle_anim: anim_str("AnimationIdle"),
         walk_rate,
@@ -2244,6 +2272,21 @@ const CORE_STRATEGIC_ICONS: &[&str] = &[
     "icon_experimental_generic",
 ];
 
+/// [`normalize_icon_base_name`] appended to `out` without allocating: the leaf after the last
+/// slash or backslash (the normaliser turns backslashes into slashes first), minus the same
+/// suffixes, lowercased.
+fn push_icon_base_name(out: &mut String, raw: &str) {
+    let s = raw.trim();
+    let leaf = s.rsplit(['/', '\\']).next().unwrap_or(s);
+    let no_ext = strip_suffix_ci(leaf, ".dds").unwrap_or(leaf);
+    let base = strip_suffix_ci(no_ext, "_rest")
+        .or_else(|| strip_suffix_ci(no_ext, "_selectedover"))
+        .or_else(|| strip_suffix_ci(no_ext, "_selected"))
+        .or_else(|| strip_suffix_ci(no_ext, "_over"))
+        .unwrap_or(no_ext);
+    out.extend(base.chars().map(|c| c.to_ascii_lowercase()));
+}
+
 #[allow(dead_code)]
 fn normalize_icon_base_name(raw: &str) -> String {
     let s = raw.trim().replace('\\', "/");
@@ -2750,6 +2793,59 @@ mod tests {
 
         buf.resize(buf.len() + 1024, 0u8);
         buf
+    }
+
+    #[test]
+    fn atlas_rect_matches_the_formatted_key_lookup() {
+        use crate::strategic_icons::IconState;
+        // The lookup `rect` replaced: normalise, then "{base}:{state}", then "{base}:rest".
+        fn rect_formatted(atlas: &StrategicIconAtlas, name: &str, state: IconState) -> IconRect {
+            let base = normalize_icon_base_name(name);
+            if let Some(&r) = atlas.rects.get(&format!("{base}:{}", state.key())) {
+                return r;
+            }
+            if let Some(&r) = atlas.rects.get(&format!("{base}:rest")) {
+                return r;
+            }
+            atlas.default_rect
+        }
+        let custom = vec!["icon_custom_cruiser".to_string(), "farust_ship2_antinavy".to_string()];
+        let atlas = load_strategic_icon_atlas(None, &custom);
+        let mut names: Vec<String> = atlas.rects.keys().map(|k| k.split(':').next().unwrap().to_string()).collect();
+        names.extend(CORE_STRATEGIC_ICONS.iter().map(|n| format!("/Textures/UI\\{}_Selected.DDS", n.to_uppercase())));
+        names.extend(
+            ["", "unknown_icon", "icon_land1_directfire_over", "ICON_BOT2_ENGINEER_rest.dds"].map(String::from),
+        );
+        for name in &names {
+            for state in IconState::ALL {
+                assert_eq!(atlas.rect(name, state), rect_formatted(&atlas, name, state), "{name:?} {state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn icon_base_name_without_allocating_matches_the_normaliser() {
+        for raw in [
+            "",
+            "  ",
+            "icon_land1_directfire",
+            "ICON_LAND1_DirectFire_rest.dds",
+            "/textures/ui/common/game/strategicicons/icon_bot2_engineer_selected.dds",
+            "textures\\ui\\icon_structure1_antiair_SELECTEDOVER.DDS",
+            "mixed/path\\icon_ship3_antinavy_over",
+            "  icon_commander_generic_rest  ",
+            "trailing/",
+            "trailing\\",
+            "_rest",
+            ".dds",
+            "x.dds_rest",
+            "icon_experimental_generic_selected_rest",
+            "ünïcode/ÄBC_Selected.dds",
+        ] {
+            let mut out = String::from("prefix");
+            push_icon_base_name(&mut out, raw);
+            assert_eq!(out, format!("prefix{}", normalize_icon_base_name(raw)), "{raw:?}");
+        }
     }
 
     #[test]

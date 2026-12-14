@@ -31,7 +31,25 @@ pub const NUKE_PATHS: [&str; 4] = [
 ];
 /// The FA texture names in [`crate::nuke_fx::decals`], in [`NUKE_PATHS`] order.
 const NUKE_NAMES: [&str; 4] = ["crater01", "nuke_scorch_003", "nuke_scorch_001", "scorch_012"];
-pub const KINDS: usize = NUKE_BASE + NUKE_PATHS.len();
+/// Phase 217: FA's death scorches (`CreateScorchMarkDecal` / `Splat` pick one of ten
+/// `scorch_00N_albedo` textures), one kind per texture; from `DEATH_SCORCH_BASE`.
+pub const DEATH_SCORCH_BASE: usize = NUKE_BASE + NUKE_PATHS.len();
+pub const DEATH_SCORCH_PATHS: [&str; 10] = [
+    "env/Common/decals/Scorch_001_albedo.dds",
+    "env/Common/decals/Scorch_002_albedo.dds",
+    "env/Common/decals/Scorch_003_albedo.dds",
+    "env/Common/decals/Scorch_004_albedo.dds",
+    "env/Common/decals/Scorch_005_albedo.dds",
+    "env/Common/decals/Scorch_006_albedo.dds",
+    "env/Common/decals/Scorch_007_albedo.dds",
+    "env/Common/decals/Scorch_008_albedo.dds",
+    "env/Common/decals/Scorch_009_albedo.dds",
+    "env/Common/decals/Scorch_010_albedo.dds",
+];
+/// Phase 217: FA rolls each death scorch's life in `Random(300, 600)` s; a kind has one
+/// lifetime here, so the death scorches live FA's mean, 450 s.
+pub const DEATH_SCORCH_LIFE_TICKS: u64 = 4_500;
+pub const KINDS: usize = DEATH_SCORCH_BASE + DEATH_SCORCH_PATHS.len();
 
 /// Max live marks per kind.
 pub const BUDGET: [usize; KINDS] = {
@@ -40,6 +58,11 @@ pub const BUDGET: [usize; KINDS] = {
     b[CRATER] = 128;
     b[TREAD] = 384;
     b[FOOTPRINT] = 512;
+    let mut i = 0;
+    while i < DEATH_SCORCH_PATHS.len() {
+        b[DEATH_SCORCH_BASE + i] = 64;
+        i += 1;
+    }
     b
 };
 /// Lifetime per kind in sim ticks (0 = while the source exists).
@@ -48,6 +71,11 @@ pub const LIFE_TICKS: [u64; KINDS] = {
     l[SCORCH] = 1_800;
     l[CRATER] = 3_000;
     l[TREAD] = 150;
+    let mut i = 0;
+    while i < DEATH_SCORCH_PATHS.len() {
+        l[DEATH_SCORCH_BASE + i] = DEATH_SCORCH_LIFE_TICKS;
+        i += 1;
+    }
     l
 };
 /// FA textures per kind (case-insensitive inside `env.scd` / `textures.scd`).
@@ -60,6 +88,11 @@ pub const TEXTURES: [&str; KINDS] = {
     let mut i = 0;
     while i < NUKE_PATHS.len() {
         t[NUKE_BASE + i] = NUKE_PATHS[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < DEATH_SCORCH_PATHS.len() {
+        t[DEATH_SCORCH_BASE + i] = DEATH_SCORCH_PATHS[i];
         i += 1;
     }
     t
@@ -147,13 +180,39 @@ impl DecalTracker {
         let mut changed = false;
 
         // Craters under new wrecks (not for the wrecks that already existed on first sight).
+        let fa_deaths = crate::death_fx::enabled();
         let wrecks: Vec<(UnitId, f32, f32, f32)> = w
             .wrecks()
+            .filter(|_| !fa_deaths)
             .map(|wr| {
                 let r = w.catalog().get(&wr.type_id).map_or(1.0, |t| t.radius as f32 / s);
                 (wr.id, wr.pos.x as f32 / s, wr.pos.y as f32 / s, (r * 3.5).clamp(2.5, 16.0))
             })
             .collect();
+        if fa_deaths {
+            // Phase 217: FA leaves no crater when a unit dies; its scalable explosion burns one
+            // scorch on the `Land` layer, sized and timed by FA's rules.
+            for wr in w.wrecks() {
+                if !self.wrecks_seen.insert(wr.id) || first {
+                    continue;
+                }
+                let Some(t) = w.catalog().get(&wr.type_id) else { continue };
+                // FA's `Land` layer only: no scorch for ships, nor where land units cannot
+                // stand (deep water: hover / seabed / sinking deaths). Shallow water is land.
+                let (cx, cz) = w.grid().world_to_cell(wr.pos.x, wr.pos.y);
+                if t.domain == crate::flowfield::NavDomain::Naval
+                    || (w.is_water_at((wr.pos.x, wr.pos.y)) && w.grid().is_blocked(cx, cz))
+                {
+                    continue;
+                }
+                let size = crate::death_fx::size_or_radius(t.size.map(|v| v as f32 / s), t.radius as f32 / s);
+                let m = crate::death_fx::scorch_mark(wr.id, size, t.role.is_structure());
+                let due = tick + (m.delay * 10.0).round() as u64;
+                let kind = DEATH_SCORCH_BASE + m.texture.min(DEATH_SCORCH_PATHS.len() - 1);
+                let (x, z) = (wr.pos.x as f32 / s, wr.pos.y as f32 / s);
+                self.nuke_due.push((due, kind, Mark { x, z, radius: m.width * 0.5, yaw: m.heading, born: due }));
+            }
+        }
         for &(id, x, z, r) in &wrecks {
             if self.wrecks_seen.insert(id) && !first {
                 self.push(CRATER, Mark { x, z, radius: r, yaw: (id % 628) as f32 / 100.0, born: tick });
@@ -413,7 +472,15 @@ mod tests {
             w.step();
             t.observe(&w);
         }
-        assert!(!t.marks[CRATER].is_empty(), "wrecks leave craters");
+        // Phase 217: FA's death scorch (one of ten textures, after the death's own delay)
+        // instead of the Phase 144 crater.
+        let death_scorches: usize = (DEATH_SCORCH_BASE..KINDS).map(|k| t.marks[k].len()).sum();
+        if crate::death_fx::enabled() {
+            assert!(death_scorches > 0, "deaths leave FA scorches");
+            assert!(t.marks[CRATER].is_empty(), "FA leaves no crater under a wreck");
+        } else {
+            assert!(!t.marks[CRATER].is_empty(), "wrecks leave craters");
+        }
         assert!(!t.marks[SCORCH].is_empty(), "artillery shells leave scorch marks");
         assert!(t.total() <= BUDGET.iter().sum::<usize>());
         assert!(t.marks[FOOTPRINT].is_empty(), "Phase 159: no scorch-star pad under structures");
