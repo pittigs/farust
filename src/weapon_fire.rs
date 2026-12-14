@@ -66,6 +66,15 @@ pub struct FaWeapon {
     /// Phase 214: FA's `[muzzle, impact, beam layer]` counts before the Phase 181 budget caps
     /// (the lists above are what the effect library keeps: at most 3 / 4 / 2).
     pub fa_counts: [usize; 3],
+    /// Follow-up to Phase 214: the weapon class the effect loader read (`SlotFx::fa_class`) and
+    /// whether it read the script's own weapon body over it.
+    pub loader_class: Option<String>,
+    pub loader_body: bool,
+    /// Follow-up to Phase 214: the unit script's entry for this weapon as the harness reads the
+    /// raw Lua itself ([`script_weapons`]); `None` = no script entry (or no script read).
+    pub script: Option<ScriptWeapon>,
+    /// The script body's `FxMuzzleFlash` as emitter ids (templates expanded), when it has one.
+    pub script_flash: Option<Vec<String>>,
 }
 
 /// Phase 181 per-weapon budget caps the effect library applies: `[muzzle, impact, beam layers]`.
@@ -103,6 +112,286 @@ pub fn charge_waiver(fa: &FaWeapon) -> Option<String> {
             fa.charge_lead
         )
     })
+}
+
+/// Follow-up to Phase 214: one entry of a unit script's `Weapons = { .. }` table, read by the
+/// harness itself (a token scan of the raw Lua, independent of the effect loader's line
+/// parser), so that a loader that reads the wrong class cannot agree with itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScriptWeapon {
+    /// The class the entry builds on: `Label = Class(X) {..}` with `X` followed through the
+    /// script's `local X = <module>.Y` lines (`Y`), or the member of `Class(<module>.Y)`.
+    pub class: String,
+    /// `X` is a class the script defines itself (`local X = Class(..) {..}`).
+    pub local_class: bool,
+    /// Effect fields the entry's own body assigns at its top level (`FxMuzzleFlash`, ..).
+    pub fields: Vec<String>,
+    /// The body's `FxMuzzleFlash`: blueprint stems (`foo` for `/effects/emitters/foo_emit.bp`)
+    /// or `@Name` for `EffectTemplate.Name`.
+    pub flash: Option<Vec<String>>,
+}
+
+/// Effect fields of an FA weapon class (what a script body can override).
+const SCRIPT_FX_FIELDS: &[&str] = &[
+    "FxMuzzleFlash",
+    "FxChargeMuzzleFlash",
+    "FxImpactUnit",
+    "FxImpactLand",
+    "FxImpactAirUnit",
+    "FxImpactWater",
+    "FxImpactProp",
+    "FxImpactNone",
+    "FxTrails",
+    "PolyTrail",
+    "PolyTrails",
+    "BeamType",
+    "FxBeam",
+    "FxBeamStartPoint",
+    "FxBeamEndPoint",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Name(String),
+    Str(String),
+    Sym(u8),
+}
+
+/// A small Lua tokenizer for the script reader: names (and numbers), strings, one-byte
+/// symbols; `--`, `--[[ ]]` and FA's `#` comments dropped.
+fn lua_tokens(src: &str) -> Vec<Tok> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'-' && b.get(i + 1) == Some(&b'-') {
+            if b[i..].starts_with(b"--[[") {
+                i = src[i..].find("]]").map_or(b.len(), |e| i + e + 2);
+            } else {
+                i = src[i..].find('\n').map_or(b.len(), |e| i + e);
+            }
+        } else if c == b'#' {
+            i = src[i..].find('\n').map_or(b.len(), |e| i + e);
+        } else if c == b'\'' || c == b'"' {
+            let start = i + 1;
+            i = start;
+            while i < b.len() && b[i] != c {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            out.push(Tok::Str(src[start..i.min(b.len())].to_string()));
+            i += 1;
+        } else if c.is_ascii_alphanumeric() || c == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push(Tok::Name(src[start..i].to_string()));
+        } else {
+            if !c.is_ascii_whitespace() {
+                out.push(Tok::Sym(c));
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The index after the bracket that closes the one at `open` (`(`/`)` or `{`/`}`).
+fn tok_close(t: &[Tok], open: usize) -> usize {
+    let (o, c) = match t.get(open) {
+        Some(Tok::Sym(b'(')) => (b'(', b')'),
+        _ => (b'{', b'}'),
+    };
+    let mut d = 0i32;
+    for (k, tok) in t.iter().enumerate().skip(open) {
+        if *tok == Tok::Sym(o) {
+            d += 1;
+        } else if *tok == Tok::Sym(c) {
+            d -= 1;
+            if d == 0 {
+                return k + 1;
+            }
+        }
+    }
+    t.len()
+}
+
+/// The dotted expression starting at `i` (`a.b.c`, `import('..').X`) as its names
+/// (`import(..)` is one name, `<import>`), and the index after it.
+fn tok_chain(t: &[Tok], mut i: usize) -> (Vec<String>, usize) {
+    let mut names = Vec::new();
+    loop {
+        match t.get(i) {
+            Some(Tok::Name(n)) if n == "import" && t.get(i + 1) == Some(&Tok::Sym(b'(')) => {
+                names.push("<import>".to_string());
+                i = tok_close(t, i + 1);
+            }
+            Some(Tok::Name(n)) => {
+                names.push(n.clone());
+                i += 1;
+            }
+            _ => break,
+        }
+        if t.get(i) != Some(&Tok::Sym(b'.')) {
+            break;
+        }
+        i += 1;
+    }
+    (names, i)
+}
+
+/// Follow-up to Phase 214: the `Weapons = { .. }` entries of a unit script, by label (lower
+/// case), read from the raw Lua (see [`ScriptWeapon`]).
+pub fn script_weapons(lua: &str) -> BTreeMap<String, ScriptWeapon> {
+    let t = lua_tokens(lua);
+    // `local X = <chain>` and `local X = Class(..)`.
+    let mut locals: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+    for k in 0..t.len() {
+        if let (Some(Tok::Name(l)), Some(Tok::Name(x)), Some(Tok::Sym(b'='))) = (t.get(k), t.get(k + 1), t.get(k + 2))
+            && l == "local"
+        {
+            if matches!(t.get(k + 3), Some(Tok::Name(c)) if c == "Class") {
+                locals.insert(x.clone(), None);
+            } else {
+                let (chain, _) = tok_chain(&t, k + 3);
+                if !chain.is_empty() {
+                    locals.insert(x.clone(), Some(chain));
+                }
+            }
+        }
+    }
+    let resolve = |chain: &[String]| -> (String, bool) {
+        let mut cur: Vec<String> = chain.to_vec();
+        for _ in 0..8 {
+            match cur.as_slice() {
+                [one] => match locals.get(one) {
+                    Some(Some(next)) => cur = next.clone(),
+                    Some(None) => return (one.clone(), true),
+                    None => return (one.clone(), false),
+                },
+                // `module.Member`: the member is the class.
+                [.., last] => return (last.clone(), false),
+                [] => break,
+            }
+        }
+        (cur.last().cloned().unwrap_or_default(), false)
+    };
+    let mut out = BTreeMap::new();
+    let Some(start) = (0..t.len()).find(|&k| {
+        matches!(t.get(k), Some(Tok::Name(n)) if n == "Weapons")
+            && t.get(k + 1) == Some(&Tok::Sym(b'='))
+            && t.get(k + 2) == Some(&Tok::Sym(b'{'))
+    }) else {
+        return out;
+    };
+    let open = start + 2;
+    let end = tok_close(&t, open);
+    let mut k = open + 1;
+    while k < end.saturating_sub(1) {
+        // `Label = Class ( expr ) [ { body } ]`
+        let is_entry = matches!(t.get(k), Some(Tok::Name(_)))
+            && t.get(k + 1) == Some(&Tok::Sym(b'='))
+            && matches!(t.get(k + 2), Some(Tok::Name(c)) if c == "Class")
+            && t.get(k + 3) == Some(&Tok::Sym(b'('));
+        if !is_entry {
+            k = match t.get(k) {
+                Some(Tok::Sym(b'{')) | Some(Tok::Sym(b'(')) => tok_close(&t, k),
+                _ => k + 1,
+            };
+            continue;
+        }
+        let Some(Tok::Name(label)) = t.get(k) else { break };
+        let paren_end = tok_close(&t, k + 3);
+        let (chain, _) = tok_chain(&t, k + 4);
+        let (class, local_class) = resolve(&chain);
+        let mut sw = ScriptWeapon { class, local_class, ..ScriptWeapon::default() };
+        k = paren_end;
+        if t.get(k) == Some(&Tok::Sym(b'{')) {
+            let body_end = tok_close(&t, k);
+            let mut j = k + 1;
+            while j < body_end.saturating_sub(1) {
+                if let (Some(Tok::Name(f)), Some(Tok::Sym(b'='))) = (t.get(j), t.get(j + 1))
+                    && t.get(j + 2) != Some(&Tok::Sym(b'='))
+                    && SCRIPT_FX_FIELDS.contains(&f.as_str())
+                {
+                    sw.fields.push(f.clone());
+                    if f == "FxMuzzleFlash" {
+                        let v = match t.get(j + 2) {
+                            Some(Tok::Sym(b'{')) => t[j + 3..tok_close(&t, j + 2)]
+                                .iter()
+                                .filter_map(|x| match x {
+                                    Tok::Str(p) if p.to_ascii_lowercase().ends_with(".bp") => Some(emitter_stem(p)),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => {
+                                let (c, _) = tok_chain(&t, j + 2);
+                                match c.as_slice() {
+                                    [m, n] if m == "EffectTemplate" => vec![format!("@{n}")],
+                                    _ => Vec::new(),
+                                }
+                            }
+                        };
+                        sw.flash = Some(v);
+                    }
+                }
+                j = match t.get(j) {
+                    Some(Tok::Sym(b'{')) | Some(Tok::Sym(b'(')) => tok_close(&t, j),
+                    _ => j + 1,
+                };
+            }
+            k = body_end;
+        }
+        out.insert(label.to_ascii_lowercase(), sw);
+    }
+    out
+}
+
+/// `/effects/emitters/foo_emit.bp` → `foo` (an emitter's `BlueprintId`).
+fn emitter_stem(p: &str) -> String {
+    let f = p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
+    f.trim_end_matches(".bp").trim_end_matches("_emit").to_string()
+}
+
+/// Follow-up to Phase 214: Aeon and Seraphim scripts that override a weapon's effects in its
+/// body are not read yet (their look is kept; [`crate::effects::SCRIPT_BODY_FACTIONS`]): a
+/// named waiver for those rows.
+pub fn script_waiver(fa: &FaWeapon) -> Option<String> {
+    let sw = fa.script.as_ref()?;
+    let read = crate::effects::SCRIPT_BODY_FACTIONS.contains(&crate::effects::Faction::from_unit_id(&fa.unit));
+    (!read && !sw.local_class && !sw.fields.is_empty())
+        .then(|| format!("waiver: script body {} not read (Aeon / Seraphim look kept; follow-up)", sw.fields.join("+")))
+}
+
+/// Follow-up to Phase 214: the loader read the class (and body) the raw script names.
+fn script_check(fa: &FaWeapon) -> Option<String> {
+    let sw = fa.script.as_ref()?;
+    // A class the script defines itself is only URL0303's EMP death weapon (no FA effects).
+    if sw.local_class {
+        return None;
+    }
+    if fa.loader_class.as_deref() != Some(sw.class.as_str()) {
+        return Some(format!("class: script {} / loader {}", sw.class, fa.loader_class.as_deref().unwrap_or("none")));
+    }
+    if script_waiver(fa).is_some() {
+        return None;
+    }
+    if fa.loader_body != !sw.fields.is_empty() {
+        return Some(format!(
+            "script body: {} / loader {}",
+            if sw.fields.is_empty() { "none".into() } else { sw.fields.join("+") },
+            if fa.loader_body { "read" } else { "not read" }
+        ));
+    }
+    if let Some(want) = &fa.script_flash {
+        let got: Vec<String> = fa.muzzle.iter().map(|m| m.to_ascii_lowercase()).collect();
+        let n = want.len().min(FX_CAPS[0]);
+        if got.len() < n || got[..n] != want[..n] {
+            return Some(format!("script flash: {} / loader {}", n_fx(want), n_fx(&got)));
+        }
+    }
+    None
 }
 
 /// What farust draws for one shot of the weapon.
@@ -155,6 +444,9 @@ pub fn expected_beam_ticks(fa: &FaWeapon, reset_ticks: u32) -> u32 {
 
 /// Compares FA with what is drawn now (`None` = green).
 pub fn verdict(fa: &FaWeapon, reset_ticks: u32, d: &Drawn) -> Option<String> {
+    if let Some(v) = script_check(fa) {
+        return Some(v);
+    }
     if fa.beam != d.beam {
         return Some(format!("kind: FA {} / drawn {}", kind_fa(fa), kind_drawn(d)));
     }
@@ -349,6 +641,10 @@ pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary
                     .map(|f| f.beam.iter().chain(&f.extra_beams).map(|b| b.bp.texture.clone()).collect())
                     .unwrap_or_default(),
                 fa_counts: lib.weapon_slot_fa_counts(unit_id, slot).unwrap_or_default(),
+                loader_class: rec.and_then(|r| r.fa_class.clone()),
+                loader_body: rec.is_some_and(|r| r.fa_script_body),
+                script: None,
+                script_flash: None,
             })
         })
         .collect()
@@ -615,6 +911,32 @@ pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_bef
             Some((uid.to_ascii_uppercase(), crate::blueprint::parse_blueprint(&String::from_utf8_lossy(&bytes)).ok()?))
         })
         .collect();
+    // Follow-up to Phase 214: the unit scripts and FA's effect templates, read here on their
+    // own (not through the effect loader), for [`script_check`].
+    let script_names: std::collections::BTreeSet<String> = ids
+        .iter()
+        .map(|id| {
+            let l = id.to_ascii_lowercase();
+            format!("units/{l}/{l}_script.lua")
+        })
+        .collect();
+    let scripts: BTreeMap<String, BTreeMap<String, ScriptWeapon>> =
+        crate::scd::read_scd_matching(&units_scd, |n| script_names.contains(&crate::effects::norm_asset_path(n)))
+            .map_err(|e| format!("{}: {e}", units_scd.display()))?
+            .into_iter()
+            .filter_map(|(path, bytes)| {
+                let p = crate::effects::norm_asset_path(&path);
+                let uid = p.rsplit('/').next()?.strip_suffix("_script.lua")?.to_ascii_uppercase();
+                Some((uid, script_weapons(&String::from_utf8_lossy(&bytes))))
+            })
+            .collect();
+    let lua_scd = crate::scd::gamedata_dir(game_dir).join("lua.scd");
+    let templates =
+        crate::scd::read_scd_matching(&lua_scd, |n| crate::effects::norm_asset_path(n) == "lua/effecttemplates.lua")
+            .ok()
+            .and_then(|v| v.into_iter().next())
+            .map(|(_, b)| crate::effects::parse_effect_templates(&String::from_utf8_lossy(&b)))
+            .unwrap_or_default();
     let scmap = crate::ground_audit::synthetic_scmap(0.0);
     let mut measured: [BTreeMap<String, SlotDraws>; 2] = Default::default();
     let mut fa_lib = None;
@@ -642,7 +964,20 @@ pub fn parity(game_dir: &Path, faction: &str, units: Option<&[String]>, with_bef
     let mut rows = Vec::new();
     for id in &ids {
         let Some(bp) = bps.get(id) else { continue };
-        let fa = fa_weapons(id, bp, &lib);
+        let mut fa = fa_weapons(id, bp, &lib);
+        for f in &mut fa {
+            f.script = scripts.get(id).and_then(|m| m.get(&f.label.to_ascii_lowercase())).cloned();
+            f.script_flash = f.script.as_ref().and_then(|s| s.flash.as_ref()).map(|v| {
+                v.iter()
+                    .flat_map(|e| match e.strip_prefix('@') {
+                        Some(name) => {
+                            templates.get(name).map(|l| l.iter().map(|p| emitter_stem(p)).collect()).unwrap_or_default()
+                        }
+                        None => vec![e.clone()],
+                    })
+                    .collect()
+            });
+        }
         for f in fa {
             let Some((now, reset, aa)) = measured[1].get(id).and_then(|m| m.get(&f.slot)).cloned() else {
                 continue;
@@ -700,7 +1035,7 @@ pub fn format_rows(rows: &[Row]) -> String {
             fmt_drawn(&r.before),
             fmt_drawn(&r.now),
             {
-                let w: String = [budget_waiver(&r.fa), charge_waiver(&r.fa)]
+                let w: String = [budget_waiver(&r.fa), charge_waiver(&r.fa), script_waiver(&r.fa)]
                     .into_iter()
                     .flatten()
                     .map(|w| format!("; {w}"))
@@ -1041,6 +1376,10 @@ mod tests {
             trail: Vec::new(),
             beam_tex: Vec::new(),
             fa_counts: [0; 3],
+            loader_class: None,
+            loader_body: false,
+            script: None,
+            script_flash: None,
         }
     }
 
@@ -1083,6 +1422,43 @@ mod tests {
         assert!(rhino.beam && (rhino.beam_width - 0.04).abs() < 1e-3 && rhino.beam_ticks == 1);
         let mlg = &row("URL0001", "MLG").now;
         assert!(mlg.beam && (mlg.beam_width - 0.5).abs() < 1e-3);
+        // Follow-up to Phase 214: the Loyalist's script aliases `CDFLaserDisintegratorWeapon01`,
+        // which has a charge flash 0.1 s (1 tick) ahead of the shot.
+        let loy = row("URL0303", "Disintigrator");
+        assert_eq!(loy.fa.loader_class.as_deref(), Some("CDFLaserDisintegratorWeapon01"));
+        let ids = |v: &[String]| v.iter().map(|s| s.to_ascii_lowercase()).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&loy.fa.muzzle),
+            ["disintegrator_muzzle_flash_01", "disintegrator_muzzle_flash_02", "disintegrator_muzzle_flash_03"]
+        );
+        assert_eq!(
+            ids(&loy.fa.charge),
+            ["disintegrator_muzzle_charge_01", "disintegrator_muzzle_charge_02", "disintegrator_muzzle_charge_05"]
+        );
+        assert_eq!(loy.now.charge.as_ref().map(|c| c.0), Some(1));
+        for (u, l) in [("URL0301", "RightDisintegrator"), ("XRA0305", "Disintegrator01")] {
+            let r = row(u, l);
+            assert_eq!(r.fa.loader_class.as_deref(), Some("CDFLaserDisintegratorWeapon02"), "{u}");
+            assert_eq!(ids(&r.fa.muzzle), ["disintegrator_muzzle_flash_04", "disintegrator_muzzle_flash_05"], "{u}");
+            assert!(r.fa.charge.is_empty() && r.now.charge.is_none(), "{u}: MuzzleChargeDelay 0, FA plays no charge");
+        }
+        assert_eq!(row("XRA0105", "MainGun").fa.loader_class.as_deref(), Some("CDFLaserHeavyWeapon02"));
+        // Script bodies: the Cerberus' own flash, the artillery's own three emitters.
+        let cerb = row("URB2301", "MainGun");
+        assert!(cerb.fa.loader_body && ids(&cerb.fa.muzzle) == ["particle_cannon_muzzle_02"]);
+        for u in ["URL0304", "URB2303"] {
+            let r = row(u, "MainGun");
+            assert_eq!(
+                ids(&r.fa.muzzle),
+                [
+                    "cybran_artillery_muzzle_flash_01",
+                    "cybran_artillery_muzzle_flash_02",
+                    "cybran_artillery_muzzle_smoke_01"
+                ],
+                "{u}"
+            );
+        }
+        assert!(row("URL0103", "MainGun").fa.loader_body);
     }
 
     /// Phase 208: the sim records which blueprint weapon made a shot (unit and shell) without
@@ -1162,6 +1538,29 @@ mod tests {
         assert_eq!(acu.fa.fa_counts[0], 5);
         assert!(budget_waiver(&acu.fa).is_some());
         assert!(acu.fa.muzzle.iter().all(|m| m.contains("terran_commander_cannon_flash")), "{:?}", acu.fa.muzzle);
+        // Follow-up to Phase 214: script aliases name the land / ship gauss, the gatling and the
+        // fragmentation grenade classes; script bodies set their own flash.
+        for (u, l, class) in [
+            ("UEL0401", "RightTurret01", "TDFLandGaussCannonWeapon"),
+            ("UES0302", "FrontTurret01", "TDFShipGaussCannonWeapon"),
+            ("XEB2306", "MainGun", "TDFHeavyPlasmaGatlingCannonWeapon"),
+            ("DEL0204", "Grenade", "TDFFragmentationGrenadeLauncherWeapon"),
+        ] {
+            assert_eq!(row(u, l).fa.loader_class.as_deref(), Some(class), "{u} {l}");
+        }
+        // The trunk read `TDFGaussCannonWeapon` (`TGaussCannonFlash`, `gauss_cannon_muzzle_*`).
+        for (u, l) in [("UEL0401", "RightTurret01"), ("UES0302", "FrontTurret01")] {
+            let m = &row(u, l).fa.muzzle;
+            assert!(m.first().is_some_and(|m| m.eq_ignore_ascii_case("cannon_muzzle_fire_01")), "{u}: {m:?}");
+        }
+        for (u, l) in [("UEL0401", "RightRiotgun"), ("UEL0203", "Riotgun01"), ("XEL0209", "Riotgun01")] {
+            let r = row(u, l);
+            assert!(r.fa.loader_body && r.fa.script_flash.is_some(), "{u} {l}");
+        }
+        for u in ["UEL0111", "XEL0306"] {
+            let m = &row(u, "MissileWeapon").fa.muzzle;
+            assert!(m.len() == 1 && m[0].eq_ignore_ascii_case("terran_mobile_missile_launch_01"), "{u}: {m:?}");
+        }
     }
 
     /// Phase 215: every Aeon weapon the sim fires is drawn as FA's data says; the CZAR's
@@ -1254,6 +1653,69 @@ mod tests {
         assert!((othuy.bp.thickness * crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS - 5.0).abs() < 1e-3);
     }
 
+    /// Follow-up to Phase 214: the harness's own reading of a unit script's `Weapons` table:
+    /// aliases through `local` lines (also chained), `Class(module.X)`, the body's effect fields.
+    #[test]
+    fn script_weapons_follow_aliases_and_bodies() {
+        let w = script_weapons(
+            "local cWeapons = import('/lua/cybranweapons.lua')\n\
+             local CDFLaserDisintegratorWeapon = cWeapons.CDFLaserDisintegratorWeapon01 -- the 01 class\n\
+             local Alias2 = CDFLaserDisintegratorWeapon\n\
+             local Gun = import('/lua/terranweapons.lua').TDFLandGaussCannonWeapon\n\
+             local EMPDeathWeapon = Class(Weapon) { OnFire = function(self) end, }\n\
+             # FA comment: Weapons = { Fake = Class(X) {} }\n\
+             U = Class(CWalkingLandUnit) {\n\
+             \x20   Weapons = {\n\
+             \x20       Disintigrator = Class(Alias2) {},\n\
+             \x20       Turret = Class(Gun) {},\n\
+             \x20       Direct = Class(import('/lua/aeonweapons.lua').ADFCannonOblivionWeapon) {\n\
+             \x20           FxMuzzleFlash = {\n\
+             \x20               '/effects/emitters/oblivion_cannon_flash_04_emit.bp',\n\
+             \x20           },\n\
+             \x20           IdleState = State(Base.IdleState) { FxChargeMuzzleFlash = {}, },\n\
+             \x20       },\n\
+             \x20       Riot = Class(TDFRiotWeapon) { FxMuzzleFlash = EffectTemplate.TRiotGunMuzzleFxTank },\n\
+             \x20       Missile = Class(TIFCruiseMissileUnpackingLauncher)\n\
+             \x20       {\n\
+             \x20           FxMuzzleFlashScale = 0.5,\n\
+             \x20       },\n\
+             \x20       EMP = Class(EMPDeathWeapon) {},\n\
+             \x20   },\n\
+             }\n",
+        );
+        let get = |l: &str| w.get(l).unwrap_or_else(|| panic!("{l}: {w:?}"));
+        assert_eq!(w.len(), 6, "{w:?}");
+        assert_eq!(get("disintigrator").class, "CDFLaserDisintegratorWeapon01");
+        assert_eq!(get("turret").class, "TDFLandGaussCannonWeapon");
+        let d = get("direct");
+        assert_eq!(d.class, "ADFCannonOblivionWeapon");
+        assert_eq!(d.fields, ["FxMuzzleFlash"], "the nested state's field is not the weapon's");
+        assert_eq!(d.flash.as_deref(), Some(&["oblivion_cannon_flash_04".to_string()][..]));
+        assert_eq!(get("riot").flash.as_deref(), Some(&["@TRiotGunMuzzleFxTank".to_string()][..]));
+        assert!(get("missile").fields.is_empty() && get("missile").class == "TIFCruiseMissileUnpackingLauncher");
+        assert!(get("emp").local_class);
+        // The harness flags a loader that read another class or missed the body.
+        let mut f = fa(false, 0.0, 0.0);
+        f.script = Some(get("disintigrator").clone());
+        f.loader_class = Some("CDFLaserDisintegratorWeapon".into());
+        assert!(script_check(&f).is_some_and(|v| v.starts_with("class:")));
+        f.loader_class = Some("CDFLaserDisintegratorWeapon01".into());
+        assert_eq!(script_check(&f), None);
+        f.script = Some(d.clone());
+        f.loader_class = Some("ADFCannonOblivionWeapon".into());
+        f.unit = "URB2301".into();
+        assert!(script_check(&f).is_some_and(|v| v.starts_with("script body:")));
+        f.loader_body = true;
+        f.script_flash = d.flash.clone();
+        assert!(script_check(&f).is_some_and(|v| v.starts_with("script flash:")));
+        f.muzzle = vec!["oblivion_cannon_flash_04".into()];
+        assert_eq!(script_check(&f), None);
+        // Aeon / Seraphim bodies are not read yet: a named waiver, not a red row.
+        f.unit = "UAB2301".into();
+        f.loader_body = false;
+        assert!(script_waiver(&f).is_some() && script_check(&f).is_none());
+    }
+
     #[test]
     fn verdict_checks_the_timed_charge() {
         use crate::render_prep::FxAuditRecord as A;
@@ -1325,11 +1787,12 @@ mod tests {
         for id in ["drone_pod", "rustborn_rail_tripod", "bloom_lancer_beetle", "URL03030", "UEL02010", "UAL04010"] {
             assert!(!crate::effects::per_weapon_fx(id), "{id}");
         }
-        // Phase 215: the timed charge flash is Aeon / Seraphim only (Cybran / UEF stay merged).
-        for id in ["UAS0201", "XAL0305", "XSL0401", "XSL0001"] {
+        // Phase 215: the timed charge flash (Aeon / Seraphim; since the follow-up to Phase 214
+        // Cybran / UEF too); content units never.
+        for id in ["UAS0201", "XAL0305", "XSL0401", "XSL0001", "URL0303", "UEL0201"] {
             assert!(crate::effects::charge_timed_fx(id), "{id}");
         }
-        for id in ["URL0303", "UEL0201", "bloom_lancer_beetle"] {
+        for id in ["bloom_lancer_beetle", "drone_pod"] {
             assert!(!crate::effects::charge_timed_fx(id), "{id}");
         }
     }

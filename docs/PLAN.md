@@ -16541,6 +16541,137 @@ budget waiver**:
 - Phases 215 / 216: add the faction to `PER_WEAPON_FX_FACTIONS`; Aeon's CZAR beam width cap
   (6.0 m in FA against the 4.0 m cap).
 
+#### Follow-up: renamed weapon classes (Cybran, UEF) (2026-12-14, `t3/weapon-fire-class-rename-cybran-uef`; presentation only)
+
+**Measured first.** Every entry of every FA unit script's `Weapons` table was read twice: by
+the effect loader, and by a new token scan of the raw Lua in the harness
+(`weapon_fire::script_weapons`). For Cybran and UEF the trunk loader was wrong in two ways:
+- **Aliases** (`local X = module.Y`, then `Label = Class(X)`): 14 entries of 8 units. 13 of
+  them are weapons the sim fires (XRA0305 `Disintegrator02` is not in its blueprint). This is
+  the list Phase 215 gave.
+- **Weapon bodies** (`Label = Class(Base) { FxMuzzleFlash = ... }`; FA builds a subclass): 13
+  entries of 12 units. Phase 215 did not see these, and it did not read them for Aeon /
+  Seraphim either.
+
+The trunk harness read the FA column through the same loader, so every one of these rows
+was green. With the trunk loader, the new check turns the 13 alias rows red (checked).
+
+| unit | weapon | FA (raw script) | trunk read | change |
+|---|---|---|---|---|
+| URL0303 Loyalist | Disintigrator | `CDFLaserDisintegratorWeapon01` (flash 3 fx, charge 3 fx, 0.1 s) | no such class: name-match flash | FA flash; charge 1 tick ahead; first shot 3 of 6 |
+| URL0301 SCU, XRA0305 Wailer | Disintegrator | `…Weapon02` (flash 2 fx; `MuzzleChargeDelay` 0: no charge) | name match | `disintegrator_muzzle_flash_04/05` |
+| XRA0105 Jester | MainGun | `CDFLaserHeavyWeapon02` (`CLaserMuzzleFlash03`) | `CDFLaserHeavyWeapon` (`…02`) | other flash: a large white glow |
+| UEL0401 Fatboy | 4 gauss turrets | `TDFLandGaussCannonWeapon` (5 fx) | `TDFGaussCannonWeapon` (4 fx) | `cannon_muzzle_fire_01` set |
+| UES0302 Battleship | 3 gauss turrets | `TDFShipGaussCannonWeapon` (6 fx) | `TDFGaussCannonWeapon` | as above |
+| XEB2306 Ravager | MainGun | `TDFHeavyPlasmaGatlingCannonWeapon` (6 fx) | `TDFHeavyPlasmaCannonWeapon` | gatling flash |
+| DEL0204 Mongoose | Grenade | `TDFFragmentationGrenadeLauncherWeapon` | `TIFFragLauncherWeapon` | grenade flash |
+| URL0304 Trebuchet, URB2303 | MainGun | body: `cybran_artillery_muzzle_flash_01/02`, `…smoke_01` | `CArtilleryFlash01` (7 fx, proton) | the script's 3 emitters |
+| URL0103 Medusa | MainGun | body: artillery flash ×2 + `cannon_muzzle_smoke_02` | `antiair_muzzle_fire_02` | the script's 3 |
+| URB2301 Cerberus | MainGun | body: `particle_cannon_muzzle_02` | `…_01` | other emitter, same count |
+| UEL0111, XEL0306 | MissileWeapon | body: `terran_mobile_missile_launch_01` | class has `{}`: name-match plasma flash ×2 | launch flash |
+| UEL0203 Riptide, XEL0209, UEL0401 riot guns ×2 | Riotgun | body: `TRiotGunMuzzleFxTank` | `TRiotGunMuzzleFx` (4 fx) | tank riot flash (3 fx) |
+| UES0202 Summit | BackTurret02 (AA) | body: `TAAMissileLaunchNoBackSmoke` | `TAAMissileLaunch` | no back smoke |
+| URB4302, UEB2108 | (no row: the sim does not fire them) | body read | – | – |
+
+**What was done.**
+- Loader (`effects.rs`):
+  - The alias map applies to Cybran and UEF too: `CHARGE_TIMED_FACTIONS` now holds all four
+    factions, so the Loyalist's 0.1 s charge is timed.
+  - Cybran / UEF weapon bodies are parsed (`parse_unit_script_weapon_bodies`). Only top-level
+    fields count, not those of a nested `State`. The body becomes a synthetic class
+    `<uid>.<label>` over the alias-resolved base class (`SCRIPT_BODY_FACTIONS`).
+  - Each `SlotFx` records the class the loader read (`fa_class`, `fa_script_body`).
+- Harness: each row is checked against the raw script (`script_check`): same class, body read
+  if the script has one, drawn flash = the body's `FxMuzzleFlash` (templates expanded).
+- Aeon / Seraphim bodies are still not read, so their pixels stay unchanged. 9 rows (UAA0102
+  ×2, UAB2301, UAL0103, UAL0304, UAS0103 ×2, XSA0202 ×2) carry a named waiver: "script body
+  FxMuzzleFlash not read". UAB2301's body sets a shot flash, so Phase 215's "Oblivion PD: charge
+  flash only" holds for its class, not for the unit.
+- Perf (output-identical):
+  - `Faction::from_unit_id` no longer makes an upper-case copy. `per_weapon_fx` calls it per
+    firing unit and per shell, every frame.
+  - The per-weapon beam loop looks up the unit's slot list once, not once per weapon.
+
+**Result.** Cybran 91 / 91, UEF 92 / 92, Aeon 76 / 76, Seraphim 69 / 69 within (`--check`).
+All four tables are re-saved under `docs/balance/`. The Phase 208 table was still in its
+pre-214 format. The Aeon / Seraphim tables change only by the waiver and the layer count.
+
+**Tests.**
+- `effects::tests::followup_214_unit_script_classes_match_the_raw_lua_on_fa_data`: all 430
+  script entries agree with the raw Lua; the trunk misreads and the Cybran / UEF bodies are
+  pinned by name.
+- `unit_script_weapon_bodies_read_top_level_fields`
+- `weapon_fire::tests::script_weapons_follow_aliases_and_bodies`
+- The Phase 208 / 214 tests gained checks for the Loyalist charge, the classes and the body
+  flashes.
+- `per_weapon_fx_is_fa_ids_of_the_listed_factions_only` (charge timing for all four).
+
+**Frames** (scratch, FA art, not committed: `/tmp/p214fu/frames/<ID>/`, `before` = trunk
+binary `a3e404b7`, `after` = branch; `FARUST_FIXED_TIME=1`, 5 frames, 800×500, camera 40 m).
+Changed pixels (≥ 16 levels, below the HUD) per frame:
+- URL0303 Loyalist: 7–196 px. The FA disintegrator flash at the gun; the impact bursts shift
+  slightly (the extra emitters move the shared particle RNG).
+- URL0301: 0–47 px. XRA0305: ≤ 4 px.
+- XRA0105 Jester: 1 694 / 453 px in its shot frames (bright 217 → 452): `CLaserMuzzleFlash03`
+  is a large white glow at the gunship.
+- UEL0203 Riptide: 2 593 / 4 581 px. XEL0209: 5 987 px. `TRiotGunMuzzleFxTank`: one shot glow
+  brighter, the other's large glow now a tight one.
+- UEL0401 Fatboy: 5–36 px.
+- 0 px (no fresh flash in the 5 frames; the snapshot does not show particles born in the frame):
+  URL0304, URB2303, URL0103, URB2301, XEB2306, DEL0204, UEL0111, XEL0306, UES0302, UES0202.
+
+**Proof that the other units look the same** (`/tmp/p214fu/ident/`, trunk against branch, two
+runs each, `FARUST_FIXED_TIME=1`).
+- Byte-identical, all four PNGs:
+  - Cybran line URL0402, URL0202, XRL0305, URL0107, URL0106, URB2101 (no affected unit)
+  - the default Seraphim line
+  - `effects strip projectile:<id> --mod content/farust-content` for `bloom_lancer_beetle`,
+    `bloom_ironwood_mortar`, `lattice_prism_drone`, `lattice_conduit`, `lattice_flak_drone`,
+    `rustborn_rail_tripod`
+- UEF line UEL0303, UEL0202, XEL0305, UEL0201, UEL0106, UEB2101: branch 1 = trunk 2 and branch
+  2 = trunk 1, byte-identical.
+- Default Aeon line: every pair differs only in the HUD block y 32–54, trunk against trunk
+  included, as in Phases 214 / 215. The scene is identical.
+
+**Checks (2026-12-14).**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: **1603 passed, 0 failed, 21 ignored**.
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`. `RULES_VERSION` 40.
+- `weapon-fire parity --check`: green for all four factions.
+- Perf gate (`taskset -c 0`, 8 alternating trunk / branch pairs, load average 21–65 from other
+  agents):
+  - Pairs 1–3 and 7–8: trunk and branch FAILed alike, `sim_battle` included, which this branch
+    does not touch.
+  - In the quiet window (load 21–26):
+
+    | run | `sim_battle` | `render_crowd` | `content_factions` |
+    |---|---|---|---|
+    | branch 4 | 1.206 ms | 1.298 ms | 1.072 ms |
+    | trunk 5 | 1.201 ms | 1.293 ms | 1.072 ms |
+    | branch 5 | 1.203 ms | 1.293 ms | 1.074 ms |
+    | trunk 6 | 1.202 ms | 1.290 ms | 1.075 ms |
+
+    That is within 0.4 %, all PASS. Branch 6 then FAILed on `render_crowd` +10.8 % as the load
+    rose again.
+  - The per-frame lookups were checked. `per_weapon_fx` runs per firing unit and per shell in
+    every frame, and allocated a `String` in `Faction::from_unit_id`; now it does not. The beam
+    loop hashed the unit id once per weapon; now once per unit. No gain is measurable under
+    this load.
+
+**Not verified.**
+- A live match.
+- The timed Loyalist charge in frames: the snapshot renderer does not show particles born in
+  the frame. Proven by the harness only.
+- `FxMuzzleFlashScale` in script bodies (URL0103 0.5, XEL0209 0.75, …) is not drawn by farust,
+  for any faction. This was so before too.
+- URB2302's own script effects (`FxMuzzleEffect`, `FxVentEffect`, … played by its script code)
+  are not engine fields. They are not drawn, as before.
+
+**Open.**
+- Read the Aeon / Seraphim script bodies (6 units): a one-line change to
+  `SCRIPT_BODY_FACTIONS`, but it changes their pixels.
+- The emitter budget (3 / 4 / 2) is unchanged and is still an owner decision.
+
 ### Phase 215 — Aeon weapon fire against FA (done 2026-12-14 on `t3/phase-215-216-aeon-seraphim-weapon-fire`; presentation only; owner look check open)
 
 **Status.** Done in code, on one branch with Phase 216. Presentation only: `RULES_VERSION` (39),
@@ -16877,6 +17008,57 @@ Construction eggs hatch at once in the bench (not measured).
 death pose (`TryCopyPose`; needs the wreck palette in `play.rs`). Death scorches use the
 450 s mean life instead of a per-mark 300–600 s. An airborne Soul Ripper does not play its
 death clip while falling. Death clips longer than 60 s are cut.
+
+#### Follow-up: effect sprite capacity (2026-12-14, `t3/vfx-texture-layers`; presentation only)
+
+**Cause.** `load_effect_library` packed effect sprites into one `texture_2d_array` of 256
+layers (layer 0 = white fallback): most-used first, then idle, per-weapon, nuke and death
+sprites "while there is room", silently. Measured with the new `farust effects sprites` (all
+570 catalog types, seven factions, idle and build emitters): trunk `45af4816` draws 255
+distinct textures, exactly full; the merge with `t3/weapon-fire-class-rename-cybran-uef`
+adds one weapon sprite, so `ring_white_01` fell off and two emitters drew the fallback:
+death `destruction_explosion_concussion_ring_03` (Monkeylord / Megalith) and nuke
+`empfluxwarhead_concussion_ring_01` (Cybran). On the trunk none was on the fallback. Textures
+by first claimant: death 25, nuke 28 (38 used), weapon slots 187 (221 used: UEF 90, Aeon 97,
+Cybran 82, Seraphim 103), primary weapons 0 more (208 used), shield / build / explosion 2,
+idle 14 (53 used). Every considered texture is drawn by a compiled effect; 2 pairs are
+byte-identical files (`electricity_03` = `quantum_beamlines_01`, `plasma_white_add_01` =
+`sparkle_white_add_06`); content units add no FA sprite. A layer is 128² RGBA8 = 64 KiB.
+
+**Fix.** Layers are placed after compiling, only for textures a compiled effect draws, in a
+fixed order: family of the highest-priority user (death, nuke, weapon slot, primary weapon,
+shield / build / explosion, idle), then use count, then path. Byte-identical images share a
+layer. Two array pages of 256 layers (wgpu's default `max_texture_array_layers`, offered by
+every adapter; no higher device limit is requested): layers 256 and up sample a second
+binding, capacity 512. Merged tree now: 256 textures in 255 layers, 0 dropped, GPU 16.0 MiB
+as before (the second page holds one spare layer).
+
+**Guard.** A full array or a missing texture prints `warning: effect sprites: …` with the
+effects on the fallback; `EffectLibrary::sprite_budget` counts them; `farust effects sprites
+--check` fails. Tests: `effects::sprites::tests::every_effect_of_a_seven_faction_match_has_its_sprite_on_fa_data`
+(FA install plus content package; capped at 250 layers it fails naming the 5 dropped idle
+sprites), `place_ranks_by_family_shares_identical_images_and_counts_drops`, and
+`viewer::tests::vfx_sprite_in_second_array_page_draws_like_the_first` (GPU; fails for a page
+split at 255 or 257 or no second page).
+
+**Numbers.** `weapon-fire parity --check` cybran 91 / 91, uef 92 / 92, aeon 76 / 76,
+seraphim 69 / 69 (0 per-weapon emitters on the fallback); `death-fx parity --check` 372 / 372;
+`nuke-fx budget` and `death-fx budget` 0 without a texture layer. Frames, `FARUST_FIXED_TIME=1`,
+merged tree without the fix against the branch: weapon-fire lines of the four factions, death
+strips UEL0201 / URL0402 / XSL0303, nukes of the four factions at 80 and 700 m, six content
+projectile strips: all 21 pixel-identical (8 differ in PNG bytes only, as two runs of one
+binary do). None catches the two rings (one small particle at t = 0, under the hull or before
+the first nuke frame), so no frame shows the fix. `sim-run --ticks 10000 --hash`
+35db8f2bd7a6faf2, `RULES_VERSION` 40. `cargo test --release --no-fail-fast` 1 627 passed,
+0 failed. Perf gate, `taskset -c 0`, 4 alternating pairs at load 88–96: branch PASS 4 / 4,
+trunk 2 / 4 (load-time noise); its scenes do not load the FA library, so `death-fx budget`
+(4 pairs against the merged tree) measured it: user CPU 0.65 s both, peak RSS median
+428.6 → 435.4 MiB (runs spread 425–437).
+
+**Not verified.** No live match. Run on NVIDIA RTX 5080 and Intel Arrow Lake (Mesa) via Vulkan
+only; D3D12 / WARP (the Windows-on-ARM laptop) and Metal were not run, naga 24 translates the
+shader to HLSL and MSL. GL: the VFX shader already fails naga's GLSL writer on the trunk (one
+texture sampled with the clamp and the repeat sampler); unchanged.
 
 ### Phase 218 — Upgrades, deploys and unpacking (done 2026-12-14 on `t3/phase-218-upgrade-deploy-clips`; presentation only; strips await the owner's eye)
 - Scope: structure upgrades (the upgrade clip, hiding the new unit, FA's upgrade effects);
