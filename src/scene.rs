@@ -2771,6 +2771,34 @@ mod tests {
     }
 
     #[test]
+    fn atlas_rect_matches_the_formatted_key_lookup() {
+        use crate::strategic_icons::IconState;
+        // The lookup `rect` replaced: normalise, then "{base}:{state}", then "{base}:rest".
+        fn rect_formatted(atlas: &StrategicIconAtlas, name: &str, state: IconState) -> IconRect {
+            let base = normalize_icon_base_name(name);
+            if let Some(&r) = atlas.rects.get(&format!("{base}:{}", state.key())) {
+                return r;
+            }
+            if let Some(&r) = atlas.rects.get(&format!("{base}:rest")) {
+                return r;
+            }
+            atlas.default_rect
+        }
+        let custom = vec!["icon_custom_cruiser".to_string(), "farust_ship2_antinavy".to_string()];
+        let atlas = load_strategic_icon_atlas(None, &custom);
+        let mut names: Vec<String> = atlas.rects.keys().map(|k| k.split(':').next().unwrap().to_string()).collect();
+        names.extend(CORE_STRATEGIC_ICONS.iter().map(|n| format!("/Textures/UI\\{}_Selected.DDS", n.to_uppercase())));
+        names.extend(
+            ["", "unknown_icon", "icon_land1_directfire_over", "ICON_BOT2_ENGINEER_rest.dds"].map(String::from),
+        );
+        for name in &names {
+            for state in IconState::ALL {
+                assert_eq!(atlas.rect(name, state), rect_formatted(&atlas, name, state), "{name:?} {state:?}");
+            }
+        }
+    }
+
+    #[test]
     fn icon_base_name_without_allocating_matches_the_normaliser() {
         for raw in [
             "",
