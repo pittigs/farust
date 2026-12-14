@@ -169,7 +169,7 @@ fn sample(w: &Skirmish, a: u8, log: &ArmyLog, tick: u64) -> String {
     }
     let (adj, touch, fac, gens) = siting(w, a);
     let (sealed, lands) = sealed_exits(w, a);
-    let pct = |n: u32| if gens > 0 { n * 100 / gens } else { 0 };
+    let pct = |n: u32| (n * 100).checked_div(gens).unwrap_or(0);
     let ar = w.army(a);
     let (ei, mi, defeated) = ar.map(|x| (x.income_energy, x.income_mass, x.defeated)).unwrap_or((0, 0, true));
     let share = if ei > 0 { (t1_out * 100 / ei).min(100) } else { 0 };
