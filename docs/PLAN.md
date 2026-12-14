@@ -19620,12 +19620,109 @@ product; "like macOS" names the feel (calm, consistent, translucent where it hel
 
 ### Arc AO — Looks that are checked for every kind of shot
 
-#### Phase 272 — Weapon-fire scenes for air, sea and mixed targets (planned; render tooling)
-- `weapon-fire snapshot` scenes for anti-air (added with the flak fix as `--air`), torpedo,
-  depth charge, missile defence and bombing, for all seven factions; a contact sheet per
-  faction; a check that every projectile the sim can fire has a scene.
-- Exit: the sheet exists for every faction; the owner's look check; each fault found is a
-  row with a fix or a decision.
+#### Phase 272 — Weapon-fire scenes for air, sea and mixed targets (done 2026-12-14, branch `t3/phase-272-fire-scenes`; render tooling only, no rules change; awaits the owner's look check and decisions)
+- Background: the owner's "T2 flak is shooting blobs" report (`f57b3dce`) fixed three render
+  faults that had lived through four weapon-fire phases because the snapshot scenes only
+  had ground targets. This phase gives every kind of shot the sim can fire a scene, checks
+  that no weapon is left without one, and looks at the result per faction.
+
+**Scenes** (`farust weapon-fire snapshot --scene KIND`, plus the older `--air` / `--water`
+and `weapon-fire bomb-snapshot`; all in `src/weapon_fire.rs`, scenes hold units with the
+bench hooks and never change sim rules):
+- `ground` (direct fire and beams at a held tank), `air` / `air-to-air` (held interceptor),
+  `air-to-ground` (aircraft at a held tank), `artillery` and `missile` (held tank, arcing
+  shell / tracking missile), `ship` and `torpedo` (held frigate on open water),
+  `depth-charge` (held submarine on open water), `shield` (held tank under the target
+  army's shield generator), `missile-defence` (the faction's tactical-missile launcher
+  fires at held tanks while the listed defences stand over them and intercept), and
+  `bomb-snapshot` (a bombing pass per bomber). The sea scenes find their own open water
+  unless `--centre` says otherwise.
+- Contact sheets: one per faction under `docs/phase272/` (`uef.png`, `cybran.png`,
+  `aeon.png`, `seraphim.png`, `bloom.png`, `lattice.png`, `rustborn.png`), each a stack of
+  the scene strips at `--distance 45 --pitch 0.5 --size 700x500 --frames 4`, downscaled to
+  960 px wide. The four FA factions' sheets come from the owner's install; the three
+  content factions (Bloom, Lattice, Rustborn) need `FARUST_MODS=$PWD/content/farust-content`.
+
+**Coverage** (`farust weapon-fire coverage [--check] [--out FILE]`, new): every weapon
+(unit, slot, shot kind) the sim can fire for the seven factions, classified from the sim's
+own fire model (bomb, tactical missile, artillery, beam, depth charge, torpedo, the rest
+from domain and target flags; missile defence from the intercept flags), each with the
+scene that shows it. A weapon with no scene is a finding and `--check` fails, so it can
+run in CI on machines that have the data. Shot kinds across the seven factions: 102 direct
+fire, 82 anti-air, 58 air-to-air, 44 torpedo, 37 ship guns, 26 air-to-ground, 23 beams,
+19 artillery, 17 bombs, 13 tactical missiles, 11 missile defences, 1 depth charge
+(Aeon UAS0201), 1 kamikaze.
+
+| faction | weapons with a scene / total |
+| --- | --- |
+| UEF | 93 / 93 |
+| Cybran | 90 / 90 |
+| Aeon | 77 / 77 |
+| Seraphim | 71 / 71 |
+| Bloom | 38 / 38 |
+| Lattice | 34 / 34 |
+| Rustborn | 31 / 31 |
+| **total** | **434 / 434** |
+
+**Faults found by looking at every sheet** (most visible first):
+1. *Shield scene showed no bubble (fixed, scene staging).* A spawned shield generator
+   never raised its bubble in the scene: its upkeep draws on the army's economy, and the
+   bare scene armies have neither stores nor income. Staging alone (topped-up stores) was
+   not enough; the scene now also spawns power and storage for both armies out of view,
+   the same staging as the Phase 220 shield bench. Where the code is:
+   `src/weapon_fire.rs`, `fire_line_scene` and `cmd_snapshot`. Re-rendered: the bubble is
+   up over the target on every faction's shield row.
+2. *Aircraft at the top edge of the air scenes (fixed, scene staging).* The camera centre
+   sat on the ground while the held aircraft fly about 18 m up, so interceptors and their
+   targets hung at the top edge and their fire was a dot at the frame edge. Air scenes now
+   raise the camera centre by 9 m. Where the code is: `src/weapon_fire.rs`, `cmd_snapshot`.
+   Re-rendered: aircraft and their shots are in frame.
+3. *Content-faction beams are a thick solid pillar of light (open, decision).* The Bloom
+   Lancer Beetle and the Rustborn Junk Golem fire a bright white-green column, far thicker
+   and brighter than any FA beam on the same sheets (Seraphim's beam is a thin blue line).
+   Content units keep their own looks (`per_weapon_fx` is FA-only, `src/effects.rs`), so
+   there is no FA reference to measure against; the owner decides whether the pillar is the
+   intended content look or should be thinned. Sign-off row `p272-content-beam`.
+4. *UEF destroyer fires with a ship-length white glow (open, look check).* In the UEF ship
+   strip (UES0103 / UES0202 at a held frigate) one frame shows an elongated white cloud
+   about a ship's length beside the firing destroyer, before the shells are in the air. It
+   may be the gauss muzzle flash plus torpedo splash at FA scale or an oversized muzzle
+   effect; it needs the owner's eye against FA. Sign-off row `p272-uef-ship-glow`.
+5. *Missile defence does not launch in its scene yet (open).* The missile-defence
+   strips show the launcher, the tanks and the defence, but no missile and no
+   interception, even with a 250-tick warmup. The scene now tops up both armies, spawns
+   power and storage out of view, and re-issues a launch order at the held target every
+   tick (a tactical launcher fires only on `Command::LaunchMissile`, and only once it has
+   built a missile); no launch was observed in the strips all the same. What is missing
+   is the next step of staging or a sim-side answer to why the silo does not fire here;
+   it is not a renderer fault (nothing is drawn wrong, nothing is drawn). Sign-off row
+   `p272-missile-defence`.
+6. *Outer pairs at the frame edge (open, minor).* With four shooters the firing line is
+   42 m wide, so at distance 45 the outer pairs sit at the frame edges and one Seraphim
+   beam's target is just out of frame at the bottom. The shots themselves land where they
+   should; a `--distance 55` run frames the whole line. No code change proposed.
+7. *Lattice shots are barely visible at this zoom (open, look check).* Lattice drones are
+   small and their shots thin pale lines; on the Lattice sheet several rows show the units
+   and the target rings but little fire. This may be the faction's intended faint look or
+   too faint to read in play. Sign-off row `p272-lattice-faint`.
+8. *Lattice bomber drops nothing in the bomb scene (open, known mechanic).* The Lattice
+   sheet has no bomb row: `bomb-snapshot` with `LATTICE_PULSE_BOMBER` reports "no bomb
+   released in 40 s". Lattice bombers cannot bomb outside their faction field (Phase 259
+   found the same for the AI; its sign-off row `p259-ai-bomber-damage` already asks the
+   owner to decide the field rule), and the bomb scene stages no field. The other six
+   bombers drop on the target. No new row: this is the Phase 259 decision.
+
+What was checked and found right: shells and missiles fly from the unit toward the held
+target at the target's height (air rows included, after fault 2); no shell is drawn as a
+metres-wide ball (the Aeon ground row shows FA-scale teardrop shells with trails, compare
+`f57b3dce`); ship guns fire across the water at the frigate with splashes at the target;
+Seraphim's beam is thin and ends on its target; bombers drop on the target in the bomb
+rows. Turret and barrel aim could not be judged at this zoom beyond "shots leave toward
+the target"; no shot was seen leaving from a unit's centre or toward empty ground.
+
+**Checks.** `farust sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2` (presentation
+and tooling only; `RULES_VERSION` untouched). `farust weapon-fire coverage --check` green
+(434 / 434) on this machine with the install and the content package enabled.
 
 ### Arc AP — Servers: hard to break, cheap to run
 

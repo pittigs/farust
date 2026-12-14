@@ -1862,6 +1862,71 @@ source = "Phase 274: the default limits ship in code; the owner may want other v
 state = "open"
 note = ""
 
+# ---------------------------------------------------------------- weapon-fire scenes (Phase 272)
+
+[[item]]
+id = "p272-fire-scenes-look"
+phase = 272
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Every kind of shot, one contact sheet per faction under docs/phase272/: shells and missiles fly to the target at its height, ship guns and torpedoes fire on the water, bombs fall on the target, shields take hits under a bubble. Does any shot look wrong (size, place, faction colour)?"
+how = "Open docs/phase272/uef.png, cybran.png, aeon.png, seraphim.png, bloom.png, lattice.png and rustborn.png; each row is one scene (ground, air, air-to-ground, missile defence, shield, ship, bomb)."
+scene = ""
+tool = "farust weapon-fire snapshot --scene ground|air|air-to-air|air-to-ground|artillery|missile|torpedo|depth-charge|ship|shield|missile-defence; farust weapon-fire coverage --check"
+source = "Phase 272: the sheet exists for every faction; the owner's look check."
+state = "open"
+note = ""
+
+[[item]]
+id = "p272-content-beam"
+phase = 272
+faction = "all"
+area = "combat"
+kind = "decision"
+look = "Content-faction beams (Bloom Lancer Beetle, Rustborn Junk Golem) fire a thick solid white-green pillar, far thicker than any FA beam. Keep that as the content look, or thin it?"
+how = "Look at the ground row of docs/phase272/bloom.png and docs/phase272/rustborn.png and compare with the Seraphim beam on docs/phase272/seraphim.png."
+options = ["keep the pillar", "thin the content beams"]
+source = "Phase 272, fault 3: content units have no FA reference; the beam pillar may or may not be the intended content look."
+state = "open"
+note = ""
+
+[[item]]
+id = "p272-uef-ship-glow"
+phase = 272
+faction = "uef"
+area = "combat"
+kind = "look"
+look = "In the UEF ship row a firing destroyer (UES0202) shows an elongated white glow about a ship's length beside it for one frame. Is that the right size for a gauss muzzle flash and torpedo splash, or too big?"
+how = "Look at the ship row of docs/phase272/uef.png (bottom row, first frames)."
+source = "Phase 272, fault 4: the glow may be FA scale or an oversized muzzle effect; no FA still was taken in this phase."
+state = "open"
+note = ""
+
+[[item]]
+id = "p272-missile-defence"
+phase = 272
+faction = "all"
+area = "combat"
+kind = "look"
+look = "Missile defence in play: a tactical missile comes in and the defence (TMD) kills it in the air, visibly. In the Phase 272 scene the launcher does not launch at all yet, so the strips show launcher, tanks and defence with no missile."
+how = "Play a skirmish: build a tactical-missile launcher, let it fire at a base with a TMD, and watch the interception; in the scene (farust weapon-fire snapshot --scene missile-defence) say whether the missing launch must be fixed in the scene or in the sim's silo rules."
+source = "Phase 272, fault 5: the scene stages stores, power and launch orders, but no launch was observed in the strips."
+state = "open"
+note = ""
+
+[[item]]
+id = "p272-lattice-faint"
+phase = 272
+faction = "lattice"
+area = "combat"
+kind = "look"
+look = "Lattice shots are thin pale lines from small drones and are barely visible at play zoom on the Lattice contact sheet. Is that the faction's intended faint look, or too faint to read in a fight?"
+how = "Look at docs/phase272/lattice.png rows, then watch a Lattice drone fight in a skirmish at play zoom."
+source = "Phase 272, fault 7: Lattice fire may be the intended look or too faint; no FA reference (content faction)."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]
