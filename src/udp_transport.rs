@@ -1324,21 +1324,54 @@ impl UdpChannel {
     pub fn connect(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<Self, String> {
         let addrs: Vec<SocketAddr> =
             addr.to_socket_addrs().map_err(|e| format!("cannot resolve UDP {addr}: {e}"))?.collect();
+        if addrs.is_empty() {
+            return Err(format!("no address for UDP {addr}"));
+        }
+        if addrs.len() == 1 {
+            return Self::connect_one(addrs[0], netem, timeout);
+        }
+        // Phase 274: race every address side by side (250 ms stagger, the
+        // rendezvous TCP pattern); a dead first address no longer costs a
+        // full timeout. Losers keep their own deadline and then drop.
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Self, String>>();
+        for (i, sa) in addrs.iter().copied().enumerate() {
+            let tx = tx.clone();
+            let netem = netem.clone();
+            std::thread::spawn(move || {
+                let stagger = crate::rendezvous::HAPPY_STAGGER.saturating_mul(i as u32);
+                if stagger > Duration::ZERO {
+                    std::thread::sleep(stagger);
+                }
+                let _ = tx.send(Self::connect_one(sa, netem, timeout));
+            });
+        }
+        drop(tx);
+        let deadline = Instant::now() + timeout + crate::rendezvous::HAPPY_STAGGER.saturating_mul(addrs.len() as u32);
         let mut last = format!("no address for UDP {addr}");
-        for sa in addrs {
-            let bind_local = match sa {
-                SocketAddr::V4(v4) if v4.ip().is_loopback() => "127.0.0.1:0",
-                SocketAddr::V4(_) => "0.0.0.0:0",
-                SocketAddr::V6(v6) if v6.ip().is_loopback() => "[::1]:0",
-                SocketAddr::V6(_) => "[::]:0",
-            };
-            let mux = UdpMux::bind(bind_local, netem.clone())?;
-            match mux.connect(sa, timeout) {
-                Ok(ch) => return Ok(ch),
-                Err(e) => last = e,
+        let mut pending = addrs.len();
+        while pending > 0 {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+            match rx.recv_timeout(left) {
+                Ok(Ok(ch)) => return Ok(ch),
+                Ok(Err(e)) => {
+                    last = e;
+                    pending -= 1;
+                }
+                Err(_) => break,
             }
         }
         Err(last)
+    }
+
+    fn connect_one(sa: SocketAddr, netem: NetemConfig, timeout: Duration) -> Result<Self, String> {
+        let bind_local = match sa {
+            SocketAddr::V4(v4) if v4.ip().is_loopback() => "127.0.0.1:0",
+            SocketAddr::V4(_) => "0.0.0.0:0",
+            SocketAddr::V6(v6) if v6.ip().is_loopback() => "[::1]:0",
+            SocketAddr::V6(_) => "[::]:0",
+        };
+        let mux = UdpMux::bind(bind_local, netem)?;
+        mux.connect(sa, timeout)
     }
 
     #[allow(dead_code)]

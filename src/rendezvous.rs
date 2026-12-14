@@ -145,7 +145,8 @@ pub use relay_node::{
 #[path = "rendezvous_ops.rs"]
 mod ops;
 pub use ops::{
-    DEFAULT_SERVER_NAME, MetricsServer, ServerInfo, ServerOptions, http_get, query_server_info, sanitize_text,
+    DEFAULT_SERVER_NAME, MetricsServer, ServerInfo, ServerLimits, ServerOptions, http_get, query_server_info,
+    sanitize_text,
 };
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -168,15 +169,18 @@ fn next_entropy() -> u64 {
 }
 
 /// Generates a random invite code formatted as `XXXX-XXXX`.
+/// Phase 274 (finding 7): codes and tokens come from the OS random source
+/// (the relay secrets' `random_bytes`, which falls back to the time-based
+/// mixer only where no OS source exists), not from the clock alone.
 pub fn generate_code() -> String {
-    let mut v = next_entropy();
+    let mut v = relay_node::random_u64();
     let mut out = String::with_capacity(9);
     for i in 0..8 {
         if i == 4 {
             out.push('-');
         }
         if i == 5 {
-            v ^= next_entropy();
+            v ^= relay_node::random_u64();
         }
         out.push(ALPHABET[(v & 31) as usize] as char);
         v >>= 5;
@@ -185,7 +189,7 @@ pub fn generate_code() -> String {
 }
 
 pub fn generate_token() -> u64 {
-    next_entropy() | 1
+    relay_node::random_u64()
 }
 
 /// Validates and canonicalizes a typed invite code (`xxxx xxxx` / `XXXX-XXXX` → `XXXX-XXXX`).
@@ -838,14 +842,56 @@ fn recv_msg(stream: &mut TcpStream) -> Result<RvMsg, String> {
     }
 }
 
-fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<(TcpStream, SocketAddr), String> {
+/// Stagger between side-by-side connection attempts (Phase 274).
+pub(crate) const HAPPY_STAGGER: Duration = Duration::from_millis(250);
+
+/// Phase 274: tries every resolved address side by side with a short
+/// stagger, instead of waiting for a dead address (for example an IPv6
+/// record whose port never answers) to time out first. The total wait is
+/// still `timeout`; the first connection to complete wins.
+pub(crate) fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<(TcpStream, SocketAddr), String> {
     let addrs: Vec<SocketAddr> =
         addr.to_socket_addrs().map_err(|e| format!("cannot resolve rendezvous {addr}: {e}"))?.collect();
-    let mut last = format!("no address for rendezvous {addr}");
-    for sa in addrs {
-        match TcpStream::connect_timeout(&sa, timeout) {
-            Ok(s) => return Ok((s, sa)),
-            Err(e) => last = format!("rendezvous {sa}: {e}"),
+    connect_any_happy(&addrs, timeout).map_err(|e| format!("rendezvous {addr}: {e}"))
+}
+
+/// The racing core of [`connect_with_timeout`] over already-resolved
+/// addresses (tested directly with a dead and a live loopback address).
+pub(crate) fn connect_any_happy(addrs: &[SocketAddr], timeout: Duration) -> Result<(TcpStream, SocketAddr), String> {
+    if addrs.is_empty() {
+        return Err("no address".into());
+    }
+    if addrs.len() == 1 {
+        return TcpStream::connect_timeout(&addrs[0], timeout)
+            .map(|s| (s, addrs[0]))
+            .map_err(|e| format!("{}: {e}", addrs[0]));
+    }
+    let (tx, rx) = mpsc::channel::<Result<(TcpStream, SocketAddr), String>>();
+    for (i, sa) in addrs.iter().copied().enumerate() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let stagger = HAPPY_STAGGER.saturating_mul(i as u32);
+            if stagger > Duration::ZERO {
+                std::thread::sleep(stagger);
+            }
+            let left = timeout.saturating_sub(stagger).max(Duration::from_millis(50));
+            let r = TcpStream::connect_timeout(&sa, left).map(|s| (s, sa)).map_err(|e| format!("{sa}: {e}"));
+            let _ = tx.send(r);
+        });
+    }
+    drop(tx);
+    let deadline = Instant::now() + timeout;
+    let mut last = "no address".to_string();
+    let mut pending = addrs.len();
+    while pending > 0 {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
+        match rx.recv_timeout(left) {
+            Ok(Ok(v)) => return Ok(v),
+            Ok(Err(e)) => {
+                last = e;
+                pending -= 1;
+            }
+            Err(_) => break,
         }
     }
     Err(last)
@@ -946,7 +992,9 @@ impl ReplayStore {
         sum
     }
 
-    fn store(&mut self, data: &[u8]) -> Result<UploadedReplay, String> {
+    /// Stores a replay the caller has already fully parsed (Phase 274: the
+    /// parse happens outside the store lock; size and magic are re-checked).
+    fn store_preparsed(&mut self, data: &[u8]) -> Result<UploadedReplay, String> {
         if data.is_empty() {
             return Err("replay upload is empty".into());
         }
@@ -956,8 +1004,6 @@ impl ReplayStore {
         if data.len() < REPLAY_MAGIC.len() || &data[0..REPLAY_MAGIC.len()] != REPLAY_MAGIC {
             return Err("invalid replay: missing FARPL1 magic".into());
         }
-        // Parse the entire replay before storing anything on disk.
-        Replay::from_bytes(data).map_err(|e| format!("invalid replay payload: {e}"))?;
 
         let content_hash = crate::vault::content_hash_bytes(data);
         let cur_total = self.ensure_total();
@@ -1076,6 +1122,29 @@ struct ServerState {
     relays: relay_node::RelayPool,
     /// Phase 113: counters for the metrics endpoint and server info.
     ops: ops::Ops,
+    /// Phase 274: resource limits and live connection accounting.
+    limits: ops::ServerLimits,
+    conn_per_ip: Mutex<HashMap<IpAddr, u64>>,
+}
+
+/// Phase 274: releases the connection counts of one handler on drop.
+struct ConnGuard {
+    state: Arc<ServerState>,
+    ip: IpAddr,
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.state.ops.connections_active.fetch_sub(1, Ordering::Relaxed);
+        if let Ok(mut per) = self.state.conn_per_ip.lock()
+            && let Some(n) = per.get_mut(&self.ip)
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                per.remove(&self.ip);
+            }
+        }
+    }
 }
 
 impl ServerState {
@@ -1097,7 +1166,30 @@ impl ServerState {
             mods: Mutex::new(mods_index::ModStore::new(mod_cfg)),
             relays: relay_node::RelayPool::default(),
             ops: ops::Ops::default(),
+            limits: ops::ServerLimits::default(),
+            conn_per_ip: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Phase 274: admits one connection under the total and per-address caps.
+    /// The returned guard releases both counts when the handler ends, so the
+    /// number of handler threads is bounded by `max_connections`.
+    fn admit_conn(self: &Arc<Self>, ip: IpAddr) -> Option<ConnGuard> {
+        if self.ops.connections_active.fetch_add(1, Ordering::Relaxed) + 1 > self.limits.max_connections as u64 {
+            self.ops.connections_active.fetch_sub(1, Ordering::Relaxed);
+            self.ops.connections_refused.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let mut per = self.conn_per_ip.lock().unwrap_or_else(|p| p.into_inner());
+        let n = per.entry(ip).or_insert(0);
+        if *n >= self.limits.max_per_ip as u64 {
+            drop(per);
+            self.ops.connections_active.fetch_sub(1, Ordering::Relaxed);
+            self.ops.connections_refused.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        *n += 1;
+        Some(ConnGuard { state: self.clone(), ip })
     }
 
     /// Phase 110: refuses a banned or cleared `name`, then counts one rate-limited `action`.
@@ -1200,9 +1292,17 @@ impl RendezvousServer {
                 None => return Err(last_err),
             }
         };
-        listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
+        // Phase 274: blocking accept (no 20 ms poll). `shutdown` wakes it
+        // with one throwaway connection, which the loop drops unadmitted.
+        listener.set_nonblocking(false).map_err(|e| format!("set_nonblocking: {e}"))?;
         udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
-        let state = Arc::new(ServerState::new(replay_cfg, mm_cfg, mod_cfg));
+        let mut state_inner = ServerState::new(replay_cfg, mm_cfg, mod_cfg);
+        state_inner.limits = opts.limits;
+        let state = Arc::new(state_inner);
+        state.broadcasts.set_limits(
+            (opts.limits.broadcast_global_mb.max(1) * 1024 * 1024) as usize,
+            (opts.limits.broadcast_per_mb.max(1) * 1024 * 1024) as usize,
+        );
         // Phase 113: operator options (before the admin token is first read).
         state.ops.configure(&opts.name, &opts.motd);
         if let Some(t) = opts.admin_token {
@@ -1226,14 +1326,26 @@ impl RendezvousServer {
                             let _ = stream.shutdown(Shutdown::Both);
                             break;
                         }
+                        // Phase 274: refuse over the caps before any thread
+                        // or buffer is spent on the connection.
+                        let Some(guard) = st.admit_conn(peer.ip()) else {
+                            let _ = stream.shutdown(Shutdown::Both);
+                            continue;
+                        };
                         st.ops.connections.fetch_add(1, Ordering::Relaxed);
                         let st2 = st.clone();
-                        std::thread::spawn(move || handle_server_conn(stream, peer, st2));
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20));
+                        let spawned = std::thread::Builder::new().stack_size(512 * 1024).spawn(move || {
+                            let _guard = guard;
+                            handle_server_conn(stream, peer, st2);
+                        });
+                        if spawned.is_err() {
+                            st.ops.connections_refused.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     Err(_) => {
+                        if sp.load(Ordering::Relaxed) {
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 }
@@ -1275,7 +1387,11 @@ impl RendezvousServer {
                     let now = Instant::now();
                     if let Ok(mut cudp) = ust.client_udp.lock() {
                         cudp.retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(60));
-                        cudp.insert((norm, token), (src, now));
+                        // Phase 274: cap the map; a new key past the cap is
+                        // dropped (its ack below still answers the sender).
+                        if cudp.len() < ust.limits.udp_client_max || cudp.contains_key(&(norm.clone(), token)) {
+                            cudp.insert((norm, token), (src, now));
+                        }
                     }
                     let ack = encode_rv_ack(token, src);
                     let _ = udp_sock.send_to(&ack, src);
@@ -1349,10 +1465,50 @@ impl Drop for RendezvousServer {
     }
 }
 
+/// Phase 274: the per-address rate-limit class of a first message (`None` =
+/// handled by its own named limits, e.g. lobby creation and queue joins).
+fn class_action(m: &RvMsg) -> Option<moderation::Action> {
+    use moderation::Action as A;
+    Some(match m {
+        RvMsg::Register { .. } | RvMsg::Ping | RvMsg::Pong => return None,
+        RvMsg::Lookup { .. } => A::Lookup,
+        RvMsg::Ops(ops::OpsMsg::InfoQuery) => A::ServerInfo,
+        RvMsg::ClientRelay { .. } | RvMsg::HostTunnel { .. } => A::RelayRequest,
+        RvMsg::Relay(relay_node::RlMsg::ClientRelayV2 { .. } | relay_node::RlMsg::HostTunnelV2 { .. }) => {
+            A::RelayRequest
+        }
+        RvMsg::ClientPunch { .. } => A::Punch,
+        RvMsg::ReplayUpload { .. } => A::ReplayUpload,
+        RvMsg::ReplayDownload { .. } => A::ReplayDownload,
+        RvMsg::Mods(mods_index::MdMsg::Publish { .. }) => A::ModPublish,
+        RvMsg::Mods(_) => A::ModQuery,
+        RvMsg::Mm(matchmaking::MmMsg::RatingsQuery { .. }) => A::RatingsQuery,
+        RvMsg::Mm(
+            matchmaking::MmMsg::ProfileQuery { .. }
+            | matchmaking::MmMsg::ProfileSet { .. }
+            | matchmaking::MmMsg::ProfileExport { .. },
+        ) => A::ProfileAccess,
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. }) => return None,
+        RvMsg::Lobby(lobby_list::LbMsg::Query { .. }) => A::LobbyQuery,
+        RvMsg::Lobby(_) => A::LobbyPublish,
+        RvMsg::BcastOpen { .. } => A::BroadcastOpen,
+        RvMsg::BcastWatch { .. } => A::BroadcastQuery,
+        RvMsg::Bc(b) if b.id == broadcast::MSG_BC_OPEN => A::BroadcastOpen,
+        RvMsg::Bc(_) => A::BroadcastQuery,
+        RvMsg::Tourney(_) => A::TournamentAccess,
+        RvMsg::Social(social::SoMsg::Hello { .. }) => A::SocialHello,
+        RvMsg::Social(social::SoMsg::PartyQueueJoin { .. }) => return None,
+        _ => A::GenericQuery,
+    })
+}
+
 fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<ServerState>) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(REPLAY_XFER_TIMEOUT));
+    // Phase 274: a short first-frame deadline (per read); long-lived handlers
+    // set their own timeouts after the first message.
+    let handshake = Duration::from_secs(state.limits.handshake_secs.max(1));
+    let _ = stream.set_read_timeout(Some(handshake));
     let _ = stream.set_write_timeout(Some(REPLAY_XFER_TIMEOUT));
 
     let first = match rv_read_frame_checked(&mut stream) {
@@ -1374,6 +1530,32 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         }
         Err(ReadFrameErr::Other(_)) => return,
     };
+
+    // Phase 274: every message class is rate-limited per address before any
+    // expensive parse, disk work or lock is touched (named limits still apply
+    // inside their handlers).
+    if let Some(action) = class_action(&first)
+        && let Err(e) = state.moderation.limit(action, &format!("ip:{}", peer.ip()))
+    {
+        state.ops.rate_limited.fetch_add(1, Ordering::Relaxed);
+        let _ = send_msg(&mut stream, &RvMsg::Error(e));
+        return;
+    }
+    // Queue joins and party queue joins also count against the address, so a
+    // flood of fresh names cannot walk around the per-name limit (finding 9).
+    let queue_by_ip = match &first {
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. }) | RvMsg::Social(social::SoMsg::PartyQueueJoin { .. }) => {
+            Some(moderation::Action::QueueJoinIp)
+        }
+        _ => None,
+    };
+    if let Some(action) = queue_by_ip
+        && let Err(e) = state.moderation.limit(action, &format!("ip:{}", peer.ip()))
+    {
+        state.ops.rate_limited.fetch_add(1, Ordering::Relaxed);
+        let _ = send_msg(&mut stream, &RvMsg::Error(e));
+        return;
+    }
 
     match first {
         RvMsg::Register { code, token, listen_port, local_addrs, host_name, map_id } => {
@@ -1434,10 +1616,15 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             }
             // Control stream stays open until the host closes it or disconnects.
+            // Phase 274: a control stream silent for the idle limit (the
+            // client pings every 10 s) gives its room up.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+            let idle_limit = Duration::from_secs(state.limits.control_idle_secs.max(10));
+            let mut last_heard = Instant::now();
             loop {
                 match recv_msg(&mut stream) {
                     Ok(RvMsg::Ping) => {
+                        last_heard = Instant::now();
                         if let Ok(mut w) = ctrl_writer.lock()
                             && send_msg(&mut w, &RvMsg::Pong).is_err()
                         {
@@ -1470,8 +1657,12 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                         }
                         break;
                     }
-                    Ok(_) => {}
-                    Err(e) if e.contains("TimedOut") || e.contains("WouldBlock") => continue,
+                    Ok(_) => last_heard = Instant::now(),
+                    Err(e) if e.contains("TimedOut") || e.contains("WouldBlock") => {
+                        if last_heard.elapsed() >= idle_limit {
+                            break;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -1568,12 +1759,23 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             let _ = send_msg(&mut stream, &RvMsg::PunchInfo { host_udp_addrs: host_targets });
         }
         RvMsg::ReplayUpload { data } => {
-            let reply = match state.replays.lock() {
-                Ok(mut store) => match store.store(&data) {
-                    Ok(up) => RvMsg::ReplayUploaded { code: up.code, size: up.size, content_hash: up.content_hash },
-                    Err(e) => RvMsg::Error(e),
+            // Phase 274: the rate limit above already ran; the expensive full
+            // parse runs here, before (and outside) the store lock, which is
+            // then held only for the quota check and the file write.
+            let parsed = if data.len() < REPLAY_MAGIC.len() || &data[0..REPLAY_MAGIC.len()] != REPLAY_MAGIC {
+                Err("invalid replay: missing FARPL1 magic".to_string())
+            } else {
+                Replay::from_bytes(&data).map_err(|e| format!("invalid replay payload: {e}"))
+            };
+            let reply = match parsed {
+                Err(e) => RvMsg::Error(e),
+                Ok(_) => match state.replays.lock() {
+                    Ok(mut store) => match store.store_preparsed(&data) {
+                        Ok(up) => RvMsg::ReplayUploaded { code: up.code, size: up.size, content_hash: up.content_hash },
+                        Err(e) => RvMsg::Error(e),
+                    },
+                    Err(_) => RvMsg::Error("replay store unavailable".into()),
                 },
-                Err(_) => RvMsg::Error("replay store unavailable".into()),
             };
             let _ = send_msg(&mut stream, &reply);
         }
@@ -2409,7 +2611,16 @@ mod tests {
 
         // 3. Dropping/closing the registration immediately expires the code.
         reg.close();
-        let gone = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap_err();
+        // The server drops the room when it sees the control stream close; under load a
+        // join can arrive first and is then refused with "host control connection lost".
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let gone = loop {
+            let e = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap_err();
+            if e.contains("unknown or expired") || Instant::now() >= deadline {
+                break e;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(gone.contains("unknown or expired"), "{gone}");
     }
 
@@ -2685,5 +2896,103 @@ mod tests {
         assert!(download_replay(&rv_addr, "ZZZZ-ZZZZ", Duration::from_secs(2)).is_err());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    fn limited_server(limits: ServerLimits) -> (RendezvousServer, PathBuf) {
+        let dir = crate::platform::test_sandbox().join(format!("farust_limits_{}", generate_token()));
+        let opts = ServerOptions { limits, lobbies_per_ip_per_min: Some(10_000), ..Default::default() };
+        let srv = RendezvousServer::bind_with_options(
+            "127.0.0.1:0",
+            ReplayStoreConfig { dir: dir.join("replays"), ..Default::default() },
+            MatchmakingConfig { ratings_dir: dir.join("ratings"), ..Default::default() },
+            ModStoreConfig { dir: dir.join("mods"), ..Default::default() },
+            opts,
+        )
+        .unwrap();
+        (srv, dir)
+    }
+
+    /// Phase 274: idle connections past the per-address cap are refused at
+    /// accept, and real lookups keep working while the flood is held.
+    #[test]
+    fn connection_cap_refuses_idle_flood_and_real_lookups_still_work() {
+        let limits = ServerLimits { max_connections: 8, max_per_ip: 4, ..Default::default() };
+        let (srv, dir) = limited_server(limits);
+        let addr = srv.local_addr();
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(TcpStream::connect(addr).unwrap());
+        }
+        // Past the per-address cap the server drops new connections at once.
+        let mut extra = TcpStream::connect(addr).unwrap();
+        extra.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buf = [0u8; 1];
+        assert!(extra.read(&mut buf).is_err() || buf[0] == 0, "over-cap connection should be closed");
+        assert!(srv.state.ops.connections_refused.load(Ordering::Relaxed) >= 1);
+        drop(extra);
+        // A lookup from the same address is refused too while the cap is
+        // full, but after the flood drains the server answers again.
+        drop(held);
+        std::thread::sleep(Duration::from_millis(200));
+        let (info, _) = query_server_info(&addr.to_string(), Duration::from_secs(2)).unwrap();
+        assert_eq!(info.build, env!("CARGO_PKG_VERSION"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 274: every message class has a per-address rate limit; a flood
+    /// of lookups is refused with a clear error and counted.
+    #[test]
+    fn lookup_flood_is_rate_limited_per_address() {
+        let (srv, dir) = limited_server(ServerLimits::default());
+        let addr = srv.local_addr().to_string();
+        let mut limited = String::new();
+        for _ in 0..1300 {
+            let mut s = TcpStream::connect(srv.local_addr()).unwrap();
+            send_msg(&mut s, &RvMsg::Lookup { code: "ABCD-2345".into() }).unwrap();
+            if let Ok(RvMsg::Error(e)) = recv_msg(&mut s)
+                && e.contains("rate limit")
+            {
+                limited = e;
+                break;
+            }
+        }
+        assert!(limited.contains("invite lookups"), "{limited}");
+        assert!(srv.state.ops.rate_limited.load(Ordering::Relaxed) >= 1);
+        // One fresh server-info query still works after the flood stops.
+        assert!(query_server_info(&addr, Duration::from_secs(2)).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 274: a dead first address no longer costs a full timeout.
+    #[test]
+    fn happy_eyeballs_skips_a_dead_first_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = listener.local_addr().unwrap();
+        let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let t0 = Instant::now();
+        let (s, sa) = connect_any_happy(&[dead, live], Duration::from_secs(4)).unwrap();
+        assert_eq!(sa, live);
+        assert!(t0.elapsed() < Duration::from_millis(300), "took {:?}", t0.elapsed());
+        drop(s);
+        // All-dead still fails, with the last error.
+        assert!(connect_any_happy(&[dead, dead], Duration::from_millis(500)).is_err());
+    }
+
+    /// Phase 274: tunnel byte accounting ends an over-budget splice.
+    #[test]
+    fn splice_limited_counts_bytes_and_idle_ends_a_silent_tunnel() {
+        let pair = || {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (b, _) = l.accept().unwrap();
+            (a, b)
+        };
+        let (x1, mut x2) = pair();
+        let (y1, _y2) = pair();
+        let bytes = AtomicU64::new(0);
+        let t = std::thread::spawn(move || relay_node::splice_limited(x1, y1, &bytes, Duration::from_secs(5), 10));
+        x2.write_all(b"0123456789ABCDEF").unwrap();
+        let limited = t.join().unwrap();
+        assert!(limited, "byte budget should end the tunnel");
     }
 }

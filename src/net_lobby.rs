@@ -2017,15 +2017,12 @@ fn with_map_progress(mut opts: ClientOptions) -> (ClientOptions, crate::map_pack
 }
 
 fn connect_any(addr: &str, timeout: Duration) -> Result<TcpStream, String> {
+    // Phase 274: side-by-side attempts with a short stagger (shared with the
+    // rendezvous client), so a dead first address costs 250 ms, not a timeout.
     let addrs: Vec<SocketAddr> = addr.to_socket_addrs().map_err(|e| format!("cannot resolve {addr}: {e}"))?.collect();
-    let mut last = format!("no address for {addr}");
-    for a in addrs {
-        match TcpStream::connect_timeout(&a, timeout) {
-            Ok(s) => return Ok(s),
-            Err(e) => last = format!("cannot connect to {a}: {e}"),
-        }
-    }
-    Err(last)
+    crate::rendezvous::connect_any_happy(&addrs, timeout)
+        .map(|(s, _)| s)
+        .map_err(|e| format!("cannot connect to {addr}: {e}"))
 }
 
 impl NetLobbyClient {

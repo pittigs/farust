@@ -40,8 +40,9 @@ All files live in the ratings directory (`--ratings-dir`, default
 | `admin.token` | `token` | `admin_token` | the operator's secret for `farust rendezvous admin` (file mode 0600) | kept |
 
 Other stored content (not records): uploaded replays under `--replay-dir` (Phase 47; addressed
-by a content-derived code; a replay contains the player names and orders of the match; deleted
-oldest-first beyond the storage quota) and mod bundles under `--mods-dir` (Phase 87).
+by a content-derived code; a replay contains the player names and orders of the match; past
+the storage quota the upload is refused, nothing is deleted) and mod bundles under
+`--mods-dir` (Phase 87).
 
 ## In memory only (gone when the connection or server ends)
 

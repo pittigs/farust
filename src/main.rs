@@ -172,6 +172,7 @@ mod scmap;
 #[cfg(test)]
 mod seabed209_tests;
 mod selfhost;
+mod server_load;
 mod settings;
 mod settings_migrate;
 mod sha256;
@@ -343,7 +344,7 @@ pub const USAGE: &[&str] = &[
     "  farust shield-fx parity [GAME_DIR] [--check] | snapshot [GAME_DIR] [--out DIR] | bench [GAME_DIR] [--frames N]   (Phase 220: FA shields by FA data; FARUST_SHIELD_FX=0 = before)",
     "  farust nuke-fx snapshot [GAME_DIR] [--faction F] [--two] [--distances 80,700] [--out DIR]   (Phase 207: staged FA nukes, frames at 0/1/3/6/12 s with pixel coverage; FARUST_NUKE_FX=0 = before)",
     "  farust death-fx parity|budget|snapshot [GAME_DIR] [--faction F,..] [--units A,B] [--out FILE|DIR] [--check] [--times 0.3,1,2,4,8] [--water]   (Phase 217: unit deaths and wrecks against FA; FARUST_DEATH_FX=0 = before)",
-    "  farust weapon-fire parity|snapshot [GAME_DIR] [--faction F] [--units A,B] [--out FILE|DIR] [--check] [--water]   (Phase 208 / 214: per-weapon fire looks against FA; FARUST_PER_WEAPON_FX=0 = before)",
+    "  farust weapon-fire parity|snapshot|coverage [GAME_DIR] [--faction F] [--units A,B] [--out FILE|DIR] [--check] [--water] [--air] [--scene KIND]   (Phase 208 / 214 / 272: per-weapon fire looks against FA, scenes for every shot kind, coverage of every sim weapon; FARUST_PER_WEAPON_FX=0 = before)",
     "  farust build-looks snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--scenes pgen,landfactory,factory_tank] [--progress 10,50,90] [--zoom 8,play] [--tag NAME] [--content]   (Phase 202: FA Seraphim / Aeon build looks before / after; FARUST_BUILD_LOOKS=0 = before)",
     "  farust construction snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--progress 10,40,70,100] [--map M] [--size WxH] [--distance M] [--structure factory|generator|radar] [--content DIR] [--crop F] [--frames]   (Phase 191: per-faction construction look, the commander building one structure, frames side by side)",
     "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D|mirrors] [--spread] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
@@ -374,11 +375,12 @@ pub const USAGE: &[&str] = &[
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
-    "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N]",
+    "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N] [--max-connections N] [--max-connections-per-ip N] [--max-tunnels N] [--tunnel-idle-secs N] [--tunnel-max-mb N] [--broadcast-global-mb N] [--broadcast-per-mb N]",
     "  farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]   (Phase 113: relay node; docs/SELF-HOSTING.md)",
     "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
     "  farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30] [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]   (Phase 200: loopback round trips vs the turn time of the status line)",
     "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process | --rendezvous ADDR --relay-metrics ADDR] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
+    "  farust server-load-check --addr 127.0.0.1:PORT [--pid PID] [--idle N] [--slow N] [--churn N] [--flood N]   (Phase 273: loopback-only load probe; refuses non-loopback targets)",
     "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
@@ -491,6 +493,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "healthcheck" => selfhost::cmd_healthcheck(args),
         "server-info" => selfhost::cmd_server_info(args),
         "relay-bench" => relay_bench::cmd_relay_bench(args),
+        "server-load-check" => server_load::cmd_server_load_check(args),
         "net-ping-check" => net::cmd_net_ping_check(args),
         "ai-arena" => cmd_ai_arena(args),
         "team-share-bench" => team_share_bench::cmd(args),

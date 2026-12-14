@@ -40,9 +40,11 @@ pub const MAX_BROADCAST_DELAY: Duration = Duration::from_secs(15 * 60);
 const MAX_BROADCASTS: usize = 64;
 /// Concurrent watchers per broadcast.
 const MAX_WATCHERS: usize = 512;
-/// Bundles per broadcast (~10 h of 3-tick turns) and buffered bytes per broadcast.
+/// Bundles per broadcast (~10 h of 3-tick turns).
 const MAX_BUNDLES: usize = 120_000;
-const MAX_BUFFER_BYTES: usize = 96 * 1024 * 1024;
+/// Phase 274 fallbacks; the server overrides both from `ServerLimits`.
+const MAX_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+const MAX_GLOBAL_BUFFER_BYTES: usize = 192 * 1024 * 1024;
 /// How long an ended broadcast stays watchable after its last bundle was released.
 const RETENTION: Duration = Duration::from_secs(5 * 60);
 /// Idle keepalive interval on both the upload and the watch streams.
@@ -401,6 +403,18 @@ struct Broadcast {
     listed: bool,
     handoff: bool,
     handoff_window: Duration,
+    /// Phase 274: the shared global buffer budget and this broadcast's caps.
+    global_bytes: Arc<AtomicU64>,
+    global_cap: usize,
+    per_cap: usize,
+}
+
+impl Drop for Broadcast {
+    fn drop(&mut self) {
+        if let Ok(f) = self.feed.lock() {
+            self.global_bytes.fetch_sub(f.bytes as u64, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Broadcast {
@@ -492,9 +506,30 @@ pub(super) struct Broadcasts {
     /// Match fingerprint → (minimum delay, set at).
     policies: Mutex<HashMap<u64, (Duration, Instant)>>,
     cfg: Mutex<BroadcastConfig>,
+    /// Phase 274: bytes buffered by all broadcasts together, and the caps.
+    global_bytes: Arc<AtomicU64>,
+    caps: Mutex<(usize, usize)>,
 }
 
 impl Broadcasts {
+    /// Phase 274: sets the global and per-broadcast buffer caps (bytes).
+    pub(super) fn set_limits(&self, global_cap: usize, per_cap: usize) {
+        if let Ok(mut c) = self.caps.lock() {
+            *c = (global_cap.max(1), per_cap.max(1));
+        }
+    }
+
+    pub(super) fn buffered_bytes(&self) -> u64 {
+        self.global_bytes.load(Ordering::Relaxed)
+    }
+
+    fn caps(&self) -> (usize, usize) {
+        match self.caps.lock() {
+            Ok(c) if c.0 > 0 && c.1 > 0 => *c,
+            _ => (MAX_GLOBAL_BUFFER_BYTES, MAX_BUFFER_BYTES),
+        }
+    }
+
     pub(super) fn configure(&self, cfg: BroadcastConfig) {
         if let Ok(mut c) = self.cfg.lock() {
             *c = cfg;
@@ -560,6 +595,7 @@ impl Broadcasts {
             orphaned: None,
             handoffs: 0,
         };
+        let (global_cap, per_cap) = self.caps();
         let b = Arc::new(Broadcast {
             code: code.clone(),
             delay,
@@ -571,6 +607,9 @@ impl Broadcasts {
             listed: flags & BCAST_LISTED != 0,
             handoff: flags & BCAST_HANDOFF != 0,
             handoff_window,
+            global_bytes: self.global_bytes.clone(),
+            global_cap,
+            per_cap,
         });
         map.insert(code, b.clone());
         Ok(b)
@@ -664,8 +703,16 @@ fn pump_upload(stream: &mut TcpStream, b: &Broadcast, start: u64) -> (UploadEnd,
         match decode_msg(&raw) {
             Ok(RvMsg::BcastBundle { turn, data }) if turn == turns => {
                 let Ok(mut f) = b.feed.lock() else { break };
-                if f.frames.len() >= MAX_BUNDLES || f.bytes + raw.len() > MAX_BUFFER_BYTES {
+                // Phase 274: per-broadcast cap, then the shared global budget.
+                if f.frames.len() >= MAX_BUNDLES || f.bytes + raw.len() > b.per_cap {
                     eprintln!("rendezvous: broadcast {} hit its buffer limit at turn {turn}", b.code);
+                    break;
+                }
+                if b.global_bytes.fetch_add(raw.len() as u64, Ordering::Relaxed) + raw.len() as u64
+                    > b.global_cap as u64
+                {
+                    b.global_bytes.fetch_sub(raw.len() as u64, Ordering::Relaxed);
+                    eprintln!("rendezvous: broadcast {} hit the global buffer budget at turn {turn}", b.code);
                     break;
                 }
                 f.bytes += raw.len();
@@ -1468,5 +1515,40 @@ mod tests {
         }
         let up = BroadcastUplink::open_v2(&old, b"hs", Duration::ZERO, "", opts(true, true), T).unwrap();
         assert!(up.legacy && up.code == "ABCD-EFGH" && up.delay == Duration::from_millis(7));
+    }
+
+    /// Phase 274: the global budget is shared — two broadcasts together may
+    /// not buffer more than it, and each stays below its own cap.
+    #[test]
+    fn broadcast_global_budget_is_shared_by_all_broadcasts() {
+        let table = Broadcasts::default();
+        table.set_limits(120, 120);
+        let b1 = table.open(Duration::ZERO, "one".into(), vec![1], 0).unwrap();
+        let b2 = table.open(Duration::ZERO, "two".into(), vec![2], 0).unwrap();
+        let pair = |b: Arc<Broadcast>| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (server, _) = l.accept().unwrap();
+            let t = std::thread::spawn(move || {
+                let mut s = server;
+                pump_upload(&mut s, &b, 0)
+            });
+            // Three 40-byte bundles: the first fits the shared 120-byte
+            // budget (frame adds a few bytes), the rest are refused by it.
+            for turn in 0..3u64 {
+                let _ = send_msg(&mut client, &RvMsg::BcastBundle { turn, data: vec![7; 40] });
+            }
+            let _ = client.shutdown(std::net::Shutdown::Both);
+            t.join().unwrap()
+        };
+        pair(b1.clone());
+        let after_one = table.buffered_bytes();
+        assert!(after_one > 0 && after_one <= 120, "buffered {after_one}");
+        pair(b2.clone());
+        assert!(table.buffered_bytes() <= 120, "global budget exceeded: {}", table.buffered_bytes());
+        // Dropping every broadcast releases the budget again.
+        drop(b1);
+        drop(b2);
+        drop(table);
     }
 }

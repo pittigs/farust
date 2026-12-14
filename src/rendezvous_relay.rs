@@ -522,6 +522,15 @@ pub(super) fn serve_client_relay(mut stream: TcpStream, peer: SocketAddr, state:
         let _ = stream.shutdown(Shutdown::Write);
         return;
     }
+    // Phase 274: refuse past the concurrent tunnel cap (redirects to relay
+    // nodes above already left this path; this caps the in-process splice).
+    if state.ops.tunnels_active.fetch_add(1, Ordering::Relaxed) >= state.limits.max_tunnels as u64 {
+        state.ops.tunnels_active.fetch_sub(1, Ordering::Relaxed);
+        state.ops.tunnels_refused.fetch_add(1, Ordering::Relaxed);
+        let _ = send_msg(&mut stream, &RvMsg::Error("relay busy: tunnel limit reached, try again shortly".into()));
+        let _ = host_stream.shutdown(Shutdown::Both);
+        return;
+    }
     // Prepare both sockets before sending Go/Ready so zero lockstep bytes overtake the control markers.
     for s in [&host_stream, &stream] {
         let _ = s.set_read_timeout(None);
@@ -531,14 +540,23 @@ pub(super) fn serve_client_relay(mut stream: TcpStream, peer: SocketAddr, state:
     if send_msg(&mut host_stream, &RvMsg::TunnelGo).is_err()
         || send_msg(&mut stream, &RvMsg::RelayReady { host_addr }).is_err()
     {
+        state.ops.tunnels_active.fetch_sub(1, Ordering::Relaxed);
         let _ = host_stream.shutdown(Shutdown::Both);
         let _ = stream.shutdown(Shutdown::Both);
         return;
     }
     let ops = &state.ops;
     ops.tunnels_total.fetch_add(1, Ordering::Relaxed);
-    ops.tunnels_active.fetch_add(1, Ordering::Relaxed);
-    splice_counting(stream, host_stream, &ops.relay_bytes);
+    let limited = splice_limited(
+        stream,
+        host_stream,
+        &ops.relay_bytes,
+        state.limits.tunnel_idle(),
+        state.limits.tunnel_max_bytes(),
+    );
+    if limited {
+        ops.tunnels_limited.fetch_add(1, Ordering::Relaxed);
+    }
     ops.tunnels_active.fetch_sub(1, Ordering::Relaxed);
 }
 
@@ -567,31 +585,57 @@ fn redirect_to_node(state: &ServerState, tunnel_id: u64, host: &mut TcpStream, c
     false
 }
 
-/// `io::copy` both ways, adding every forwarded chunk to `bytes` as it passes.
-pub(super) fn splice_counting(a: TcpStream, b: TcpStream, bytes: &AtomicU64) {
+/// Phase 274: `io::copy` both ways, adding every forwarded chunk to `bytes`
+/// as it passes, but a direction silent for `idle`
+/// (the socket timeout applies per read, so moving traffic is never cut) or
+/// a tunnel that moved `max_bytes` in total is shut down. Returns true when
+/// a limit, not a peer, ended the tunnel. Bytes per tunnel are the shared
+/// counter both directions add to; the global `bytes` metric also grows.
+pub(super) fn splice_limited(a: TcpStream, b: TcpStream, bytes: &AtomicU64, idle: Duration, max_bytes: u64) -> bool {
     let (Ok(ar), Ok(bw)) = (a.try_clone(), b.try_clone()) else {
         let _ = a.shutdown(Shutdown::Both);
         let _ = b.shutdown(Shutdown::Both);
-        return;
+        return false;
     };
+    let total = AtomicU64::new(0);
+    let limited = AtomicBool::new(false);
     std::thread::scope(|s| {
-        s.spawn(|| copy_counting(ar, bw, bytes));
-        copy_counting(b, a, bytes);
+        s.spawn(|| copy_counting(ar, bw, bytes, &total, &limited, idle, max_bytes));
+        copy_counting(b, a, bytes, &total, &limited, idle, max_bytes);
     });
+    limited.load(Ordering::Relaxed)
 }
 
-fn copy_counting(mut r: TcpStream, mut w: TcpStream, bytes: &AtomicU64) {
+fn copy_counting(
+    mut r: TcpStream,
+    mut w: TcpStream,
+    bytes: &AtomicU64,
+    total: &AtomicU64,
+    limited: &AtomicBool,
+    idle: Duration,
+    max_bytes: u64,
+) {
+    let _ = r.set_read_timeout(Some(idle));
+    let _ = w.set_write_timeout(Some(idle));
     let mut buf = [0u8; 16 * 1024];
     loop {
         match r.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
+                if total.fetch_add(n as u64, Ordering::Relaxed) + n as u64 > max_bytes {
+                    limited.store(true, Ordering::Relaxed);
+                    break;
+                }
                 if w.write_all(&buf[..n]).is_err() {
                     break;
                 }
                 bytes.fetch_add(n as u64, Ordering::Relaxed);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+                limited.store(true, Ordering::Relaxed);
+                break;
+            }
             Err(_) => break,
         }
     }
@@ -715,6 +759,10 @@ pub struct RelayNodeConfig {
     pub key: String,
     /// Concurrent tunnels this node accepts.
     pub capacity: u32,
+    /// Phase 274: seconds a tunnel may move no byte (0 = default 120).
+    pub tunnel_idle_secs: u64,
+    /// Phase 274: MiB one tunnel may move in total (0 = default 256).
+    pub tunnel_max_mb: u64,
 }
 
 /// Live counters of a relay node (exported by its metrics endpoint; numbers only).
@@ -723,6 +771,7 @@ pub struct RelayStats {
     pub tunnels_active: AtomicU64,
     pub tunnels_total: AtomicU64,
     pub bytes_total: AtomicU64,
+    pub tunnels_limited: AtomicU64,
     pub joins_rejected: AtomicU64,
     pub pairs_expired: AtomicU64,
     pub connections_refused: AtomicU64,
@@ -1031,7 +1080,11 @@ fn node_conn(mut stream: TcpStream, peer: SocketAddr, sh: &NodeShared) {
     let st = &sh.stats;
     st.tunnels_total.fetch_add(1, Ordering::Relaxed);
     st.tunnels_active.fetch_add(1, Ordering::Relaxed);
-    splice_counting(client, host, &st.bytes_total);
+    let idle = Duration::from_secs(if sh.cfg.tunnel_idle_secs == 0 { 120 } else { sh.cfg.tunnel_idle_secs });
+    let max_bytes = (if sh.cfg.tunnel_max_mb == 0 { 256 } else { sh.cfg.tunnel_max_mb }).saturating_mul(1024 * 1024);
+    if splice_limited(client, host, &st.bytes_total, idle, max_bytes) {
+        st.tunnels_limited.fetch_add(1, Ordering::Relaxed);
+    }
     st.tunnels_active.fetch_sub(1, Ordering::Relaxed);
 }
 
@@ -1056,6 +1109,11 @@ pub fn relay_metrics_text(stats: &RelayStats, capacity: u32) -> String {
         "farust_relay_bytes_total",
         "Bytes forwarded (both directions)",
         stats.bytes_total.load(Ordering::Relaxed),
+    );
+    m.counter(
+        "farust_relay_tunnels_limited_total",
+        "Tunnels closed for idle time or the per-tunnel byte cap",
+        stats.tunnels_limited.load(Ordering::Relaxed),
     );
     m.counter(
         "farust_relay_joins_rejected_total",
@@ -1120,6 +1178,7 @@ mod tests {
             admin_token: admin.map(str::to_string),
             relay_key: key.map(str::to_string),
             lobbies_per_ip_per_min: Some(100),
+            limits: ServerLimits::default(),
         };
         let srv = RendezvousServer::bind_with_options(
             "127.0.0.1:0",
@@ -1139,6 +1198,8 @@ mod tests {
             public_addr: None,
             key: key.into(),
             capacity: 8,
+            tunnel_idle_secs: 0,
+            tunnel_max_mb: 0,
         })
         .unwrap()
     }

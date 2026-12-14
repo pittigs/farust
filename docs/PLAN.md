@@ -20157,3 +20157,429 @@ queue-flood and late-peer cases above. Product change: the rendezvous report hol
 Left: a real client that leaves the queue and rejoins from a new connection within
 milliseconds can still be refused "already queued" (same cross-connection ordering; human
 re-queueing is far slower, so left as is).
+
+## Roadmap — Phases 262–279: a clean interface, team play II, a deeper AI, a hard and fast backend (planned 2026-12-14)
+
+The owner after playing rules 44 (2026-12-14): team sharing "is much better but needs a better
+UI"; the frosted finish "looks cool" but the interface should be "clean, like on macOS"; plan
+further on AI and UI; "the backend has to be hardened more and be more performant".
+
+"Backend" is read here as both the servers (rendezvous, relay, matchmaking) and the engine
+core under the game (sim, netcode). Arc AP covers the servers, Arc AQ the core.
+
+### What was seen today (2026-12-14), the reasons behind the phases
+
+- **HUD.** Phase 261's three finishes differ only in border colour and a top line; the fills
+  are 85–87 % opaque and there is no blur. The dock, minimap, score table and graph each have
+  their own look (caps headings, heavy outlines, multi-colour tiles, a debug-style graph).
+- **Team panel.** Phase 260 put gifts, asks and unit hand-over into the Phase 195 slider
+  panel: it works, but it is a menu to open, three lines per ally, with sliders, quick
+  buttons and keys all at once. Nothing is visible without opening it.
+- **Server.** One OS thread per connection with no cap on connections (`rendezvous.rs`,
+  accept loop). Only lobby creation is rate limited per address. The server must be the same
+  build as the players, so every rules bump breaks multiplayer until someone redeploys (it
+  ran rules 39 against a rules 44 game today). Port 15050 does not answer over IPv6 on the
+  host while the name has an IPv6 record: every connect waits about 4 s. The default server
+  in the game is `127.0.0.1:15050`.
+- **Flak.** A render bug lived through four weapon-fire phases because the snapshot scenes
+  only had ground targets. Looks need scenes for every kind of shot.
+
+### Arc AM — A clean interface (UI)
+
+Design rule for the arc: quiet surfaces, one accent colour, few lines, sentence case, the
+same spacing and corner radius everywhere, and content first. Nothing is copied from another
+product; "like macOS" names the feel (calm, consistent, translucent where it helps reading).
+
+#### Phase 262 — Clean: the design language, shown before it is built (planned; mockups and tokens)
+- One token file for the Clean theme: spacing on a 4 px grid, two corner radii, three text
+  sizes and two weights, a neutral surface scale, one accent, state colours, shadow and blur
+  levels. Light and dark.
+- Mockups of five screens in `docs/ui-mockups/` (in-match HUD, team panel, main menu,
+  options, lobby), each beside today's screen. The owner picks before anything spreads.
+- Exit: the owner has picked; the tokens load as theme `clean`; an audit counts literal
+  colours and sizes in `hud.rs` and `menu/` that bypass tokens (the number to bring to 0).
+
+#### Phase 263 — Real translucency: blur behind panels (planned; render)
+- A backdrop blur pass for panels (downsampled, two-pass), with a tint and a hairline edge;
+  solid fallback at LOW and on adapters without the features (Phase "shader backend
+  compatibility" table).
+- `hud_finish` keeps `frosted-ice` as an option; Clean becomes the default finish.
+- Exit: text contrast at least 4.5 : 1 over the brightest and darkest map in the bench set;
+  cost at most 0.3 ms at 1080p on the reference machine; perf gate passes; stills before and
+  after.
+
+#### Phase 264 — The in-match HUD in Clean (planned; UI)
+- Top bar, dock, minimap frame, selection and unit view, score table and graphs redrawn from
+  the tokens; one icon style (line weight, size, one tint, colour only for state); tooltips
+  and the status line in the same type scale.
+- Exit: token audit at 0 for the HUD; the Phase 142 / 172 layout tests and the focus audit
+  pass; 1×–2× scale and 1280×720 to 4K stills; the owner's play check.
+
+#### Phase 265 — Menus, lobby and options in Clean (planned; UI)
+- Options as a sidebar with search; switches, sliders and lists from one widget set (Phase
+  170 kit, restyled); lobby and skirmish setup with the same list and card patterns; the
+  network page shows server state (reachable, version match) instead of raw fields only.
+- Exit: token audit at 0 for `menu/`; every screen reachable by keyboard and pad; the owner's
+  menu check.
+
+#### Phase 266 — Team panel II (planned; UI, no rules change expected)
+- An ally strip that is always visible in team games: per ally colour, name, a mass and an
+  energy bar, a mark when they stall and a badge when they ask.
+- Click an ally: a small popover with give mass / give energy (amounts as chips sized from
+  what they lack and what the viewer can spare), give selected units, and the standing share
+  as one control. The Phase 195 slider panel stays behind "more".
+- Asks and gifts arrive as notifications with a one-click answer; an ask can carry a ping on
+  the map.
+- Decisions carried over from Phase 260 for the owner: sound or chat line on an AI ask; what
+  happens to a defeated ally's units by default.
+- Exit: a gift to a stalling ally takes at most two clicks from the main view (today: open
+  panel, find row, click); usability stills; lockstep tests for every path; observers and
+  replays show the strip read-only.
+
+#### Phase 267 — One notification system (planned; UI)
+- Asks, gifts received, ally under attack, commander in danger, build done and network
+  state through one queue with priorities, a history, and per-kind sound; replaces the
+  scattered status lines.
+- Exit: no event class draws its own banner any more; the history lists the last 50; the
+  owner's play check.
+
+#### Phase 268 — Clean sign-off sweep (planned; UI)
+- Colour-blind sets, text scale, reduced motion, the focus audit and the controller pass on
+  every Clean screen; Classic stays exactly as it is.
+- Exit: `farust signoff check` rows for the arc closed or with the owner.
+
+### Arc AN — Team play and the AI as a team mate
+
+#### Phase 269 — The AI as a team mate (planned; AI only; after 250, with 233)
+- The AI lends units and engineers where an ally's need is higher than its own (Phase 260
+  left this out), answers pings (help here, attack here), says what it is doing in a short
+  line, and splits roles with allies from the need model (who takes air, who holds the
+  front) instead of every AI doing the same.
+- Exit: in 2v2 with one human-scripted ally under attack, the AI ally arrives in time in at
+  least 70 % of seeds; team win rate against `pre269:` teams at least 50 %; nothing on a
+  timer or a fixed share.
+
+#### Phase 270 — An AI that reads the player over a game (planned; AI only; after 251, 231)
+- Within one game: the need model tracks which of its attacks paid and which were stopped
+  by what, and moves mass accordingly (a failed air raid against flak lowers air, a base
+  with no anti-air raises it). Fog-honest.
+- Exit: against a scripted player who switches plan at minute 12, the AI's mix has followed
+  within four minutes in at least 80 % of seeds.
+
+#### Phase 271 — A standing AI league (planned; tooling)
+- A nightly table: every level against every other and against the `preNNN:` contestants on
+  the map pool, with the response tests of Phase 250; a drop in strength or a response test
+  that flips direction fails the run.
+- Exit: the table is in the repository's reports and a seeded regression (a deliberately
+  worse weight set) is caught.
+
+### Arc AO — Looks that are checked for every kind of shot
+
+#### Phase 272 — Weapon-fire scenes for air, sea and mixed targets (done 2026-12-14, branch `t3/phase-272-fire-scenes`; render tooling only, no rules change; awaits the owner's look check and decisions)
+- Background: the owner's "T2 flak is shooting blobs" report (`f57b3dce`) fixed three render
+  faults that had lived through four weapon-fire phases because the snapshot scenes only
+  had ground targets. This phase gives every kind of shot the sim can fire a scene, checks
+  that no weapon is left without one, and looks at the result per faction.
+
+**Scenes** (`farust weapon-fire snapshot --scene KIND`, plus the older `--air` / `--water`
+and `weapon-fire bomb-snapshot`; all in `src/weapon_fire.rs`, scenes hold units with the
+bench hooks and never change sim rules):
+- `ground` (direct fire and beams at a held tank), `air` / `air-to-air` (held interceptor),
+  `air-to-ground` (aircraft at a held tank), `artillery` and `missile` (held tank, arcing
+  shell / tracking missile), `ship` and `torpedo` (held frigate on open water),
+  `depth-charge` (held submarine on open water), `shield` (held tank under the target
+  army's shield generator), `missile-defence` (the faction's tactical-missile launcher
+  fires at held tanks while the listed defences stand over them and intercept), and
+  `bomb-snapshot` (a bombing pass per bomber). The sea scenes find their own open water
+  unless `--centre` says otherwise.
+- Contact sheets: one per faction under `docs/phase272/` (`uef.png`, `cybran.png`,
+  `aeon.png`, `seraphim.png`, `bloom.png`, `lattice.png`, `rustborn.png`), each a stack of
+  the scene strips at `--distance 45 --pitch 0.5 --size 700x500 --frames 4`, downscaled to
+  960 px wide. The four FA factions' sheets come from the owner's install; the three
+  content factions (Bloom, Lattice, Rustborn) need `FARUST_MODS=$PWD/content/farust-content`.
+
+**Coverage** (`farust weapon-fire coverage [--check] [--out FILE]`, new): every weapon
+(unit, slot, shot kind) the sim can fire for the seven factions, classified from the sim's
+own fire model (bomb, tactical missile, artillery, beam, depth charge, torpedo, the rest
+from domain and target flags; missile defence from the intercept flags), each with the
+scene that shows it. A weapon with no scene is a finding and `--check` fails, so it can
+run in CI on machines that have the data. Shot kinds across the seven factions: 102 direct
+fire, 82 anti-air, 58 air-to-air, 44 torpedo, 37 ship guns, 26 air-to-ground, 23 beams,
+19 artillery, 17 bombs, 13 tactical missiles, 11 missile defences, 1 depth charge
+(Aeon UAS0201), 1 kamikaze.
+
+| faction | weapons with a scene / total |
+| --- | --- |
+| UEF | 93 / 93 |
+| Cybran | 90 / 90 |
+| Aeon | 77 / 77 |
+| Seraphim | 71 / 71 |
+| Bloom | 38 / 38 |
+| Lattice | 34 / 34 |
+| Rustborn | 31 / 31 |
+| **total** | **434 / 434** |
+
+**Faults found by looking at every sheet** (most visible first):
+1. *Shield scene showed no bubble (fixed, scene staging).* A spawned shield generator
+   never raised its bubble in the scene: its upkeep draws on the army's economy, and the
+   bare scene armies have neither stores nor income. Staging alone (topped-up stores) was
+   not enough; the scene now also spawns power and storage for both armies out of view,
+   the same staging as the Phase 220 shield bench. Where the code is:
+   `src/weapon_fire.rs`, `fire_line_scene` and `cmd_snapshot`. Re-rendered: the bubble is
+   up over the target on every faction's shield row.
+2. *Aircraft at the top edge of the air scenes (fixed, scene staging).* The camera centre
+   sat on the ground while the held aircraft fly about 18 m up, so interceptors and their
+   targets hung at the top edge and their fire was a dot at the frame edge. Air scenes now
+   raise the camera centre by 9 m. Where the code is: `src/weapon_fire.rs`, `cmd_snapshot`.
+   Re-rendered: aircraft and their shots are in frame.
+3. *Content-faction beams are a thick solid pillar of light (open, decision).* The Bloom
+   Lancer Beetle and the Rustborn Junk Golem fire a bright white-green column, far thicker
+   and brighter than any FA beam on the same sheets (Seraphim's beam is a thin blue line).
+   Content units keep their own looks (`per_weapon_fx` is FA-only, `src/effects.rs`), so
+   there is no FA reference to measure against; the owner decides whether the pillar is the
+   intended content look or should be thinned. Sign-off row `p272-content-beam`.
+4. *UEF destroyer fires with a ship-length white glow (open, look check).* In the UEF ship
+   strip (UES0103 / UES0202 at a held frigate) one frame shows an elongated white cloud
+   about a ship's length beside the firing destroyer, before the shells are in the air. It
+   may be the gauss muzzle flash plus torpedo splash at FA scale or an oversized muzzle
+   effect; it needs the owner's eye against FA. Sign-off row `p272-uef-ship-glow`.
+5. *Missile defence does not launch in its scene yet (open).* The missile-defence
+   strips show the launcher, the tanks and the defence, but no missile and no
+   interception, even with a 250-tick warmup. The scene now tops up both armies, spawns
+   power and storage out of view, and re-issues a launch order at the held target every
+   tick (a tactical launcher fires only on `Command::LaunchMissile`, and only once it has
+   built a missile); no launch was observed in the strips all the same. What is missing
+   is the next step of staging or a sim-side answer to why the silo does not fire here;
+   it is not a renderer fault (nothing is drawn wrong, nothing is drawn). Sign-off row
+   `p272-missile-defence`.
+6. *Outer pairs at the frame edge (open, minor).* With four shooters the firing line is
+   42 m wide, so at distance 45 the outer pairs sit at the frame edges and one Seraphim
+   beam's target is just out of frame at the bottom. The shots themselves land where they
+   should; a `--distance 55` run frames the whole line. No code change proposed.
+7. *Lattice shots are barely visible at this zoom (open, look check).* Lattice drones are
+   small and their shots thin pale lines; on the Lattice sheet several rows show the units
+   and the target rings but little fire. This may be the faction's intended faint look or
+   too faint to read in play. Sign-off row `p272-lattice-faint`.
+8. *Lattice bomber drops nothing in the bomb scene (open, known mechanic).* The Lattice
+   sheet has no bomb row: `bomb-snapshot` with `LATTICE_PULSE_BOMBER` reports "no bomb
+   released in 40 s". Lattice bombers cannot bomb outside their faction field (Phase 259
+   found the same for the AI; its sign-off row `p259-ai-bomber-damage` already asks the
+   owner to decide the field rule), and the bomb scene stages no field. The other six
+   bombers drop on the target. No new row: this is the Phase 259 decision.
+
+What was checked and found right: shells and missiles fly from the unit toward the held
+target at the target's height (air rows included, after fault 2); no shell is drawn as a
+metres-wide ball (the Aeon ground row shows FA-scale teardrop shells with trails, compare
+`f57b3dce`); ship guns fire across the water at the frigate with splashes at the target;
+Seraphim's beam is thin and ends on its target; bombers drop on the target in the bomb
+rows. Turret and barrel aim could not be judged at this zoom beyond "shots leave toward
+the target"; no shot was seen leaving from a unit's centre or toward empty ground.
+
+**Checks.** `farust sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2` (presentation
+and tooling only; `RULES_VERSION` untouched). `farust weapon-fire coverage --check` green
+(434 / 434) on this machine with the install and the content package enabled.
+
+### Arc AP — Servers: hard to break, cheap to run
+
+Measure first, as always: Phase 273 produces the numbers the other phases are judged by.
+
+#### Phase 273 — Threat model and load numbers (planned; audit, no behaviour change)
+- `docs/THREAT-MODEL.md`: every message a stranger can send to the rendezvous, relay, replay
+  store, mod index and matchmaking; for each its size limit, rate limit, memory held, and
+  what a hostile sender can make the server do. Same for what a hostile server or peer can
+  send a client.
+- Load numbers on the 512 MiB container: idle connections until refusal or memory cap, slow
+  senders, lobby and queue churn, relay throughput and added latency (p50, p95), replay and
+  mod upload floods, UDP reflection size (bytes out per byte in).
+- Fuzz coverage per message decoder (which have a target, how long they ran).
+- Exit: the table, the numbers and a ranked list of findings; nothing fixed in this phase.
+
+#### Phase 274 — Hardening I: connections and limits (planned; server, protocol bump if needed)
+- A cap on connections in total and per address, bounded worker pool instead of a thread per
+  connection, handshake and idle timeouts on every path, a rate limit for every message
+  class (not only lobby creation), bounded memory per client, UDP replies never larger than
+  the request before a cookie round trip.
+- IPv6 that works on the host or is not announced; the client tries IPv4 and IPv6 side by
+  side instead of waiting for one to time out.
+- Exit: every "high" finding of Phase 273 closed; 10 000 idle connections and a slow-sender
+  flood leave real lobbies working within 512 MiB; connect time through the name under
+  300 ms.
+
+#### Phase 275 — Hardening II: identity, data and the container (planned; server)
+- Server identity the client can verify, encrypted control channel, session tokens that
+  expire; admin token rotation and an audit log for admin actions.
+- Atomic writes and recovery from a damaged ratings, replay or mod file; backups with a
+  restore test.
+- Container: read-only file system, no capabilities, non-root (already), limits and health
+  check in the compose file; a dependency audit in CI.
+- Exit: a restore from backup is rehearsed; a tampered server is refused by the client; a
+  killed container mid-write loses at most the write in flight.
+
+#### Phase 276 — One server for every version (planned; server and client)
+- The rendezvous no longer has to be the players' build: a lobby carries its rules and
+  protocol version and the server only brings like to like; the server refuses clearly when
+  it is too old for something, with the reason shown in the network page.
+- The game ships with the public server as its default and a fallback list; the address is
+  not typed by players.
+- Exit: a rules bump needs no redeploy for unranked play; two different game versions use
+  the server at the same time without meeting each other; a fresh install reaches the
+  server with no setting changed.
+
+#### Phase 277 — Server performance (planned; server)
+- From Phase 273's profile: the relay path without copies, matchmaking and lobby listing
+  without scans under a global lock, metrics that cost nothing when not scraped.
+- Exit: 1 000 concurrent lobbies and 200 relayed matches on one core within 512 MiB; relay
+  added latency p95 at most 2 ms on loopback; numbers before and after in the PLAN.
+
+#### Phase 278 — Deploy and watch (planned; operations; the owner's go for each outward step)
+- One command (and a CI job) that builds the image, deploys it and checks the version;
+  staged so running lobbies finish; alerts on the metrics that matter (refusals, memory,
+  relay errors); the Phase 245 hosted container is the target.
+- Exit: a deploy drops no running match; a deliberate fault raises an alert.
+
+### Arc AQ — The engine core: never falls over, stays fast
+
+#### Phase 279 — Core robustness and speed (planned; sim and netcode; no rules change intended)
+- Robustness: fuzz every command and network decoder to a fixed budget in CI; a hostile peer
+  cannot crash, stall or desync others (a list of what was tried); desync is detected within
+  a turn, reported with the first differing system, and the match offers a resync or a clean
+  end; saves and replays from older rules open or say why not.
+- Speed: budgets for the sim tick at 8 armies × 1 000 units, for AI think time (with Phase
+  236), path requests and memory; the top five costs from a profile of a long 4v4 fixed or
+  written down; turn time and bandwidth per player in an 8-player match measured and cut.
+- Exit: zero crashes in the fuzz budget; the hostile-peer list all "held"; the sim tick
+  budget met on the reference machine and the Windows-on-ARM laptop; sim hash unchanged.
+
+### Order
+
+1. **Now running:** Phase 250, then the rest of Arc AK one at a time (255, 251, 258, 252,
+   253, 257, 254). These all rewrite the same AI files, so nothing else touches the AI
+   meanwhile.
+2. **In parallel with the AI arc** (different files): 262 (mockups for the owner's pick),
+   then 263 → 264 → 266 → 265 → 267 → 268; and 273 (audit), then 274 → 276 → 275 → 277 → 278.
+3. **After Arc AK:** 269, 270 (with 231 and 233), 271.
+4. **Any time, small:** 272. **After 236 and 247:** 279's speed half; its robustness half can
+   start with 273.
+
+Phases 229–236 (AI), 222–226 (rules sweeps), 237–239 (balance) and 240–249 (platforms and
+release) keep their place in the 210–249 roadmap.
+
+## Phase 273 — Threat model and load numbers (done 2026-12-14; audit, no behaviour change)
+
+Full results in `docs/THREAT-MODEL.md`. Measured on loopback servers started for the audit
+(load average 8–24 on 20 cores; other agents were building and playing AI games, so every
+number is noisy). A new loopback-only probe, `farust server-load-check`, refuses any target
+that does not resolve to a loopback address.
+
+What was measured:
+
+- Server-info latency on an idle server: p50 20.09 ms — the accept loop's 20 ms poll sleep.
+- Idle connections: 6 000 held at 35.4 MiB RSS with queries still answered; 28 225 held at
+  211 MiB RSS, stopped by the client's ephemeral ports, not by the server. The 512 MiB point
+  was not reached from one client.
+- Slow senders: 1 000 connections that send 2 bytes and stop were held without effort; each
+  holds a thread for the 15 s first-frame timeout.
+- Lobby churn: 300/300 register-and-close in 6.03 s at a raised limit; at the default limit
+  10 pass and the rest are refused. Queue churn: 300/300 in 6.04 s; at the default limit
+  30/30 still pass because the queue limit is per name and each probe used a fresh name.
+- Replay flood: 3 invalid 8 MiB uploads answered in 0.01–0.02 s each, nothing written.
+- UDP: 23 bytes in, 19 bytes out per rendezvous registration datagram (×0.83, no
+  amplification; every datagram still earns a reply and a 60 s map entry).
+- Relay: `relay-bench --matches 10 --ticks 300` — added p50 +0.038 ms, p95 +0.267 ms;
+  80 431 bytes forwarded; all matches ended on the direct hash.
+- Fuzz: `rv.msg`, `rv.frame`, `rv.profile`, `rv.server`, `udp.datagram`, `udp.channel` and
+  `lobby.msg` re-run at 20 000 cases each — 140 233 cases, 0 failures.
+
+Ranked findings, in short (details, locations and fix directions in `docs/THREAT-MODEL.md`;
+nothing is fixed in this phase):
+
+- **High:** no connection cap and one thread per connection on the rendezvous; broadcast
+  buffering can reach 64 × 96 MiB; the in-rendezvous relay splice has no tunnel, idle or
+  byte limit; most message classes have no rate limit, and replay and mod quotas cap disk
+  but not the parse CPU spent under a global lock.
+- **Medium:** host control and queue sessions have no idle limit; the 15 s first-frame
+  timeout applies to every message class; invite codes and room tokens come from a
+  time-based generator while relay secrets already use OS randomness; global locks are held
+  across parse and disk work; per-name rate limits fall to fresh names; UDP client
+  registrations have no map cap; list and query replies are large for tiny requests.
+- **Low:** the 20 ms accept poll taxes every one-shot request; admin requests (loopback
+  only) have no attempt limit; the known build-coupling and IPv6 points stay with Phase 276.
+  `docs/RENDEZVOUS-DATA.md` also says replays are deleted oldest-first past the quota while
+  the code refuses the upload — one of them needs correcting.
+
+Open points: the 512 MiB idle point needs more client addresses than one loopback client
+has ports; valid replay and mod upload fill rates were not measured (invalid uploads were);
+relay bulk throughput has no byte limit to measure against; no remote host was contacted.
+
+## Phase 274 — Hardening I: connections and limits (done 2026-12-14; server and client, no protocol or rules change)
+
+Implements the high findings of Phase 273 in the audit's order, plus the cheap medium
+findings. No wire change: rules 44 / protocol 35 clients and servers interoperate with the
+new build. Every limit is a flag and a `FR_*` variable (see `docs/SELF-HOSTING.md`), every
+refusal is counted on the metrics endpoint and answered with a plain error.
+
+What changed:
+
+- **Finding 1 (closed):** the rendezvous admits at most 1024 connections in total and 512
+  per address (defaults); over the cap the socket is dropped at accept, before a thread or
+  buffer exists, and handler threads (512 KiB stacks, released by a drop guard) exist only
+  for admitted connections — a bounded design instead of one unbounded thread per accept.
+  The accept loop is blocking now; `shutdown` wakes it with a throwaway connection, so the
+  20 ms poll latency is gone.
+- **Finding 2 (closed):** broadcast buffering has a shared global budget of 192 MiB with a
+  32 MiB per-broadcast cap below it (was 64 × 96 MiB ≈ 6 GiB). Bytes are accounted on one
+  shared counter and released when a broadcast is dropped.
+- **Finding 3 (closed):** the in-rendezvous splice caps concurrent tunnels (256), closes a
+  tunnel that moves no byte for 120 s (the timeout is per read, so moving traffic is never
+  cut), and closes a tunnel after 256 MiB in total, with per-tunnel byte accounting shared
+  by both directions. The relay node takes the same idle and byte limits on top of its
+  existing tunnel capacity. Refusals and limit-ends are counted in metrics.
+- **Finding 4 (closed):** every first-message class has a per-address rate limit (lookups
+  and server info 1200/min, replay uploads 30/min, mod publishes 20/min, broadcast opens
+  60/min, most others 300–600/min, queue joins 600/min per address on top of the per-name
+  limit, so fresh names cannot walk around it — finding 9 paired). The check runs before
+  any parse, disk work or lock, and the replay parse itself now runs outside the store
+  lock, which is held only for the quota check and the write.
+- **Medium, cheap (done):** the first frame has 5 s per read instead of 15 s for every
+  class (finding 6); a host control stream silent for 90 s gives its room up (finding 5 —
+  the queue keeps its server-pushed status, so a half-open queue client is ended by the
+  failed write, and no client-message idle rule was added there because a waiting player
+  legitimately sends nothing); the UDP client map is capped at 4096 entries (finding 10);
+  the 20 ms accept poll is removed (finding 12); `docs/RENDEZVOUS-DATA.md` now says uploads
+  are refused past the quota, matching the code.
+- **Client:** `connect_with_timeout`, the lobby `connect_any` and the UDP channel connect
+  now try every resolved address side by side with a 250 ms stagger; the first success
+  wins and the total wait is unchanged.
+
+Defaults and why: a player holds a handful of connections, so 512 per address covers a
+whole venue behind one NAT; 200 tournament lobbies need 200 host control streams, far
+under the 1024 total; the 192 MiB broadcast budget plus a few MiB per thousand
+connections fits the 512 MiB container with room for the stores.
+
+Before / after (`farust server-load-check` against a server started on 127.0.0.1 for the
+run; the machine was very busy — load average 30–40 on 20 cores from other agents' builds
+and AI games — so read the numbers as noisy; the info and relay runs were repeated):
+
+| Test | Phase 273 (before) | Phase 274 (after) |
+| --- | --- | --- |
+| Server-info latency, idle | p50 20.09 ms, p95 20.30 ms (accept poll) | p50 0.77–0.90 ms, p95 2.4–30.6 ms (3 runs; the 30 ms run was under load 40) |
+| Idle connections | 28 225 held, RSS 211 MiB, server never refused | 2000 opened from one address: 752 refused at the cap (`connections_refused_total`), RSS flat (3.6–3.7 MiB during the probe, about 31 MiB after churn), info answered in 2.5 ms during the flood |
+| Slow senders | 1000 held, info 2.2 ms, each holds a thread 15 s | 500 held, info answered (69 ms once under load 40); first frame now times out after 5 s per read |
+| Lobby / queue churn | 300 ok in about 6 s each | 200 ok in 0.39 s / 0.28 s (includes the removed accept poll) |
+| Replay upload flood | 3 × 8 MiB invalid, 0.01–0.02 s each | 3 × 8 MiB invalid, 0.02–0.07 s each, nothing written |
+| Relay added latency | p50 +0.038 ms, p95 +0.267 ms | run 1: p50 +0.052 ms, p95 +2.570 ms; run 2: p50 −0.033 ms, p95 −1.517 ms (relayed faster than direct — noise dominates; not worse) |
+| Connect through a name with a dead first address | about 4 s (sequential timeout; public-server observation) | under 300 ms by construction and test (250 ms stagger; the local unit test uses a refused loopback address — a silently dropping address could not be simulated on this machine without firewall rights, and no other machine may be contacted) |
+
+Tests: new tests cover the connection cap (refused at the cap, real lookups answer after
+the flood drains), the per-address class limit (a lookup flood is refused and counted),
+the shared broadcast budget (two broadcasts together stay under it), the tunnel byte cap
+(a splice over budget ends), and the side-by-side connect (a dead first address is skipped
+in under 300 ms).
+
+Also done: finding 7 — invite codes and room tokens now come from the OS random source
+(the relay secrets' reader), not from the clock-based mixer alone.
+
+Left for later phases: the rest of finding 8 (mod publish decode still under the mod
+lock; the rate and quota check now runs before it), finding 11 (reply page sizes),
+finding 14 (admin attempt counting), and finding 13 / IPv6 announcements (Phase 276).
+Nothing here needed a wire change, so nothing is owed to Phase 275/276 on that account.
