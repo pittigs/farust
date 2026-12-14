@@ -171,6 +171,7 @@ mod scmap;
 #[cfg(test)]
 mod seabed209_tests;
 mod selfhost;
+mod server_load;
 mod settings;
 mod settings_migrate;
 mod sha256;
@@ -377,6 +378,7 @@ pub const USAGE: &[&str] = &[
     "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
     "  farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30] [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]   (Phase 200: loopback round trips vs the turn time of the status line)",
     "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process | --rendezvous ADDR --relay-metrics ADDR] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
+    "  farust server-load-check --addr 127.0.0.1:PORT [--pid PID] [--idle N] [--slow N] [--churn N] [--flood N]   (Phase 273: loopback-only load probe; refuses non-loopback targets)",
     "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
@@ -489,6 +491,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "healthcheck" => selfhost::cmd_healthcheck(args),
         "server-info" => selfhost::cmd_server_info(args),
         "relay-bench" => relay_bench::cmd_relay_bench(args),
+        "server-load-check" => server_load::cmd_server_load_check(args),
         "net-ping-check" => net::cmd_net_ping_check(args),
         "ai-arena" => cmd_ai_arena(args),
         "team-share-bench" => team_share_bench::cmd(args),

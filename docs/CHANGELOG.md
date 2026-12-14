@@ -10,6 +10,10 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v44 — current (protocol v35, replay header v11, save v3, settings schema 20)
 
+- **Phase 273: threat model and load numbers** (audit; no behaviour change). New tool:
+  `farust server-load-check --addr 127.0.0.1:PORT` measures idle and slow connections, lobby
+  and queue churn, replay upload floods and UDP reply size against a local server, and
+  refuses any non-loopback target. Findings and numbers in `docs/THREAT-MODEL.md`.
 - **Phase 259: bombs fall like bombs** (rules bump; replays of rules 43 play in the archived
   build `50b8728`).
   - Bombs leave the bomber at its height, keep its speed and fall under FA gravity onto the
