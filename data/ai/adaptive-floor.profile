@@ -43,3 +43,5 @@ tech_afford = 0
 # gained in that phase.
 power_site = 0
 power_t1_cap = 0
+# Phase 205: frozen — without the air war the `normal` base gained in that phase.
+air_war = 0

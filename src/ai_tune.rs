@@ -39,6 +39,8 @@ pub enum Kind {
     /// Phase 204: `pre204:<contestant>` — that contestant without Phase 204's power
     /// changes (its pre-change self; menu level names play as in the matrix).
     Pre204(Box<Contestant>),
+    /// Phase 205: `pre205:<contestant>` — that contestant without Phase 205's air war.
+    Pre205(Box<Contestant>),
 }
 
 impl Contestant {
@@ -54,6 +56,10 @@ impl Contestant {
     /// (`plan/<name>`, or `plan/<faction>/<name>` for that faction's exact template —
     /// the form `ai-tune --start` optimises), or the path of a profile file.
     pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Some(rest) = spec.strip_prefix("pre205:") {
+            let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Pre205(Box::new(inner)) });
+        }
         if let Some(rest) = spec.strip_prefix("pre204:") {
             let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
             return Ok(Self { name: spec.to_string(), kind: Kind::Pre204(Box::new(inner)) });
@@ -92,6 +98,7 @@ impl Contestant {
             Kind::Plan(name) => crate::skirmish_ai::strategy_template("uef", name)
                 .map_or_else(|| Profile::of(Difficulty::Hard), |t| t.profile),
             Kind::Pre204(c) => c.profile().before_phase204(),
+            Kind::Pre205(c) => c.profile().before_phase205(),
         }
     }
 
@@ -104,6 +111,7 @@ impl Contestant {
                 .with_plan(name)
                 .unwrap_or_else(|_| ScriptedAi::with_difficulty(army, Difficulty::Hard)),
             Kind::Pre204(c) => c.ai(army).before_phase204(),
+            Kind::Pre205(c) => c.ai(army).before_phase205(),
         }
     }
 }
@@ -912,6 +920,10 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     if args.get(2).is_some_and(|a| a == "matrix") {
         // Phase 228: every AI level against every other, keyed by RULES_VERSION.
         return crate::ai_matrix::cmd(args, options);
+    }
+    if args.get(2).is_some_and(|a| a == "air") {
+        // Phase 205: the air war probe.
+        return crate::skirmish_ai::air_probe::cmd(args, options);
     }
     if args.get(2).is_some_and(|a| a == "power") {
         // Phase 196: the energy tech-up probe.
