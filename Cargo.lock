@@ -427,6 +427,7 @@ dependencies = [
  "bytemuck",
  "embed-resource",
  "lewton",
+ "naga",
  "png",
  "pollster",
  "steamworks",

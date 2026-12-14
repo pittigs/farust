@@ -29,6 +29,11 @@ wgpu = { version = "24", features = ["counters"] }
 winit = "0.30"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[dev-dependencies]
+# Shader backend compatibility test (`shader_compat`): the naga wgpu 24 uses, with every writer
+# wgpu may pick (SPIR-V, HLSL, MSL, GLSL), so all of them are checked on any host OS.
+naga = { version = "=24.0.0", features = ["wgsl-in", "spv-out", "hlsl-out", "msl-out", "glsl-out"] }
+
 [lints.clippy]
 # Index loops over several parallel arrays read clearer than zipped iterators; clippy 1.100
 # widened this lint to loops that also index other arrays, which CI (latest stable) rejects.

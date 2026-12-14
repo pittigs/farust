@@ -306,7 +306,7 @@ pub(crate) struct GpuMeshTemplate {
     pub alpha_cutout: bool,
 }
 
-const SHADER_WGSL: &str = r#"
+pub(crate) const SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -387,7 +387,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
 }
 "#;
 
-const SKY_SHADER_WGSL: &str = r#"
+pub(crate) const SKY_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -684,7 +684,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const WATER_SHADER_WGSL: &str = r#"
+pub(crate) const WATER_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -985,7 +985,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
 }
 "#;
 
-const HUD_SHADER_WGSL: &str = r#"
+pub(crate) const HUD_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1115,7 +1115,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const SHIELD_SHADER_WGSL: &str = r#"
+pub(crate) const SHIELD_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1199,7 +1199,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const VFX_SHADER_WGSL: &str = r#"
+pub(crate) const VFX_SHADER_WGSL: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
     shadow_view_proj: mat4x4<f32>,
@@ -1381,7 +1381,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const BLOOM_SHADER_WGSL: &str = r#"
+pub(crate) const BLOOM_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>,
     params1: vec4<f32>,
@@ -1483,7 +1483,7 @@ fn fs_upsample(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const TONEMAP_SHADER_WGSL: &str = r#"
+pub(crate) const TONEMAP_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>, // exposure, bloom_strength, inv_gamma, direct_encode_srgb
     params1: vec4<f32>, // threshold, knee, fxaa_decode_srgb, 0
@@ -1550,7 +1550,7 @@ fn fs_tonemap_fxaa_prep(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const FXAA_SHADER_WGSL: &str = r#"
+pub(crate) const FXAA_SHADER_WGSL: &str = r#"
 struct PostUniforms {
     params0: vec4<f32>,
     params1: vec4<f32>, // z = 1.0 when target_format is sRGB (convert sRGB -> linear)
