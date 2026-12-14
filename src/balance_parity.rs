@@ -884,6 +884,11 @@ pub fn measure_duel(cat: &Catalog, a: &str, b: &str, d: f64) -> Option<(String, 
     let pb = (pa.0 + milli(d), pa.1);
     let ia = w.spawn_unit(0, a, pa)?;
     let ib = w.spawn_unit(1, b, pb)?;
+    // Phase 259: a held bomber has no speed to throw its bombs with; on the bench its
+    // strings fall on the target (cycle × damage, as before rules 44).
+    if [a, b].iter().any(|id| cat.get(id).is_some_and(|t| t.weapons.iter().any(|w| w.fire.bomb.is_some()))) {
+        w.bench_exact_aim(true);
+    }
     w.rebuild_spatial();
     let t0 = w.tick();
     for _ in 0..18_000 {

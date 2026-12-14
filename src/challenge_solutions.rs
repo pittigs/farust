@@ -581,7 +581,7 @@ impl Solver for Overcharger {
 }
 
 /// `strike_package`: swing wide around the anti-air belt, then two bombers per generator
-/// from the south-east; between passes they regroup out of reach.
+/// from the south-east; each peels off south-east after its drop and regroups out of reach.
 #[derive(Default)]
 struct StrikePackage {
     staged: bool,
@@ -612,6 +612,13 @@ impl Solver for StrikePackage {
         let mut out = Vec::new();
         for (k, id) in ids.iter().enumerate() {
             let Some(b) = w.unit(*id) else { continue };
+            // Phase 259: bombs fall from overhead, so a bomber that has dropped peels off
+            // south-east at once instead of flying on into the anti-air belt.
+            let dropped = b.weapons.iter().any(|wp| wp.cooldown > 0);
+            if dropped && matches!(b.orders.front(), Some(crate::skirmish::UnitOrder::Attack(_))) {
+                out.push(Command::Move { units: vec![*id], x: 470 * U, y: 480 * U, queue: false });
+                continue;
+            }
             if !b.orders.is_empty() {
                 continue;
             }

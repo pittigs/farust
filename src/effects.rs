@@ -828,6 +828,9 @@ struct LuaClassFx {
     proj_beam: Vec<String>,
     /// Phase 181: `FxTrailScale = <f32>` multiplier (`0.0` = unset / inherit).
     trail_scale: f32,
+    /// Phase 259: `FxLandHitScale = <f32>` (`0.0` = unset / inherit): the scale FA spawns the
+    /// land impact emitters at (`Projectile.lua` `CreateImpactEffects`, default 1).
+    land_hit_scale: f32,
     direct_bp_muzzle: Vec<String>,
     direct_bp_impact: Vec<String>,
     direct_bp_trails: Vec<String>,
@@ -1129,6 +1132,15 @@ fn extract_fx_fields_from_line(
                 fx.trail_scale = v.clamp(0.2, 4.0);
             }
         }
+        "FxLandHitScale" => {
+            let num = rhs.trim_end_matches(',').trim();
+            if let Ok(v) = num.parse::<f32>()
+                && v.is_finite()
+                && v > 0.0
+            {
+                fx.land_hit_scale = v.clamp(0.05, 10.0);
+            }
+        }
         "BeamType" => {
             if let Some(tail) = rhs.split('.').next_back() {
                 let name: String =
@@ -1238,6 +1250,9 @@ fn resolve_class_fx(start: &str, classes: &HashMap<String, LuaClassFx>) -> LuaCl
         if acc.trail_scale <= 0.0 && c.trail_scale > 0.0 {
             acc.trail_scale = c.trail_scale;
         }
+        if acc.land_hit_scale <= 0.0 && c.land_hit_scale > 0.0 {
+            acc.land_hit_scale = c.land_hit_scale;
+        }
         if acc.direct_bp_muzzle.is_empty() {
             acc.direct_bp_muzzle = c.direct_bp_muzzle.clone();
         }
@@ -1333,6 +1348,8 @@ pub struct WeaponEffectPaths {
     pub proj_beams: Vec<String>,
     /// Phase 181: `FxTrailScale` multiplier (`1.0` default).
     pub trail_scale: f32,
+    /// Phase 259: the projectile script's `FxLandHitScale` (`1.0` default).
+    pub impact_scale: f32,
     pub source: MappingSource,
     /// Phase 215: what FA plays when the shell leaves: `FxMuzzleFlash` (plus a beam's
     /// `FxBeamStartPoint`). Equal to `muzzle` for a weapon without a charge flash.
@@ -1757,6 +1774,7 @@ fn map_weapon(
     let mut beams = Vec::new();
     let mut proj_beams = Vec::new();
     let mut trail_scale = 1.0f32;
+    let mut impact_scale = 1.0f32;
     let mut exact_hit = false;
     let mut flash = Vec::new();
     let mut charge = Vec::new();
@@ -1808,6 +1826,9 @@ fn map_weapon(
         if pscript.trail_scale > 0.0 {
             trail_scale = pscript.trail_scale;
         }
+        if pscript.land_hit_scale > 0.0 {
+            impact_scale = pscript.land_hit_scale;
+        }
         if let Some(ref parent) = pscript.parent {
             let pfx = resolve_class_fx(parent, proj_classes);
             if impact.is_empty() {
@@ -1824,6 +1845,9 @@ fn map_weapon(
             }
             if pscript.trail_scale <= 0.0 && pfx.trail_scale > 0.0 {
                 trail_scale = pfx.trail_scale;
+            }
+            if pscript.land_hit_scale <= 0.0 && pfx.land_hit_scale > 0.0 {
+                impact_scale = pfx.land_hit_scale;
             }
         }
         if !impact.is_empty() || !trails.is_empty() || !poly_trails.is_empty() || !proj_beams.is_empty() {
@@ -1892,6 +1916,7 @@ fn map_weapon(
         beams,
         proj_beams,
         trail_scale,
+        impact_scale,
         source,
         flash,
         charge,
@@ -1949,6 +1974,9 @@ pub struct UnitWeaponFx {
     pub extra_beams: Vec<CompiledBeam>,
     /// Phase 181: `FxTrailScale` multiplier (`1.0` default).
     pub trail_scale: f32,
+    /// Phase 259: FA's land impact scale (`FxLandHitScale`, `1.0` default): bombs burst at
+    /// it.
+    pub impact_scale: f32,
     /// Phase 208: the weapon blueprint's `BeamLifetime` in seconds (`0` = the beam stays on
     /// while the weapon keeps firing, FA `DefaultBeamWeapon` without a lifetime thread).
     pub beam_lifetime: f32,
@@ -1988,6 +2016,7 @@ impl Default for UnitWeaponFx {
             beam: None,
             extra_beams: Vec::new(),
             trail_scale: 1.0,
+            impact_scale: 1.0,
             beam_lifetime: 0.0,
             flash: Vec::new(),
             charge: Vec::new(),
@@ -2832,6 +2861,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
             beam,
             extra_beams,
             trail_scale: m.trail_scale,
+            impact_scale: m.impact_scale,
             beam_lifetime: 0.0,
             flash: Vec::new(),
             charge: Vec::new(),
@@ -4368,6 +4398,32 @@ SDFAireauBolter01 = Class(import('/lua/seraphimprojectiles.lua').SOhCannon) {
         assert_eq!(inherited.proj_beam.len(), 1, "must parse BeamName");
         assert_eq!(inherited.direct_bp_trails.len(), 1, "must parse multi-line FxTrails");
         assert!((inherited.trail_scale - 1.25).abs() < 1e-4, "must parse FxTrailScale");
+    }
+
+    #[test]
+    fn phase259_parses_fx_land_hit_scale_and_inherits_it() {
+        let parent_lua = r#"
+TIFBomb = Class(SinglePolyTrailProjectile) {
+    FxLandHitScale = 0.5,
+}
+"#;
+        let child_lua = r#"
+TIFSmallBomb = Class(import('/lua/terranprojectiles.lua').TIFBomb) {
+}
+"#;
+        let own_lua = r#"
+TIFOwnBomb = Class(import('/lua/terranprojectiles.lua').TIFBomb) {
+    FxLandHitScale = 2,
+}
+"#;
+        let mut classes = HashMap::new();
+        parse_lua_class_fx(parent_lua, &mut classes);
+        let child = parse_projectile_script(child_lua);
+        assert!(child.land_hit_scale <= 0.0, "unset in the child");
+        let inherited = resolve_class_fx(child.parent.as_deref().unwrap(), &classes);
+        assert!((inherited.land_hit_scale - 0.5).abs() < 1e-4, "inherited from the parent");
+        let own = parse_projectile_script(own_lua);
+        assert!((own.land_hit_scale - 2.0).abs() < 1e-4, "the script's own value");
     }
 
     #[test]

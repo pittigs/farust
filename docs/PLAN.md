@@ -18936,16 +18936,163 @@ plateaus; **233** takes an air role per team.
 
 ### Arc AL — Bombs and team play (259–260)
 
-### Phase 259 — Bombs that fall like bombs (planned; rules change; independent of the AI arc)
+### Phase 259 — Bombs that fall like bombs (done 2026-12-14, branch `t3/phase-259-bombs`; rules 43 → 44 (merged after Phase 260, renumbered from 43); awaits the owner's look check and decisions)
 - Report (owner): "sometimes the bombs look off by design".
-- Found: FA bombs have `MuzzleVelocity 0` (they leave the plane with its speed and fall). The
-  blueprint reader takes muzzle velocity 0 as a beam (`src/skirmish.rs`, `beam = … ||
-  muzzle_velocity <= 0`); Phases 208 and 214–216 list this as open for all four factions and
-  only removed the wrongly drawn beam.
-- Work: measure against FA first (release point, fall time, spread of a bomb string, what is
-  drawn); bombs as falling projectiles with the bomb mesh visible; impact effects by FA data;
-  bombing passes checked against FA captures.
-- Exit: a side-by-side strip per faction bomber (Phase 148 harness); the owner's look check.
+- Found (planning): FA bombs have `MuzzleVelocity 0` (they leave the plane with its speed and
+  fall). The blueprint reader took muzzle velocity 0 as a beam; Phases 208 and 214–216 list
+  this as open for all four factions and only removed the wrongly drawn beam.
+
+**Measured first** (`farust weapon-fire bombs [--content DIR] [--out FILE]`, new; FA data read
+through the loaders; bench: bomber 150 m south of a held UEL0201, at full speed, Attack
+order; a second run with the tank crossing the flight line at full speed;
+`docs/balance/phase259_bombs_before.txt` / `…_after.txt`). FA facts per bomber: `Elevation`
+h, `MaxAirspeed` v, fall `sqrt(2h / 4.9)`, throw v × fall, `MuzzleSalvoSize` ×
+`MuzzleSalvoDelay` × v (string), `BombDropThreshold`, damage per bomb (`Damage × DoTPulses +
+InitialDamage`), `DamageRadius`, `MaxRadius`. FA's drop itself (`NeedToComputeBombDrop`) is
+engine code; `defaultweapons.lua` has no bomb logic, so the release rule below is inferred
+from the data, not read.
+
+**What was wrong, per cause** (trunk, rules 42):
+1. *Bombs were mortar shells.* A bomb weapon has splash, so it went through the Phase 29
+   lobbed-shell path: spawned at the bomber's ground position, 14 m/s (muzzle velocity 0),
+   an arc d / 4 high, aimed straight at the target. Drawn from 1.2 m above the ground under
+   the bomber, rising and arcing forward. Release height 0 m for every bomber.
+2. *Released by range, not by the drop.* Released as soon as the target was inside
+   `MaxRadius` and the ±45° arc: 39–45 m away for T1 / T2, 88.8–90 m for T3 and the Ahwassa
+   (FA throws 27–64 m). Fall time 2.7–3.0 s (T1 / T2) and 6.3–6.4 s (strategic).
+3. *Homing.* Every bomb landed exactly on the target's position at release (string spacing
+   0): a still target always took the whole string. T1 bombers reloaded on the approach and
+   dropped twice per pass (UEA0103 360 per pass against FA's 180, Janus 1050 against 300).
+4. *Never hit a moving target.* The shell aimed at where the target was: 0 damage on the
+   crossing tank for every bomber (miss 7–22 m); only the Ahwassa's 20 m radius hit (44 000 in
+   60 s).
+5. *Impacts.* Impact effects came from the shooter's per-unit fx at a radius-derived size
+   (`0.65 r`, 0.6–3.5); a radius ≥ 18 m drew the ACU nuke (the Ahwassa). FA's
+   `FxLandHitScale` (UEF strategic bomb 0.5) was not read.
+
+**Changed (rules 44, `src/skirmish.rs`).**
+- A bomb weapon (winged aircraft, `MuzzleVelocity` 0, not kamikaze; `FireModel.bomb`) is not
+  a beam and not a shell. It releases at the tick the middle of its string comes closest to
+  the target, within `BombDropThreshold` (3 m when the blueprint has none: content bombers)
+  plus the target's radius, with the target led by the fall time (`LeadTarget` weapons).
+- The bomb is a falling projectile (`Projectile.drop_alt`): it keeps the bomber's velocity,
+  falls `sqrt(2h / 4.9)` from the bomber's altitude (h runs to the ground where it lands)
+  and bursts there with the weapon's splash. The rest of a `MuzzleSalvoSize` string drops on
+  the salvo timing along the flight line, target or not (FA drops the whole salvo); a string
+  under way flies straight.
+- Bomb weapons acquire to their drop distance (`bomb_reach`: v × (fall + half the string) +
+  threshold; the Notha's 40.7 m against `MaxRadius` 40).
+- Bomb runs steer for where the target will be when the string lands and break off past it
+  by the reach plus a turn diameter (≤ 10 s), so fast bombers line up another run.
+- Render (`src/render_prep.rs`, `src/effects.rs`): the bomb is drawn from the bomber down
+  the free-fall parabola, nose turning down, with its own mesh / poly-trail and no tracer;
+  it bursts with its own weapon's FA impact emitters at `FxLandHitScale`, never the nuke
+  stand-in.
+- Bench (`bench_exact_aim`, balance-parity duels with a bomber): a held bomber's strings
+  fall on its target, so the Phase 97 rows still measure cycle × damage.
+- Rules bump: `RULES_VERSION` 44, legacy entry rules 43 = `50b8728a` (the Phase 260 merge), balance sample and
+  season `base_rules` 44, golden rules line 43 → 44 (no pin moved: the test catalog has no
+  bomber; `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2` unchanged; perf-budget scene
+  hashes equal trunk's). `tests/ai-matrix/rules-44.txt`. `tests/ai-bands.txt` not re-pinned
+  (every band test passes). Measured on the branch as rules 43, before the merge with Phase 260.
+- Challenge `strike_package`: its scripted solution peels each bomber off south-east after
+  its drop (overflying the target now carries it on into the anti-air belt); gold again.
+
+**Before / after per bomber** (held tank: release height, bomber–target distance at release,
+fall, bombs / spacing, damage of the first pass, passes in 60 s; crossing tank: damage of
+the first pass and in 60 s; FA pass = one string centred on the tank, from the data):
+
+| bomber | FA h / throw / string | FA pass | before: rel h, rel d, fall | before: still pass, p60 | before: crossing pass / 60 s | after: rel h, rel d, fall | after: still pass (b × sp), p60 | after: crossing pass / 60 s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| UEA0103 Scorcher | 18 m / 27.1 m / 5 × 2.0 m | 180 | 0, 40.0, 2.8 s | 360 (6 bombs), 6 | 0 / 0 | 18, 31.0, 2.6 s | 180 (5 × 2.0), 5 | 180 / 360 |
+| URA0103 Zeus | 18 / 27.1 / 6 × 2.0 | 200 | 0, 40.0, 2.8 | 350 (7), 5 | 0 / 0 | 18, 32.0, 2.6 | 200 (6 × 2.0), 5 | 200 / 800 |
+| UAA0103 Shimmer | 18 / 27.1 / 1 | 200 | 0, 40.0, 2.8 | 400 (2), 5 | 0 / 0 | 18, 27.0, 2.6 | 200, 5 | 200 / 600 |
+| XSA0103 Sinnve | 18 / 27.1 / 1 | 250 | 0, 40.0, 2.8 | 500 (2), 5 | 0 / 0 | 18, 27.0, 2.6 | 250, 5 | 250 / 750 |
+| DEA0202 Janus | 18 / 40.7 / 8 × 3.75 | 300 | 0, 45.0, 3.0 | 1050 (7), 7 | 0 / 0 | 18, 57.0, 2.6 | 150 (8 × 4.5), 6 | 300 / 750 |
+| XSA0202 Notha | 18 / 40.7 / 1 | 1175 | 0, 39.0, 2.7 | 1175, 5 | 0 / 0 | 18, 40.5, 2.6 | 1175, 4 | 1175 / 4700 |
+| UEA0304 Ambassador | 20 / 48.6 / 1 | 3000 | 0, 88.8, 6.3 | 3000, 7 | 0 / 0 | 20, 49.7, 2.8 | 3000, 4 | 3000 / 12 000 |
+| URA0304 Revenant | 20 / 48.6 / 1 | 2750 | 0, 88.8, 6.3 | 2750, 7 | 0 / 0 | 20, 49.7, 2.8 | 2750, 4 | 2750 / 11 000 |
+| UAA0304 Shocker | 20 / 48.6 / 1 | 3450 | 0, 88.8, 6.3 | 3450, 7 | 0 / 0 | 20, 49.7, 2.8 | 3450, 4 | 3450 / 13 800 |
+| XSA0304 Sinntha | 20 / 48.6 / 1 | 3250 | 0, 88.8, 6.3 | 3250, 7 | 0 / 0 | 20, 49.7, 2.8 | 3250, 4 | 3250 / 13 000 |
+| XSA0402 Ahwassa | 25 / 63.9 / 1 | 11 000 | 0, 90.0, 6.4 | 11 000, 5 | 0 / 44 000 | 25, 64.0, 3.1 | 11 000, 4 | 11 000 / 44 000 |
+| bloom_blight_bomber | 20 / 42.9 / 1 | 2850 | 0, 39.0, 2.7 | 2850, 11 | 0 / 0 | 20, 43.5, 2.8 | 2850, 9 | 2850 / 14 250 |
+| bloom_dropper | 16 / 30.7 / 1 | 330 | 0, 39.6, 2.8 | 330, 9 | 0 / 0 | 16, 31.2, 2.5 | 330, 9 | 330 / 1980 |
+| bloom_glider | 18 / 43.4 / 1 | 240 | 0, 39.6, 2.8 | 240, 11 | 0 / 0 | 18, 42.8, 2.6 | 240, 9 | 240 / 1680 |
+| lattice_eclipse_bomber | 18 / 44.7 / 1 | 2850 | 0, 39.5, 2.8 | 2850, 8 | 0 / 2850 | 18, 44.4, 2.6 | 2850, 7 | 2850 / 2850 |
+| lattice_pulse_bomber | 14 / 25.1 / 1 | 190 | 0, 39.8, 2.8 | 190, 7 | 0 / 0 | 14, 25.1, 2.3 | 190, 4 | 190 / 190 |
+| rustborn_junk_bomber | 18 / 32.5 / 1 | 414 | 0, 39.6, 2.8 | 414, 9 | 0 / 0 | 18, 32.4, 2.6 | 414, 9 | 414 / 2484 |
+
+Every bomb now leaves the bomber at its altitude, lands where FA's data throws it, and every
+string is centred on the target (miss ≤ 0.4 m held, ≤ 0.8 m crossing). Fall time is one tick
+short of FA's (2.6 s against 2.71 s: the projectile steps in its spawn tick). The torpedo
+bombers (muzzle velocity > 0) and the CZAR's depth charges (not winged, no
+`NeedToComputeBombDrop`) stay on their old paths. Lattice crossing in 60 s is one pass: the
+tank leaves the drone's field.
+
+**Damage per pass (balance check, no unit number changed).** Per pass, still and crossing,
+every bomber now deals FA's string damage except the Janus on a still tank (150 against FA's
+300): its `MuzzleSalvoDelay` 0.25 s rounds to 3 ticks (Phase 97 burst model), so its bombs
+fall 4.5 m apart instead of 3.75 m, and with a 2.5 m radius only one of the two middle bombs
+reaches the tank when the release tick falls 0.75 m off (crossing: 300). Before, still
+targets took up to 3.5× FA's pass damage (two drops per pass, homing) and moving targets
+nothing. Passes in 60 s: T1 5 (was 5–6), Janus 6, Notha 4, T3 4 (was 7: they no longer drop
+from 90 m), Ahwassa 4.
+
+**AI** (`farust ai-tune air --maps SCMP_004,SCMP_016 --seeds 1-4 --factions all --ai hard
+--threads 6`, 112 armies, minute 30, per army):
+
+| faction | bombers built | sorties | air damage to surface | air damage to air | aircraft lost |
+| --- | --- | --- | --- | --- | --- |
+| all | 15.5 → 14.0 | 63.4 → 66.1 | 18 879 → 11 050 (−41 %) | 3543 → 4567 | 30.3 → 34.6 |
+| aeon | 29.0 → 21.8 | 90.8 → 79.9 | 32 158 → 12 358 | 2885 → 3716 | 35.9 → 39.1 |
+| bloom | 17.8 → 15.3 | 76.5 → 87.6 | 23 273 → 16 254 | 4033 → 6248 | 33.0 → 38.4 |
+| cybran | 9.2 → 10.1 | 47.4 → 57.2 | 21 936 → 23 949 | 3444 → 4906 | 26.5 → 37.2 |
+| lattice | 2.9 → 3.9 | 42.1 → 47.0 | 4936 → 591 | 2766 → 3461 | 22.3 → 27.3 |
+| rustborn | 0.1 → 0.2 | 65.2 → 56.0 | 572 → 1485 | 5546 → 6107 | 20.2 → 20.1 |
+| seraphim | 21.8 → 22.0 | 47.9 → 50.8 | 27 445 → 12 563 | 1932 → 3111 | 29.5 → 37.1 |
+| uef | 27.7 → 24.8 | 73.5 → 83.9 | 21 836 → 10 149 | 4197 → 4422 | 44.4 → 43.1 |
+
+Sorties hold; the AI's bombers deal about 40 % less to surface targets (10 minutes: 1992 →
+893). Likely causes (not split up by measurement): bombs no longer double up per pass or
+home on moving engineers; bombers must now fly over the target and its flak instead of
+dropping from 40–90 m; Lattice drones hold at their field's edge and cannot overfly a target
+outside it. The level matrix (`tests/ai-matrix/rules-44.txt`, 96 games per pair) narrowed:
+hard vs normal 71.9 → 67.7 %, fortress vs hard 58.3 → 46.4 %, normal vs nemesis 31.2 → 37.5 %.
+No AI decision code was changed.
+
+**Evidence** (not committed: FA art). `farust weapon-fire bomb-snapshot --units …` (new)
+renders a pass every tick and composes release, ⅓, ⅔, landing and burst frames. After
+strips: `/tmp/claude-1000/-home-bas-pit--t3-worktrees-farust-t3-f8abbdfa-93b4d61655325fd8/6aaccbd1-c93b-4b1d-86f8-e74160e43b55/scratchpad/after/<id>_after.png`
+for UEA0103, URA0103, UAA0103, XSA0103, DEA0202, UEA0304 and XSA0402; before stills (trunk
+`weapon-fire snapshot`) in `…/scratchpad/before/`. Before: a column of glowing balls rising
+from the ground under the bomber and a large white flash; after: bombs falling forward from
+the bomber, a scorch and the projectile's own FA burst on the tanks.
+
+**What a player should see.** Bombs leave the bomber at its height, keep moving forward as
+they fall, and land a throw ahead of where they were released, on the target; T1 / Janus
+strings fall as a line of bursts along the flight path. Bombers fly over the target and come
+round for another pass. The impact is the bomb's own FA effect at FA's size (the Ahwassa no
+longer shows a Commander nuke). A bomber hits a moving tank now; it no longer drops twice
+per pass on a still one.
+
+**Not verified.**
+- No real FA captures (the Phase 148 harness still awaits the owner): the release rule, the
+  string centred on the target and the lead on moving targets are inferred from the data,
+  not compared with FA's engine.
+- `FiringRandomness` is not applied to bombs (the Ahwassa's 3).
+- Torpedo bombers, the CZAR's depth charges and kamikaze drones are unchanged.
+- The AI's surface damage drop is not broken down by cause.
+- No in-game look by eye beyond the rendered strips.
+
+**Open points for the owner.**
+1. Release rule: the string is centred on the target. FA's engine may start the string at
+   the target instead. Keep it centred?
+2. The Janus string is 4.5 m spaced (0.25 s rounded to 3 ticks): half FA's damage on a still
+   target. Leave it, or round salvo delays differently for bombs (a rules change)?
+3. AI bombers deal about 40 % less to surface targets, and the level gaps narrowed.
+   Accept, or re-tune the AI's bomber targets in the air-war rewrite?
+4. Lattice bombers cannot bomb outside their field (the drone holds at the edge).
+   Let them overfly, or keep them field-bound?
 
 ### Phase 260 — Team sharing that works like a team (done 2026-12-14 on `t3/phase-260-team-sharing`; rules 42 → 43, protocol 34 → 35; awaits the owner's play check and decisions)
 
