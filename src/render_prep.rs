@@ -685,8 +685,12 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// for adjacency beams), never a bar.
 pub(crate) const FA_BEAM_MIN_PX: f32 = 2.0;
 
-/// Phase 208: largest drawn FA weapon beam width (m), the Phase 181 cap.
-pub(crate) const FA_BEAM_MAX_W: f32 = 4.0;
+/// Phase 208: largest drawn FA weapon beam width (m). Phase 215: FA's widest weapon beam, the
+/// CZAR's `quantum_generator_beam_01` (`Thickness` 3.0, so 6.0 m at FA's 2 × `Thickness`).
+/// Phase 181's 4.0 m cap was set for its `Thickness × 4.8` width, under which this beam would
+/// have been 14.4 m; at FA's factor the cap only guards modded data. No Cybran or UEF weapon
+/// beam is wider than 1.1 m, so their beams are unchanged.
+pub(crate) const FA_BEAM_MAX_W: f32 = 6.0;
 
 /// Phase 208: drawn full width (m) of an FA weapon beam: FA's `Thickness` ×
 /// [`crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS`] × `scale`, at least `min_w` (the pixel floor at
@@ -1137,6 +1141,13 @@ struct UnitFxInfo {
     motion_kind: MotionAnimKind,
     is_transport: bool,
     is_staging: bool,
+    /// Phase 218: blueprint weapon slot of `rig.weapon_unpack` (the sim weapon with this
+    /// `bp_slot` drives it) and its `WeaponRepackTimeout` (a silo's hatch stays open that long).
+    unpack_slot: Option<u8>,
+    unpack_repack_secs: f32,
+    /// Phase 218: the type has an upgrade clip (`Display.AnimationUpgrade`, even one
+    /// `units.scd` lacks): FA hides the unit it upgrades into until the upgrade completes.
+    upgrade_hides_new: bool,
     is_factory: bool,
     is_builder: bool,
     recoil_return_secs: f32,
@@ -1198,6 +1209,9 @@ impl Default for UnitFxInfo {
             motion_kind: MotionAnimKind::Stationary,
             is_transport: false,
             is_staging: false,
+            unpack_slot: None,
+            unpack_repack_secs: 0.0,
+            upgrade_hides_new: false,
             is_factory: false,
             is_builder: false,
             recoil_return_secs: RECOIL_RETURN_SECS,
@@ -1443,6 +1457,13 @@ fn build_idle_runtime(
         // FA plays it once and holds it: never also loop the same clip.
         if key.eq_ignore_ascii_case("AnimationActivate") {
             rig.activate = None;
+        }
+        // Phase 218: FA holds it open; it is not also the build clip (XEB0204).
+        let same = |o: &crate::sca::AnimClip| {
+            crate::clip_moments::fingerprint(&o.anim) == crate::clip_moments::fingerprint(&c.anim)
+        };
+        if rig.work.as_ref().is_some_and(|(w, _)| same(w)) {
+            rig.work = None;
         }
         rig.hold_open = Some(c);
         rt.open_gate = life.open_gate.index() as u8;
@@ -1765,6 +1786,9 @@ struct UnitVis {
     asset_idx: Option<usize>,
     vis_fx: Option<FxUnit>,
     shot_seen: Option<u64>,
+    /// Phase 215: `(weapon slot, tick)` of each timed charge flash drawn and not yet followed by
+    /// that weapon's shot (empty, no allocation, for every unit without one).
+    charge_at: Vec<(u8, u64)>,
     // Clip crossfade.
     mode: Option<crate::sca::AnimMode>,
     prev_mode: crate::sca::AnimMode,
@@ -1778,6 +1802,9 @@ struct UnitVis {
     last_build_key: Option<(String, i64)>,
     upgrade_w: f32,
     upgrade_prog: f32,
+    /// Phase 218: when this silo last launched (its missile count dropped) and that count.
+    silo_launch_at: Option<f32>,
+    silo_seen: u32,
     activate_t: f32,
     water_w: f32,
     // Weapon aim: world yaw + elevation target, slewed relative yaw/pitch, recoil, fire/unpack/reload.
@@ -1827,6 +1854,8 @@ struct UnitVis {
     takeoff_elapsed: f32,
     prev_alt_y: Option<f32>,
     gear_deploy: f32,
+    /// Phase 218: the gear is folding up (FA plays `AnimationTakeOff`, not the landing clip).
+    gear_rising: bool,
     transport_open: f32,
     prev_cargo_len: usize,
     transport_hold_until: f32,
@@ -1876,6 +1905,7 @@ impl Default for UnitVis {
             asset_idx: None,
             vis_fx: None,
             shot_seen: None,
+            charge_at: Vec::new(),
             mode: None,
             prev_mode: crate::sca::AnimMode::Rest,
             mode_since: f32::NEG_INFINITY,
@@ -1885,6 +1915,8 @@ impl Default for UnitVis {
             door_hold_until: f32::NEG_INFINITY,
             last_build_key: None,
             upgrade_w: 0.0,
+            silo_launch_at: None,
+            silo_seen: 0,
             upgrade_prog: 0.0,
             activate_t: 0.0,
             water_w: 0.0,
@@ -1925,6 +1957,7 @@ impl Default for UnitVis {
             takeoff_elapsed: TAKEOFF_SECS,
             prev_alt_y: None,
             gear_deploy: 0.0,
+            gear_rising: false,
             transport_open: 0.0,
             prev_cargo_len: 0,
             transport_hold_until: f32::NEG_INFINITY,
@@ -1958,6 +1991,26 @@ impl Default for UnitVis {
 }
 
 impl UnitVis {
+    /// Phase 218: the unit became another type in place (an upgrade completed): FA shows a new
+    /// unit, so the old type's clip state goes and the new type's idle life starts from rest
+    /// (it spins up / opens as after any construction).
+    fn reset_clips_for_new_type(&mut self) {
+        self.work_t = 0.0;
+        self.work_w = 0.0;
+        self.door_open = 0.0;
+        self.door_hold_until = f32::NEG_INFINITY;
+        self.last_build_key = None;
+        self.upgrade_w = 0.0;
+        self.upgrade_prog = 0.0;
+        self.silo_launch_at = None;
+        self.silo_seen = 0;
+        self.activate_t = 0.0;
+        self.unpack_w = 0.0;
+        self.idle_init = true;
+        self.idle_level = [0.0; crate::sca::IDLE_GATES];
+        self.idle_open = [0.0; crate::sca::IDLE_GATES];
+    }
+
     /// Current ground speed (world units/s) derived from the interpolated tick segment.
     fn speed(&self) -> f32 {
         (self.vel[0] * self.vel[0] + self.vel[1] * self.vel[1]).sqrt()
@@ -2257,6 +2310,7 @@ struct PoseJob {
     activate_on: bool,
     water_w: f32,
     gear_deploy: f32,
+    gear_rising: bool,
     gear_clip_on: bool,
     transport_open_w: f32,
     unpack_w: f32,
@@ -2358,12 +2412,21 @@ fn sample_job_pose(rig: &crate::sca::UnitRig, j: &PoseJob, out: &mut [[[f32; 4];
         sc.layer(rig, clip, j.upgrade_prog.clamp(0.0, 1.0) * clip.duration(), false, j.upgrade_w);
     }
     if j.gear_clip_on {
-        if let Some((clip, rev_to_deploy)) = &rig.land {
-            let frac = if *rev_to_deploy { 1.0 - j.gear_deploy.clamp(0.0, 1.0) } else { j.gear_deploy.clamp(0.0, 1.0) };
-            sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
-        } else if let Some(clip) = &rig.takeoff {
-            let frac = 1.0 - j.gear_deploy.clamp(0.0, 1.0);
-            sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
+        // Phase 218: FA plays `AnimationLand` going down and `AnimationTakeOff` going up
+        // (URA0104 / URA0107 / URA0401 `OnMotionVertEventChange`).
+        let land = rig.land.as_ref().map(|(c, rev)| (c, *rev));
+        match crate::clip_moments::gear_clip(j.gear_deploy, j.gear_rising, land.map(|l| l.1), rig.takeoff.is_some()) {
+            Some(crate::clip_moments::GearClip::Land(frac)) => {
+                if let Some((clip, _)) = land {
+                    sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
+                }
+            }
+            Some(crate::clip_moments::GearClip::TakeOff(frac)) => {
+                if let Some(clip) = &rig.takeoff {
+                    sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
+                }
+            }
+            None => {}
         }
     }
     if j.transport_open_w > 1e-3
@@ -2374,7 +2437,9 @@ fn sample_job_pose(rig: &crate::sca::UnitRig, j: &PoseJob, out: &mut [[[f32; 4];
     if j.unpack_w > 1e-3
         && let Some((clip, _)) = &rig.weapon_unpack
     {
-        sc.layer(rig, clip, j.unpack_w * clip.duration(), false, j.unpack_w.clamp(0.0, 1.0));
+        // Phase 218: the clip time is the unpack progress; FA's unpack animator is not faded,
+        // so the layer is at full weight past its first few frames.
+        sc.layer(rig, clip, j.unpack_w * clip.duration(), false, (j.unpack_w * 8.0).min(1.0));
     }
     if j.reload_elapsed >= 0.0
         && let Some(clip) = &rig.reload
@@ -2961,6 +3026,9 @@ fn update_unit_vis<'a>(
                 | AirFlightPhase::IdleLanded
         ) || st.alt_factor < 0.55;
         let target_gear = if want_gear { 1.0 } else { 0.0 };
+        if (target_gear - st.gear_deploy).abs() > 1e-4 {
+            st.gear_rising = target_gear < st.gear_deploy;
+        }
         st.gear_deploy = if primed { approach(st.gear_deploy, target_gear, dt / 0.85) } else { target_gear };
         if fx.is_transport {
             let want_open = transport_loading || transport_unloading || !u.cargo.is_empty();
@@ -3124,7 +3192,6 @@ fn update_unit_vis<'a>(
     // 3. Weapon aim target, exact muzzle bone world pos, recoil, `AnimationFire`, unpack & reload.
     st.aim_target = None;
     st.last_muzzle_pos = None;
-    let mut engaging = false;
     if let Some((tid, shot_tick)) = u.last_shot {
         let seen = if primed { st.shot_seen } else { None };
         let fresh = is_new_shot(shot_tick, seen, tick);
@@ -3197,7 +3264,6 @@ fn update_unit_vis<'a>(
             let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
             let dist_xz = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
             if shot_tick + TURRET_HOLD_TICKS >= tick {
-                engaging = true;
                 let pitch = indirect_pitch(u, fx, tgt.domain == NavDomain::Air, dist_xz, tp[1] - pos[1]);
                 st.aim_target = Some((uvis.turret_yaw, pitch));
             }
@@ -3212,7 +3278,8 @@ fn update_unit_vis<'a>(
             // Phase 208: per-weapon units ([`crate::effects::per_weapon_fx`]) draw the FA
             // effects of the weapon that fired (`last_shot_slot`): a beam only for a weapon whose
             // FA class has a `BeamType`, for its `BeamLifetime`, at FA width. Every other unit
-            // keeps the Phase 181 unit-wide look (Phases 214–216).
+            // keeps the Phase 181 unit-wide look: content units, and since Phase 216 FA units
+            // only when `FARUST_PER_WEAPON_FX` leaves their faction out.
             let per_weapon = crate::effects::per_weapon_fx(&u.type_id) && effects.by_slot.contains_key(&u.type_id);
             let fired_slot = (u.last_shot_slot != crate::skirmish::NO_BP_SLOT).then_some(usize::from(u.last_shot_slot));
             let slot_fx = if per_weapon {
@@ -3259,6 +3326,20 @@ fn update_unit_vis<'a>(
                     let Some(bfx) = effects.weapon_slot_fx(&u.type_id, ws.bp_slot) else {
                         continue;
                     };
+                    // Phase 215: FA's charge flash (`FxChargeMuzzleFlash`), `MuzzleChargeDelay`
+                    // before this weapon's next shot (the sim fires when `cooldown` runs out),
+                    // once per sim tick.
+                    if bfx.charge_lead > 0
+                        && ws.cooldown == bfx.charge_lead
+                        && vis
+                        && tgt.alive
+                        && !st.charge_at.contains(&(ws.bp_slot, tick))
+                    {
+                        let a = compute_muzzle(st, dir, len, Some(usize::from(ws.bp_slot)));
+                        out.vfx.push(VfxOp::Emitters(&bfx.charge, a, dir, 0.85));
+                        st.charge_at.retain(|&(s, _)| s != ws.bp_slot);
+                        st.charge_at.push((ws.bp_slot, tick));
+                    }
                     let Some(beam) = bfx.beam.as_ref() else {
                         continue;
                     };
@@ -3361,11 +3442,31 @@ fn update_unit_vis<'a>(
             }
             if fresh {
                 out.shots.push((muzzle, beam_end));
+                // Phase 215: a shot that a timed charge flash came before plays FA's
+                // `FxMuzzleFlash` alone; any other shot plays `muzzle` (flash and charge).
+                let after_charge = match (wfx, fired_slot) {
+                    (Some(w), Some(s)) if w.charge_lead > 0 => {
+                        let s = s as u8;
+                        let hit = st
+                            .charge_at
+                            .iter()
+                            .any(|&(cs, ct)| cs == s && ct <= tick && tick - ct <= u64::from(w.charge_lead) + 2);
+                        st.charge_at.retain(|&(cs, _)| cs != s);
+                        hit
+                    }
+                    _ => false,
+                };
                 if vis {
                     // Muzzle flash ALWAYS spawns at the real muzzle bone. Phase 208: a per-weapon
                     // unit flashes with its firing weapon's FA emitters only (FA weapons with an
                     // empty `FxMuzzleFlash` show none), never the generic flash or glow.
                     if let Some(w) = wfx
+                        && after_charge
+                    {
+                        if !w.flash.is_empty() {
+                            out.vfx.push(VfxOp::Emitters(&w.flash, muzzle, dir, 0.85));
+                        }
+                    } else if let Some(w) = wfx
                         && !w.muzzle.is_empty()
                     {
                         out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
@@ -3532,16 +3633,26 @@ fn update_unit_vis<'a>(
     if !target_set {
         st.weapon_target = None;
     }
-    if matches!(
-        u.orders.front(),
-        Some(crate::skirmish::UnitOrder::Attack(_) | crate::skirmish::UnitOrder::AttackGround { .. })
-    ) && !u.moving
-    {
-        engaging = true;
-    }
-    if let Some((_, rate)) = rig.and_then(|r| r.weapon_unpack.as_ref()) {
-        let target_u = if engaging { 1.0 } else { 0.0 };
-        st.unpack_w = if primed { approach(st.unpack_w, target_u, dt * (*rate).max(0.5)) } else { target_u };
+    // Phase 218: the unpack clip follows its sim weapon's unpack / repack progress (FA
+    // `WeaponUnpackingState` / `WeaponPackingState`); a silo (no sim weapon for the slot)
+    // opens its hatch when its missile count drops and closes after `WeaponRepackTimeout`.
+    if let Some((clip, rate)) = rig.and_then(|r| r.weapon_unpack.as_ref()) {
+        use crate::clip_moments as cm;
+        let secs = clip.duration() / rate.max(0.01);
+        let sim = fx
+            .unpack_slot
+            .and_then(|slot| cm::sim_unpack_fraction(u.weapons.iter().map(cm::weapon_unpack_state), slot));
+        let target = match sim {
+            Some(f) => f,
+            None => {
+                if u.silo_missiles < st.silo_seen && primed {
+                    st.silo_launch_at = Some(t);
+                }
+                st.silo_seen = u.silo_missiles;
+                if cm::silo_hatch_open(t, st.silo_launch_at, fx.unpack_repack_secs, secs) { 1.0 } else { 0.0 }
+            }
+        };
+        st.unpack_w = cm::ease_unpack(st.unpack_w, target, dt, secs, primed);
     }
 
     // 4. Factory work, per-produced-unit doors, upgrade & continuous activate animations.
@@ -3613,11 +3724,13 @@ fn update_unit_vis<'a>(
         };
     }
     if rig.is_some_and(|r| r.upgrade.is_some()) {
-        if is_upgrading && let Some(job) = &u.build {
-            st.upgrade_w = if primed { approach(st.upgrade_w, 1.0, dt / 0.35) } else { 1.0 };
+        // Phase 218: FA scrubs the clip by the new unit's fraction complete and destroys the
+        // animator when the upgrade fails (snap back); completion swaps the unit type, which
+        // resets these (see the type-change reset in the pre-pass).
+        let job = u.build.as_ref().filter(|_| is_upgrading);
+        st.upgrade_w = crate::clip_moments::upgrade_weight(st.upgrade_w, job.is_some(), dt, primed);
+        if let Some(job) = job {
             st.upgrade_prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-        } else {
-            st.upgrade_w = if primed { approach(st.upgrade_w, 0.0, dt / 0.35) } else { 0.0 };
         }
     }
     // Phase 179: structure idle life. Live units are finished (construction is a ghost);
@@ -3809,7 +3922,10 @@ fn update_unit_vis<'a>(
         let mut beam_target: Option<([f32; 3], [f32; 3])> = None;
         let mut aeon_base: Option<[f32; 3]> = None;
         let army_c = army_rgb_fast(u.army);
-        if let Some(job) = &u.build {
+        // Phase 218: no build beams from an upgrading factory (FA `Unit.OnStartBuild`).
+        let own_job =
+            u.build.as_ref().filter(|_| !is_upgrading || crate::clip_moments::builder_effects_while_upgrading());
+        if let Some(job) = own_job {
             let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.05, 0.98);
             let target_h = ctx.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
             let target_r =
@@ -4386,8 +4502,9 @@ struct WorkClipChoice {
 ///   `AnimationOpen` once. No stock `FactoryUnit` blueprint has that key, so only eggs use it.
 /// - Mobile factories (`TMobileFactoryUnit`, the Fatboy) play `AnimationBuild` once forward
 ///   when they start building and back when they stop, as do engineers and commanders
-///   (`ConstructionUnit.BuildingOpenAnim`). Builders without the key fall back to a folder
-///   `*_aconstruct*.sca`, then `AnimationOpen` (Cybran engineering stations).
+///   (`ConstructionUnit.BuildingOpenAnim`). Builders without the key fall back to
+///   `AnimationOpen` (Cybran engineering stations). Phase 218: the folder `*_aconstruct*.sca`
+///   fallback is gone (FA never plays URL0105's).
 /// - Doors: `FactoryUnit.FinishBuildThread` plays only `Display.AnimationFinishBuildLand`. No
 ///   folder fallback: the `*_aopen.sca` in factory folders is the upgrade clip (Aeon and Cybran
 ///   `AnimationUpgrade`) or unused (`urb0301_aopen.sca`), and FA never plays it per unit.
@@ -4412,7 +4529,9 @@ fn choose_work_clips(
             None => open.into_iter().map(|c| (c, false)).collect(),
         }
     } else if host.mobile_factory || host.builder {
-        [build, folder("_aconstruct"), open].into_iter().flatten().map(|c| (c, false)).collect()
+        // Phase 218: no folder `*_aconstruct*.sca` (URL0105's): FA's `ConstructionUnit` plays
+        // only `Display.AnimationBuild`.
+        [build, open].into_iter().flatten().map(|c| (c, false)).collect()
     } else if host.structure {
         open.into_iter().map(|c| (c, false)).collect()
     } else {
@@ -4506,19 +4625,36 @@ fn build_unit_rig_and_fx(
                 rig.door = choice.door.iter().find_map(|p| clip_path(p));
             }
             rig.upgrade = choice.upgrade.iter().find_map(|p| clip_path(p));
+            fx.upgrade_hides_new = inf.upgrade_anim.is_some() || rig.upgrade.is_some();
             let open_clip = clip_opt(&inf.open_anim);
-            rig.activate = clip_opt(&inf.activate_anim).or_else(|| {
-                (utype.role.is_structure() && !is_factory)
-                    .then(|| folder_clip(&["_apump", "_aactivate", "_aloop"]))
-                    .flatten()
-            });
+            // Phase 218: an FA unit plays only the clips its blueprint keys and scripts name
+            // (`farust anim --coverage --keys`): its `AnimationActivate` loops only where a
+            // script loops it (idle life sets it), and no folder clip stands in.
+            let fa_unit = utype.ext.content_art.is_none();
+            rig.activate = if fa_unit {
+                None
+            } else {
+                clip_opt(&inf.activate_anim).or_else(|| {
+                    (utype.role.is_structure() && !is_factory)
+                        .then(|| folder_clip(&["_apump", "_aactivate", "_aloop"]))
+                        .flatten()
+                })
+            };
 
             // Weapon firing, unpack, and reload clips.
             let fire_clip = clip_opt(&inf.fire_anim)
                 .or_else(|| inf.weapons.iter().find_map(|w| clip_opt(&w.fire_anim)))
-                .or_else(|| folder_clip(&["_afire", "_attack"]));
+                .or_else(|| if fa_unit { None } else { folder_clip(&["_afire", "_attack"]) });
             rig.fire = fire_clip.map(|clip| crate::sca::OneShotClip { clip, rate: 1.0 });
-            rig.weapon_unpack = inf.weapons.iter().find_map(|w| Some((clip_opt(&w.unpack_anim)?, w.unpack_rate)));
+            // Phase 218: the unpack clip with its weapon's blueprint slot (the sim weapon whose
+            // unpack progress drives it).
+            if let Some((slot, c, w)) =
+                inf.weapons.iter().enumerate().find_map(|(i, w)| Some((i, clip_opt(&w.unpack_anim)?, w)))
+            {
+                rig.weapon_unpack = Some((c, w.unpack_rate));
+                fx.unpack_slot = u8::try_from(slot).ok();
+                fx.unpack_repack_secs = w.repack_secs;
+            }
             rig.reload = clip_opt(&inf.reload_anim)
                 .or_else(|| inf.weapons.iter().find_map(|w| clip_opt(&w.reload_anim)))
                 .or_else(|| folder_clip(&["_areload", "_aload"]));
@@ -4534,7 +4670,9 @@ fn build_unit_rig_and_fx(
                     rig.land = Some((c, false));
                 }
                 rig.takeoff = clip_opt(&inf.takeoff_anim).or_else(|| folder_clip(&["_atakeoff"]));
-                if is_transport {
+                // Phase 218: no FA transport opens to load (`AnimationPermOpen` is held open by
+                // idle life, URA0104's held `AnimationOpen` is waived); content transports do.
+                if is_transport && !fa_unit {
                     rig.transport_open = open_clip
                         .or_else(|| clip_opt(&inf.perm_open_anim))
                         .or_else(|| folder_clip(&["_aopen", "_aunfold"]));
@@ -6008,6 +6146,14 @@ impl LivingBattlefield {
             .map_or((Vec::new(), Vec::new()), |w| (ids(&w.trail_emitters), ids(&w.impact)))
     }
 
+    /// Phase 215: ticks a timed charge flash of weapon `slot` leads its shot (`0` = none drawn).
+    pub fn charge_lead(&self, type_id: &str, slot: u8) -> u32 {
+        if !crate::effects::per_weapon_fx(type_id) {
+            return 0;
+        }
+        self.effects.weapon_slot_fx(type_id, slot).map_or(0, |w| w.charge_lead)
+    }
+
     /// Phase 208: hitscan anti-air visual shots spawned so far and still flying.
     pub fn audit_visual_shot_count(&self) -> usize {
         self.frame.borrow().visual_shots.len()
@@ -6152,6 +6298,12 @@ impl LivingBattlefield {
             |out: &mut PrePass, i, u, st, _| {
                 st.seen = frame_no;
                 if st.type_id != u.type_id {
+                    // Phase 218: an in-place upgrade completed. FA destroys the old unit and shows
+                    // the new one: no clip state carries over (the T2 factory must not start in
+                    // its own upgrade pose).
+                    if !st.type_id.is_empty() {
+                        st.reset_clips_for_new_type();
+                    }
                     st.type_id.clear();
                     st.type_id.push_str(&u.type_id);
                     st.asset_idx = asset_index.get(&u.type_id).copied();
@@ -7797,6 +7949,14 @@ impl LivingBattlefield {
                 let Some(job) = u.build.as_ref().filter(|_| u.alive) else {
                     continue;
                 };
+                // Phase 218: FA hides the unit being upgraded into behind the old unit's
+                // upgrade clip (`StructureUnit.StartUpgradeEffects`).
+                if crate::clip_moments::upgrade_hides_new_unit(
+                    matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_))),
+                    self.fx_ref(&u.type_id).upgrade_hides_new,
+                ) {
+                    continue;
+                }
                 if viewer.is_some_and(|a| world.intel_visibility(a, u) != crate::skirmish::IntelVisibility::Visible) {
                     continue;
                 }
@@ -8482,6 +8642,7 @@ fn skin_unit(
         activate_on,
         water_w,
         gear_deploy: st.gear_deploy,
+        gear_rising: st.gear_rising,
         gear_clip_on,
         transport_open_w,
         unpack_w,
@@ -8827,6 +8988,50 @@ pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, Stri
     Ok(AnimCoverageReport { units })
 }
 
+/// Phase 218: every FA unit's clip keys (blueprint and script) judged against the clip slots
+/// its loaded rig plays (see [`crate::clip_moments`]).
+pub fn compute_clip_key_rows(game_dir: &Path) -> Result<Vec<crate::clip_moments::KeyRow>, String> {
+    use crate::clip_moments::{SlotLive, UnitFacts, UnitInput};
+    let catalog = crate::skirmish::Catalog::load(game_dir)?;
+    let living = LivingBattlefield::load(Some(game_dir), &catalog);
+    let ids: BTreeSet<String> = catalog
+        .types
+        .iter()
+        .filter(|(id, t)| t.ext.content_art.is_none() && living.asset(id).is_some())
+        .map(|(id, _)| id.clone())
+        .collect();
+    let data = crate::clip_moments::read_fa_clip_data(game_dir, &ids)?;
+    let id_list: Vec<String> = ids.iter().cloned().collect();
+    let extracted = crate::structure_idle::extract_fa(game_dir, &id_list);
+    let inputs: Vec<UnitInput> = ids
+        .iter()
+        .filter_map(|id| {
+            let a = living.asset(id)?;
+            let life = extracted.get(id).map(|e| &e.life);
+            let facts = UnitFacts {
+                id: id.clone(),
+                idle_open: life.and_then(|l| l.open_clip.clone()),
+                idle_loop: life.and_then(|l| l.loop_clip.clone()),
+                idle_idle: life.is_some_and(|l| l.idle_clip),
+                unpacks: data.blueprints.get(id).map(crate::clip_moments::weapon_unpacks).unwrap_or_default(),
+                is_transport: a.fx.is_transport,
+            };
+            let live = SlotLive { builds: a.fx.is_builder || a.fx.is_factory, transport: a.fx.is_transport };
+            Some(UnitInput {
+                uses: crate::clip_moments::unit_uses(id, &data),
+                slots: a.rig.as_ref().map(|r| crate::clip_moments::rig_slots(r, live)).unwrap_or_default(),
+                bones: a
+                    .rig
+                    .as_ref()
+                    .map(|r| r.bones.iter().map(|b| b.name.trim().to_ascii_lowercase()).collect())
+                    .unwrap_or_default(),
+                facts,
+            })
+        })
+        .collect();
+    Ok(crate::clip_moments::compute_rows(&inputs, &data.anims))
+}
+
 /// CLI handler for `farust anim --coverage [GAME_DIR] [--faction F] [--missing] [--json]`.
 pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
     let flag_val = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -8946,6 +9151,15 @@ pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
         println!("    {fkey:<10} mobile {fc:>2}/{:<2} ({fp:5.1}%) | total roster {ft:>3}", fm.len());
     }
     cmd_idle_coverage(args, &compute_idle_coverage(Some(&game_dir))?, false, false);
+    // Phase 218: every blueprint clip key against the moment it plays (`--keys`: list the
+    // waived / gap rows, `--keys --all`: every row; `--check`: fail on a gap).
+    let keys = compute_clip_key_rows(&game_dir)?;
+    let detail = match (args.iter().any(|a| a == "--keys"), args.iter().any(|a| a == "--all")) {
+        (true, true) => 2,
+        (true, false) => 1,
+        _ => 0,
+    };
+    let keys_result = crate::clip_moments::print_report(&keys, detail, args.iter().any(|a| a == "--check"));
 
     if show_missing {
         let missing_mob: Vec<&UnitAnimAudit> =
@@ -8959,7 +9173,7 @@ pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    keys_result
 }
 
 /// Phase 179: one structure of the idle-life coverage report.
@@ -9281,7 +9495,7 @@ pub const IDLE_PGENS: [(&str, [&str; 3]); 7] = [
 ];
 
 /// Phase 179: a sandbox on `map_name` with the content factions loaded, and a flat dry spot.
-fn idle_sandbox(
+pub(crate) fn idle_sandbox(
     game_dir: &Path,
     map_name: &str,
 ) -> Result<(crate::skirmish::Skirmish, crate::skirmish::MapContext, crate::skirmish::Catalog, (i64, i64)), String> {

@@ -452,6 +452,9 @@ pub struct WeaponDisplayInfo {
     /// `WeaponUnpackAnimation` + rate (e.g. mobile artillery stabilizers, missile hatches).
     pub unpack_anim: Option<String>,
     pub unpack_rate: f32,
+    /// Phase 218: `WeaponRepackTimeout` in seconds (how long an unpacked weapon waits without
+    /// a target before it packs up).
+    pub repack_secs: f32,
     /// `AnimationFire` on the weapon entry (if specified by blueprint or mod).
     pub fire_anim: Option<String>,
     /// `AnimationReload` on the weapon entry (if specified).
@@ -629,6 +632,7 @@ pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
                 splash: f("DamageRadius", 0.0) > 0.0,
                 unpack_anim: s("WeaponUnpackAnimation").and_then(|p| norm_asset_path(&p)),
                 unpack_rate: f("WeaponUnpackAnimationRate", 1.0).abs().clamp(0.1, 10.0),
+                repack_secs: f("WeaponRepackTimeout", 0.0).clamp(0.0, 60.0),
                 fire_anim: s("AnimationFire").and_then(|p| norm_asset_path(&p)),
                 reload_anim: s("AnimationReload").and_then(|p| norm_asset_path(&p)),
             }

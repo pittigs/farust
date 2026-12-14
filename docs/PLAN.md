@@ -16537,14 +16537,262 @@ budget waiver**:
 - Phases 215 / 216: add the faction to `PER_WEAPON_FX_FACTIONS`; Aeon's CZAR beam width cap
   (6.0 m in FA against the 4.0 m cap).
 
-### Phase 215 — Aeon weapon fire against FA (planned; presentation only)
-### Phase 216 — Seraphim weapon fire against FA (planned; presentation only)
-- Same method as Phase 208 (Cybran), one faction each so the owner can check a faction in
-  one sitting: every direct-fire, beam, anti-air and torpedo weapon in the parity harness
-  with beam or bolt, width, lifetime, colour, muzzle and impact from the blueprint and
-  emitter files; fix by data.
-- Exit per faction: harness rows for all its weapons; frame strips of the ten most common
-  ones; the owner's look check.
+### Phase 215 — Aeon weapon fire against FA (done 2026-12-14 on `t3/phase-215-216-aeon-seraphim-weapon-fire`; presentation only; owner look check open)
+
+**Status.** Done in code, on one branch with Phase 216. Presentation only: `RULES_VERSION` (39),
+protocol and golden pins are unchanged, and `farust sim-run --ticks 10000 --hash` is still
+`35db8f2bd7a6faf2` (branch base `7cdc8e0b`). The owner's look check of an Aeon fight is open.
+
+**Measured first (trunk `7cdc8e0b`, Aeon bit forced on by the harness).** `weapon-fire parity
+--faction aeon` gave **75 of 76** rows within (51 of 76 before = the per-unit look). The one red
+row was the CZAR `QuantumBeamGeneratorWeapon`: FA 6.0 m, drawn 4.0 m (the cap). The Phase 214
+checks could not see a second fault, because their FA column read the same merged list:
+- **FA's charge flash was merged into the muzzle flash.** FA plays `FxChargeMuzzleFlash` at the
+  start of `MuzzleChargeDelay` (`DefaultProjectileWeapon.PlayFxMuzzleChargeSequence`), then
+  `FxMuzzleFlash` and the shell after the delay, and never plays the charge flash when the
+  delay is 0 (`defaultweapons.lua`, `RackSalvoFiringState`). farust's loader put both lists
+  into one muzzle list and drew it at the shot. For the Oblivion cannon (UAB2301, UAS0201,
+  UAS0302 ×3, UAS0401) FA has only a charge flash, 1.0 / 2.5 s ahead of the shell; farust drew
+  it with the shell.
+
+**Checked and already right (struck, with evidence).**
+- ~~Galactic Colossus eye beam and tractor claws~~: within on the trunk with the bit on.
+  `ADFPhasonLaser` → `PhasonLaserCollisionBeam`, `phason_laser_beam_01` (`Thickness` 1.55 →
+  3.1 m, `BeamLifetime` 0, continuous for the 3-tick cycle). `TractorClawCollisionBeam`
+  `FxBeam = {EffectTemplate.ACollossusTractorBeam01}` → `collossus_tractor_beam_01`
+  (`transport_beam_03`, 0.853 → 1.706 m), read by Phase 214's template-beam loader.
+- ~~CZAR tractor beam~~: FA's CZAR has no tractor weapon; `QuantumBeamGeneratorCollisionBeam`
+  uses a quoted `FxBeam` path, already read.
+- ~~Unpack charge effects (`FxUpackingChargeEffects`)~~: FA plays them only in
+  `WeaponUnpackingState`, i.e. for `WeaponUnpacks = true`. The Colossus eye
+  (`CMicrowaveLaserCharge01`) and the CZAR (`{}`) have `WeaponUnpacks` false / an empty list;
+  farust does not draw them either.
+- ~~`RackSalvoChargeTime` / `FxRackChargeMuzzleFlash`~~: no Aeon weapon class sets
+  `FxRackChargeMuzzleFlash`; the 0.1 s rack charge of UAB2204 / UAL0205 (temporal fizz flak)
+  has no effect to draw.
+- ~~Shells fly their own mesh, trail and impact~~: every Aeon shell row is within (mesh, `FxTrails`,
+  `FxImpact*` per weapon), e.g. the destroyer / battleship Oblivion shells no longer fly the
+  anti-torpedo mesh (`aimantitorpedo01/02`), the Restorer's AA no longer the Zealot missile.
+
+**What was done.**
+- `effects::PER_WEAPON_FX_FACTIONS` = Cybran, UEF, **Aeon**.
+- **CZAR beam width.** `render_prep::FA_BEAM_MAX_W` 4.0 → **6.0 m**. FA's data draws the beam 6 m
+  wide (`quantum_generator_beam_01` `Thickness` 3.0 × 2); it is FA's widest weapon beam (next:
+  Othuy 5.0 m, Colossus eye 3.1 m). The 4 m cap came from Phase 181's `Thickness × 4.8` width,
+  under which this beam would have been 14.4 m; at FA's factor the cap was wrong for this beam
+  and now only guards modded data. The cap is used only by per-weapon beams; no Cybran or UEF
+  beam is wider than 1.1 m, so their beams are unchanged (proof below).
+- **Charge flash ahead of the shot** (Aeon and Seraphim, `effects::CHARGE_TIMED_FACTIONS`):
+  - The Lua loader reads `FxMuzzleFlash` and `FxChargeMuzzleFlash` apart (with FA's per-field
+    inheritance: an `{}` overrides the parent) and the blueprint's `MuzzleChargeDelay`. The merged
+    list is still built as before, so Cybran / UEF / the per-unit look are unchanged.
+  - Render: the charge flash (≤ 3 emitters) spawns at the weapon's muzzle when its `cooldown` reaches
+    `round(MuzzleChargeDelay × 10)` ticks, once per tick, while the target is alive. The shot
+    after it plays FA's `FxMuzzleFlash` alone (`UnitWeaponFx::flash`). A shot without a charge
+    before it (the first of an engagement: the sim fires at the start of FA's charge) plays flash
+    and charge together, at most 3 (`muzzle`). Per-unit state is one empty `Vec` (`charge_at`)
+    unless a charge is drawn; the check runs in the existing per-weapon beam loop.
+- **Harness.** `FaWeapon` has FA's flash and charge lists separately; for a timed weapon the
+  harness fires a second shot one cycle later and checks: the charge drawn exactly
+  `MuzzleChargeDelay` ticks ahead with FA's emitters, the next shot with `FxMuzzleFlash` only,
+  the first shot with flash + charge, nothing drawn between shots of any other weapon. Cybran /
+  UEF rows whose shot differs from FA's flash would carry a named waiver (merged charge); the
+  table shows none, but see the alias point below: the Loyalist's real class does have a charge
+  flash. The table shows the charge as `c<n>@<ticks>t`.
+- **Unit-script aliases** (found while checking the charge rows). A unit script that says
+  `local ADFCannonOblivionWeapon = AWeapons.ADFCannonOblivionWeapon02` and then
+  `MainGun = Class(ADFCannonOblivionWeapon)` was read as the class named in `Class(...)`, i.e. the
+  wrong class (or none, then a name-match fallback). The loader now resolves such aliases
+  (`parse_unit_script_aliases`) for Aeon / Seraphim units. Aeon rows fixed: UAS0401 Tempest
+  (Oblivion `02`: its own flash + charge instead of the PD's charge-only class), DAL0310 (its
+  `ADFDisruptorWeapon` charge). Seraphim: XSS0201 (`UltraChromatic…02` beam class), XSL0202 /
+  XSL0303 (Aireau bolter `02` / base), XSL0304 (mobile artillery charge), XSL0305 (sniper
+  classes), XSA0303 / XSS0303 / XSS0304 (Losaare air / sea AA), XSS0203 (Oh cannon `02`).
+
+**Result: 76 of 76 Aeon rows within**, 18 on the Phase 181 emitter-budget waiver; 9 rows draw a
+timed charge. Before (the per-unit look) under the Phase 215 checks: 44 of 76. Full table:
+`docs/balance/phase215_aeon_weapon_fire_parity.txt`. Rows that changed:
+
+| unit / weapon | FA | farust before | farust now |
+|---|---|---|---|
+| UAA0310 CZAR QuantumBeamGenerator | beam 6.0 m, continuous | beam 4.0 m, 3 t | beam 6.0 m, whole 50 t cycle |
+| UAA0310 SonicPulse ×4, DepthCharge ×2, AAFizz ×2 | projectiles | the quantum beam 4.0 m | AA bolt / own shell, no beam |
+| UAL0401 Colossus eye / tractor ×2 | beams 3.1 / 1.706 m | 4.0 m, 3 t | FA width, FA texture, continuous |
+| UAA0103 / UAA0304 Bomb | projectile (`MuzzleVelocity 0`) | procedural beam 0.85 m | no beam |
+| UAB2301, UAS0201, UAS0302 ×3 Oblivion | charge flash only (3 fx), 1.0 / 2.5 s ahead | at the shot | 10 / 25 t ahead, nothing at the following shot |
+| UAS0401 Tempest (alias → Oblivion `02`) | flash + charge 2.5 s ahead | the PD class's charge at the shot | charge 25 t ahead, flash at the shot |
+| XAL0305 Sprite Striker, XAB2307 Salvation, DAL0310 | flash + charge 1.0 / 0.5 / 0.5 s ahead | merged / fallback at the shot | charge 10 / 5 / 5 t ahead, flash at the shot |
+| UAS0103, UAS0201, UAS0202, UAS0401, XAS0204, XAA0305 shells | own meshes | another weapon's mesh | own mesh |
+| UAL0001 ChronoDampener | `aeon_chrono_dampener` muzzle | the gun's muzzle | its own |
+
+**Proof that Cybran, UEF and content units look the same** (`FARUST_FIXED_TIME=1`, trunk binary
+`7cdc8e0b` against the branch head, two runs each; covers both phases):
+- `weapon-fire snapshot --faction cybran` (default 6-unit line, 4 frames): all four PNGs
+  byte-identical.
+- `--faction uef` (6-unit line): every pair, trunk-trunk included, differs only inside the HUD
+  block y 32–54 (the clock / readout); the scene is identical.
+- 12-unit lines at 1280×720, 3 frames (ACU, T1–T3 land, experimental, T1 / T2 PD, gunship,
+  artillery): UEF all four byte-identical; Cybran trunk 1 = trunk 2 = branch 2 byte-identical,
+  branch 1 differs only in a 3 px HUD column (x 2704–2706), as Phase 214 saw between trunk runs.
+- `effects strip projectile:<id> --mod content/farust-content`: byte-identical for
+  `bloom_lancer_beetle`, `bloom_ironwood_mortar`, `lattice_prism_drone`, `lattice_conduit`,
+  `lattice_flak_drone`, `rustborn_rail_tripod`.
+- Harness: Cybran 91 / 91 and UEF 92 / 92 within, no charge waiver; their tables are unchanged.
+- The Cybran 6-unit line, the UEF 12-unit line and the six content strips were run again with the
+  final head (after the alias fix): same result (all byte-identical).
+
+**Performance** (`taskset -c 0 perf-budget --check`, trunk and branch alternating, 5 rounds,
+load average 6–11, every run PASS). Frame ms, mean of 5:
+
+| scene | trunk | branch | diff |
+|---|---|---|---|
+| `sim_battle` | 1.198 | 1.197 | −0.1 % |
+| `render_crowd` | 1.273 | 1.280 | +0.6 % |
+| `content_factions` | 1.075 | 1.077 | +0.2 % |
+
+Per pair the sign flips both ways (`content_factions` −0.2, +1.2, −1.9, +1.1, +1.0 %), so no
+cost is measurable. Highest single run against the baseline: `content_factions` +9.9 % (one
+trunk run and one branch run). These rounds ran the per-frame code of the final head; the alias
+fix that came after changes only how the effect library is built at load. Seven more pairs with
+the final head ran while other agents loaded the machine (load average 12–42): trunk and branch
+both FAILed by similar margins (trunk alone +6 % … +48 % on `render_crowd`), so they say nothing
+either way. The last two pairs ran quieter, and both binaries PASSed: `content_factions`
+1.073 / 1.075 and 1.078 / 1.075 ms (trunk / head), `render_crowd` 1.282 / 1.288 and
+1.299 / 1.300, `sim_battle` 1.201 / 1.198 twice. The final head therefore matches the trunk.
+
+**Tests.**
+- `weapon_fire::tests::phase215_aeon_weapon_fire_matches_fa_on_fa_data` (all rows, CZAR 6 m
+  continuous, Colossus widths, bombers, Oblivion / Tempest / Sprite Striker charge leads)
+- `effects::tests::unit_script_aliases_and_charge_flash_parse_apart`
+- `verdict_checks_the_timed_charge`, `charge_lead_rounds_muzzle_charge_delay_to_ticks`
+- `fa_beam_width_is_twice_the_thickness_with_floor_and_cap` (CZAR 6 m, cap for modded data)
+- `per_weapon_fx_is_fa_ids_of_the_listed_factions_only`, `per_weapon_fx_switch_parses_faction_lists`
+
+**Checks (2026-12-14, branch head, both phases).** `cargo fmt --check`, `cargo clippy --release
+-- -D warnings`: clean. `cargo test --release --no-fail-fast`: **1580 passed, 0 failed, 21
+ignored** (1581 with the alias test at the head). `sim-run --ticks 10000 --hash`:
+`35db8f2bd7a6faf2`.
+
+**Before / after frames** (scratch, not committed; FA art): `/tmp/p215/frames/aeon/`
+(`aeon_fire_<ID>_before.png` = trunk binary, `_after.png` = branch; two units each, 5 frames,
+800×500, camera 40 m). UAL0001, UAL0201, UAL0202, UAL0303, UAB2301, UAB2302, UAA0103,
+UAA0203, UAL0401, UAA0310, XAL0305, UAS0201 (water). Changed pixels (≥ 16 levels, scene crop)
+are 0 for the ACU, Obsidian and Oblivion PD; the T1 tank / Harbinger / gunship lose the generic
+muzzle glow in their shot frames (206–538 px, bright 82 → 42 and so on); the Colossus beams
+narrow (≈ 9 000–10 000 px, bright ≈ 2 300 → 1 450); the CZAR draws FA's 6 m quantum beam in
+every frame (≈ 50 600 px, bright 0 → ≈ 6 400; before, the 3-tick beam missed these frames).
+
+**Not verified.**
+- A live match; only the harness and headless frames.
+- **The timed charge in frames.** `weapon-fire snapshot` renders every frame with a fresh
+  renderer, so particles born in that frame do not show (checked with a debug print: the charge
+  spawns at cooldown 10 for UAB2301, the frame shows nothing; the same holds for FA muzzle
+  flashes in Phase 214's strips). The charge timing is proven by the harness, which records the
+  render's own spawns; its look over time is not.
+- Beam colour and alpha; the Overcharge look; the 6 m CZAR beam at game zoom.
+- The charge flash is spawned at the muzzle position, not attached to the bone (FA attaches it,
+  so it follows a turning turret for 1–2.5 s).
+
+**SIM deltas found (not fixed; for a rules phase).**
+1. **Shells leave `MuzzleChargeDelay` early.** The sim fires a cycle's first event at offset 0;
+   FA waits `MuzzleChargeDelay` before it (the sim adds the delay only between events, Phase 97
+   `Burst`). Oblivion and Ythotha shells leave 2.5 s early, the Sprite Striker's 1.0 s. That is
+   why an engagement's first shot plays flash and charge together.
+2. CZAR `QuantumBeamGenerator` (`DamageRadius 4`) and the Colossus eye (`DamageRadius 0.5`) are FA
+   collision beams that the sim flies as area shells (Phase 208 item 2); the render hides the shell.
+3. The Colossus tractor claws are damage beams in the sim; in FA they lift and crush units.
+4. Bombs and depth charges with `MuzzleVelocity 0` are flagged `beam` in the sim (UAA0103,
+   UAA0304, UAA0310 depth charges).
+5. AA is hitscan (known).
+
+**Open for the owner.**
+- Look check of an Aeon fight: CZAR, Colossus, Oblivion ships / PD, Sprite Striker, bombers.
+- Is a charge flash on the first shot (flash + charge together, at most 3) wanted, or should
+  the first shot show the flash only? FA shows the charge, but before the shell.
+- The emitter budget is unchanged (3 / 4 / 2); the first-shot flash + charge sits under the
+  muzzle cap and is named in the waiver ("first shot flash+charge 5→3").
+- **Cybran / UEF alias gap (not changed here: their pixels must not change).** The same
+  unit-script aliases mislead the loader for URL0303 Loyalist (`…Disintegrator01`, which has a
+  0.1 s charge flash), URL0301 / XRA0305 (`…Disintegrator02`), XRA0105, UEL0401 / UES0302
+  (land / ship gauss), XEB2306 and DEL0204. Their FA column in the harness is read through the
+  same unresolved map, so their rows look green. A follow-up can switch `unit_script_weapons_fa`
+  and the charge timing on for Cybran / UEF (adding them to `CHARGE_TIMED_FACTIONS`) and re-run
+  Phases 208 / 214's tables.
+
+### Phase 216 — Seraphim weapon fire against FA (done 2026-12-14 on `t3/phase-215-216-aeon-seraphim-weapon-fire`; presentation only; owner look check open)
+
+**Status.** Done in code, same branch and checks as Phase 215 (fmt, clippy, 1581 / 0 / 21 tests,
+hash `35db8f2bd7a6faf2`, `RULES_VERSION` 39, perf pairs and the Cybran / UEF / content proof
+above cover both phases). With Seraphim every FA faction draws per weapon; the per-unit Phase 181
+look is left only for `FARUST_PER_WEAPON_FX=0` or a faction list, and can be removed later.
+
+**Measured first (trunk `7cdc8e0b`, bit forced on).** **69 of 69** within (35 of 69 before). With
+the Phase 215 charge checks the trunk's per-weapon look would miss the six charge rows.
+
+**Checked and already right (struck, with evidence).**
+- ~~Ultrachromatic beams~~ (XSB2301 PD, XSS0201 destroyer ×2): `FxBeam =
+  EffectTemplate.SUltraChromaticBeamGeneratorBeam` → `beam_ultrachrom_01`, 0.33 × 2 = 0.66 m,
+  `BeamLifetime` 0.9 / 1.0 s → 9 / 10 ticks; within on the trunk with the bit on. (The destroyer's
+  script aliases the `02` class, whose beam is the same and whose start point differs; read
+  correctly since the Phase 215 alias fix.)
+- ~~Ythotha "phason beam"~~: FA's Ythotha eye is `SDFExperimentalPhasonProj`, a projectile with a
+  charge flash (`MuzzleChargeDelay` 2.5 s). FA's `SDFExperimentalPhasonLaser` /
+  `ExperimentalPhasonLaserCollisionBeam` is used by no unit. Phase 214's note was wrong.
+- ~~Othuy lightning~~: `SDFUnstablePhasonBeam` → `FxBeam = EffectTemplate.OthuyElectricityStrikeBeam`
+  (`electricity_beam_02`, 5.0 m) is read; the test loads it. The Othuy (XSL0402) is not in the
+  catalog and the sim does not spawn it on the Ythotha's death, so it has no row (sim delta 4).
+- ~~Unpack charge effects~~: the Ultrachromatic generator's `SChargeUltraChromaticBeamGenerator`
+  plays only for `WeaponUnpacks = true`; XSB2301 / XSS0201 do not unpack. Not drawn, as in FA.
+- ~~Rack charge~~: no Seraphim class sets `FxRackChargeMuzzleFlash`; the 0.1 s rack charge of
+  XSB2204 / XSL0205 has nothing to draw.
+
+**What was done.** `PER_WEAPON_FX_FACTIONS` += Seraphim; the Phase 215 charge timing applies
+(`CHARGE_TIMED_FACTIONS` holds both). Full table: `docs/balance/phase216_seraphim_weapon_fire_parity.txt`.
+
+**Result: 69 of 69 Seraphim rows within**, 52 on the emitter-budget waiver (Seraphim weapons list
+up to 9 muzzle and 15 impact emitters); 6 rows draw a timed charge. Before (per-unit look) under
+the Phase 215 checks: 28 of 69. The alias fix of Phase 215 changed the FA class of 11 Seraphim
+weapons (listed there).
+
+| unit / weapon | FA | farust before | farust now |
+|---|---|---|---|
+| XSA0103, XSA0202, XSA0304, XSA0402 Bomb | projectile (`MuzzleVelocity 0`) | procedural beam 0.85 m | no beam |
+| XSA0202 Shleo AA ×2, XSA0402 autocannons ×4 | AA projectiles | procedural beam 0.85 m | AA bolt |
+| XSB2301, XSS0201 ×2 Ultrachromatic | template beam 0.66 m, 0.9 / 1.0 s | procedural beam 0.85 m, 3 t | FA beam, 9 / 10 t |
+| XSS0201 Torpedo | projectile | procedural beam | no beam |
+| XSL0401 eye / right arm | charge 2.5 s ahead + flash | merged at the shot | charge 25 t ahead, flash at the shot |
+| XSL0001 Chronotron, XSB2302 / XSL0304 / XSB2303 artillery | charge 0.4 / 0.5 / 0.25 / 1.0 s ahead | merged (the artillery drew charge emitters instead of the flash) | charge 4 / 5 / 3 / 10 t ahead |
+| XSL0401 LeftArm, XSL0303 turrets / torpedo, XSL0301, XSL0305, XSS0203 cannon, XSS0302 / XSL0401 AA | own trails (some none) | the primary weapon's trail | own trail |
+| XSS0103 / XSS0202 / XSS0303 / XSS0304 AA | own muzzle | another weapon's muzzle | own |
+
+**Tests.** `weapon_fire::tests::phase216_seraphim_weapon_fire_matches_fa_on_fa_data` (all rows,
+Ultrachromatic beams, bombers / AA without beams, Ythotha eye as a projectile with its 25-tick
+charge, the Othuy template beam), plus the Phase 215 tests (the default faction mask is now all
+four).
+
+**Before / after frames** (scratch, FA art): `/tmp/p215/frames/seraphim/` (XSL0001, XSL0201,
+XSL0202, XSL0303, XSB2301, XSB2302, XSA0103, XSA0203, XSL0401, XSA0402, XSS0201 on water).
+The Ultrachromatic PD's procedural beam is gone (≈ 1 850–1 900 px per frame, bright 0 → ≈ 15); the
+destroyer's frame-0 white procedural beam (≈ 50 000 px, bright 5 524 → 143) is now its thin FA
+beam; the Ythotha's arm shots lose the eye weapon's white streak trails they borrowed (FA's
+`LeftArm` shell has none): 3 000–17 000 px, bright ≈ 250 → 0. Shot frames of the T1 / T2 tanks and
+gunship lose the generic glow. XSB2302 / XSA0402 show no shot in the 5 frames (0 px).
+
+**Not verified.** As Phase 215 (live match, timed charge in frames, colours, Overcharge). The
+Ythotha's arm bolter is much fainter than before (FA's shell has a mesh and no trail); the owner
+should judge it at game zoom.
+
+**SIM deltas found (not fixed; for a rules phase).**
+1. Shells leave `MuzzleChargeDelay` early (Phase 215 item 1): Ythotha eye and arm 2.5 s,
+   artillery 0.25–1.0 s, the ACU 0.4 s.
+2. The destroyer's Ultrachromatic beams (`DamageRadius 1`) fly as area shells in the sim.
+3. Bombs with `MuzzleVelocity 0` are flagged `beam` (XSA0103, XSA0202, XSA0304, XSA0402).
+4. The Othuy is never spawned by the Ythotha's death.
+5. AA is hitscan (known).
+
+**Open for the owner.** Look check of a Seraphim fight (Ythotha, Ultrachromatic PD and destroyer,
+bombers, artillery charge). The emitter budget question of Phase 214 weighs most here (54 of 69
+rows waived).
 
 ### Phase 217 — Deaths and wrecks by FA data (planned; presentation only)
 - Phase 197 audited death explosions; check what is left against FA per unit class:
@@ -16553,13 +16801,125 @@ budget waiver**:
 - Exit: table per class; strips for a T1 tank, a T3 bot, a bomber, a destroyer, a
   structure, an experimental and an ACU.
 
-### Phase 218 — Upgrades, deploys and unpacking (planned; presentation only)
-- Structure upgrades (the upgrade clip, the old unit hiding, FA's upgrade effects), units
-  that deploy or unpack before firing (mobile artillery, missile launchers: Phase 193 did
-  the sim side), open / close clips of anti-air and point defence, landing platforms.
-- Exit: every blueprint animation key (`AnimationUpgrade`, `AnimationDeploy`,
-  `AnimationOpen`, `AnimationActivate`, …) is either played at the right moment or waived
-  by name in `anim --coverage`.
+### Phase 218 — Upgrades, deploys and unpacking (done 2026-12-14 on `t3/phase-218-upgrade-deploy-clips`; presentation only; strips await the owner's eye)
+- Scope: structure upgrades (the upgrade clip, hiding the new unit, FA's upgrade effects);
+  units that deploy or unpack before they fire (mobile artillery and missile launchers; the
+  sim side is Phase 193); open / close clips of anti-air, point defence, silos and landing
+  platforms.
+- Exit (met): `farust anim --coverage --keys --check` judges every `.sca` that an FA
+  blueprint names (`Display.*` and every `Weapon[]` key, read recursively) and every clip
+  file in a unit folder, against the moment FA plays it. It exits non-zero on any wrong,
+  missing or unknown row, so a new key that is neither played nor waived by name fails
+  the gate. The same gate runs as the test
+  `clip_moments::tests::fa_clip_keys_are_played_at_fa_moments_or_waived`.
+- FA rules used (read from the install, `lua.scd` / `mohodata.scd`):
+  - `StructureUnit.UpgradingState`: the old unit plays `AnimationUpgrade`, scrubbed by the
+    fraction complete of the new unit.
+  - `StartUpgradeEffects` hides bone 0 of the new unit until the upgrade completes. If the
+    upgrade fails, the animator is destroyed and the old unit snaps back.
+  - `Unit.OnStartBuild` skips the build effects for an upgrade unless
+    `Display.ShowBuildEffectsDuringUpgrade` is set. No FA blueprint sets it.
+  - `defaultweapons.lua`: `WeaponUnpackingState` plays `WeaponUnpackAnimation` at
+    `WeaponUnpackAnimationRate`. `WeaponPackingState` waits `WeaponRepackTimeout`, then
+    plays the clip backwards.
+  - `Unit.OnStopBeingBuilt` plays `AnimationPermOpen` once and holds it.
+  - `AnimationTakeOff` is played while an air unit climbs, and `AnimationLand` while it
+    comes down.
+- Measured before (the gate run on trunk logic): 437 clips on 225 FA units: right 343,
+  waived 69, wrong 11, missing 14. After: 434 clips on 223 FA units: right 365,
+  waived 69, wrong 0, missing 0, unknown 0. (Three rows and two units fewer because the
+  wrong folder fallbacks are gone.)
+
+  | Key | Units | Before right / wrong / missing | After right / waived |
+  |---|---|---|---|
+  | AnimationUpgrade | 53 | 50 / 0 / 0 (already right, Phase 161) | 50 / 3 |
+  | AnimationOpen | 39 | 28 / 3 / 0 | 31 / 10 |
+  | AnimationPermOpen | 13 | 1 / 2 / 10 | 13 / 0 |
+  | WeaponUnpackAnimation | 17 | 15 / 2 / 0 | 17 / 1 |
+  | AnimationActivate | 12 | 8 / 2 / 0 | 10 / 2 |
+  | AnimationTakeOff | 3 | 0 / 0 / 3 | 3 / 0 |
+  | LandAnimationDeath | 1 | 0 / 0 / 1 | 0 / 1 |
+  | folder clips (no key) | 6 → 3 | 0 / 2 / 0 | 0 / 3 |
+  | AnimationDeath, Walk, Water, Build, Land, FinishBuildLand, Idle, Reload, LoopingAnimation, WaterAnimationDeath | 168 | all right or waived | unchanged |
+  | TransportAnimation / TransportDropAnimation, CannonOpenAnimation, AnimationSurface, AnimationTransform, script clips | 42 | all waived | unchanged |
+
+- Already right, so not changed: the upgrade clip was already scrubbed by upgrade
+  progress (50 of 53; the 3 waived clips are not shipped or borrowed). FinishBuildLand
+  doors, walk, water, death and reload clips were also already right.
+- Done (new module `src/clip_moments.rs`; small local hooks in `render_prep.rs`):
+  - Upgrades:
+    - The construction ghost of the new unit is hidden while the old unit plays its
+      upgrade clip.
+    - No build beams while upgrading.
+    - The upgrade clip eases in over 0.35 s and snaps back on cancel.
+    - When the type changes in place, the clip state is reset, so the new type's idle
+      life spins up from rest.
+  - Unpack: the weapon's unpack clip follows the sim's per-weapon unpack progress (the
+    Phase 193 `WeaponState`) for the clip's own weapon slot, at FA speed. It packs back
+    after `WeaponRepackTimeout`. XSL0304 `attack01` is no longer played as fire.
+  - Silos: the hatch opens when the sim launches a missile. It stays open for the clip
+    length plus the repack timeout.
+  - `AnimationPermOpen`: played once and held on 13 units (10 had it missing; UAB2204 and
+    XSB4203 looped it).
+  - Removed wrong plays:
+    - UAA0107 `Open` as a transport clip.
+    - UAL0401 / XSL0401 `AnimationActivate` looped.
+    - URB2305 `aactivate` looped.
+    - UEB1104 folder `_aactivate`, XEB2306 folder `_afire`, URL0105 folder
+      `_aconstruct`. For FA units, no folder fallback for fire, attack or construct.
+    - XEB0204 open played as work; FA holds it.
+  - Air: URA0104 / URA0107 / URA0401 play `AnimationTakeOff` while climbing.
+  - Waivers: every waiver names its unit and key and gives the reason, in `WAIVERS` and
+    `folder_waiver`. Content units are untouched (`content_art` units keep their
+    folder fallbacks).
+  - `farust anim --clip-strips DIR [GAME_DIR] [--map M] [--size WxH]` renders the evidence
+    strips.
+- Tests: 9 in `clip_moments`:
+  - upgrade hides the new unit only behind an upgrade clip
+  - upgrade weight eases in and snaps out on cancel
+  - unpack follows the sim at FA speed
+  - unpack uses the weapon of the clip's slot
+  - gear take-off / land
+  - silo hatch open / repack
+  - key judgement
+  - key scan of `Display`, `Weapon` and nested tables
+  - the install gate (0 gaps, plus specific rows)
+- Numbers (on top of `origin/roadmap-28-57` cd2c97f6):
+  - `cargo test --release --no-fail-fast`: 1590 passed, 0 failed, 21 ignored.
+  - fmt and clippy `-D warnings`: clean.
+  - `art-audit --check`: 194/194 pass.
+  - `sim-run --ticks 10000 --hash`: 35db8f2bd7a6faf2, unchanged.
+  - `RULES_VERSION`: 39, unchanged.
+  - perf gate, `taskset -c 0`, trunk and branch run back to back twice: both PASS.
+  - Frame times are within noise of each other (content_factions +9.9% / +9.9% against
+    the baseline on both, close to the 10% limit before this phase).
+  - Heap: render_crowd +0.02 MiB (three new `UnitVis` fields).
+- Evidence (FA art, kept under `/tmp/p218/strips/`, not committed):
+  - factory and mex upgrades for all four factions
+  - deploying artillery for UEF, Cybran and Seraphim, the Aeon sniper and the UEF MML
+  - opening AA: the Aeon T3 SAM and T2 flak
+  - PermOpen silos for UEF, Cybran and Seraphim
+- Not verified:
+  - Side by side with FA running. The strips were judged by eye against the FA Lua only.
+  - The Aeon factory folds during its upgrade clip; whether that is FA's look is not
+    checked.
+  - UEF, Cybran and Seraphim have no opening AA in FA data: URB2104 `Open` is never
+    played by FA, and the UEF / Seraphim AA have no key. So the "opening AA per faction"
+    strip exists only for Aeon.
+  - Holding clips on walkers and air units (URA0104 Open, UEL0111 Open, URL0402 /
+    XRL0403 Activate, XEA0306) are waived. An overlay at weight 1 replaces the whole pose
+    in `sample_job_pose`, so they need per-bone layering first.
+- Sim deltas for a rules phase (not done here):
+  - FA opens the silo hatch before it fires; the sim launches at once.
+  - URS0201 has no land mode.
+  - UAS0401 and XSS0203 / XSS0304 do not surface.
+  - The Mavor (UEB2401) opens on its first target (FA script state).
+  - Carried units do not fold (`TransportAnimation`).
+  - The XEB2402 / XEA0002 satellite and the UES0401 hangars are not in the sim.
+- Open points for the owner:
+  - Look at the strips.
+  - Decide whether per-bone layering (for the holding clips above) is worth a phase.
+  - Decide whether the silo-hatch timing should move into the sim.
 
 ### Phase 219 — Tarmac pads under structures (done 2026-12-13 on `t3/phase-219-tarmac-pads`; presentation only; look awaits the owner's base shots)
 - Open since Phase 159: FA's `Display.Tarmacs` decals (12 textures, terrain variants in

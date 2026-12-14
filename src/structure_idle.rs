@@ -2226,6 +2226,13 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
         }
     }
     let display = bp.and_then(|b| b.get("Display"));
+    // Phase 218: `Unit.OnStopBeingBuilt` (`lua/sim/Unit.lua`, below the classes read here)
+    // plays `Display.AnimationPermOpen` once on every unit that has one and never stops it
+    // (Aeon / Seraphim / Cybran AA and artillery hatches, UAA0104's cargo arms).
+    if out.life.open_clip.is_none() && display.and_then(|d| d.get_str("AnimationPermOpen")).is_some() {
+        out.life.open_clip = Some("AnimationPermOpen".into());
+        out.life.open_gate = Gate::Always;
+    }
     // `StructureUnit.CreateBlinkingLights(colour)`: `Display.BlinkingLights` + `BlinkingLightsFx`.
     if let (Some(on), Some(d)) = (&an.lights.0, display)
         && let Some(lights) = d.get("BlinkingLights")
