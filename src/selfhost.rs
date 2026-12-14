@@ -52,12 +52,59 @@ pub fn server_options(args: &[String]) -> Result<(ServerOptions, Vec<String>), S
         Some(n) => return Err(format!("--lobbies-per-ip-per-min {n} out of range 1..=10000")),
         None => None,
     };
+    // Phase 274: resource limits (flag beats the `FR_*` variable).
+    let mut limits = rendezvous::ServerLimits::default();
+    let num = |flag: &str, env: &str, dst: &mut usize| -> Result<(), String> {
+        let raw = flag_usize(args, flag).map(|n| (n, flag.to_string())).or_else(|| {
+            std::env::var(env)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .and_then(|v| v.trim().parse().ok().map(|n| (n, env.to_string())))
+        });
+        if let Some((n, src)) = raw {
+            if n == 0 || n > 1_000_000 {
+                return Err(format!("{src} value out of range 1..=1000000"));
+            }
+            *dst = n;
+        }
+        Ok(())
+    };
+    num("--max-connections", "FR_MAX_CONNECTIONS", &mut limits.max_connections)?;
+    num("--max-connections-per-ip", "FR_MAX_CONNECTIONS_PER_IP", &mut limits.max_per_ip)?;
+    num("--max-tunnels", "FR_MAX_TUNNELS", &mut limits.max_tunnels)?;
+    num("--udp-client-max", "FR_UDP_CLIENT_MAX", &mut limits.udp_client_max)?;
+    let secs = |flag: &str, env: &str, dst: &mut u64| -> Result<(), String> {
+        let mut v = 0usize;
+        num(flag, env, &mut v)?;
+        if v > 0 {
+            *dst = v as u64;
+        }
+        Ok(())
+    };
+    secs("--handshake-secs", "FR_HANDSHAKE_SECS", &mut limits.handshake_secs)?;
+    secs("--control-idle-secs", "FR_CONTROL_IDLE_SECS", &mut limits.control_idle_secs)?;
+    secs("--tunnel-idle-secs", "FR_TUNNEL_IDLE_SECS", &mut limits.tunnel_idle_secs)?;
+    secs("--tunnel-max-mb", "FR_TUNNEL_MAX_MB", &mut limits.tunnel_max_mb)?;
+    secs("--broadcast-global-mb", "FR_BROADCAST_GLOBAL_MB", &mut limits.broadcast_global_mb)?;
+    secs("--broadcast-per-mb", "FR_BROADCAST_PER_MB", &mut limits.broadcast_per_mb)?;
+    if limits.broadcast_per_mb > limits.broadcast_global_mb {
+        return Err("--broadcast-per-mb must not exceed --broadcast-global-mb".into());
+    }
+    notes.push(format!(
+        "limits: {} connections ({} per address), {} tunnels, broadcast buffer {} MiB global / {} MiB each",
+        limits.max_connections,
+        limits.max_per_ip,
+        limits.max_tunnels,
+        limits.broadcast_global_mb,
+        limits.broadcast_per_mb
+    ));
     let opts = ServerOptions {
         name: flag_str(args, "--name").unwrap_or(rendezvous::DEFAULT_SERVER_NAME).to_string(),
         motd: flag_str(args, "--motd").unwrap_or("").to_string(),
         admin_token: admin.map(|(t, _)| t),
         relay_key: relay.map(|(k, _)| k),
         lobbies_per_ip_per_min: lobbies,
+        limits,
     };
     Ok((opts, notes))
 }
@@ -67,7 +114,7 @@ pub fn metrics_addr(args: &[String]) -> Option<String> {
     flag_str(args, "--metrics").filter(|a| !a.eq_ignore_ascii_case("off")).map(str::to_string)
 }
 
-const RELAY_USAGE: &str = "usage: farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]";
+const RELAY_USAGE: &str = "usage: farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--tunnel-idle-secs N] [--tunnel-max-mb N] [--relay-key-file FILE] [--metrics ADDR]";
 
 /// `farust relay`: a relay node that registers with a rendezvous and carries its tunnels.
 pub fn cmd_relay(args: &[String]) -> Result<(), String> {
@@ -100,6 +147,12 @@ pub fn cmd_relay(args: &[String]) -> Result<(), String> {
         public_addr: flag_str(args, "--public-addr").map(str::to_string),
         key,
         capacity,
+        tunnel_idle_secs: flag_usize(args, "--tunnel-idle-secs")
+            .or_else(|| std::env::var("FR_TUNNEL_IDLE_SECS").ok().and_then(|v| v.trim().parse().ok()))
+            .unwrap_or(0) as u64,
+        tunnel_max_mb: flag_usize(args, "--tunnel-max-mb")
+            .or_else(|| std::env::var("FR_TUNNEL_MAX_MB").ok().and_then(|v| v.trim().parse().ok()))
+            .unwrap_or(0) as u64,
     };
     let node = rendezvous::RelayNode::start(cfg)?;
     println!(
@@ -214,5 +267,29 @@ mod tests {
         let bad = args(&["farust", "rendezvous", "--lobbies-per-ip-per-min", "0"]);
         assert!(server_options(&bad).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase274_limit_flags_parse_and_validate() {
+        let a = args(&[
+            "farust",
+            "rendezvous",
+            "--max-connections",
+            "77",
+            "--max-tunnels",
+            "9",
+            "--broadcast-global-mb",
+            "64",
+            "--broadcast-per-mb",
+            "16",
+        ]);
+        let (o, _) = server_options(&a).unwrap();
+        assert_eq!(o.limits.max_connections, 77);
+        assert_eq!(o.limits.max_tunnels, 9);
+        assert_eq!(o.limits.broadcast_global_mb, 64);
+        let bad = args(&["farust", "rendezvous", "--broadcast-global-mb", "8", "--broadcast-per-mb", "16"]);
+        assert!(server_options(&bad).is_err());
+        let bad = args(&["farust", "rendezvous", "--max-connections", "0"]);
+        assert!(server_options(&bad).is_err());
     }
 }

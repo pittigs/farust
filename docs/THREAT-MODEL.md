@@ -133,6 +133,23 @@ limit itself would not stop the measurement.
 Nothing here is fixed in this phase. "Fix" is the direction for Phases
 274–277.
 
+**Phase 274 status (2026-12-14, commit on `t3/phase-274-server-limits`):**
+finding 1 closed (connection caps 1024 total / 512 per address, handler
+threads only for admitted connections, blocking accept), finding 2 closed
+(192 MiB shared broadcast budget, 32 MiB per broadcast), finding 3 closed
+(256 in-rendezvous tunnels, 120 s idle, 256 MiB per tunnel, same limits on
+the relay node), finding 4 closed (per-address rate limit for every
+first-message class; replay parse moved outside the store lock), finding 5
+partly closed (host control idle 90 s; the queue's server-pushed status
+still ends half-open clients by write failure), finding 6 closed (first
+frame 5 s per read), finding 7 closed (codes and tokens from OS
+randomness), finding 9 partly closed (queue joins also counted per
+address), finding 10 closed (UDP client map capped at 4096), finding 12
+closed (blocking accept). Open: finding 8 rest (mod decode under its
+lock), finding 11 (reply page sizes), finding 13 (Phase 276), finding 14
+(admin attempt counting). Before / after numbers are in the Phase 274
+section of `docs/PLAN.md`.
+
 ### High
 
 1. **No connection cap and one thread per connection on the rendezvous.**

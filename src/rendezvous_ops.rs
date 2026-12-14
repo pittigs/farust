@@ -129,9 +129,66 @@ pub fn sanitize_text(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
 }
 
+/// Phase 274: server-side resource limits. Every default is sized so normal
+/// play is never refused: a LAN party or a venue behind one address (each
+/// player holds a handful of connections), a tournament with 200 lobbies
+/// (200 host control streams plus clients), and a 512 MiB container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerLimits {
+    /// Total open TCP connections (all classes together).
+    pub max_connections: usize,
+    /// Open TCP connections from one address.
+    pub max_per_ip: usize,
+    /// Seconds the first frame may take (per read; a streaming upload that
+    /// keeps sending is not cut).
+    pub handshake_secs: u64,
+    /// Seconds a host control stream may stay silent (clients ping every 10 s).
+    pub control_idle_secs: u64,
+    /// Concurrent in-rendezvous relay tunnels.
+    pub max_tunnels: usize,
+    /// Seconds a relay tunnel may move no byte before it is closed.
+    pub tunnel_idle_secs: u64,
+    /// MiB one relay tunnel may move in total (both directions).
+    pub tunnel_max_mb: u64,
+    /// MiB of broadcast bundles buffered by all broadcasts together.
+    pub broadcast_global_mb: u64,
+    /// MiB of broadcast bundles buffered by one broadcast.
+    pub broadcast_per_mb: u64,
+    /// UDP client registrations kept (60 s entries).
+    pub udp_client_max: usize,
+}
+
+impl Default for ServerLimits {
+    fn default() -> Self {
+        Self {
+            max_connections: 1024,
+            max_per_ip: 512,
+            handshake_secs: 5,
+            control_idle_secs: 90,
+            max_tunnels: 256,
+            tunnel_idle_secs: 120,
+            tunnel_max_mb: 256,
+            broadcast_global_mb: 192,
+            broadcast_per_mb: 32,
+            udp_client_max: 4096,
+        }
+    }
+}
+
+impl ServerLimits {
+    pub fn tunnel_idle(&self) -> Duration {
+        Duration::from_secs(self.tunnel_idle_secs.max(1))
+    }
+    pub fn tunnel_max_bytes(&self) -> u64 {
+        self.tunnel_max_mb.max(1).saturating_mul(1024 * 1024)
+    }
+}
+
 /// Operator options of `farust rendezvous` beyond the stores.
 #[derive(Debug, Clone, Default)]
 pub struct ServerOptions {
+    /// Phase 274 resource limits.
+    pub limits: ServerLimits,
     /// Shown in the community-server list (default "Frontier Rift rendezvous").
     pub name: String,
     pub motd: String,
@@ -149,6 +206,11 @@ pub(super) struct Ops {
     name: Mutex<String>,
     motd: Mutex<String>,
     pub(super) connections: AtomicU64,
+    pub(super) connections_active: AtomicU64,
+    pub(super) connections_refused: AtomicU64,
+    pub(super) rate_limited: AtomicU64,
+    pub(super) tunnels_refused: AtomicU64,
+    pub(super) tunnels_limited: AtomicU64,
     pub(super) tunnels_active: AtomicU64,
     pub(super) tunnels_total: AtomicU64,
     pub(super) relay_bytes: AtomicU64,
@@ -162,6 +224,11 @@ impl Default for Ops {
             name: Mutex::new(DEFAULT_SERVER_NAME.into()),
             motd: Mutex::default(),
             connections: AtomicU64::new(0),
+            connections_active: AtomicU64::new(0),
+            connections_refused: AtomicU64::new(0),
+            rate_limited: AtomicU64::new(0),
+            tunnels_refused: AtomicU64::new(0),
+            tunnels_limited: AtomicU64::new(0),
             tunnels_active: AtomicU64::new(0),
             tunnels_total: AtomicU64::new(0),
             relay_bytes: AtomicU64::new(0),
@@ -265,6 +332,32 @@ pub(super) fn rendezvous_metrics(state: &ServerState) -> String {
     m.gauge("farust_rendezvous_up", "1 while the rendezvous runs", 1);
     m.gauge("farust_rendezvous_uptime_seconds", "Seconds since start", info.uptime_secs);
     m.counter("farust_rendezvous_connections_total", "TCP connections accepted", ld(&ops.connections));
+    m.gauge("farust_rendezvous_connections_active", "TCP connections open now", ld(&ops.connections_active));
+    m.counter(
+        "farust_rendezvous_connections_refused_total",
+        "Connections refused at the total or per-address cap",
+        ld(&ops.connections_refused),
+    );
+    m.counter(
+        "farust_rendezvous_rate_limited_total",
+        "First messages refused by a per-class rate limit",
+        ld(&ops.rate_limited),
+    );
+    m.counter(
+        "farust_rendezvous_tunnels_refused_total",
+        "Relay tunnels refused at the tunnel cap",
+        ld(&ops.tunnels_refused),
+    );
+    m.counter(
+        "farust_rendezvous_tunnels_limited_total",
+        "Relay tunnels closed for idle time or the per-tunnel byte cap",
+        ld(&ops.tunnels_limited),
+    );
+    m.gauge(
+        "farust_rendezvous_broadcast_buffer_bytes",
+        "Broadcast bundles buffered by all broadcasts",
+        state.broadcasts.buffered_bytes(),
+    );
     m.counter("farust_rendezvous_info_queries_total", "Server-info queries answered", ld(&ops.info_queries));
     m.gauge("farust_rendezvous_rooms", "Open invite codes (hosted lobbies and matches)", info.rooms as u64);
     m.gauge("farust_rendezvous_listed_lobbies", "Lobbies listed in the browser", info.lobbies as u64);

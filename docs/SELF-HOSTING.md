@@ -87,16 +87,62 @@ why compose requires `FR_PUBLIC_HOST`.
 | `FR_MOTD` | Message of the day in the server list (at most 240 characters) |
 | `FR_RELAY_CAPACITY` | Tunnels the relay node carries at once (default 500) |
 | `FR_LOBBIES_PER_IP_PER_MIN` | Lobbies one address may create per minute (default 10) |
+| `FR_MAX_CONNECTIONS` | Open TCP connections in total (default 1024) |
+| `FR_MAX_CONNECTIONS_PER_IP` | Open TCP connections from one address (default 512) |
+| `FR_MAX_TUNNELS` | Relay tunnels spliced by the rendezvous itself (default 256) |
+| `FR_TUNNEL_IDLE_SECS` | Seconds a relay tunnel may move no byte (default 120) |
+| `FR_TUNNEL_MAX_MB` | MiB one relay tunnel may move in total (default 256) |
+| `FR_BROADCAST_GLOBAL_MB` | MiB buffered by all broadcasts together (default 192) |
+| `FR_BROADCAST_PER_MB` | MiB buffered by one broadcast (default 32) |
+| `FR_HANDSHAKE_SECS` | Seconds the first frame on a connection may take (default 5) |
+| `FR_CONTROL_IDLE_SECS` | Seconds a host control stream may stay silent (default 90) |
+| `FR_UDP_CLIENT_MAX` | UDP client registrations kept (default 4096) |
 
 The full command line (for running without containers):
 
 ```
 farust rendezvous [BIND_ADDR] [--data-dir DIR] [--name TEXT] [--motd TEXT]
                   [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE]
-                  [--lobbies-per-ip-per-min N] [...store and matchmaking options]
+                  [--lobbies-per-ip-per-min N] [--max-connections N]
+                  [--max-connections-per-ip N] [--max-tunnels N] [--tunnel-idle-secs N]
+                  [--tunnel-max-mb N] [--broadcast-global-mb N] [--broadcast-per-mb N]
+                  [...store and matchmaking options]
 farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT]
-             [--capacity N] [--relay-key-file FILE] [--metrics ADDR]
+             [--capacity N] [--tunnel-idle-secs N] [--tunnel-max-mb N]
+             [--relay-key-file FILE] [--metrics ADDR]
 ```
+
+### Server limits (Phase 274)
+
+Every limit has a flag and the `FR_*` variable above; a flag wins. The
+defaults are sized so normal play is never refused, and every refusal is
+counted on the metrics endpoint (`farust_rendezvous_connections_refused_total`,
+`farust_rendezvous_rate_limited_total`, `farust_rendezvous_tunnels_refused_total`,
+`farust_rendezvous_tunnels_limited_total`) and answered with a plain error the
+client shows.
+
+- **Connections:** at most 1024 open in total and 512 from one address. A
+  player holds a handful of connections (host control, friends, queue), so a
+  LAN party or a whole venue behind one address fits easily; 200 lobbies
+  need 200 host control streams, also far below the total. Handler threads
+  exist only for admitted connections, so the thread count is bounded too.
+- **Broadcasts:** all broadcasts together may buffer 192 MiB and one
+  broadcast 32 MiB. At the old per-broadcast size, 64 broadcasts could have
+  buffered about 6 GiB; the shared budget keeps a 512 MiB container safe.
+- **Relay tunnels:** the rendezvous splices at most 256 tunnels itself, a
+  tunnel that moves no byte for 120 s is closed, and one tunnel may move
+  256 MiB in total. A lockstep match moves kilobytes per second both ways,
+  so a real match never comes close; relay nodes take the same idle and
+  byte limits (`--tunnel-idle-secs`, `--tunnel-max-mb`) on top of their
+  tunnel `--capacity`.
+- **Rate limits per address:** every first-message class is limited (lookups
+  and server info 1200/min, replay uploads 30/min, mod publishes 20/min,
+  broadcast opens 60/min, queue joins 600/min per address on top of the
+  per-name limit, most other classes 300–600/min). Normal clients ask a few
+  times per minute at most.
+- **Timeouts:** the first frame on a connection has 5 s per read (a big
+  upload that keeps sending is not cut), and a host control stream that is
+  silent for 90 s gives its room up (clients ping every 10 s).
 
 `--data-dir DIR` keeps every store under one folder (`DIR/ratings`, `DIR/replays`,
 `DIR/mods`) unless their own `--*-dir` flags are given. `farust --help` lists every option.
