@@ -5017,6 +5017,7 @@ pub struct Skirmish {
     rng: u64,
     /// Phase 193 (balance-parity bench only): artillery lands on its aim point (no
     /// `FiringRandomness` disc), so the Phase 97 fire-cycle rows measure cycle × damage.
+    /// Phase 259: a held bomber's strings fall on its target.
     bench_exact_aim: bool,
     next_id: UnitId,
     next_project: u64,
@@ -11033,9 +11034,15 @@ impl Skirmish {
                     if hitting_edge {
                         u.air_breakoff_ticks = 0;
                     }
+                    // Phase 259: a bomb string under way flies straight, so it falls along one
+                    // line (turning after the release dragged it off a crossing target).
+                    let string_under_way =
+                        bomb_run.is_some() && u.weapons.iter().any(|w| w.fire.bomb.is_some() && w.shot_idx > 0);
                     let (delta_yaw, target_v) = if u.air_breakoff_ticks > 0 {
                         u.air_breakoff_ticks -= 1;
                         (0, max_v)
+                    } else if string_under_way {
+                        (0, u.cur_speed)
                     } else {
                         let desired = combat::atan2_mrad(tx, ty);
                         let diff = combat::wrap_mrad(desired - u.heading_mrad);
@@ -13817,14 +13824,20 @@ impl Skirmish {
         tr: i64,
         b: BombSpec,
     ) -> Option<BombDrop> {
+        // Balance-parity bench (a held bomber, cycle × damage): the string falls on the target.
+        if self.bench_exact_aim {
+            let (fall, _, height) = self.bomb_fall(pos, (0, 0), alt);
+            return Some(BombDrop { land: tp, fall, height });
+        }
         if vel == (0, 0) {
             return None;
         }
         let (fall, land, h) = self.bomb_fall(pos, vel, alt);
-        let mid = i64::from(w.burst.offset(w.burst.total_events() - 1) / 2);
-        let t = i64::from(fall) + mid;
-        let middle = (pos.0 + vel.0 * t, pos.1 + vel.1 * t);
-        let aim = if w.lead_target { (tp.0 + t_vel.0 * t, tp.1 + t_vel.1 * t) } else { tp };
+        // Twice the time to the middle bomb's landing (an even string's middle falls between
+        // two bombs, half a salvo gap after the earlier one).
+        let t2 = 2 * i64::from(fall) + i64::from(w.burst.last_offset());
+        let middle = (pos.0 + vel.0 * t2 / 2, pos.1 + vel.1 * t2 / 2);
+        let aim = if w.lead_target { (tp.0 + t_vel.0 * t2 / 2, tp.1 + t_vel.1 * t2 / 2) } else { tp };
         let tol = (b.threshold + tr) as i128;
         let now = dist_sq(middle, aim);
         // Inside the window, the tick the string lands closest (the next tick would be closer:
@@ -13915,7 +13928,12 @@ impl Skirmish {
             me.last_shot_slot = w.bp_slot;
         }
         self.shots_fired += 1;
-        let (fall, land, height) = self.bomb_fall(pos, vel, alt);
+        let (fall, mut land, height) = self.bomb_fall(pos, vel, alt);
+        if self.bench_exact_aim
+            && let Some(t) = last.and_then(|l| self.units.get(&l.0))
+        {
+            land = (t.pos.x, t.pos.y);
+        }
         let gz = self.terrain.height_at(land.0, land.1);
         self.emit_event(SimEvent::WeaponFired {
             from: (pos.0, pos.1, alt + SCALE),

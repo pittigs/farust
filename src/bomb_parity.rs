@@ -261,10 +261,12 @@ pub fn measure_run(cat: &Catalog, bomber: &str, moving: bool) -> Option<RunStats
         for i in &first {
             let (ox, oy) = (m(i.1.0 - i.2.0), m(i.1.1 - i.2.1));
             eprintln!(
-                "{bomber} moving={moving} t+{:.1}s impact along {:+.1} across {:+.1} m",
+                "{bomber} moving={moving} t+{:.1}s impact along {:+.1} across {:+.1} m {:?} {:?}",
                 (i.0 - r0) as f64 / TICK_HZ as f64,
                 ox * ux + oy * uy,
-                -ox * uy + oy * ux
+                -ox * uy + oy * ux,
+                i.1,
+                i.2
             );
         }
     }

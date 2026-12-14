@@ -56,6 +56,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PROFILE_EXIT` | print the profiler span table on exit |
 | `FARUST_DUMP_TYPES` | `skirmish` prints each army's living units by type at the end |
 | `FARUST_MOTION_TRACE` | `motion-audit` prints every frame of each scripted course |
+| `FARUST_BOMB_TRACE` | `weapon-fire bombs`: print every impact of the first pass of UNIT (along / across the track) |
 | `FARUST_PARTICLES` | =cpu forces the CPU particle fallback; =gpu-unchecked keeps the compute pool even if its startup self-test fails |
 | `FARUST_CONTENT_DIR` | folder of the bundled farust-content package (default: next to the executable, ../share/farust, the app bundle's Resources, ./content) |
 | `FARUST_NO_SYSTEM_FONTS` | do not look for an installed CJK font; draw CJK text with the bundled subset only (Phase 170) |
