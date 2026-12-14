@@ -5,20 +5,22 @@
 //! - SPIR-V 1.0 (Vulkan; Linux, Windows with `WGPU_BACKEND=vulkan`).
 //! - HLSL shader model 5.1 (D3D12 with FXC, wgpu's default compiler; the Windows default).
 //! - MSL 2.1 (Metal on macOS 10.14, the oldest wgpu runs on; macOS is planned).
-//! - GLSL ES 3.00 / ES 3.10 (wgpu's GL backend on EGL: Linux, Android, ANGLE) and GLSL 3.30 /
-//!   4.50 (its desktop-GL path on WGL, Windows). wgpu falls back to GL when no Vulkan / Metal /
-//!   D3D12 adapter exists (`gpu_ctx::instance`).
+//! - GLSL ES 3.00 / ES 3.10 and GLSL 3.30 / 4.50: wgpu's GL backend writes the version of the
+//!   context it got (GLES on EGL / ANGLE / Android, desktop GL capped at 4.50; Mesa gives 4.6,
+//!   NVIDIA's EGL 3.3). wgpu falls back to GL when no Vulkan / Metal / D3D12 adapter exists
+//!   (`gpu_ctx::instance`), or with `WGPU_BACKEND=gl`.
 //!
 //! The test fails on any cell that is not `ok`, except the [`EXPECTED`] ones: compute shaders
 //! (created only when the adapter has `DownlevelFlags::COMPUTE_SHADERS`) and the vertex-stage
-//! storage buffer of the skinned shaders, which GLSL ES 3.00 / 3.30 cannot express (see
+//! storage buffer of the skinned shaders, which GLSL ES 3.00 and GLSL 3.30 cannot express (see
 //! docs/PLAN.md, "Shader backend compatibility"). `FARUST_SHADER_TABLE=1` prints the table.
+//! A second test counts the `ShaderSource::Wgsl` call sites, so a new shader must join the list.
 //!
 //! Only translation is checked here: no driver compiles the HLSL / MSL / GLSL text.
 
 use naga::back::{glsl, hlsl, msl, spv};
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
-use naga::{AddressSpace, ImageClass, Module, ResourceBinding, ShaderStage, TypeInner};
+use naga::{AddressSpace, Module, ResourceBinding, ShaderStage, TypeInner};
 
 /// Every WGSL source the renderer creates a shader module from, by name. Variants: shadow
 /// receiver off / on (`ShadowQuality`), FA build looks on / off (`FARUST_BUILD_LOOKS`), the water
@@ -135,7 +137,6 @@ fn bindings(module: &Module) -> Vec<(ResourceBinding, Class)> {
     for (_, var) in module.global_variables.iter() {
         let Some(binding) = var.binding.clone() else { continue };
         let class = match module.types[var.ty].inner {
-            TypeInner::Image { class: ImageClass::Storage { .. }, .. } => Class::Texture,
             TypeInner::Image { .. } => Class::Texture,
             TypeInner::Sampler { .. } => Class::Sampler,
             _ => match var.space {
@@ -366,6 +367,44 @@ mod tests {
         }
         assert!(table.len() >= 30, "inventory shrank: {} shaders", table.len());
         assert!(bad.is_empty(), "{} cell(s) fail:\n{}", bad.len(), bad.join("\n\n"));
+    }
+
+    /// Every `create_shader_module` call site in the renderer, by file. A new WGSL shader (or a
+    /// new call site) changes these counts: add its sources to [`shipped_shaders`], then the
+    /// count here.
+    #[test]
+    fn inventory_covers_every_shader_module_call_site() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut stack = vec![dir.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("shader_compat.rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let n = text.matches("ShaderSource::Wgsl(").count();
+                    if n > 0 {
+                        found.push((p.strip_prefix(&dir).unwrap().display().to_string(), n));
+                    }
+                }
+            }
+        }
+        found.sort();
+        let want: Vec<(String, usize)> = [
+            ("gpu_cull.rs", 1),
+            ("gpu_particles.rs", 1),
+            ("shadows.rs", 1),
+            ("shield_fx.rs", 2),
+            ("ui_kit.rs", 1),
+            ("viewer.rs", 13),
+            ("water.rs", 1),
+        ]
+        .iter()
+        .map(|(f, n)| (f.to_string(), *n))
+        .collect();
+        assert_eq!(found, want, "shader module call sites changed: update shipped_shaders() and this list");
     }
 
     /// The compute shaders are exactly the GPU particle pool and the GPU culling pass (both
