@@ -8,7 +8,29 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v40 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v41 — current (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 204: AI power — generators at the factories** (rules bump; AI only; replays of
+  rules 40 play in the archived build `417472e`).
+  - The menu AIs (easy, normal, hard, Fortress, Nemesis) put every generator flush against
+    a land or air factory side while one is free (FA adjacency: cheaper production), then
+    in compact rows against their other generators. They no longer scatter singles across
+    the base and never build into a factory's roll-off lane. Generators touching a factory
+    or another adjacency partner at 10 minutes: 6–9 % → 92–100 % (the four FA factions).
+    Factory exits sealed by the AI's own buildings at 10 minutes: 83 of 1 067 → 15 of 1 091.
+  - `normal` stops adding T1 generators at 20 once T2 / T3 power stands: 32 → 26 T1
+    generators on average at 30 minutes; the T1 share of its energy income at 30 minutes
+    falls from 38 % to 24 %.
+  - Late game: an idle T1 engineer reclaims a T1 generator that touches nothing once T2 /
+    T3 power carries the drain and the income stays above the AI's target without it.
+  - In a mass stall the AIs no longer start more T1 generators at once than their mass
+    income feeds, so engineers keep taking extractors on a poor start (Varga Pass).
+  - Every level plays at least even against its pre-change self (240 games each on four
+    maps: 50–57 % score). In the 960-game level matrix the largest move is normal against
+    Nemesis (8 → 22 %). The benchmark AIs (`hard52`, `hard19`, stand-ins, adaptive floor)
+    keep the old siting. Details in `docs/PLAN.md`.
+
+### rules v40 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 203: builders build only what their blueprint allows** (rules bump; replays of
   rules 39 play in the archived build `9a3d38f`).
