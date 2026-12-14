@@ -1735,6 +1735,19 @@ source = "Phase 213, open points for the owner: listen to an extractor upgrading
 state = "open"
 note = ""
 
+[[item]]
+id = "p250-hud-dock-glass"
+phase = 250
+faction = "all"
+area = "hud"
+kind = "play"
+look = "Modern Center Dock + Liquid Glass: dock readable and easy to hit, unit view in the dock, glass readable over snow and water too."
+how = "Play a skirmish on a bright map (snow/water); select the ACU, a factory and a mixed group; try Options Interface HUD Finish (solid / liquid glass / frosted ice)."
+scene = "map SCMP_001; armies uef cybran; skirmish"
+source = "Phase 250: owner play check (readability over snow/water, dock feel); snapshot docs/phase179/modern_dock_glass_1280x720.png."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]
