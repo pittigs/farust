@@ -2152,10 +2152,10 @@ mod tests {
                     crate::hud::build_hud_geometry_audited(&s, &map, &cam, 1280, 720, theme, fonts.clone());
                 log.texts.iter().any(|t| t.text.contains(needle))
             };
-            assert!(has_text(HudScenario::Match, crate::settings::UiTheme::Classic, "TACTICAL"));
-            assert!(has_text(HudScenario::StallAlerts, crate::settings::UiTheme::Modern, "STALL"));
+            assert!(has_text(HudScenario::Match, crate::settings::UiTheme::Classic, "Tactical")); // Phase 264: sentence case
+            assert!(has_text(HudScenario::StallAlerts, crate::settings::UiTheme::Modern, "Stall")); // Phase 264: sentence case
             assert!(has_text(HudScenario::StallAlerts, crate::settings::UiTheme::Modern, "Base under attack"));
-            assert!(has_text(HudScenario::MultiSelect, crate::settings::UiTheme::Modern, "SELECTION"));
+            assert!(has_text(HudScenario::MultiSelect, crate::settings::UiTheme::Modern, "Selection")); // Phase 264: sentence case
             assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Modern, "LMB: Queue"));
             assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Classic, "Click to toggle"));
             // Phase 195: the share panel's ally row and the badge tooltip with who gets what.
@@ -2163,12 +2163,12 @@ mod tests {
             assert!(has_text(HudScenario::TeamShareObserver, crate::settings::UiTheme::Classic, "Alpha (UEF)"));
             assert!(has_text(HudScenario::TeamShareBadge, crate::settings::UiTheme::Modern, "To Beta"));
             assert!(has_text(HudScenario::TeamShareBadge, crate::settings::UiTheme::Classic, "From Beta"));
-            assert!(has_text(HudScenario::Enhancements, crate::settings::UiTheme::Modern, "ENHANCEMENTS"));
+            assert!(has_text(HudScenario::Enhancements, crate::settings::UiTheme::Modern, "Enhancements"));
             assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "REPORT>"));
-            assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "ALERT"));
-            assert!(has_text(HudScenario::TransmissionLog, crate::settings::UiTheme::Modern, "TRANSMISSION LOG"));
-            assert!(has_text(HudScenario::Pause, crate::settings::UiTheme::Modern, "MATCH PAUSED"));
-            assert!(has_text(HudScenario::Score, crate::settings::UiTheme::Modern, "VICTORY - SCORE & STATS"));
+            assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "Alert"));
+            assert!(has_text(HudScenario::TransmissionLog, crate::settings::UiTheme::Modern, "Transmission log"));
+            assert!(has_text(HudScenario::Pause, crate::settings::UiTheme::Modern, "Match paused"));
+            assert!(has_text(HudScenario::Score, crate::settings::UiTheme::Modern, "Victory - score & stats"));
             crate::loc::set_thread_language(None);
         };
         check_with_fonts(None);

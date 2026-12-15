@@ -2036,3 +2036,27 @@ how = "Set Options -> Interface -> HUD Finish to CLEAN (or FARUST_HUD_FINISH=cle
 source = "Phase 263: backdrop blur for clean/liquid-glass/frosted-ice (Modern only); solid fallback at LOW and on unsupported adapters."
 state = "open"
 note = ""
+
+[[item]]
+id = "p264-hud-clean-look"
+phase = 264
+faction = "all"
+area = "hud"
+kind = "look"
+look = "Play a match in the default Clean look: one quiet top bar, one dock, dark rounded panels with the blurred field behind them, sentence case, and a calm build/order dock (accent only on the active tile)."
+how = "Start any skirmish (the default finish is now CLEAN); select the commander, a factory with a queue, and a mixed group; open the score table and a replay. Compare with docs/phase264/ stills."
+source = "Phase 264: Modern + finish clean is the Clean look; tokens in data/ui/clean.toml; solid stays selectable as the fallback."
+state = "open"
+note = ""
+
+[[item]]
+id = "p264-hud-clean-scales"
+phase = 264
+faction = "all"
+area = "hud"
+kind = "look"
+look = "Check the Clean HUD at UI scale 75% and 200%, at 1280x720 and on a 4K screen, and in German: no clipped or overlapping text."
+how = "Options -> Interface -> UI Scale; play one match per scale/resolution; switch language to German for one of them; compare with docs/phase264/after_clean_acu_de_SCMP_008_1280x720.png."
+source = "Phase 264: token text sizes 15/13/11 px; farust ui-audit at 0 clipped / overlapping / contrast in 11 languages."
+state = "open"
+note = ""

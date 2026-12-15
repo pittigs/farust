@@ -397,6 +397,32 @@ impl Canvas<'_> {
     fn line(&mut self, a: (f32, f32), b: (f32, f32), t: f32, col: [f32; 4]) {
         push_line(self.v, self.i, a.0, a.1, b.0, b.1, t, col, self.w, self.h);
     }
+    /// Phase 264: panel chrome through the shared blurred `panel()` path
+    /// (Modern, no classic border override); Classic keeps its own fill.
+    fn panel(&mut self, r: [f32; 4], brd: Option<[f32; 4]>) {
+        match brd {
+            Some(b) => {
+                self.rect(r, PANEL_BG);
+                self.outline(r, 1.2, b);
+            }
+            None => {
+                let finish = crate::settings::hud_finish();
+                if crate::settings::panel_blur_active(false) {
+                    let (fill, border, _) = finish.panel_colors();
+                    crate::hud::record_blur_panel(r, fill);
+                    self.outline(r, 1.2, border);
+                } else if finish.uses_blur() {
+                    let (fill, border, _) = finish.solid_fallback_colors();
+                    self.rect(r, fill);
+                    self.outline(r, 1.2, border);
+                } else {
+                    let (fill, border, _) = finish.panel_colors();
+                    self.rect(r, fill);
+                    self.outline(r, 1.2, border);
+                }
+            }
+        }
+    }
 }
 
 const PANEL_BG: [f32; 4] = [0.02, 0.03, 0.05, 0.88];
@@ -408,10 +434,8 @@ pub fn draw_graph_panel(c: &mut Canvas, session: &PlaySession, layout: &CasterLa
     let Some((panel, plot)) = layout.graph else {
         return;
     };
-    let brd = brd.unwrap_or(PANEL_BRD);
     let series = session.caster.series;
-    c.rect(panel, PANEL_BG);
-    c.outline(panel, 1.2, brd);
+    c.panel(panel, brd);
     for (r, s) in &layout.tabs {
         let active = *s == series;
         c.rect(*r, if active { [0.14, 0.42, 0.64, 0.96] } else { [0.09, 0.12, 0.17, 0.92] });
@@ -486,10 +510,11 @@ pub fn draw_pip_frame(c: &mut Canvas, session: &PlaySession, r: [f32; 4], brd: O
     c.rect(hdr, PANEL_BG);
     c.outline(hdr, 1.2, brd);
     let pov = match session.fog_viewer() {
-        Some(a) => session.world.army(a).map_or(format!("ARMY {a}"), |x| x.name.to_uppercase()),
-        None => "OBSERVER".to_string(),
+        Some(a) => session.world.army(a).map_or(format!("Army {a}"), |x| crate::hud::hud_case(&x.name)),
+        None => crate::hud::hud_case("Observer"),
     };
-    let t: String = format!("OVERVIEW  POV: {pov}").chars().take((r[2] / 5.6) as usize).collect();
+    let t: String =
+        format!("{}  POV: {pov}", crate::hud::hud_case("Overview")).chars().take((r[2] / 5.6) as usize).collect();
     c.text(hdr[0] + 6.0, hdr[1] + 5.0, 1.3, &t, TITLE);
     c.outline([r[0] - 2.0, r[1] - 2.0, r[2] + 4.0, r[3] + 4.0], 2.0, brd);
 }
@@ -500,9 +525,9 @@ pub fn draw_follow_label(c: &mut Canvas, session: &PlaySession) {
         return;
     };
     let fb = session.world.catalog().get(&u.type_id).map_or(u.type_id.as_str(), |t| t.name.as_str());
-    let name = crate::loc::unit_display_name(&u.type_id, fb).to_uppercase();
-    let army = session.world.army(u.army).map_or(String::new(), |a| a.name.to_uppercase());
-    let txt: String = format!("FOLLOWING  {name}  [{army}]").chars().take(60).collect();
+    let name = crate::hud::hud_case(&crate::loc::unit_display_name(&u.type_id, fb));
+    let army = session.world.army(u.army).map_or(String::new(), |a| crate::hud::hud_case(&a.name));
+    let txt: String = format!("{}  {name}  [{army}]", crate::hud::hud_case("Following")).chars().take(60).collect();
     let tw = txt.chars().count() as f32 * 6.0 + 30.0;
     let r = [(c.w - tw) * 0.5, 132.0, tw, 20.0];
     let rgb = army_rgb(&session.world, u.army);

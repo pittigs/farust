@@ -83,6 +83,13 @@ Run from the repo root: `python3 docs/ui-mockups/clean/audit_tokens.py`.
 (49 colours, 319 sizes). Phases 264 and 265 bring this number to 0 for
 their areas.
 
+**Phase 264 update (2026-12-15).** The owner picked accent A (Signal
+blue) and the translucent finish; the teal variant is deleted from
+`data/ui/clean.toml`, and the game now loads the file
+(`src/clean_tokens.rs`). Modern + finish `clean` is the Clean look and
+the default. The audit for `src/hud.rs` is **0**; the `menu/` count
+(368) is Phase 265. Stills: `docs/phase264/`.
+
 How it was counted: occurrences, not distinct values. A colour is an RGBA
 array literal with all four components in 0..=1. A size is a literal text
 scale in a `draw_text` or `.text` call, or a literal pixel size in a

@@ -3,7 +3,8 @@
 //! window, the economy overlay, the ping / marker wheel and map markers. The models live in
 //! [`crate::ui_parity`]; everything is in logical HUD pixels like the rest of `hud.rs`.
 
-use crate::hud::{HudAction, push_line, push_rect, push_rect_outline};
+use crate::clean_tokens as ct;
+use crate::hud::{HudAction, push_line, push_rect, push_rect_outline, push_rounded_outline, push_rounded_rect};
 use crate::play::{PlaySession, army_rgb};
 use crate::sim::SCALE;
 use crate::ui_kit::{ClassicPalette, Fonts, TextStyle, body, bold};
@@ -152,17 +153,63 @@ impl Draw<'_> {
             None => {
                 // Phase 261/263: Modern finish (see HudBufs::panel in hud.rs).
                 let finish = crate::settings::hud_finish();
+                // Phase 264: Clean panels round at the token radius.
+                let clean = finish == crate::settings::HudFinish::Clean;
                 if crate::settings::panel_blur_active(false) {
                     let (fill, brd, hi) = finish.panel_colors();
                     crate::hud::record_blur_panel(r, fill);
-                    self.outline(r, 1.2, brd);
+                    if clean {
+                        push_rounded_outline(
+                            self.fg_v,
+                            self.fg_i,
+                            r[0],
+                            r[1],
+                            r[2],
+                            r[3],
+                            ct::RADIUS_PANEL,
+                            1.2,
+                            brd,
+                            self.w,
+                            self.h,
+                        );
+                    } else {
+                        self.outline(r, 1.2, brd);
+                    }
                     if hi[3] > 0.0 {
                         self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
                     }
                 } else if finish.uses_blur() {
                     let (fill, brd, hi) = finish.solid_fallback_colors();
-                    self.bg(r, fill);
-                    self.outline(r, 1.2, brd);
+                    if clean {
+                        push_rounded_rect(
+                            self.v,
+                            self.i,
+                            r[0],
+                            r[1],
+                            r[2],
+                            r[3],
+                            ct::RADIUS_PANEL,
+                            fill,
+                            self.w,
+                            self.h,
+                        );
+                        push_rounded_outline(
+                            self.fg_v,
+                            self.fg_i,
+                            r[0],
+                            r[1],
+                            r[2],
+                            r[3],
+                            ct::RADIUS_PANEL,
+                            1.2,
+                            brd,
+                            self.w,
+                            self.h,
+                        );
+                    } else {
+                        self.bg(r, fill);
+                        self.outline(r, 1.2, brd);
+                    }
                     if hi[3] > 0.0 {
                         self.fg([r[0] + 1.0, r[1] + 1.0, (r[2] - 2.0).max(0.0), 1.0], hi);
                     }
@@ -217,6 +264,7 @@ impl Draw<'_> {
     /// Text at `(x, y)` (top-left) fitted into `max_w`.
     #[allow(clippy::too_many_arguments)] // immediate-mode text: position, size, weight, string, width, colour
     pub fn text(&mut self, x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
+        let c = ct::as_text(c);
         let mw = max_w.max(4.0);
         match self.fonts {
             Some(f) => {
@@ -363,22 +411,22 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             d.bar([cx, y, cw, 12.0], frac, hp_rgb(frac), &format!("HP {} / {}", fmt_k(v.hp), fmt_k(v.max_hp)));
             y += 14.0;
             if let Some((s, m, on)) = v.shield {
-                let sh_lbl = crate::loc::tr("hud.uv.shield", "SHIELD");
-                let off_suffix = if on { String::new() } else { format!("  {}", crate::loc::tr("hud.uv.off", "OFF")) };
+                let sh_lbl = crate::loc::tr("hud.uv.shield", "Shield");
+                let off_suffix = if on { String::new() } else { format!("  {}", crate::loc::tr("hud.uv.off", "Off")) };
                 let lbl = format!("{sh_lbl} {} / {}{off_suffix}", fmt_k(s), fmt_k(m));
                 d.bar([cx, y, cw, 10.0], s as f32 / m.max(1) as f32, [0.35, 0.62, 1.0, 0.92], &lbl);
                 y += 12.0;
             }
             if let Some((f, m)) = v.fuel {
                 let fr = f as f32 / m.max(1) as f32;
-                let fuel_lbl = crate::loc::tr("hud.uv.fuel", "FUEL");
+                let fuel_lbl = crate::loc::tr("hud.uv.fuel", "Fuel");
                 d.bar([cx, y, cw, 10.0], fr, [0.85, 0.65, 0.25, 0.92], &format!("{fuel_lbl} {:.0}%", fr * 100.0));
                 y += 12.0;
             }
             if let Some((h, cap)) = v.hold {
                 let fr = h as f32 / cap.max(1) as f32;
                 let col = if fr >= 0.6 { [0.98, 0.62, 0.18, 0.95] } else { [0.84, 0.56, 0.20, 0.92] };
-                let hold_lbl = crate::loc::tr("hud.uv.hold", "HOLD");
+                let hold_lbl = crate::loc::tr("hud.uv.hold", "Hold");
                 d.bar([cx, y, cw, 10.0], fr, col, &format!("{hold_lbl} {} / {}", fmt_k(h), fmt_k(cap)));
                 y += 12.0;
             }
@@ -413,7 +461,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             }
             let mut eco = String::new();
             if let Some(m) = v.missiles {
-                let msl_lbl = crate::loc::tr("hud.uv.missiles", "MISSILES");
+                let msl_lbl = crate::loc::tr("hud.uv.missiles", "Missiles");
                 eco = format!("{msl_lbl} {m}");
             }
             if !v.flags.is_empty() {
@@ -463,7 +511,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
         UnitViewMode::Grid(groups) => {
             let active = session.active_subgroup();
             let total: usize = groups.iter().map(|g| g.units.len()).sum();
-            let head = crate::loc::tr("hud.sel.header", "SELECTION  {n} UNITS  {t} TYPES")
+            let head = crate::loc::tr("hud.sel.header", "Selection  {n} units  {t} types")
                 .replace("{n}", &total.to_string())
                 .replace("{t}", &groups.len().to_string());
             d.text(x0 + 8.0, y0 + 7.0, 12.5, true, &head, pw - 16.0, d.title_col());
@@ -475,7 +523,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 let tot_col = if tot.stalling { [1.0, 0.45, 0.38, 1.0] } else { [0.70, 0.95, 0.75, 1.0] };
                 d.text(x0 + 8.0, y0 + 18.5, 9.5, false, &tot_line, pw - 16.0, tot_col);
             }
-            let hint = crate::loc::tr("hud.sel.hint", "CLICK: ONLY  SHIFT: REMOVE  CTRL: ONE  CTRL+TAB: CYCLE");
+            let hint = crate::loc::tr("hud.sel.hint", "Click: only  shift: remove  ctrl: one  ctrl+tab: cycle");
             let hw = d.measure(&hint, 9.0, false);
             if hw < pw * 0.5 {
                 d.text(x0 + pw - hw - 8.0, y0 + 9.0, 9.0, false, &hint, pw * 0.5, faint);
@@ -545,9 +593,9 @@ pub fn draw_transmission(d: &mut Draw, session: &PlaySession, r: [f32; 4]) {
     let tx = pr[0] + pr[2] + 10.0;
     let tw = r[0] + r[2] - tx - 10.0;
     let speaker = if t.speaker.is_empty() {
-        crate::loc::tr("hud.transmission.default", "TRANSMISSION")
+        crate::loc::tr("hud.transmission.default", "Transmission")
     } else {
-        t.speaker.to_uppercase()
+        crate::hud::hud_case(&t.speaker)
     };
     d.text(tx, r[1] + 6.0, 12.5, true, &speaker, tw, [rgb[0], rgb[1], rgb[2], 1.0]);
     // Up to three wrapped lines of text.
@@ -581,7 +629,7 @@ pub fn draw_transmission_log(d: &mut Draw, session: &PlaySession) {
         r[1] + 8.0,
         14.0,
         true,
-        &crate::loc::tr("ui.hud.transmission_log", "TRANSMISSION LOG"),
+        &crate::loc::tr("ui.hud.transmission_log", "Transmission log"),
         r[2] - 24.0,
         title,
     );
@@ -608,9 +656,9 @@ pub fn draw_transmission_log(d: &mut Draw, session: &PlaySession) {
         let clock = format!("{:02}:{:02}", secs / 60, secs % 60);
         d.text(x, y, 11.0, true, &clock, 60.0, [0.62, 0.68, 0.76, 1.0]);
         let speaker = if t.speaker.is_empty() {
-            crate::loc::tr("hud.transmission.default", "TRANSMISSION")
+            crate::loc::tr("hud.transmission.default", "Transmission")
         } else {
-            t.speaker.to_uppercase()
+            crate::hud::hud_case(&t.speaker)
         };
         d.text(x + 70.0, y, 12.0, true, &speaker, tw - 70.0, [rgb[0], rgb[1], rgb[2], 1.0]);
         for (k, l) in body_lines.iter().enumerate() {
@@ -779,7 +827,7 @@ pub fn draw_ping_wheel(d: &mut Draw, session: &PlaySession) {
         d.text(lx - lw * 0.5, ly - 6.5, 11.0, true, &lbl, lw + 2.0, [rgb[0], rgb[1], rgb[2], 1.0]);
     }
     d.fg([cx - 3.0, cy - 3.0, 6.0, 6.0], [1.0, 1.0, 1.0, 0.9]);
-    let hint = crate::loc::tr("hud.ping.hint", "CLICK: SEND   RMB / ESC: CANCEL");
+    let hint = crate::loc::tr("hud.ping.hint", "Click: send   RMB / esc: cancel");
     let hw = d.measure(&hint, 9.5, false);
     d.text(cx - hw * 0.5, cy + r1 + 10.0, 9.5, false, &hint, hw + 2.0, [0.8, 0.84, 0.9, 0.95]);
 }

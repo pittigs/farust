@@ -19705,12 +19705,64 @@ over the blurred field instead of the raw scene, which reads closer to their nam
   (enhancements, match menu) keep their fill in place while their content slides,
   because the blur layer is not part of the slide capture.
 
-#### Phase 264 — The in-match HUD in Clean (planned; UI)
+#### Phase 264 — The in-match HUD in Clean (implemented 2026-12-15; owner play check open)
 - Top bar, dock, minimap frame, selection and unit view, score table and graphs redrawn from
   the tokens; one icon style (line weight, size, one tint, colour only for state); tooltips
   and the status line in the same type scale.
 - Exit: token audit at 0 for the HUD; the Phase 142 / 172 layout tests and the focus audit
   pass; 1×–2× scale and 1280×720 to 4K stills; the owner's play check.
+
+**Phase 264 as delivered.** Owner picks (2026-12-15): accent Signal blue `#4C9AFF` (the teal
+variant is deleted from the token file), the translucent `clean` finish as the default, the
+mockup direction approved. Modern + finish `clean` is the Clean look, and `hud_finish` now
+defaults to `clean`; `liquid-glass`, `frosted-ice` and `solid` stay selectable, `solid` stays
+the LOW / weak-adapter fallback, and Classic is unchanged. The ally strip under the top bar is
+Phase 266: this phase leaves the layout room and builds no strip.
+- *Tokens.* `data/ui/clean.toml` is loaded by the new `src/clean_tokens.rs` (parsed once;
+  a test checks every code constant against the file). The file's sRGB hexes are converted to
+  the pipeline's linear colour at that boundary. Spacing 4–32, radii 10 / 6, text 15 / 13 / 11 px
+  and the state/accent/surface scale now drive `src/hud.rs`, the HUD parts of
+  `src/hud_parity.rs`, and the caster graph panel.
+- *Audit.* `python3 docs/ui-mockups/clean/audit_tokens.py`: `src/hud.rs` goes from 283
+  (252 colours, 31 sizes) to **0**. The `menu/` count (368) is untouched; it is Phase 265.
+  Colours that only look like colours in the audit (a glyph-layer UV marker in one test) are
+  written as expressions, with a comment.
+- *Chrome.* Every Modern panel goes through the blurred `panel()` path: `HudBufs::panel`,
+  `hud_parity::Draw::panel`, and now the caster score-graph panel (`Canvas::panel`), which
+  kept its own fill before. Clean panels and buttons round at the token radii (a fan of
+  3-segment corners, `push_rounded_rect` / `push_rounded_outline`); the blur layer rounds the
+  same way. Dock tiles are one calm style: neutral tile, Signal-blue accent only for the
+  active/selected tile, red/amber only for real state (stall, hold fire); the per-order colour
+  strips on order tiles are gone in the Clean look, and enhancement/queue progress is a bottom
+  strip or a dark tint so row text never sits on a saturated fill. Text on a filled accent uses
+  the token `on_accent`; state colours lighten toward white only when used as text
+  (`clean_tokens::as_text`, applied at the central text paths), so fills stay saturated.
+- *Text.* Sentence case in the Clean look: the code upper-case transforms in the HUD now go
+  through `hud::hud_case` (sentence in Clean, upper elsewhere), and the `hud.*` / `chal.*` /
+  `ach.*` / `share.*` / `coach.*` strings in all eight Latin-script languages are sentence
+  case in `data/loc/farust/*.lua` (abbreviations such as FAC, RNG and APM stay short, and the
+  net status readout keeps its caps `TURN` label as a technical term; CJK scripts have no case). The 3×5 bitmap fallback still renders upper-case glyphs by design;
+  it only appears without the TTF (replay timeline in the no-font path).
+- *Contrast and cost.* `farust ui-audit` is back at the base totals: 0 clipped, 0 overlapping,
+  0 contrast in 11 languages (total 4372, as on trunk). Measured in the stills (WCAG, economy
+  panel): 6.22 : 1 on bright SCMP_008 and 10.13 : 1 on dark SCMP_011 (Phase 263 reported
+  6.25 / 7.53 with its sRGB-blend method). `bench-render SCMP_008` GPU p50: clean 0.70–0.71 ms
+  against solid 0.68–0.69 ms, a delta of about 0.02 ms at 1920×1080; the CPU perf gate passes.
+  `farust sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`; no rules or protocol change.
+- *Stills* in `docs/phase264/` (see its README): before (`solid`) and after (`clean`) with the
+  commander selected, a factory with its queue, a mixed selection, nothing selected, the score
+  table with the graph, and a replay with the timeline; bright and dark maps; 1280×720 and
+  1920×1080; one German still. Looked at side by side with the mockup's screen 1.
+- *What still differs from the mockup, and why.* The dock stays in the layout positions the
+  Phase 142/172 tests pin (unit view left, card centre, orders right, minimap bottom-right)
+  instead of the mockup's fully merged dock; merging it is a layout phase, not a restyle. The
+  mocked economy icons and clock differ in detail only. The German/English graph tab labels
+  (`VALUE`, `MASS`, …) are still the caster's fixed caps labels, and the no-TTF replay timeline
+  still shows bitmap caps; both are font/label plumbing for a follow-up. State text uses the
+  light text tint of each state colour, not the saturated chip colour, to hold 4.5 : 1.
+- *Open:* the owner's play check (signoff rows `p264-hud-clean-look`, `p264-hud-clean-scales`);
+  Phase 265 takes the same tokens to the menus (368 literals left there), Phase 266 builds the
+  ally strip in the reserved space under the top bar.
 
 #### Phase 265 — Menus, lobby and options in Clean (planned; UI)
 - Options as a sidebar with search; switches, sliders and lists from one widget set (Phase

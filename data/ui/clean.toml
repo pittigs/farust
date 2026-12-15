@@ -1,5 +1,5 @@
-# Phase 262 proposal — theme "clean" tokens. NOT loaded by the game yet.
-# A later phase wires this in beside UiTheme/HudFinish (src/settings.rs).
+# Phase 262 tokens, loaded by the game since Phase 264 (src/clean_tokens.rs).
+# Modern + finish `clean` (the default) is the Clean look.
 # Every value comes from docs/ui-mockups/clean/README.md. Colours are sRGB
 # hex; alpha is separate so the Phase 263 blur pass can own translucency.
 
@@ -70,17 +70,12 @@ raised_alpha = 0.80
 blur_radius_px = 18
 tint = "#F7F8F9"
 
-# ONE accent. [accent_a] is the mockup variant A, [accent_b] variant B.
-# The owner picks one; the other is deleted, not kept as an option.
-[accent_a]
+# ONE accent: Signal blue (owner pick, 2026-12-15). The teal variant
+# was deleted, not kept as an option.
+[accent]
 name = "Signal blue"
 accent = "#4C9AFF"       # 6.2:1 on dark panel; focus, selection, primary action
 on_accent = "#101214"    # text on a filled accent surface: 6.6:1
-
-[accent_b]
-name = "Lagoon teal"
-accent = "#2FB8A6"       # 7.2:1 on dark panel
-on_accent = "#101214"    # 7.6:1
 
 # State colours. Colour is never the only signal: each state also has an
 # icon shape and a text label (README "State"). Values stay pairwise apart
