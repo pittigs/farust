@@ -45,6 +45,21 @@ pub struct Game {
     /// The need model's split at the end (permille of income), if the subject has one.
     pub share: Option<[i64; ARMS]>,
     pub won: Option<bool>,
+    /// Phase 251: hit points the subject's aircraft dealt to surface / air targets by each
+    /// sample.
+    pub air_dmg: [(i64, i64); 3],
+    /// Phase 251: per aircraft class (`air_probe::CLASSES`) at the end: built, lost, mass
+    /// built, enemy mass killed.
+    pub class_built: [u32; 7],
+    pub class_lost: [u32; 7],
+    pub class_mass: [i64; 7],
+    pub class_killed: [i64; 7],
+    /// Phase 251: whether the subject's need model found the enemy reachable by land.
+    pub land_reach: Option<bool>,
+    /// Phase 251: the game's last tick, and the need model's ledger (mass spent and killed
+    /// per arm) at the end.
+    pub end_tick: u64,
+    pub ledger: Option<needs::Ledger>,
 }
 
 /// The arm the opponent's plan threatens with, and the subject's arm that answers it.
@@ -84,6 +99,9 @@ fn play(
         .map(|i| if i == me { subject.ai(i as u8) } else { ScriptedAi::with_script_level(i as u8, opp.0, opp.1) })
         .collect();
     let mut g = Game::default();
+    let mut obs = super::air_probe::Observer::new();
+    let mut logs = vec![super::air_probe::Log::default(); 2];
+    let starts: Vec<(i64, i64)> = (0..2).map(|i| map.starts[i].1).collect();
     let mut seen: BTreeMap<UnitId, String> = BTreeMap::new();
     let mut built = [0i64; ARMS];
     let mut bombers = 0u32;
@@ -97,6 +115,7 @@ fn play(
         }
         w.step();
         let tick = w.tick();
+        obs.step(&w, &mut logs, &starts, tick);
         if tick % 5 == 0 {
             let cat = w.catalog();
             for u in w.units() {
@@ -131,13 +150,19 @@ fn play(
         while k < samples.len() && tick >= samples[k] {
             g.built[k] = built;
             g.bombers[k] = bombers;
+            g.air_dmg[k] = logs[me].dealt();
             k += 1;
         }
     }
     for s in k..samples.len() {
         g.built[s] = built;
         g.bombers[s] = bombers;
+        g.air_dmg[s] = logs[me].dealt();
     }
+    g.class_built = logs[me].built;
+    g.class_lost = logs[me].class_lost;
+    g.class_mass = logs[me].class_mass;
+    g.class_killed = logs[me].class_killed;
     if let Some((threat, answer)) = threat_answer(opp.0, opp.1) {
         let t = first_opp[threat];
         if t > 0 {
@@ -149,6 +174,9 @@ fn play(
         }
     }
     g.share = ais[me].need_report().map(|r| r.share);
+    g.land_reach = ais[me].need_report().map(|r| r.land_reach);
+    g.ledger = ais[me].need_report().map(|r| r.ledger);
+    g.end_tick = w.tick();
     g.won = match w.result() {
         Some(crate::skirmish::GameResult::Victory(a)) => Some(a as usize == me),
         _ => None,
@@ -354,6 +382,59 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 if k == 2 { split.as_str() } else { "" },
             );
         }
+    }
+    // Phase 251: what the subject's aircraft did, per opponent (all seeds pooled).
+    println!(
+        "\nair\topponent\tgames\tair_dmg_ground hp 10/20/30\tair_dmg_air hp 10/20/30\tclass: built/lost/mass_built/mass_killed per game (killed per mass)\tland_reach\tend_min\tkilled per mass land/air/aa"
+    );
+    let mut by_opp: BTreeMap<usize, Vec<&Game>> = BTreeMap::new();
+    for ((_, o), gs) in &pooled {
+        by_opp.entry(*o).or_default().extend(gs.iter());
+    }
+    for (o, gs) in &by_opp {
+        let n = gs.len().max(1) as f64;
+        let dmg = |k: usize, air: bool| {
+            gs.iter().map(|g| if air { g.air_dmg[k].1 } else { g.air_dmg[k].0 }).sum::<i64>() as f64 / n / 1_000.0
+        };
+        let class = |c: usize| {
+            let b = gs.iter().map(|g| g.class_built[c] as f64).sum::<f64>() / n;
+            let l = gs.iter().map(|g| g.class_lost[c] as f64).sum::<f64>() / n;
+            let m: i64 = gs.iter().map(|g| g.class_mass[c]).sum();
+            let kd: i64 = gs.iter().map(|g| g.class_killed[c]).sum();
+            format!(
+                "{} {b:.1}/{l:.1}/{:.0}/{:.0} ({:.2})",
+                super::air_probe::CLASSES[c],
+                m as f64 / n,
+                kd as f64 / n,
+                if m > 0 { kd as f64 / m as f64 } else { 0.0 }
+            )
+        };
+        let reach = gs.iter().filter(|g| g.land_reach == Some(false)).count();
+        let end = gs.iter().map(|g| g.end_tick as f64).sum::<f64>() / n / (60 * TICK_HZ) as f64;
+        let ret = |a: usize| {
+            let (k, sp) =
+                gs.iter().filter_map(|g| g.ledger).fold((0i64, 0i64), |x, l| (x.0 + l.killed[a], x.1 + l.spent[a]));
+            if sp > 0 { k as f64 / sp as f64 } else { 0.0 }
+        };
+        println!(
+            "air\t{}:{}\t{}\t{:.0}/{:.0}/{:.0}\t{:.0}/{:.0}/{:.0}\t{}; {}; {}\tno land route {reach}/{}\t{end:.1}\t{:.2}/{:.2}/{:.2}",
+            opps[*o].0.name(),
+            opps[*o].1,
+            gs.len(),
+            dmg(0, false),
+            dmg(1, false),
+            dmg(2, false),
+            dmg(0, true),
+            dmg(1, true),
+            dmg(2, true),
+            class(2),
+            class(3),
+            class(1),
+            gs.len(),
+            ret(LAND),
+            ret(AIR),
+            ret(AA)
+        );
     }
     let failed = response_checks(&at30);
     if check && failed > 0 {

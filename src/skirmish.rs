@@ -1370,7 +1370,15 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      payback (several at once when that pays), the power target follows the army's own
 ///      requests, assisting engineers move to what brings the short resource forward.
 ///      Changes every game with one of those AIs.
-pub const RULES_VERSION: u32 = 47;
+/// 48 = Phase 251 air and land that follow the game (AI only, no sim rule changed): for
+///      normal, hard, Nemesis and the Fortress the air need grows while strike aircraft pay
+///      back (enemy mass killed per mass lost) and shrinks below break-even; strike aircraft
+///      are bought only while a wing would find a target that pays (expected return against
+///      the flak and fighters seen) and the class has paid back where land reaches the
+///      enemy; bombers or gunships by their own returns; land factories give way while air
+///      or navy leads or an experimental is built; air factory tiers follow the air budget.
+///      Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 48;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

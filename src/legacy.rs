@@ -104,6 +104,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(44, "1c495b1002ab9af116a75a2f40bcc80e8f1968d9", "Phase 259 bombs fall like bombs (rules 44)"),
     lb(45, "f960c8636c46d23f6352031dcdec59172a9875eb", "Phase 206 scouting and Fortress turtle (rules 45)"),
     lb(46, "3f09cdb1f9b252b1374aceff65f030787d48c3a3", "Phase 250 need model (rules 46)"),
+    lb(47, "0e84bb8e305c84694015a1744c5ab29c0364486c", "Phase 255 economy under stall (rules 47)"),
 ];
 
 /// How a replay of `rules` is played.

@@ -27,7 +27,8 @@ contestant. They are benchmarks and are bit-identical on purpose.
 | decides behaviour | 92 |
 | — moved onto the need model in Phase 250 | 40 |
 | — moved by Phase 255 (stall layer, payback) | 6 |
-| — left, for Phase 251 (air and land follow the game) | 6 |
+| — moved by Phase 251 (air tiers by the air budget) | 1 |
+| — left from Phase 251's list (in-flight bomber targeting, scouts, drops) | 5 |
 | — left, for Phase 252 (army groups) | 14 |
 | — left, for Phase 253 (commander) | 2 |
 | — left from Phase 255's list (economy under stall, payback) | 10 |
@@ -139,11 +140,11 @@ field test; measured, it did not block power there, and it stays a faction rule 
 | value | where | what it decides | phase |
 | --- | --- | --- | --- |
 | `BOMB_WING` 3, `WAR_WING` 2, `GUN_WING` 3 | `air.rs` | smallest wing that flies | 252 (group sizes; they are minimums, not caps, so Phase 250 left them) |
-| `RUN_TICKS` 900 | `air.rs` | how long a bomber run chases one target | 251 (bomber returns) |
-| bomber target values (engineer × 3, extractor × 2, isolated + ½, ACU from 6 bombers) | `plan_bombers` | target choice | 251 (target by returns; see the bomber note below) |
-| bomber AA screen (AA ≤ ½ of the wing's power) | `plan_bombers` | target choice | 251 |
-| `AIR_SCOUT_WAIT` 1 800 | `air.rs` | replace a lost air scout | 251 |
-| `drops` / `drop_size` 6 | profile | transport drops | 251 |
+| `RUN_TICKS` 900 | `air.rs` | how long a bomber run chases one target | left by 251 (with the in-flight targeting) |
+| bomber target values (engineer × 3, extractor × 2, isolated + ½, ACU from 6 bombers) | `plan_bombers` | target choice | left by 251: in-flight targeting by return cost strength (SCMP_004 28.8 % vs 49.4 %); the return model only decides whether strike aircraft are built |
+| bomber AA screen (AA ≤ ½ of the wing's power) | `plan_bombers` | target choice | left by 251 in flight; the build decision weighs flak at the target and on the route |
+| `AIR_SCOUT_WAIT` 1 800 | `air.rs` | replace a lost air scout | not used by need-on profiles (`intel::replace_wait`); kept for easy and the stand-ins |
+| `drops` / `drop_size` 6 | profile | transport drops | left by 251 (not attempted) |
 | `attack_ratio` 110, `retreat_ratio` 180 | profile | attack and retreat | 252 |
 | `min_attack_power` 900, `wave_units`, `wave_grow` | profile | first wave | 252 |
 | `hurt_pct` 25, `defend_urgent` 80 | profile | retreat and defend | 252 |
@@ -157,7 +158,7 @@ field test; measured, it did not block power there, and it stays a faction rule 
 | `energy_margin` 110, `energy_ratio` 5, `max_pgen_batch` 4 | profile | power building | moved by 255 |
 | `eng_base` 4, `eng_max` 14, `eng_parallel` 3 | profile | engineer counts | left by 255 (no rule tried; next: build power from the spare of income over the running drain) |
 | `mex_upgrade_income` 14, `mex_parallel` 1, `mex_t3_income` 35 | profile | extractor upgrades | moved by 255 |
-| `fac_t2_income` 15, `fac_t3_income` 35 | profile | factory tech gates | left by 255 (251 for air tiers) |
+| `fac_t2_income` 15, `fac_t3_income` 35 | profile | factory tech gates | air tiers moved by 251 (`need_air_tier_up`: the air budget against what the other air factories spend); land and naval tiers left |
 | `STALL_TICKS` 1 200 | `skirmish_ai.rs` | the army's stuck-push timer (Phase 68), not the economy | 252 (filed under 255 by mistake) |
 | `stall_expand` | profile | expansion held for factories, not in a mass stall | left by 255 |
 | `POWER_*` (afford 120 s, assists 6, engineers 2 / income 50 / max 6, T1 tech 10, tech factories 2) | `skirmish_ai.rs` | power tech | left by 255 (assists: replaced inside a stall only) |
@@ -233,7 +234,7 @@ The AI-side part is small and lies in target choice: engineers (value × 3) draw
 bombs, 92 % of them while the engineer moves, and only 47 % hit anything (38 % the engineer
 itself), against 68 % for extractors (65 % of the bombs). Hitting engineers as often as
 extractors would add about 5 % to bomb damage. Target choice by returns, and the flak at the
-target rather than on the route, belong to Phase 251 (left there, see the table above).
+target rather than on the route, belong to Phase 251 (left there, see the table above). Phase 251 tried target choice by return in flight and dropped it (strength loss); the return model now decides only whether strike aircraft are built.
 
 The need model already compensates: the returns ledger keeps the air arm where bombers pay,
 and rules-46 `hard` builds about twice the bombers and is back at the pre-Phase-259 ground

@@ -19521,7 +19521,8 @@ hard play the need model, history line in `tests/golden-hashes.txt`). Protocol u
 6. Normal is about even with its pre-change self (47.5 %) and Fortress against hard went
    44.8 → 41.7 % in the matrix.
 
-### Phase 251 — Air and land that follow the game (planned; AI only; after 250)
+### Phase 251 — Air and land that follow the game (done 2026-12-15, branch `t3/phase-251-air-land` on Phase 255b's `0e84bb8e`; rules 47 → 48; AI only; targets partly met, awaits the owner's decisions)
+Planned as:
 - Air need from enemy anti-air and air seen, bomber and gunship returns, and whether the
   enemy can be reached by land; air becomes the main arm when that pays (M27's air
   dominance), with no band around the share.
@@ -19529,6 +19530,96 @@ hard play the need model, history line in `tests/golden-hashes.txt`). Protocol u
   mass stall. Air factory tiers follow the need for the units they unlock.
 - Exit: against an enemy with no anti-air the air damage at 20 min at least doubles against
   `pre251:`; against heavy anti-air the bomber count falls; no strength loss.
+
+**Measured first.** `ai-tune respond` now also prints, per scripted opponent, the air damage
+to ground and to air at 10 / 20 / 30 min, bombers / gunships / fighters built, lost, their
+mass and the enemy mass they killed, how many games had no land route to the enemy, the mean
+game length and the killed-per-mass of the land / air / anti-air arms (the Phase 250 air
+probe now credits damage and kills per aircraft class). Rules 47 `hard` (= `pre251:hard`,
+bit-identical), seeds 1–4, SCMP_016 + SCMP_004 (32 games), navy on SCMP_008 (16 games):
+
+| opponent | air share | bombers built | killed per bomber mass | air dmg to ground 10 / 20 min |
+| --- | --- | --- | --- | --- |
+| `aa:0` | 17.8 % | 14.9 | 12.4 | 8 912 / 41 283 |
+| `aa:3` | 8.6 % | 15.6 | 0.84 (13.1 lost) | |
+| `navy:3` | 51.3 % | 77.9 | | |
+
+Against no anti-air hard wins every game in about 13 min, so "damage at 20 min" is the damage
+of the whole game. Against heavy anti-air it still throws ~16 bombers into flak, losing 13 of
+them. A land route existed in every land-map game (0/32); on SCMP_008 never (16/16), where
+hard answers the fleet with aircraft (Phase 255 note) and wins 15 of 16.
+
+**Done** (need-on profiles only; `pre251:LEVEL` plays rules 47):
+- Strike returns per class (bomber, gunship, fighter): enemy mass killed against own mass lost,
+  decayed like the other flows, with a prior (`strike_prior`). A kill of a producing unit
+  counts its output for `strike_deny_s` seconds as well.
+- Air need: above break-even the air need grows by the land need times the margin
+  (`air_lead`), with no band or cap, so air can become the main arm; below break-even it
+  shrinks with the return.
+- Strike aircraft are bought only while a wing of the class would find a target whose
+  expected return beats its expected loss: target value (cost + output denied, the commander
+  only if the pass kills it), damage share per pass, chance to hit a moving target
+  (`strike_hit_moving`, from Phase 250's 47 % vs 68 % hit rates), flak at the target and on
+  two route points, fighters seen, and the enemy army around the target (Lanchester square
+  share). Where land reaches the enemy, a class must also have paid back; bombers or gunships
+  are picked by their own returns. Otherwise fighters if the anti-air arm is short, else no
+  aircraft.
+- Land factories give way (build nothing) while air or navy leads the split and is short, or
+  while an experimental is being built; a mass stall already pauses them through Phase 255's
+  stall layer (no second mechanism).
+- Air factory tiers (T1 → T2 → T3) follow the air budget: upgrade while the air share of the
+  income exceeds what the other air factories can spend plus the upgraded factory's rate.
+- Weights in `data/ai/needs.weights` `[hard]` (normal and Fortress inherit): `air_lead` 1000,
+  `strike_deny_s` 60, `strike_hit_moving` 690, `strike_prior` 1500.
+- Tried and dropped: (1) in-flight targeting by return (replacing `RUN_TICKS`, the target
+  values and the AA screen) cost strength: SCMP_004 28.8 % against `pre251:hard` vs 49.4 % with
+  the old in-flight targeting, and none of seven variants (fighter term, origin, stickiness,
+  deny 0 / 300 s, no army units, engineer build value, hidden-flak proxy) brought it back; the
+  return model now decides only whether to build strike aircraft. (2) Comparing air with land
+  returns: land's ledger reads 0.1–0.3 even in won games. (3) Base structures as anti-air
+  evidence: more bombers into flak. (4) Land giving way to any short arm: SCMP_009 38.4 %.
+
+**Numbers** (rules 48 `hard`; same settings as above):
+
+| exit | before | after | |
+| --- | --- | --- | --- |
+| air dmg to ground at 20 min vs `aa:0` doubles | 41 283 | 34 895 (10 min: 8 912 → 9 657) | not met |
+| bombers vs `aa:3` fall | 15.6 | 16.1 (`aa:1` 27.4 → 16.6, `aa:2` 21.9 → 12.9) | not met at `aa:3` |
+| hard vs `pre251:hard` ≥ 50 %, no pool map < 40 % | | 52.0 % (SCMP_009 43.8, 013 61.2, 023 58.8, 004 40.0, 016 56.2; 400 games, seeds 401–440) | met (004 on the floor) |
+| Nemesis vs `pre251:nemesis` ≥ 50 % | | 42.2 % (009 51.2, 013 35.0, 023 50.0, 004 32.5; 160 games) | not met |
+| Fortress vs `pre251:fortress` ≥ 50 % | | 51.9 % (50.0 / 55.0 / 55.0 / 47.5) | met |
+| hard vs normal ≥ 60 % per pool map | 79.4 / 61.2 / 66.9 / 82.5 / 60.3 | 74.1 / 62.5 / 61.2 / 81.9 / 65.9 (800 games) | met |
+| `respond --check`: nothing that passed fails | navy failed | navy passes (18.1 > 15.8); defence now fails (2.2 vs 2.9; was 2.6 > 2.1) | not met |
+| two seeds differ | | `land:2` land / air % by seed 57.5 / 14.7, 62.4 / 11.4, 57.2 / 16.8, 49.6 / 22.5 | met |
+| think time (`ai-tune power`, SCMP_009) | 47.8–62.2 µs/tick per army | 37.8–56.1 | met |
+
+- Against no anti-air the air share rose 17.8 → 26.5 % and hard builds 22.9 bombers (was 14.9),
+  which kill 9.6× their mass and lose 1. The game still ends at ~12.4 min, earlier than the
+  20-min mark, so the doubling exit cannot be read at 20 min: the enemy is dead.
+- Against heavy anti-air the classes that lose are not bought where land reaches the enemy
+  once their returns fall, but the first wings fly before any loss is known (the prior), and
+  `aa:3` builds only mobile flak that the target model sees too late. `aa:1` / `aa:2` show the
+  fall.
+- The defence test is a small share (2–3 % of army mass) and moved both ways; it is the one
+  test that passed before and fails now.
+- Against a fleet (SCMP_008, no land route): ships are not forced. Hard keeps answering with
+  aircraft: air 41.5 % (51.3 before), navy 18.1 % (15.2), 111 bombers, 17 gunships and 50
+  fighters per game on `navy:3`; bombers kill 1.2× their mass. Wins fell (`navy:3` 10-0-6, was
+  15-0-1; the other games time out at 30 min). For the owner to decide.
+- Fixed values: 1 of the 6 moved (`fac_t2_income` / `fac_t3_income` for air tiers). `RUN_TICKS`,
+  the bomber target values and the AA screen stay for in-flight targeting (see "tried");
+  `AIR_SCOUT_WAIT` never applies to need-on profiles (they replace scouts by
+  `intel::replace_wait`); `drops` / `drop_size` not attempted.
+- Matrix (`tests/ai-matrix/rules-48.txt`, SCMP_016, seeds 1–3, 96 games per pair): hard against
+  normal 62.5 % (56.2), Fortress 85.4 % (79.2), Nemesis 49.0 % (46.9); Nemesis against normal
+  63.5 % (53.1).
+- Golden: rules line 47 → 48; no pin changed (the pinned hard game does not diverge).
+  `tests/ai-bands.txt` not re-pinned.
+
+Open points (sign-off rows `p251-*`): the `aa:0` exit is unmeasurable as worded (games end
+before 20 min); bombers against `aa:3`; Nemesis 42.2 % against its pre-251 self; the defence
+response test; air instead of ships against a fleet with fewer wins; in-flight targeting by
+return still to do; transport drops.
 
 ### Phase 252 — Several army groups (planned; AI only; after 250)
 - The one main army (gather / attack / retreat / defend) becomes groups whose number and size

@@ -95,6 +95,17 @@ mobile_shield = 0
 # 0 for hard: with 1 it lost 5 points against easy's early waves on SCMP_016 and 3 against
 # its pre-change self
 air_first = 0
+# --- Phase 251: air and land that follow the game ---
+# air leads while it pays: the part by which the strike aircraft's recent return (enemy mass
+# killed per mass spent lately) exceeds the land army's claims the land need times this
+air_lead = 1000
+# a strike target is worth its mass plus what a producer makes over this many seconds
+strike_deny_s = 60
+# chance of a bomb string on a moving target against a standing one (permille; measured in
+# Phase 250: 47 % of the bombs on moving engineers hit against 68 % on extractors)
+strike_hit_moving = 690
+# evidence (mass) the strike aircraft's return starts from, at break-even
+strike_prior = 1500
 
 [normal]
 base_air = 100

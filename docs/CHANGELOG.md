@@ -8,7 +8,28 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v47 — current (protocol v35, replay header v11, save v3, settings schema 20)
+### rules v48 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 251: air and land that follow the game** (rules bump; AI only; replays of rules 47
+  play in the archived build `0e84bb8`).
+  - Normal, hard, Nemesis and Fortress track what bombers, gunships and fighters kill for the
+    mass they lose. The air need grows while strike aircraft pay back, with no cap, and
+    shrinks below break-even. Strike aircraft are bought only while a wing would find a
+    target worth more than the flak, fighters and army around it are expected to take.
+    Bombers or gunships go by their own returns. Land factories pause while air or navy
+    leads the split or an experimental is being built. Air factory tiers follow the air
+    budget instead of fixed income gates.
+  - Against no anti-air, hard's air share is 26.5 % (17.8 % before) and it builds 22.9
+    bombers per game (14.9). Against medium anti-air it builds fewer bombers (27.4 → 16.6 and
+    21.9 → 12.9), but against heavy anti-air not (15.6 → 16.1).
+  - Strength against the pre-change selves: hard 52.0 %, Fortress 51.9 %, Nemesis 42.2 %.
+    Hard against normal is 61–82 % per pool map.
+  - The navy response test passes again, and the defence response test now fails. Against a
+    fleet, hard still answers with aircraft and wins fewer games (`navy:3` 10 of 16, was 15).
+  - `ai-tune respond` prints air damage, per-class returns and land reachability;
+    `pre251:LEVEL` contestant.
+
+### rules v47 (protocol v35, replay header v11, save v3, settings schema 20)
 
 - **Phase 255: economy under stall** (rules bump; AI only; replays of rules 46 play in the
   archived build `3f09cdb`).

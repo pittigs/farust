@@ -1519,6 +1519,15 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 251: plays this AI's profile without Phase 251's air and land rules: the
+    /// level's pre-change self (rules 47) for `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase251(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre251 = true;
+        }
+        self
+    }
+
     /// Phase 250: plays the need model with these weights instead of the shipped set
     /// (`ai-tune` experiments). Ignored by the legacy AI and by profiles with `need` off.
     pub fn with_need_weights(mut self, w: needs::Weights) -> Self {
@@ -2412,6 +2421,9 @@ struct Smart {
     script_level: Option<u8>,
     /// Phase 255: plays the need model without the stall layer (`pre255:LEVEL`).
     pre255: bool,
+    /// Phase 251: plays the need model without Phase 251's air and land rules
+    /// (`pre251:LEVEL`, its rules-47 self).
+    pre251: bool,
     /// Phase 255: the stall layer ([`stall`]).
     stall: stall::StallState,
     /// Phase 250: need weights replacing the shipped set (`ai-tune` experiments).
@@ -2519,6 +2531,7 @@ impl Smart {
             pre250: false,
             script_level: None,
             pre255: false,
+            pre251: false,
             stall: stall::StallState::default(),
             need_weights: None,
             needs: needs::Needs::default(),
@@ -5493,6 +5506,12 @@ impl Smart {
             // A land factory never waits for other arms (it holds the ground and makes the
             // engineers): with none of its arms short it builds for the one least over.
             let mut short = self.need_arms_short(v, &arms);
+            // Phase 251: with none of its arms short the land factory gives way while another
+            // arm a standing producer serves is short (air or navy leads), and while an own
+            // experimental is being built, unless the mass floats.
+            if short.is_empty() && self.land_gives_way(v) {
+                return None;
+            }
             if short.is_empty() {
                 let inc = v.inc_m_s();
                 short = arms
@@ -5649,6 +5668,30 @@ impl Smart {
         None
     }
 
+    /// Phase 251: whether a land factory with none of its arms short waits: not while the
+    /// mass floats; yes while air or navy leads (its share of the split above the land
+    /// army's) and is short of it with a factory standing for it, or while an own
+    /// experimental is under construction (it is the land arm's sink). (Giving way to any
+    /// short arm cost hard 8 points on SCMP_009 against its pre-change self.)
+    fn land_gives_way(&self, v: &View) -> bool {
+        if !self.needs.on || self.pre251 || self.pre255 || v.mass_float() {
+            return false;
+        }
+        let inc = v.inc_m_s();
+        let land = self.needs.share[needs::LAND] + self.needs.share[needs::SIEGE];
+        let other = [needs::AIR, needs::NAVY]
+            .into_iter()
+            .any(|a| self.needs.share[a] > land && self.needs.can_serve(a) && self.needs.deficit(a, inc) > 0);
+        other
+            || v.w.units().any(|u| {
+                u.army == self.army
+                    && u.alive
+                    && u.build
+                        .as_ref()
+                        .is_some_and(|b| v.w.catalog().get(&b.unit_type).is_some_and(|t| t.role == Role::Experimental))
+            })
+    }
+
     fn naval_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
         let navy = self.tasks.values().filter(|t| **t == Task::Naval).count();
         // Phase 250: with the need model the navy arm's share decides, not a cap.
@@ -5732,6 +5775,8 @@ impl Smart {
         let frontier_only = !(maxed || v.mass_float() || wl);
         let reserve = self.tech_reserve(v);
         let stall = self.stall_on();
+        // Phase 251: air factory tiers follow the air arms' budget, not income gates.
+        let air_by_need = self.needs.on && !self.pre251 && !self.pre255;
         let mut cands: Vec<&&Unit> = v
             .factories
             .iter()
@@ -5740,6 +5785,7 @@ impl Smart {
             .filter(|f| match (f.role, f.tier) {
                 (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
                 (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
+                (Role::AirFactory, 1 | 2) if air_by_need => self.need_air_tier_up(v, f),
                 (Role::AirFactory, 1) => {
                     (p.micro && inc >= 30)
                         || (p.air_war > 0 && inc >= p.fac_t2_income + 10 && lands.iter().any(|l| l.tier >= 2))

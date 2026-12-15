@@ -2152,6 +2152,95 @@ source = "Phase 255, tests/ai-matrix/rules-47.txt against rules-46.txt."
 state = "open"
 note = "Second pass (branch t3/phase-255b-level-order, rules 47): target met. Hard against normal 79.4 / 61.2 / 66.9 / 82.5 / 60.3 % on SCMP_009 / 013 / 023 / 004 / 016 (160 games per map, seeds 401-480; was 55.0 / 45.0 / 67.5 / 81.2 / 44.4), against pre255:hard 82.4 % (lowest map 78.8 %), Nemesis against hard 50.0 %. Regenerated matrix (SCMP_016, seeds 1-3): hard against normal 56.2 %, Nemesis against hard 53.1 %. Cause and fix: docs/PLAN.md, Phase 255, second pass."
 
+[[item]]
+id = "p251-air-play"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Hard now builds more bombers when they pay (air 26.5 % of army mass against no anti-air, was 17.8 %) and pauses land factories while air leads. Play hard without anti-air, then with flak: does it raid hard when you leave gaps and back off when you cover them?"
+how = "Play SCMP_016 against hard, or `farust ai-tune respond --levels hard --seeds 1-4`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+source = "Phase 251, respond table (air share, bombers built per opponent)."
+state = "open"
+note = "aa:0 26.5 % air, 22.9 bombers (14.9 before); aa:1 bombers 27.4 -> 16.6, aa:2 21.9 -> 12.9, aa:3 15.6 -> 16.1."
+
+[[item]]
+id = "p251-aa0-damage"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Exit 'air damage to ground at 20 min at least doubles against no anti-air' is not met: 41 283 -> 34 895 hp. Hard wins against aa:0 at about 12.4 min, so the 20-min mark is past the game's end. Reword the exit (e.g. damage per minute or by 10 min: 8 912 -> 9 657), or keep it as a target?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4` (air table, aa:0 row)."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["reword the exit (damage by 10 min or per minute)", "keep the 20-min target and push air further"]
+source = "Phase 251 exit criteria."
+state = "open"
+note = "Not met as worded. Air share 17.8 -> 26.5 %, bombers kill 9.6x their mass."
+
+[[item]]
+id = "p251-heavy-flak"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Against heavy anti-air (aa:3) hard still builds about 16 bombers and loses 15. The first wings fly before any loss is known, and aa:3's mobile flak is seen late. Accept, or make the opening prior more cautious (weight `strike_prior`)?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4` (aa:3 row)."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["accept", "make the opening prior more cautious"]
+source = "Phase 251 exit criteria."
+state = "open"
+note = "Not met at aa:3 (15.6 -> 16.1); met at aa:1 and aa:2."
+
+[[item]]
+id = "p251-nemesis"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Nemesis wins only 42.2 % against its pre-251 self (SCMP_013 35.0 %, SCMP_004 32.5 %), while hard (52.0 %) and Fortress (51.9 %) hold. Keep Phase 251 off for Nemesis, or tune its weights?"
+how = "`farust ai-tune eval nemesis pre251:nemesis --maps SCMP_009,SCMP_013,SCMP_023,SCMP_004 --factions mirrors --seeds 401-420 --threads 12`."
+scene = "map SCMP_004; armies uef cybran; skirmish; ai nemesis"
+tool = "farust ai-tune eval"
+options = ["keep Phase 251 for Nemesis and tune its weights", "turn Phase 251 off for Nemesis"]
+source = "Phase 251 exit criteria."
+state = "open"
+note = "Not met: 42.2 % (160 games); 009 51.2, 013 35.0, 023 50.0, 004 32.5."
+
+[[item]]
+id = "p251-defence-response"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The defence response test (static defence share against land:3 above turtle:0) passed at rules 47 (2.6 > 2.1) and fails at rules 48 (2.2 vs 2.9). Navy now passes (18.1 > 15.8). Both shares are small. Accept, or leave it to Phase 258 (defence for every level)?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4 --check`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["accept the swap (navy passes, defence fails)", "fix defence now", "leave it to Phase 258"]
+source = "Phase 251 exit criteria (nothing that passes may fail)."
+state = "open"
+note = "Not met: one previously passing test fails."
+
+[[item]]
+id = "p251-navy-air"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Against a fleet with no land route (SCMP_008) hard is not forced into ships. It keeps answering with aircraft (air 41.5 %, navy 18.1 %, 111 bombers per game), but wins navy:3 10 of 16 (was 15 of 16); the rest time out. Is air the right answer to a fleet, or should ships be weighed again?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4` (navy rows)."
+scene = "map SCMP_008; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["keep air as the answer to a fleet", "weigh ships again (navy need)"]
+source = "Phase 251, against a fleet."
+state = "open"
+note = "Bombers kill 1.0-1.4x their mass against ships; fighters 50 per game with nothing to shoot."
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]

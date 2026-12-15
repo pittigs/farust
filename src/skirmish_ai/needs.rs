@@ -143,6 +143,10 @@ need_weights!(
     air_aa_ratio = 0,
     ratio_prior = 1,
     fac_press = 0,
+    air_lead = 0,
+    strike_deny_s = 0,
+    strike_hit_moving = 1_000,
+    strike_prior = 1,
 );
 
 impl Weights {
@@ -263,10 +267,44 @@ struct Seen {
     pos: (i64, i64),
     /// The own unit that hit it last (read while it was in sight).
     hitter: Option<UnitId>,
+    /// Phase 251: its anti-air power when last seen (fighters: they meet any raid).
+    aa_power: i64,
+    /// Phase 251: mass it makes per second (a producer's kill denies that output).
+    made: i64,
 }
 
 /// Mass by arm (whole mass).
 pub type ArmMass = [i64; ARMS];
+
+/// Phase 251: strike classes of the per-class returns.
+pub const BOMBER: usize = 0;
+pub const GUNSHIP: usize = 1;
+pub const FIGHTER: usize = 2;
+
+/// Phase 251: what one class of aircraft cost and killed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Strike {
+    pub spent: i64,
+    pub killed: i64,
+    pub lost: i64,
+    /// Recent spending, kills and losses (milli-mass, decaying with `flow_half_s`).
+    pub flow: i64,
+    pub kflow: i64,
+    pub lflow: i64,
+}
+
+/// Phase 251: the strike class of an aircraft type (`None` for anything else).
+pub(super) fn strike_class(t: &UnitType) -> Option<usize> {
+    if t.domain != NavDomain::Air || t.role != Role::Mobile {
+        return None;
+    }
+    match super::air::air_class(t) {
+        super::air::AirClass::Bomber => Some(BOMBER),
+        super::air::AirClass::Gunship => Some(GUNSHIP),
+        super::air::AirClass::Fighter => Some(FIGHTER),
+        _ => None,
+    }
+}
 
 /// The returns ledger: mass spent (units completed, upgrades by their difference), mass lost
 /// and enemy mass killed, per arm, over the whole game.
@@ -291,6 +329,8 @@ pub struct Report {
     /// Returns multiplier per arm (permille).
     pub returns: ArmMass,
     pub lean: ArmMass,
+    /// Phase 251: an enemy start is reachable by land.
+    pub land_reach: bool,
 }
 
 /// Phase 250 need-model state of one army.
@@ -309,6 +349,11 @@ pub(super) struct Needs {
     pub ledger: Ledger,
     /// Recent spending per arm (milli-mass, decaying).
     flow: ArmMass,
+    /// Phase 251: recent enemy mass killed per arm (milli-mass, decaying like `flow`).
+    kflow: ArmMass,
+    /// Phase 251: per strike class (bomber, gunship, fighter): mass spent and enemy mass
+    /// killed over the game, and lately (milli-mass, decaying like `flow`).
+    pub strike: [Strike; 3],
     /// Arms a producer stands for (a factory of the kind; builders for static defence).
     servable: [bool; ARMS],
     pub need: ArmMass,
@@ -325,6 +370,10 @@ pub(super) struct Needs {
     pub shield_part: i64,
     /// How far the enemy land army seen outweighs the own ground army (permille).
     pub outnumbered: i64,
+    /// Phase 251: an enemy start is reachable by land (read at every think).
+    pub land_reach: bool,
+    /// Phase 251: anti-air power of the enemy fighters seen, faded like their mass.
+    pub fighter_aa: i64,
     last_tick: u64,
     /// Measured output of each factory type the army has or can build (`fac_rate`; the
     /// catalog is fixed, so it is computed once per type).
@@ -414,6 +463,7 @@ impl Needs {
             ledger: self.ledger,
             returns: self.returns,
             lean: self.lean,
+            land_reach: self.land_reach,
         }
     }
 }
@@ -474,6 +524,14 @@ impl Smart {
         for f in n.flow.iter_mut() {
             *f = decay_i64(*f, dt, hl);
         }
+        for f in n.kflow.iter_mut() {
+            *f = decay_i64(*f, dt, hl);
+        }
+        for c in n.strike.iter_mut() {
+            c.flow = decay_i64(c.flow, dt, hl);
+            c.kflow = decay_i64(c.kflow, dt, hl);
+            c.lflow = decay_i64(c.lflow, dt, hl);
+        }
         let spent_before = n.ledger.spent;
         let mut own: BTreeMap<UnitId, (Option<usize>, String, i64)> = BTreeMap::new();
         let mut alive = [0i64; ARMS];
@@ -492,6 +550,10 @@ impl Smart {
                 None if tick > 1 || u.role != Role::Commander => {
                     if let Some(a) = arm {
                         n.ledger.spent[a] += mass;
+                    }
+                    if let Some(c) = strike_class(t) {
+                        n.strike[c].spent += mass;
+                        n.strike[c].flow += mass * 1_000;
                     }
                 }
                 None => {}
@@ -516,11 +578,15 @@ impl Smart {
         for a in 0..ARMS {
             n.flow[a] += (n.ledger.spent[a] - spent_before[a]) * 1_000;
         }
-        for (id, (arm, _, mass)) in &n.own {
+        for (id, (arm, ty, mass)) in &n.own {
             if !own.contains_key(id)
                 && let Some(a) = arm
             {
                 n.ledger.lost[*a] += mass;
+                if let Some(c) = cat.get(ty).and_then(strike_class) {
+                    n.strike[c].lost += mass;
+                    n.strike[c].lflow += mass * 1_000;
+                }
             }
         }
 
@@ -560,9 +626,13 @@ impl Smart {
                 last: tick,
                 pos: c.pos,
                 hitter: None,
+                aa_power: 0,
+                made: 0,
             });
+            e.made = (t.mass_per_tick - t.ext.maint_mass_per_tick).max(0) * TICK_HZ as i64 / SCALE;
             e.last = tick;
             e.pos = c.pos;
+            e.aa_power = c.power.aa as i64;
             e.arm = arm;
             e.mass = t.cost_mass / SCALE;
             if hitter.is_some() {
@@ -584,15 +654,24 @@ impl Smart {
             let shell =
                 n.impacts.iter().rev().find(|(_, _, at, r)| d2(s.pos, *at) <= (*r as i128) * (*r as i128)).map(|x| x.1);
             let Some(h) = shell.or(s.hitter) else { continue };
-            let arm = own.get(&h).or_else(|| n.own.get(&h)).and_then(|x| x.0);
-            if let Some(a) = arm {
+            let by = own.get(&h).or_else(|| n.own.get(&h));
+            if let Some(a) = by.and_then(|x| x.0) {
                 n.ledger.killed[a] += s.mass;
+                n.kflow[a] += s.mass * 1_000;
+            }
+            // Phase 251: a strike kill is worth what the target model gives it: the mass and
+            // what a producer makes over `strike_deny_s`.
+            if let Some(c) = by.and_then(|x| cat.get(&x.1)).and_then(strike_class) {
+                let val = s.mass + s.made * wt.strike_deny_s;
+                n.strike[c].killed += val;
+                n.strike[c].kflow += val * 1_000;
             }
         }
         n.own = own;
         // Faded mass seen per arm; forget what faded out.
         let mut seen = [0i64; ARMS];
         let mut fighters = 0i64;
+        let mut fighter_aa = 0i64;
         n.seen.retain(|_, s| {
             let hl = if s.structure { wt.fade_struct_s } else { wt.fade_mobile_s }.max(1) as u64 * TICK_HZ;
             let m = ai_threat::decay(s.mass.min(i32::MAX as i64) as i32, tick.saturating_sub(s.last), hl) as i64;
@@ -602,9 +681,11 @@ impl Smart {
             seen[s.arm] += m;
             if s.fighter {
                 fighters += m;
+                fighter_aa += s.aa_power * m / s.mass.max(1);
             }
             true
         });
+        n.fighter_aa = fighter_aa;
         // Factory output rates: once per factory type (the catalog does not change).
         let f = v.f;
         let kinds: [(&String, &Vec<String>); 3] =
@@ -712,9 +793,23 @@ impl Smart {
                 need[a] = need[a] * ret[a] / 1_000;
             }
         }
+        // Phase 251: air leads while it pays. The strike aircraft's recent return (enemy
+        // mass killed per mass spent lately, not bounded) against the land army's: the part
+        // by which air returns more claims the land need times `air_lead`. No band and no
+        // cap: when raids stop paying the term falls back to nothing.
+        if !self.pre251 && !self.pre255 {
+            let lead = self.air_lead(need[LAND]);
+            need[AIR] += lead;
+            // ... and shrinks below break-even in proportion (no floor).
+            let r = self.strike_return();
+            if r < 1_000 {
+                need[AIR] = need[AIR] * r / 1_000;
+            }
+        }
         let n = &mut self.needs;
         n.need = need;
         n.outnumbered = outnumbered;
+        n.land_reach = land_reach;
         let tot: i64 = need.iter().sum::<i64>().max(1);
         for a in 0..ARMS {
             n.share[a] = need[a] * 1_000 / tot;
@@ -722,6 +817,42 @@ impl Smart {
         // Shields: the part of the defence arm that answers artillery and aircraft.
         n.shield_part =
             ((wt.shield_vs_siege * frac(seen[SIEGE]) + wt.shield_vs_air * frac(strike)) / 1_000).clamp(0, 1_000);
+    }
+
+    /// Phase 251: recent return of the strike aircraft (permille): enemy mass they killed
+    /// lately per mass of them lost lately (faded with `flow_half_s`), against
+    /// `strike_prior` of evidence at break-even. Aircraft still flying are not a cost yet:
+    /// measured per mass spent, a wing that lost nothing read below break-even while its
+    /// first runs were under way.
+    pub(super) fn strike_return(&self) -> i64 {
+        let n = &self.needs;
+        let prior = n.w.strike_prior.max(1);
+        let (mut k, mut l) = (0i64, 0i64);
+        for c in [BOMBER, GUNSHIP] {
+            k += n.strike[c].kflow;
+            l += n.strike[c].lflow;
+        }
+        (k / 1_000 + prior) * 1_000 / (l / 1_000 + prior)
+    }
+
+    /// Phase 251: recent return (permille, as [`Self::strike_return`]) of one strike class.
+    pub(super) fn class_return(&self, c: usize) -> i64 {
+        let n = &self.needs;
+        let prior = n.w.strike_prior.max(1);
+        (n.strike[c].kflow / 1_000 + prior) * 1_000 / (n.strike[c].lflow / 1_000 + prior)
+    }
+
+    /// Phase 251: the air need claimed from land while the strike aircraft pay back (their
+    /// recent return above break-even): `land_need` (after its leaning and returns) times
+    /// the part they return above their losses, times `air_lead`. (Measured against the land
+    /// army's own return instead, air led against heavy anti-air too: the land ledger counts
+    /// factories and the standing army as spent, so it reads 0.1-0.3 even in won games.)
+    fn air_lead(&self, land_need: i64) -> i64 {
+        let r = self.strike_return();
+        if r <= 1_000 {
+            return 0;
+        }
+        land_need * (r - 1_000) / 1_000 * self.needs.w.air_lead / 1_000
     }
 
     /// Phase 250: no enemy start is reachable by land (`land_locked` needs a charted sea).
@@ -881,6 +1012,26 @@ impl Smart {
             let sh = if shields_low { more(def_short * n.shield_part / 1_000, &f.shield).min(1) } else { 0 };
             want.shield = v.count(Role::Shield) + sh;
         }
+    }
+
+    /// Phase 251: whether the air factory `fac` should go up a tier: the air arms (strike
+    /// aircraft and the fighter part of anti-air) are given more mass than the standing air
+    /// factories could spend even with `fac` at the next tier, whose units take more mass per
+    /// tick of build (the same budget [`Self::need_wants`] gives the air factories).
+    pub(super) fn need_air_tier_up(&self, v: &View, fac: &Unit) -> bool {
+        let n = &self.needs;
+        let wt = n.w;
+        let (w, f) = (v.w, v.f);
+        let Some(next) = upgrade_target(w, fac) else { return false };
+        let army: i64 = ARMY.iter().map(|&a| n.share[a]).sum::<i64>().max(1);
+        let aa_mobile = n.share[AA] * (1_000 - wt.aa_static) / 1_000;
+        let air_share = (n.share[AIR] + aa_mobile * wt.aa_fighter / 1_000) * 1_000 / army;
+        let rate = |ty: &str| n.rates.get(ty).copied().unwrap_or_else(|| fac_rate(w, ty, &f.air_units));
+        let cap: i64 = v.factories.iter().filter(|x| x.role == Role::AirFactory).map(|x| rate(&x.type_id)).sum();
+        let after = cap - rate(&fac.type_id) + fac_rate(w, &next, &f.air_units);
+        let slack = wt.fac_slack + wt.fac_press * n.outnumbered / 1_000;
+        let budget = v.inc_m.max(0) * air_share / 1_000 * slack / 1_000;
+        cap > 0 && budget >= after
     }
 
     /// Phase 250: the air war is open once the split asks for an air factory.
