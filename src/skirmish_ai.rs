@@ -324,11 +324,15 @@ pub enum Script {
     /// Phase 250: anti-air by strength (`ai-tune respond`): level 0 builds none at all
     /// (no anti-air structures, mobile anti-air or interceptors), 1–3 more and more.
     Aa,
+    /// Phase 258: an early all-in rush (`ai-tune respond`): land spam whose whole army goes
+    /// as one push along one road in fixed waves from the first minutes, never retreating
+    /// and never weighing the defence it meets.
+    Rush,
 }
 
 impl Script {
-    pub const ALL: [Script; 7] =
-        [Script::Air, Script::Navy, Script::Land, Script::Arty, Script::Tml, Script::Turtle, Script::Aa];
+    pub const ALL: [Script; 8] =
+        [Script::Air, Script::Navy, Script::Land, Script::Arty, Script::Tml, Script::Turtle, Script::Aa, Script::Rush];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -339,6 +343,7 @@ impl Script {
             Script::Tml => "tml",
             Script::Turtle => "turtle",
             Script::Aa => "aa",
+            Script::Rush => "rush",
         }
     }
 
@@ -346,7 +351,7 @@ impl Script {
         Self::ALL
             .into_iter()
             .find(|x| x.name() == s.trim())
-            .ok_or_else(|| format!("unknown scripted opponent '{s}' (air, navy, land, arty, tml, turtle, aa)"))
+            .ok_or_else(|| format!("unknown scripted opponent '{s}' (air, navy, land, arty, tml, turtle, aa, rush)"))
     }
 
     /// Phase 250: the profile `p` committed to this plan at strength `level` (`None`: the
@@ -366,6 +371,21 @@ impl Script {
                 max_land_fac: (6 + 2 * l) as usize,
                 eng_max: (p.eng_max as i64 - 2 * l).max(4) as usize,
                 min_attack_power: (p.min_attack_power * (4 - l) / 3).max(150),
+                ..p
+            },
+            // Phase 258: the land spam of the same level, sent whole in fixed waves (smaller
+            // and earlier by level), never retreating, raiding or guarding.
+            Script::Rush => Profile {
+                wave_units: (10 * l).max(5) as usize,
+                wave_grow: 10,
+                attack_ratio: 0,
+                retreat_ratio: 0,
+                hurt_pct: 0,
+                raids: 0,
+                guards: 0,
+                fac_per_income: (4 - l).max(1),
+                max_land_fac: (6 + 2 * l) as usize,
+                eng_max: (p.eng_max as i64 - 2 * l).max(4) as usize,
                 ..p
             },
             // Level 0: no ships at all (the water-map baseline of the navy response).
@@ -388,7 +408,9 @@ impl Script {
                 max_land_fac: 2,
                 ..p
             },
-            Script::Land => Profile { air: false, air_war: 0, exps: false, nukes: false, ..Personality::Rush.apply(p) },
+            Script::Land | Script::Rush => {
+                Profile { air: false, air_war: 0, exps: false, nukes: false, ..Personality::Rush.apply(p) }
+            }
             Script::Arty => Profile { arty: true, arty_income: 100, ..p },
             Script::Tml => p,
             Script::Turtle => Personality::Turtle.apply(p),
@@ -1528,6 +1550,16 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 258: plays this AI's profile without Phase 258's approaches (defence where the
+    /// enemy outguns the army): the level's pre-change self (rules 48) for `ai-tune eval`.
+    /// Ignored by the legacy AI.
+    pub fn before_phase258(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre258 = true;
+        }
+        self
+    }
+
     /// Phase 250: plays the need model with these weights instead of the shipped set
     /// (`ai-tune` experiments). Ignored by the legacy AI and by profiles with `need` off.
     pub fn with_need_weights(mut self, w: needs::Weights) -> Self {
@@ -2424,6 +2456,9 @@ struct Smart {
     /// Phase 251: plays the need model without Phase 251's air and land rules
     /// (`pre251:LEVEL`, its rules-47 self).
     pre251: bool,
+    /// Phase 258: plays the need model without Phase 258's approaches (`pre258:LEVEL`, its
+    /// rules-48 self).
+    pre258: bool,
     /// Phase 255: the stall layer ([`stall`]).
     stall: stall::StallState,
     /// Phase 250: need weights replacing the shipped set (`ai-tune` experiments).
@@ -2532,6 +2567,7 @@ impl Smart {
             script_level: None,
             pre255: false,
             pre251: false,
+            pre258: false,
             stall: stall::StallState::default(),
             need_weights: None,
             needs: needs::Needs::default(),
@@ -5126,6 +5162,25 @@ impl Smart {
         let tick = v.tick;
         let ap = pos(acu);
         let busy_oc = matches!(acu.orders.front(), Some(UnitOrder::Overcharge(_)));
+        // Phase 258: with the approaches, a hurt commander the enemy outweighs where it
+        // stands falls back to the refuge (also inside the base, and out of an overcharge).
+        if self.fronts_on()
+            && acu.hp * 100 < acu.max_hp * 45
+            && self.acu_outweighed(ap, acu)
+            && !self.recent(acu.id, tick, p.reorder)
+        {
+            let army = self.task_units(v, Task::Army);
+            let dest = centroid(&army).unwrap_or(v.gather);
+            let ip = bt.pos.unwrap_or(ap);
+            let dest = self.acu_refuge(v, ap, ip, dest);
+            if d2(dest, ap) > sq(10 * U)
+                && out.push(Command::Move { units: vec![acu.id], x: dest.0, y: dest.1, queue: false })
+            {
+                self.behaviour.acu_retreats += 1;
+                self.mark(&[acu.id], tick);
+                return;
+            }
+        }
         if busy_oc {
             return;
         }
@@ -5204,9 +5259,19 @@ impl Smart {
             && !campaign(v.w)
             && bt.pos.is_some_and(|ip| d2(ip, ap) <= sq(120 * U))
             && bt.power > 2 * ai_threat::unit_power(acu).surface as i64;
+        // Phase 258: with the approaches, also when the enemy at the intruder outweighs the
+        // own strength there (the commander's included) on the threat map.
+        let acu_overmatched = acu_overmatched
+            || (self.fronts_on() && bt.pos.is_some_and(|ip| d2(ip, ap) <= sq(120 * U) && self.acu_outweighed(ip, acu)));
         if acu_overmatched && !self.recent(acu.id, tick, p.reorder) {
             let army = self.task_units(v, Task::Army);
             let dest = centroid(&army).filter(|c| d2(*c, ap) > sq(40 * U)).unwrap_or(v.gather);
+            // Phase 258: with the approaches, the place nearby where the own strength most
+            // outweighs the enemy's (not the army far off, across the intruder's road).
+            let dest = match bt.pos {
+                Some(ip) if self.fronts_on() => self.acu_refuge(v, ap, ip, dest),
+                _ => dest,
+            };
             if d2(dest, ap) > sq(20 * U) {
                 if out.push(Command::Move { units: vec![acu.id], x: dest.0, y: dest.1, queue: false }) {
                     self.behaviour.acu_retreats += 1;
@@ -6528,6 +6593,9 @@ impl Smart {
                 } else {
                     let risk = target.map(|t| t.1).unwrap_or(0);
                     let need = (risk * p.attack_ratio / 100).max(p.min_attack_power);
+                    // Phase 258: outgunned on an approach at home, the push waits for more
+                    // until the ratio there recovers.
+                    let need = need * self.push_hold() / 1_000;
                     power >= need || (tick > self.phase_tick + 3_000 && army.len() >= 24)
                 };
                 let ally = if p.team_coord { self.ally_push(v) } else { None };
@@ -7375,7 +7443,12 @@ mod tests {
         assert!(
             Script::Navy.apply_level(hard, Some(3)).max_naval_fac
                 > Script::Navy.apply_level(hard, Some(1)).max_naval_fac
-        );
+        ); // Phase 258: the early rush goes in fixed waves, never retreating or weighing the
+        // defence it meets, smaller waves by level.
+        let r1 = Script::Rush.apply_level(hard, Some(1));
+        let r3 = Script::Rush.apply_level(hard, Some(3));
+        assert!(r1.wave_units > 0 && r1.attack_ratio == 0 && r1.retreat_ratio == 0 && !r1.air);
+        assert!(r3.wave_units > r1.wave_units && r3.max_land_fac > r1.max_land_fac);
     }
 
     #[test]

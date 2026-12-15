@@ -1378,7 +1378,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      enemy; bombers or gunships by their own returns; land factories give way while air
 ///      or navy leads or an experimental is built; air factory tiers follow the air budget.
 ///      Changes every game with one of those AIs.
-pub const RULES_VERSION: u32 = 48;
+/// 49 = Phase 258 defence for every level (AI only, no sim rule changed): for normal, hard,
+///      Nemesis and the Fortress the places where enemy units met the base or an extractor
+///      become approaches, weighed by the enemy mass met there against the own mass standing
+///      there (the defence, anti-air, economy and push-hold weights on them ship at 0); a
+///      commander the enemy outweighs no longer charges an intruder, and a hurt one falls
+///      back to where its own side is stronger. Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 49;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
