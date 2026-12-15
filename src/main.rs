@@ -49,6 +49,7 @@ mod challenge_solutions;
 mod chat;
 mod chat_filter;
 mod choke_bench;
+mod clean_tokens;
 mod clip;
 mod clip_moments;
 mod coach;

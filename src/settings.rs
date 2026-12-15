@@ -234,17 +234,18 @@ impl UiFont {
     }
 }
 
-/// Phase 261: Modern HUD surface finish (`solid`, `liquid-glass` = default,
+/// Phase 261: Modern HUD surface finish (`solid`, `liquid-glass`,
 /// `frosted-ice`). Phase 263 adds `clean`: the Clean design language's
 /// neutral tint (`data/ui/clean.toml`: `#17191C` at 0.78 over an 18 px
-/// backdrop blur, hairline edge, no top highlight). Classic theme always
-/// renders solid; see Phase 263 in `docs/PLAN.md`.
+/// backdrop blur, hairline edge, no top highlight). Phase 264: `clean`
+/// is the default — Modern + `clean` is the Clean look; the other
+/// finishes stay selectable and Classic always renders solid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HudFinish {
     Solid,
-    #[default]
     LiquidGlass,
     FrostedIce,
+    #[default]
     Clean,
 }
 
@@ -281,8 +282,16 @@ impl HudFinish {
             Self::Solid => ([0.04, 0.06, 0.10, 0.86], [0.30, 0.44, 0.64, 0.95], [0.0, 0.0, 0.0, 0.0]),
             Self::LiquidGlass => ([0.03, 0.06, 0.09, 0.85], [0.72, 0.88, 1.0, 0.62], [1.0, 1.0, 1.0, 0.34]),
             Self::FrostedIce => ([0.05, 0.10, 0.14, 0.87], [0.82, 0.94, 1.0, 0.72], [1.0, 1.0, 1.0, 0.48]),
-            // Clean: neutral tint #17191C at 0.78, hairline white edge, no highlight.
-            Self::Clean => ([0.090, 0.098, 0.110, 0.78], [0.92, 0.93, 0.95, 0.35], [0.0, 0.0, 0.0, 0.0]),
+            // Clean: the tokens of `data/ui/clean.toml` (Phase 264 loads
+            // them): neutral tint at panel_alpha, hairline edge, no highlight.
+            Self::Clean => {
+                let t = crate::clean_tokens::tokens();
+                (
+                    crate::clean_tokens::with_alpha(t.panel, t.panel_alpha),
+                    crate::clean_tokens::with_alpha(t.border, 0.35),
+                    [0.0, 0.0, 0.0, 0.0],
+                )
+            }
         }
     }
 
@@ -554,7 +563,7 @@ impl Default for Settings {
             last_host: "127.0.0.1:15000".to_string(),
             card_hotkeys: false,
             ui_theme: UiTheme::Modern,
-            hud_finish: HudFinish::LiquidGlass,
+            hud_finish: HudFinish::Clean,
             ui_font: UiFont::Noto,
             language: "us".to_string(),
             // Phase 276: empty = nothing set; the built-in default list

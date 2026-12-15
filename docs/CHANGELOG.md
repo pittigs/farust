@@ -129,6 +129,22 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v44 (protocol v35, replay header v11, save v3, settings schema 20)
 
+- **Phase 264: the in-match HUD in Clean** (presentation only; sim hash unchanged).
+  - `data/ui/clean.toml` is now loaded as the Clean token set (new `src/clean_tokens.rs`):
+    spacing, radii 10/6, text 15/13/11 px, the neutral surface scale, Signal blue accent
+    (the teal variant is deleted), and the state colours. Modern + finish `clean` is the
+    Clean look and `hud_finish` defaults to `clean`; `liquid-glass`, `frosted-ice` and
+    `solid` stay selectable, Classic is unchanged.
+  - Every in-match HUD element is redrawn from the tokens: top economy bar, bottom dock
+    (unit view, build card, orders), selection panel, minimap frame, score table and the
+    caster graph panel (now through the shared blurred `panel()` path), tooltips, the status
+    line, match menus and the replay timeline. Clean panels and buttons have rounded token
+    corners; dock tiles share one calm style with the accent only on the active tile.
+  - Sentence case across the HUD in the Clean look, in the code transforms and in the
+    `hud.*`/`chal.*`/`ach.*`/`share.*`/`coach.*` strings of the eight Latin-script languages.
+  - Token audit for `src/hud.rs`: 283 literals before, 0 after. `farust ui-audit` stays at
+    0 clipped / overlapping / contrast in 11 languages; stills under `docs/phase264/`.
+
 - **Phase 272: weapon-fire scenes for air, sea and mixed targets** (render tooling only;
   no rules or protocol change).
   - `farust weapon-fire snapshot` gained `--scene` kinds for every kind of shot the sim

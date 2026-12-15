@@ -3050,6 +3050,11 @@ pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
         }
         return any;
     }
+    // Phase 264 stills: `none` clears the selection (nothing-selected HUD).
+    if what == "none" {
+        s.selected.clear();
+        return true;
+    }
     if snapshot_select_parity(s, what) {
         return true;
     }
