@@ -80,6 +80,8 @@ pub struct ShareRow {
     pub ask: [Option<(i64, i64)>; 2],
     /// Phase 260: what a one-click gift of the viewer gives this ally now (milli; 0 = nothing).
     pub gift: [i64; 2],
+    /// Phase 266: stored fraction of capacity per resource (the strip's bars), 0..=1.
+    pub fill: [f32; 2],
 }
 
 /// Everything the panel and the badge show.
@@ -150,6 +152,8 @@ impl ShareView {
                 }
                 None => [0, 0],
             };
+            let eco = Eco::read(w, a.id);
+            let fill = eco.map(|e| if e.cap > 0 { (e.stock as f32 / e.cap as f32).clamp(0.0, 1.0) } else { 0.0 });
             ShareRow {
                 army: a.id,
                 name: a.name.clone(),
@@ -162,6 +166,7 @@ impl ShareView {
                 stall,
                 ask,
                 gift,
+                fill,
             }
         };
         let rows: Vec<ShareRow> = match viewer {

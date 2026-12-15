@@ -668,6 +668,28 @@ pub enum HudAction {
     EnhCancel(u16),
     /// Phase 195: the team-share badge next to the economy panel (opens the share panel).
     TeamShare,
+    /// Phase 266: an ally cell of the always-visible strip (opens its popover).
+    AllyStrip(crate::skirmish::ArmyId),
+    /// Phase 266: a gift chip of the ally popover.
+    AllyGift {
+        to: crate::skirmish::ArmyId,
+        resource: u8,
+        amount: i64,
+    },
+    /// Phase 266: give the selected units from the ally popover.
+    AllyUnits {
+        to: crate::skirmish::ArmyId,
+    },
+    /// Phase 266: standing share step from the ally popover.
+    AllyShare {
+        to: crate::skirmish::ArmyId,
+        resource: u8,
+        pct: u8,
+    },
+    /// Phase 266: open the full share panel from the ally popover.
+    AllyMore,
+    /// Phase 266: close the ally popover.
+    AllyClose,
 }
 
 /// Phase 21 modal match overlay.
@@ -1444,6 +1466,10 @@ pub struct HudLayout {
     pub idle_fac: Option<[f32; 4]>,
     /// Phase 195: team-share badge right of the idle counters (team games / shares active).
     pub share_badge: Option<[f32; 4]>,
+    /// Phase 266: the always-visible ally strip under the top bar (team games only).
+    pub ally_strip: Option<crate::ally_strip::AllyStripLayout>,
+    /// Phase 266: the open ally popover, if any (players only; observers read-only).
+    pub ally_pop: Option<crate::ally_strip::AllyPopLayout>,
     /// Phase 172: visible notification feed cards `(rect, visible_index)` under economy.
     pub alerts: Vec<([f32; 4], usize)>,
     /// Phase 174: first-time hint card `(card, "Got it", "Turn off hints")` while one shows.
@@ -1564,6 +1590,16 @@ impl HudLayout {
             let bw = 96.0;
             (show && !session.menu.is_open() && bx + bw + 8.0 <= clock[0]).then_some([bx, econ[1], bw, econ[3]])
         };
+        // Phase 266: the ally strip sits in the band under the top bar (always in team
+        // games); the popover anchors under the clicked cell. Observers see the strip
+        // read-only, so they never get a popover.
+        let share_view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+        let ally_strip = crate::ally_strip::strip_layout(&share_view, econ[1] + econ[3], w);
+        let ally_pop = session.ally_popover.and_then(|to| {
+            let strip = ally_strip.as_ref()?;
+            let anchor = strip.cells.iter().find(|(_, a)| *a == to).map(|(r, _)| *r)?;
+            crate::ally_strip::pop_layout(&share_view, to, anchor, w, h, share_selected_units(session).len())
+        });
 
         let card_y = h - MARGIN - CARD_H;
         let card = CardLayout::compute(session.card_model(), card_x, card_y, session.upgrades_unit().is_some());
@@ -1628,7 +1664,8 @@ impl HudLayout {
         if !session.menu.is_open() && !session.spectate {
             let mm_top_left = classic && minimap[1] < 160.0;
             let ax = if mm_top_left { minimap[0] + minimap[2] + 8.0 } else { econ[0] };
-            let ay = econ[1] + econ[3] + 6.0;
+            // Phase 266: the alert feed starts under the ally strip when it shows.
+            let ay = ally_strip.as_ref().map_or(econ[1] + econ[3] + 6.0, |s| s.panel[1] + s.panel[3] + 6.0);
             let aw = 264.0f32.min((w - ax - 12.0).max(160.0));
             let max_y = cluster[1] - 6.0;
             for (k, _) in session.alerts.visible(session.world.tick()).iter().enumerate() {
@@ -1685,6 +1722,8 @@ impl HudLayout {
             idle_eng,
             idle_fac,
             share_badge,
+            ally_strip,
+            ally_pop,
             alerts,
             hint: (session.ui.hints.current.is_some() && !session.menu.is_open())
                 .then(|| crate::hints::card_rects(w, h)),
@@ -1725,7 +1764,14 @@ impl HudLayout {
         [Some(self.card.panel), Some(self.orders_panel)]
             .into_iter()
             .chain([self.queue.as_ref().map(|q| q.panel), self.enh.as_ref().map(|e| e.panel)])
-            .chain([self.unit_view.as_ref().map(|u| u.panel), self.idle_eng, self.idle_fac, self.share_badge])
+            .chain([
+                self.unit_view.as_ref().map(|u| u.panel),
+                self.idle_eng,
+                self.idle_fac,
+                self.share_badge,
+                self.ally_strip.as_ref().map(|s| s.panel),
+                self.ally_pop.as_ref().map(|p| p.panel),
+            ])
             .flatten()
             .chain(self.top_panels.iter().copied())
             .chain(self.alerts.iter().map(|(r, _)| *r))
@@ -1787,6 +1833,29 @@ impl HudLayout {
             }
             if rect_hit(off, px, py) {
                 return Some(HudAction::HintsOff);
+            }
+        }
+        // Phase 266: the ally popover sits over the strip, the strip over the dock.
+        if !self.menu_open {
+            if let Some(pop) = &self.ally_pop
+                && let Some(act) = crate::ally_strip::pop_hit(pop, px, py)
+            {
+                return Some(match act {
+                    crate::ally_strip::PopAction::Gift { to, resource, amount } => {
+                        HudAction::AllyGift { to, resource, amount }
+                    }
+                    crate::ally_strip::PopAction::Units { to } => HudAction::AllyUnits { to },
+                    crate::ally_strip::PopAction::Share { to, resource, pct } => {
+                        HudAction::AllyShare { to, resource, pct }
+                    }
+                    crate::ally_strip::PopAction::More => HudAction::AllyMore,
+                    crate::ally_strip::PopAction::Close => HudAction::AllyClose,
+                });
+            }
+            if let Some(strip) = &self.ally_strip
+                && let Some(army) = crate::ally_strip::strip_hit(strip, px, py)
+            {
+                return Some(HudAction::AllyStrip(army));
             }
         }
         if let Some(b) = self.buttons.iter().find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
@@ -2120,6 +2189,7 @@ fn build_hud_geometry_layers(
         draw_economy_panel(session, &layout, &mut hb);
         draw_idle_indicators(session, &layout, &mut hb);
         draw_share_badge(session, &layout, &mut hb);
+        draw_ally_strip(session, &layout, &mut hb);
         draw_top_right_pod(session, &layout, &mut hb);
         draw_alert_feed(session, &layout, &mut hb);
     }
@@ -4436,6 +4506,87 @@ fn draw_share_badge(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) 
         b.draw_px(r[0] + 6.0, y, 10.5, false, &format!("{sign}{}", fmt(vals[0])), colw - 2.0, mc);
         b.draw_px_right(r[0] + r[2] - 6.0, y, 10.5, false, &format!("{sign}{}", fmt(vals[1])), colw - 2.0, ec);
     }
+}
+
+/// Phase 266: the ally strip under the top bar (colour, name, mass and energy bars, a
+/// stall mark and an ask badge per ally) and the click popover (gift chips sized from
+/// what the ally lacks, give selected units, the standing share, and "more").
+fn draw_ally_strip(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    let Some(strip) = &layout.ally_strip else {
+        return;
+    };
+    let tr = crate::loc::tr;
+    let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
+    let pal = crate::colorblind::hud_palette();
+    let res_col = [crate::colorblind::rgba(pal.mass, 1.0), crate::colorblind::rgba(pal.energy, 1.0)];
+    let res_name = [tr("hud.econ.mass", "Mass"), tr("hud.econ.energy", "Energy")];
+    b.panel(strip.panel);
+    for (rect, army) in &strip.cells {
+        let Some(row) = view.rows.iter().find(|r| r.army == *army) else {
+            continue;
+        };
+        let [x, y, w, _] = *rect;
+        b.fg([x + 6.0, y + 5.0, 10.0, 10.0], [row.rgb[0], row.rgb[1], row.rgb[2], 1.0]);
+        hud_audit_set_bounds(Some(Rect::new(x + 20.0, y + 3.0, w - 26.0, 15.0)));
+        b.draw_px(x + 20.0, y + 4.0, 11.0, true, &row.name, w - 92.0, ct::TEXT);
+        // Stall mark and ask badge: text, never colour alone.
+        let (badge, col) = if row.ask.iter().any(Option::is_some) {
+            (tr("share.strip_asks", "Asks"), ct::WARN)
+        } else if row.stall.iter().any(Option::is_some) {
+            (tr("share.strip_stalling", "Stalling"), ct::BAD)
+        } else {
+            (String::new(), ct::TEXT)
+        };
+        if !badge.is_empty() {
+            hud_audit_set_bounds(Some(Rect::new(x + w - 66.0, y + 3.0, 60.0, 15.0)));
+            b.draw_px_shrink(x + w - 66.0, y + 4.0, 11.0, 8.0, true, &badge, 60.0, col);
+        }
+        for r in 0..2 {
+            let bw = (w - 18.0) * 0.5;
+            let bx = x + 6.0 + r as f32 * (bw + 6.0);
+            let by = y + 24.0;
+            b.bg([bx, by, bw, 8.0], ct::RAISED);
+            b.fg([bx, by, bw * row.fill[r], 8.0], res_col[r]);
+            b.outline([bx, by, bw, 8.0], 1.0, ct::with_alpha(ct::TEXT, 0.18));
+        }
+    }
+    let Some(pop) = &layout.ally_pop else {
+        return;
+    };
+    let Some(row) = view.rows.iter().find(|r| r.army == pop.to) else {
+        return;
+    };
+    let [px, py, pw, _] = pop.panel;
+    b.panel(pop.panel);
+    b.fg([px + 12.0, py + 8.0, 10.0, 10.0], [row.rgb[0], row.rgb[1], row.rgb[2], 1.0]);
+    hud_audit_set_bounds(Some(Rect::new(px + 26.0, py + 5.0, pw - 70.0, 17.0)));
+    b.draw_px(px + 26.0, py + 6.0, 13.0, true, &row.name, pw - 70.0, ct::TEXT);
+    b.button(pop.close, "X", false, true);
+    for (rect, resource, amount) in &pop.chips {
+        let r = *resource as usize;
+        hud_audit_set_bounds(Some(Rect::new(px + 12.0, rect[1], 60.0, 17.0)));
+        b.draw_px(px + 12.0, rect[1] + 4.0, 11.0, true, &res_name[r], 60.0, res_col[r]);
+        b.button(*rect, &crate::team_share_ui::fmt_amount(*amount), false, true);
+    }
+    let selected = share_selected_units(session).len();
+    b.button(
+        pop.units.0,
+        &tr("share.pop_units", "Give selected units ({n})").replace("{n}", &selected.to_string()),
+        false,
+        pop.units.1,
+    );
+    for (minus, plus, resource, pct, _) in &pop.share {
+        let r = *resource as usize;
+        let y = minus[1];
+        let label = format!("{} · {}", tr("share.pop_share", "Standing share"), res_name[r]);
+        hud_audit_set_bounds(Some(Rect::new(px + 12.0, y, 190.0, 17.0)));
+        b.draw_px_shrink(px + 12.0, y + 4.0, 11.0, 8.0, false, &label, 190.0, ct::TEXT_DIM);
+        hud_audit_set_bounds(Some(Rect::new(minus[0] + 36.0, y, 40.0, 17.0)));
+        b.draw_px(minus[0] + 36.0, y + 4.0, 11.0, true, &format!("{pct}%"), 40.0, ct::TEXT);
+        b.button(*minus, "-", false, true);
+        b.button(*plus, "+", false, true);
+    }
+    b.button(pop.more, &tr("share.pop_more", "More…"), false, true);
 }
 
 fn stall_blink_on() -> bool {

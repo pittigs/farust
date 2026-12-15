@@ -25,6 +25,7 @@ mod ai_matrix;
 mod ai_report;
 mod ai_threat;
 mod ai_tune;
+mod ally_strip;
 mod art_audit;
 mod artillery_parity;
 mod asset_import;

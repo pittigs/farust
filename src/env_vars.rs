@@ -252,6 +252,11 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_SNAPSHOT_TAB", Class::Test, "snapshot hook: command card tech tab"),
     env("FARUST_SNAPSHOT_HOVER", Class::Test, "snapshot hook: hover the first card entry"),
     env("FARUST_SNAPSHOT_WHEEL", Class::Test, "snapshot hook: open the ping wheel and place a marker"),
+    env(
+        "FARUST_SNAPSHOT_ALLY",
+        Class::Test,
+        "snapshot hook: make army 1 a stalling, asking ally (`pop` opens its popover)",
+    ),
     env("FARUST_SNAPSHOT_HELP", Class::Test, "snapshot hook: `overlay` (F1 hotkeys) or `hint:<id>` (first-time hint)"),
     env(
         "FARUST_SNAPSHOT_PAD",
