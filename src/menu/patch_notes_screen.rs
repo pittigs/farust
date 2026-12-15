@@ -172,9 +172,9 @@ impl MenuState {
                 o.latest.tag,
                 o.latest.link()
             );
-            let t = c.fonts.fit(bold(15.0), &txt, r.w - 8.0);
+            let t = c.fonts.fit(bold(crate::clean_tokens::PX_TITLE), &txt, r.w - 8.0);
             let col = if c.is_hover(r) { theme::TEXT } else { theme::GOLD };
-            c.text_in(r, bold(15.0), &t, col, Align::Left);
+            c.text_in(r, bold(crate::clean_tokens::PX_TITLE), &t, col, Align::Left);
         }
     }
 
@@ -198,7 +198,7 @@ impl MenuState {
         let fonts = c.fonts;
         let mut wrap_fn = |s: &str, bullet: bool| {
             let w = if bullet { width - 30.0 } else { width };
-            let lines = super::campaign_screens::wrap(fonts, body(15.0), s, w, 64);
+            let lines = super::campaign_screens::wrap(fonts, body(crate::clean_tokens::PX_TITLE), s, w, 64);
             if lines.is_empty() { vec![String::new()] } else { lines }
         };
         note_lines(&md, &mut wrap_fn)
@@ -267,10 +267,10 @@ impl MenuState {
         let mut y = inner.y;
         for l in lines.iter().skip(start).take(rows) {
             let (st, col) = match l.heading {
-                1 => (title(20.0), theme::GOLD),
-                2 => (bold(17.0), theme::ACCENT),
-                3 => (bold(15.0), theme::TEXT),
-                _ => (body(15.0), theme::TEXT),
+                1 => (title(crate::clean_tokens::PX_TITLE), theme::GOLD),
+                2 => (bold(crate::clean_tokens::PX_TITLE), theme::ACCENT),
+                3 => (bold(crate::clean_tokens::PX_TITLE), theme::TEXT),
+                _ => (body(crate::clean_tokens::PX_TITLE), theme::TEXT),
             };
             c.text_in(Rect::new(inner.x + 6.0, y, inner.w - 12.0, LINE_H), st, &l.text, col, Align::Left);
             y += LINE_H;
@@ -278,7 +278,7 @@ impl MenuState {
         if lines.len() > rows {
             let txt = format!("{}-{} / {}", start + 1, (start + rows).min(lines.len()), lines.len());
             let r = Rect::new(area.right() - 290.0, area.y + 5.0, 160.0, 20.0);
-            c.text_in(r, body(13.0), &txt, theme::DIM, Align::Right);
+            c.text_in(r, body(crate::clean_tokens::PX_BODY), &txt, theme::DIM, Align::Right);
         }
         for (r, act) in self.patch_notes_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };

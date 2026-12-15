@@ -2501,3 +2501,15 @@ how = "Start a 2v2 skirmish; wait for an ally to stall or ask; click its strip c
 source = "Phase 266: ally strip in src/ally_strip.rs drawn by src/hud.rs; gifts use the existing lockstep Gift/GiveUnits/SetShare commands."
 state = "open"
 note = ""
+
+[[item]]
+id = "p265-menus-clean"
+phase = 265
+faction = "all"
+area = "menus"
+kind = "look"
+look = "Walk every menu in the default Clean look: rounded dark panels, one Signal-blue accent, sentence case; Options as a sidebar with search; the network page shows the server state next to the fields."
+how = "Open the main menu, Options (search a setting, open the Network tab and read the server line), skirmish setup, a lobby and Community servers, by mouse, keyboard and pad. Compare with docs/phase265/ stills."
+source = "Phase 265: menus on the Phase 264 tokens (data/ui/clean.toml); token audit 0 for src/menu/ and src/hud.rs; one probe of the configured server on the network tab, none in tests."
+state = "open"
+note = ""

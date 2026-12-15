@@ -543,8 +543,8 @@ impl MenuState {
                 AnalysisView::Ready(_) => String::new(),
             };
             let col = if matches!(page.view, AnalysisView::Error(_)) { theme::bad() } else { theme::DIM };
-            let msg = c.fonts.fit(body(16.0), &msg, f.content.w - 40.0);
-            c.text_in(f.content, body(16.0), &msg, col, Align::Center);
+            let msg = c.fonts.fit(body(crate::clean_tokens::PX_TITLE), &msg, f.content.w - 40.0);
+            c.text_in(f.content, body(crate::clean_tokens::PX_TITLE), &msg, col, Align::Center);
             c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
             return;
         };
@@ -555,8 +555,18 @@ impl MenuState {
             let active = *idx == page.selected_player;
             c.button(*r, "", WState { hover: c.is_hover(*r), active, ..Default::default() });
             c.rect(Rect::new(r.x + 6.0, r.y + 7.0, 8.0, r.h - 14.0), theme::slot_color(usize::from(p.army)));
-            let lbl = c.fonts.fit(bold(13.0), &format!("{} ({})", p.name, p.faction_name), r.w - 22.0);
-            c.text_in(Rect::new(r.x + 18.0, r.y, r.w - 22.0, r.h), bold(13.0), &lbl, theme::TEXT, Align::Left);
+            let lbl = c.fonts.fit(
+                bold(crate::clean_tokens::PX_BODY),
+                &format!("{} ({})", p.name, p.faction_name),
+                r.w - 22.0,
+            );
+            c.text_in(
+                Rect::new(r.x + 18.0, r.y, r.w - 22.0, r.h),
+                bold(crate::clean_tokens::PX_BODY),
+                &lbl,
+                theme::TEXT,
+                Align::Left,
+            );
         }
 
         // 2. Eco curves panel (player vs reference).
@@ -588,13 +598,13 @@ impl MenuState {
                 ("r", &s.eco_vs_ref_pct.to_string()),
             ],
         );
-        let (ks, kpi) = c.fonts.fit_shrink(body(12.0), &kpi, inner.w, 9.0);
+        let (ks, kpi) = c.fonts.fit_shrink(body(crate::clean_tokens::PX_BODY), &kpi, inner.w, 9.0);
         c.text(inner.x, inner.y + 2.0, ks, &kpi, theme::DIM);
 
         if player.findings.is_empty() {
             c.text_in(
                 Rect::new(inner.x, inner.y + 30.0, inner.w, 60.0),
-                body(15.0),
+                body(crate::clean_tokens::PX_TITLE),
                 &tr("coach.no_leaks", "No major leaks detected."),
                 theme::good(),
                 Align::Center,
@@ -639,7 +649,7 @@ fn draw_eco_chart(
     plot: Rect,
     panel: Rect,
 ) {
-    c.rect(plot, [0.02, 0.03, 0.045, 0.96]);
+    c.rect(plot, crate::clean_tokens::with_alpha(crate::clean_tokens::PANEL, 0.96));
     c.outline(plot, 1.0, theme::BORDER);
 
     let max_tick = report
@@ -670,9 +680,18 @@ fn draw_eco_chart(
     for g in 0..=4 {
         let frac = g as f32 / 4.0;
         let y = plot.y + plot.h * frac;
-        c.rect(Rect::new(plot.x, y, plot.w, 1.0), [0.16, 0.22, 0.28, 0.75]);
+        c.rect(
+            Rect::new(plot.x, y, plot.w, 1.0),
+            crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_FAINT, 0.75),
+        );
         let lbl = fmt_chart_val(peak * (1.0 - frac));
-        c.text_in(Rect::new(panel.x + 8.0, y - 8.0, 48.0, 16.0), body(11.0), &lbl, theme::DIM, Align::Right);
+        c.text_in(
+            Rect::new(panel.x + 8.0, y - 8.0, 48.0, 16.0),
+            body(crate::clean_tokens::PX_SMALL),
+            &lbl,
+            theme::DIM,
+            Align::Right,
+        );
     }
 
     // Minute ticks along bottom.
@@ -682,13 +701,22 @@ fn draw_eco_chart(
         let mut t = step;
         while t < max_tick {
             let x = plot.x + plot.w * (t as f32 / max_tick as f32);
-            c.rect(Rect::new(x, plot.bottom() - 4.0, 1.0, 4.0), [0.55, 0.65, 0.75, 0.7]);
+            c.rect(
+                Rect::new(x, plot.bottom() - 4.0, 1.0, 4.0),
+                crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_DIM, 0.7),
+            );
             t += step;
         }
     }
     let end_lbl = fmt_ticks(max_tick);
-    c.text(plot.x, plot.bottom() + 3.0, body(11.0), "0:00", theme::DIM);
-    c.text_in(Rect::new(plot.x, plot.bottom() + 2.0, plot.w, 14.0), body(11.0), &end_lbl, theme::DIM, Align::Right);
+    c.text(plot.x, plot.bottom() + 3.0, body(crate::clean_tokens::PX_SMALL), "0:00", theme::DIM);
+    c.text_in(
+        Rect::new(plot.x, plot.bottom() + 2.0, plot.w, 14.0),
+        body(crate::clean_tokens::PX_SMALL),
+        &end_lbl,
+        theme::DIM,
+        Align::Right,
+    );
 
     // Player curve (solid bright army-colored line).
     let p_col = theme::slot_color(usize::from(player.army));
@@ -710,14 +738,18 @@ fn draw_eco_chart(
     let ly = panel.bottom() - 18.0;
     c.rect(Rect::new(panel.x + 12.0, ly + 3.0, 12.0, 4.0), p_col);
     let p_lbl = format!("{} ({})", player.name, player.faction_name);
-    let p_w = c.text(panel.x + 28.0, ly - 1.0, bold(12.0), &p_lbl, theme::TEXT);
+    let p_w = c.text(panel.x + 28.0, ly - 1.0, bold(crate::clean_tokens::PX_BODY), &p_lbl, theme::TEXT);
     let rx = panel.x + 42.0 + p_w;
     if rx + 60.0 < panel.right() - 12.0 {
         c.rect(Rect::new(rx, ly + 3.0, 5.0, 4.0), ref_col);
         c.rect(Rect::new(rx + 7.0, ly + 3.0, 5.0, 4.0), ref_col);
         let ref_txt = fmt_loc(&tr("coach.ref_legend", "Ref: {r}"), &[("r", &report.reference.legend_description())]);
-        let (rs, ref_txt) =
-            c.fonts.fit_shrink(body(12.0), &ref_txt, (panel.right() - 14.0 - (rx + 16.0)).max(20.0), 9.0);
+        let (rs, ref_txt) = c.fonts.fit_shrink(
+            body(crate::clean_tokens::PX_BODY),
+            &ref_txt,
+            (panel.right() - 14.0 - (rx + 16.0)).max(20.0),
+            9.0,
+        );
         c.text(rx + 16.0, ly - 1.0 + (12.0 - rs.px) * 0.5, rs, &ref_txt, theme::GOLD);
     }
 }
@@ -728,7 +760,7 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
             if rows.is_empty() {
                 c.text_in(
                     panel,
-                    body(14.0),
+                    body(crate::clean_tokens::PX_BODY),
                     &tr("coach.no_timings", "No build milestones recorded."),
                     theme::DIM,
                     Align::Center,
@@ -738,8 +770,14 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
             for &(r, idx) in rows {
                 c.list_row(r, false, c.is_hover(r));
                 if let Some(ms) = player.milestones.get(idx) {
-                    let lbl = c.fonts.fit(bold(13.0), &ms.kind.label(), r.w - 190.0);
-                    c.text_in(Rect::new(r.x + 6.0, r.y, r.w - 190.0, r.h), bold(13.0), &lbl, theme::TEXT, Align::Left);
+                    let lbl = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &ms.kind.label(), r.w - 190.0);
+                    c.text_in(
+                        Rect::new(r.x + 6.0, r.y, r.w - 190.0, r.h),
+                        bold(crate::clean_tokens::PX_BODY),
+                        &lbl,
+                        theme::TEXT,
+                        Align::Left,
+                    );
                     let pt = ms.player_tick.map(fmt_ticks).unwrap_or_else(|| "-".into());
                     let rt = ms.ref_tick.map(fmt_ticks).unwrap_or_else(|| "-".into());
                     let delta = match (ms.player_tick, ms.ref_tick) {
@@ -750,11 +788,23 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
                         _ => String::new(),
                     };
                     let right = format!("{pt}  (ref {rt} {delta})");
-                    c.text_in(Rect::new(r.x, r.y, r.w - 8.0, r.h), body(12.0), &right, theme::ACCENT, Align::Right);
+                    c.text_in(
+                        Rect::new(r.x, r.y, r.w - 8.0, r.h),
+                        body(crate::clean_tokens::PX_BODY),
+                        &right,
+                        theme::ACCENT,
+                        Align::Right,
+                    );
                 } else if let Some(step) = player.build_order.get(idx.saturating_sub(player.milestones.len())) {
                     let lbl = format!("{}  T{} {}", fmt_ticks(step.tick), step.tier, step.unit_name);
-                    let lbl = c.fonts.fit(body(13.0), &lbl, r.w - 16.0);
-                    c.text_in(Rect::new(r.x + 6.0, r.y, r.w - 12.0, r.h), body(13.0), &lbl, theme::DIM, Align::Left);
+                    let lbl = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &lbl, r.w - 16.0);
+                    c.text_in(
+                        Rect::new(r.x + 6.0, r.y, r.w - 12.0, r.h),
+                        body(crate::clean_tokens::PX_BODY),
+                        &lbl,
+                        theme::DIM,
+                        Align::Left,
+                    );
                 }
             }
         }
@@ -762,7 +812,7 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
             if rows.is_empty() {
                 c.text_in(
                     panel,
-                    body(14.0),
+                    body(crate::clean_tokens::PX_BODY),
                     &tr("coach.no_trades", "No major engagements recorded."),
                     theme::DIM,
                     Align::Center,
@@ -773,7 +823,13 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
                 let Some(e) = player.engagements.get(idx) else { continue };
                 c.list_row(r, false, c.is_hover(r));
                 let span = format!("{}-{}", fmt_ticks(e.start_tick), fmt_ticks(e.end_tick));
-                c.text_in(Rect::new(r.x + 6.0, r.y, 96.0, r.h), bold(12.0), &span, theme::ACCENT, Align::Left);
+                c.text_in(
+                    Rect::new(r.x + 6.0, r.y, 96.0, r.h),
+                    bold(crate::clean_tokens::PX_BODY),
+                    &span,
+                    theme::ACCENT,
+                    Align::Left,
+                );
                 let mid = fmt_loc(
                     &tr("coach.trade_row", "Lost {l} / killed {k} mass (net {n})"),
                     &[
@@ -782,12 +838,18 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
                         ("n", &format!("{:+}", e.net_mass)),
                     ],
                 );
-                let mid = c.fonts.fit(body(12.0), &mid, (r.w - 200.0).max(40.0));
-                c.text_in(Rect::new(r.x + 104.0, r.y, r.w - 200.0, r.h), body(12.0), &mid, theme::TEXT, Align::Left);
+                let mid = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &mid, (r.w - 200.0).max(40.0));
+                c.text_in(
+                    Rect::new(r.x + 104.0, r.y, r.w - 200.0, r.h),
+                    body(crate::clean_tokens::PX_BODY),
+                    &mid,
+                    theme::TEXT,
+                    Align::Left,
+                );
                 let tag = format!("{}% {}", e.efficiency_pct, e.verdict.label());
                 c.text_in(
                     Rect::new(r.x, r.y, r.w - 8.0, r.h),
-                    bold(12.0),
+                    bold(crate::clean_tokens::PX_BODY),
                     &tag,
                     verdict_color(e.verdict),
                     Align::Right,
@@ -871,7 +933,7 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
             let mut y = panel.y + 68.0;
             for line in &lines {
                 let r = Rect::new(panel.x + 14.0, y, panel.w - 28.0, (panel.bottom() - 8.0 - y).max(0.0));
-                y += c.text_wrapped(r, body(13.0), line, theme::TEXT) + 4.0;
+                y += c.text_wrapped(r, body(crate::clean_tokens::PX_BODY), line, theme::TEXT) + 4.0;
             }
         }
     }
@@ -886,7 +948,7 @@ fn draw_finding_row(c: &mut Canvas, r: Rect, f: &Finding, is_top: bool) {
             theme::ROW_HOVER
         } else if is_top {
             // Phase 176: darker than PANEL_HI so the severity colour keeps 4.5 : 1.
-            [0.05, 0.07, 0.09, 0.92]
+            crate::clean_tokens::with_alpha(crate::clean_tokens::RAISED, 0.92)
         } else {
             theme::PANEL
         },
@@ -905,20 +967,26 @@ fn draw_finding_row(c: &mut Canvas, r: Rect, f: &Finding, is_top: bool) {
     c.rect(Rect::new(r.x, r.y, 4.0, r.h), sev_col);
 
     let badge = if is_top { format!("#{} {}", f.id, f.severity.label()) } else { f.severity.label() };
-    let bw = c.text(r.x + 10.0, r.y + 4.0, bold(12.0), &badge, sev_col);
+    let bw = c.text(r.x + 10.0, r.y + 4.0, bold(crate::clean_tokens::PX_BODY), &badge, sev_col);
     let time = format!("{}-{}", fmt_ticks(f.start_tick), fmt_ticks(f.end_tick));
-    c.text_in(Rect::new(r.x, r.y + 2.0, r.w - 8.0, 18.0), bold(12.0), &time, theme::ACCENT, Align::Right);
+    c.text_in(
+        Rect::new(r.x, r.y + 2.0, r.w - 8.0, 18.0),
+        bold(crate::clean_tokens::PX_BODY),
+        &time,
+        theme::ACCENT,
+        Align::Right,
+    );
 
     let title_w = (r.w - bw - 115.0).max(40.0);
-    let (ts, title_txt) = c.fonts.fit_shrink(bold(13.0), &f.title(), title_w, 10.0);
+    let (ts, title_txt) = c.fonts.fit_shrink(bold(crate::clean_tokens::PX_BODY), &f.title(), title_w, 10.0);
     c.text(r.x + 16.0 + bw, r.y + 4.0, ts, &title_txt, theme::TEXT);
 
     // Phase 170 (U-12): detail and tip wrap inside the row.
     let body_r = Rect::new(r.x + 10.0, r.y + 22.0, r.w - 18.0, 40.0);
-    let used = c.text_wrapped(body_r, body(12.0), &f.detail(), theme::TEXT);
+    let used = c.text_wrapped(body_r, body(crate::clean_tokens::PX_BODY), &f.detail(), theme::TEXT);
     let tip_y = r.y + 24.0 + used;
     let tip_r = Rect::new(r.x + 10.0, tip_y, r.w - 18.0, (r.bottom() - 2.0 - tip_y).max(0.0));
-    c.text_wrapped(tip_r, body(11.0), &f.tip(), theme::DIM);
+    c.text_wrapped(tip_r, body(crate::clean_tokens::PX_SMALL), &f.tip(), theme::DIM);
 }
 
 /// Helper used by `farust menu --screen analysis --replay FILE --snapshot OUT.png` and tests.

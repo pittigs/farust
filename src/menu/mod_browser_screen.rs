@@ -353,7 +353,7 @@ impl MenuState {
         c.text(
             l.page_label.0,
             l.page_label.1,
-            body(13.0),
+            body(crate::clean_tokens::PX_BODY),
             &crate::loc::tr("ui.mod.page", "page {a}/{b}")
                 .replace("{a}", &(page.query.page + 1).to_string())
                 .replace("{b}", &page.pages().to_string()),
@@ -363,7 +363,7 @@ impl MenuState {
             let e = &page.page.entries[i];
             let sel = page.selected == Some(i);
             if sel || c.is_hover(*r) {
-                c.rect(*r, if sel { [0.16, 0.24, 0.32, 0.9] } else { [0.10, 0.14, 0.18, 0.8] });
+                c.list_row(*r, sel, c.is_hover(*r)); // Phase 265: the shared list pattern
             }
             let state = page.state_of(e);
             let (tag, col) = match &state {
@@ -374,20 +374,20 @@ impl MenuState {
             };
             let tag_w = if tag.is_empty() { 0.0 } else { (r.w * 0.32).min(170.0) };
             let title = format!("{}  v{}", e.name, e.version);
-            let fit = c.fonts.fit(bold(13.5), &title, r.w - tag_w - 16.0);
-            c.text(r.x + 8.0, r.y + 3.0, bold(13.5), &fit, theme::TEXT);
+            let fit = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &title, r.w - tag_w - 16.0);
+            c.text(r.x + 8.0, r.y + 3.0, bold(crate::clean_tokens::PX_BODY), &fit, theme::TEXT);
             let deps = if e.dependencies.is_empty() {
                 String::new()
             } else {
                 format!("  ·  needs {}", e.dependencies.join(", "))
             };
             let sub = format!("{} · by {} · {} download(s){deps}", e.uid, e.publisher, e.downloads);
-            let fit = c.fonts.fit(body(12.0), &sub, r.w - tag_w - 16.0);
-            c.text(r.x + 8.0, r.y + 20.0, body(12.0), &fit, theme::DIM);
+            let fit = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &sub, r.w - tag_w - 16.0);
+            c.text(r.x + 8.0, r.y + 20.0, body(crate::clean_tokens::PX_BODY), &fit, theme::DIM);
             if !tag.is_empty() {
                 c.text_in(
                     Rect::new(r.right() - tag_w - 6.0, r.y + 10.0, tag_w, 18.0),
-                    bold(12.0),
+                    bold(crate::clean_tokens::PX_BODY),
                     &tag,
                     col,
                     Align::Right,
@@ -396,14 +396,20 @@ impl MenuState {
         }
         if l.rows.is_empty() || !page.note.is_empty() {
             let y = l.rows.last().map_or(list_in.y + 40.0, |r| r.bottom() + 10.0);
-            let fit = c.fonts.fit(bold(13.5), &page.note, list_in.w - 8.0);
-            c.text_in(Rect::new(list_in.x, y, list_in.w, 22.0), bold(13.5), &fit, theme::ACCENT, Align::Center);
+            let fit = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &page.note, list_in.w - 8.0);
+            c.text_in(
+                Rect::new(list_in.x, y, list_in.w, 22.0),
+                bold(crate::clean_tokens::PX_BODY),
+                &fit,
+                theme::ACCENT,
+                Align::Center,
+            );
         }
         // Details of the selected mod.
         if let Some(e) = page.selected.and_then(|i| page.page.entries.get(i)) {
             let mut y = det.y + 4.0;
-            let fit = c.fonts.fit(bold(16.0), &format!("{}  v{}", e.name, e.version), det.w);
-            c.text(det.x, y, bold(16.0), &fit, theme::GOLD);
+            let fit = c.fonts.fit(bold(crate::clean_tokens::PX_TITLE), &format!("{}  v{}", e.name, e.version), det.w);
+            c.text(det.x, y, bold(crate::clean_tokens::PX_TITLE), &fit, theme::GOLD);
             y += 26.0;
             let state = match page.state_of(e) {
                 LocalState::NotInstalled => crate::loc::tr("ui.mod.not_installed", "not installed"),
@@ -439,21 +445,27 @@ impl MenuState {
                 if y + 20.0 > det.bottom() - 40.0 {
                     break;
                 }
-                c.text(det.x, y, bold(13.0), &k, theme::DIM);
-                let fit = c.fonts.fit(body(13.0), &v, (det.w - 104.0).max(40.0));
-                c.text(det.x + 104.0, y, body(13.0), &fit, theme::TEXT);
+                c.text(det.x, y, bold(crate::clean_tokens::PX_BODY), &k, theme::DIM);
+                let fit = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &v, (det.w - 104.0).max(40.0));
+                c.text(det.x + 104.0, y, body(crate::clean_tokens::PX_BODY), &fit, theme::TEXT);
                 y += 21.0;
             }
             if !e.description.is_empty() && y + 40.0 < det.bottom() {
                 y += 6.0;
-                c.text(det.x, y, bold(13.0), &crate::loc::tr("ui.mod.description", "DESCRIPTION"), theme::DIM);
-                let fit = c.fonts.fit(body(13.0), &e.description, det.w);
-                c.text(det.x, y + 19.0, body(13.0), &fit, theme::TEXT);
+                c.text(
+                    det.x,
+                    y,
+                    bold(crate::clean_tokens::PX_BODY),
+                    &crate::loc::tr("ui.mod.description", "DESCRIPTION"),
+                    theme::DIM,
+                );
+                let fit = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &e.description, det.w);
+                c.text(det.x, y + 19.0, body(crate::clean_tokens::PX_BODY), &fit, theme::TEXT);
             }
         } else {
             c.text_in_2lines(
                 Rect::new(det.x, det.y + 4.0, det.w, 36.0),
-                body(13.5),
+                body(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("ui.mod.select_hint", "Select a mod to see its versions and dependencies."),
                 theme::DIM,
                 Align::Left,

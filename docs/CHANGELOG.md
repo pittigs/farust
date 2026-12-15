@@ -39,6 +39,22 @@ of every phase are in `docs/PLAN.md`.
   and "More…" into the full share panel. A gift to a stalling ally takes two clicks.
   Observers and replays see the strip read-only.
 
+- **Phase 265: menus, lobby and options in Clean** (UI only; no rules change).
+  - Every menu screen now uses the Clean tokens of Phase 264: rounded neutral panels,
+    one Signal-blue accent, sentence case, and the three token text sizes. The token
+    audit (`docs/ui-mockups/clean/audit_tokens.py`) is at 0 for `src/menu/` and stays
+    0 for `src/hud.rs`. Classic and the other finishes keep their chrome.
+  - Options is a sidebar with a search field that filters rows across all tabs.
+    Switches, sliders, tabs and lists come from the one restyled Phase 170 widget kit.
+  - The options network page and the community-servers page show the server state
+    (reachable, version match) next to the raw fields; the live menu probes the
+    configured server once, snapshots and tests never probe.
+  - Lobby, skirmish setup and the browser lists share the same list-row pattern.
+    A new pad focus test reaches every widget of the five screens by D-pad.
+  - Stills: `docs/phase265/`. The owner's menu check is open
+    (signoff `p265-menus-clean`).
+
+
 - **Phase 251: air and land that follow the game** (rules bump; AI only; replays of rules 47
   play in the archived build `0e84bb8`).
   - Normal, hard, Nemesis and Fortress track what bombers, gunships and fighters kill for the

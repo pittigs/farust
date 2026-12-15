@@ -539,10 +539,32 @@ pub enum BenchFor {
     FirstRun,
 }
 
+/// Phase 265: state of the configured server, shown on the network page
+/// next to the raw fields (a word and a state colour, never colour alone).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum NetStatus {
+    #[default]
+    Idle,
+    Checking,
+    Online {
+        ping_ms: u32,
+        compat: String,
+    },
+    Offline(String),
+}
+
 /// Options screen state kept by the menu.
 #[derive(Default)]
 pub struct OptionsState {
     pub tab: OptTab,
+    /// Phase 265: text of the sidebar search field (filters every tab).
+    pub search: String,
+    /// Phase 265: server state of the configured rendezvous.
+    pub net_status: NetStatus,
+    /// Phase 265: the one running status probe, if any.
+    pub net_probe: Option<std::sync::mpsc::Receiver<(usize, crate::community_servers::Probe)>>,
+    /// Phase 265: address the running or last probe was for.
+    pub net_probed_addr: String,
     /// A "Detect best settings" run in progress.
     pub bench: Option<(BenchFor, BenchRun)>,
     /// The last finished run (shown on the Detect row and the wizard's hardware page).
@@ -571,14 +593,17 @@ struct OptLayout {
 }
 
 impl OptLayout {
+    /// Phase 265: width of the Options sidebar (search + tab list).
+    const SIDEBAR_W: f32 = 188.0;
+
     fn new(w: f32, h: f32) -> Self {
         let f = Frame::new(w, h);
         let c = f.content;
-        // The tab bar above the panel (`MenuState::opt_tab_rects`).
-        let tab_h = 36.0;
-        let panel = Rect::new(c.x, c.y + tab_h + 10.0, c.w, c.h - tab_h - 10.0);
-        let inner_w = (panel.w - 48.0).min(1100.0);
-        let ix = panel.x + (panel.w - inner_w) * 0.5;
+        // Phase 265: the tabs live in a sidebar inside the panel, so the
+        // panel takes the whole content area.
+        let panel = Rect::new(c.x, c.y, c.w, c.h);
+        let inner_w = (panel.w - Self::SIDEBAR_W - 48.0).min(1100.0);
+        let ix = panel.x + Self::SIDEBAR_W + 24.0 + ((panel.w - Self::SIDEBAR_W - 24.0 - inner_w) * 0.5).max(0.0);
         let label_w = (inner_w * 0.34).clamp(180.0, 320.0);
         let ctrl_w = (inner_w * 0.42).clamp(220.0, 460.0);
         let ctrl_x = ix + label_w + 16.0;
@@ -594,6 +619,16 @@ impl OptLayout {
     fn row_rect(&self, i: usize) -> Rect {
         Rect::new(self.ctrl_x, self.top + i as f32 * self.step, self.ctrl_w, self.row_h)
     }
+
+    /// Phase 265: the search field at the top of the sidebar.
+    fn search_rect(&self) -> Rect {
+        Rect::new(self.panel.x + 12.0, self.panel.y + 44.0, Self::SIDEBAR_W - 24.0, 28.0)
+    }
+
+    /// Phase 265: one tab row in the sidebar (below the search field).
+    fn tab_rect(&self, i: usize) -> Rect {
+        Rect::new(self.panel.x + 12.0, self.panel.y + 84.0 + i as f32 * 36.0, Self::SIDEBAR_W - 24.0, 32.0)
+    }
 }
 
 impl MenuState {
@@ -606,35 +641,44 @@ impl MenuState {
         }
     }
 
-    /// Phase 170: the tab bar (each tab as wide as its label, centred; equal shares when the
-    /// labels do not fit).
-    fn opt_tab_rects(fonts: &Fonts, w: f32, h: f32, lang: &str) -> Vec<(Rect, OptTab)> {
-        let c = Frame::new(w, h).content;
-        let labels = Self::opt_tab_labels(lang);
-        let rs = crate::ui_kit::tab_rects(fonts, Rect::new(c.x, c.y, c.w, 36.0), &labels, 15.0);
-        let used = rs.last().map_or(0.0, |r| r.right() - c.x);
-        let dx = ((c.w - used) * 0.5).max(0.0).floor();
-        rs.into_iter().zip(OptTab::ALL).map(|(r, t)| (Rect::new(r.x + dx, r.y, r.w, r.h), t)).collect()
+    /// Phase 265: the tabs as rows in the sidebar (it was a top tab bar).
+    fn opt_tab_rects(_fonts: &Fonts, w: f32, h: f32, _lang: &str) -> Vec<(Rect, OptTab)> {
+        let l = OptLayout::new(w, h);
+        OptTab::ALL.iter().enumerate().map(|(i, t)| (l.tab_rect(i), *t)).collect()
     }
 
-    fn opt_tab_labels(lang: &str) -> Vec<String> {
+    /// Phase 265: rows shown now — the tab's rows, or every tab's rows
+    /// whose label or settings key matches the sidebar search.
+    pub(super) fn options_visible_rows(&self) -> Vec<OptRow> {
+        let q = self.options.search.trim().to_lowercase();
+        if q.is_empty() {
+            return self.options.tab.rows().to_vec();
+        }
+        let lang = self.preview_lang();
         OptTab::ALL
             .iter()
-            .map(|t| {
-                let (k, fb) = t.label_key();
-                crate::loc::tr_lang(lang, k, fb)
+            .flat_map(|t| t.rows())
+            .copied()
+            .filter(|r| {
+                let (k, fb) = r.label_key();
+                crate::loc::tr_lang(&lang, k, fb).to_lowercase().contains(&q)
+                    || fb.to_lowercase().contains(&q)
+                    || r.setting_key().is_some_and(|s| s.to_lowercase().contains(&q))
             })
+            .take(MAX_ROWS)
             .collect()
     }
 
     pub(super) fn options_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let f = Frame::new(w, h);
         let l = OptLayout::new(w, h);
-        let mut out: Vec<(Rect, Action)> = Self::opt_tab_rects(&self.fonts, w, h, &self.preview_lang())
-            .into_iter()
-            .map(|(r, t)| (r, Action::OptTab(t)))
-            .collect();
-        for (i, row) in self.options.tab.rows().iter().enumerate() {
+        let mut out: Vec<(Rect, Action)> = vec![(l.search_rect(), Action::Focus(FocusField::OptSearch))];
+        out.extend(
+            Self::opt_tab_rects(&self.fonts, w, h, &self.preview_lang())
+                .into_iter()
+                .map(|(r, t)| (r, Action::OptTab(t))),
+        );
+        for (i, row) in self.options_visible_rows().iter().enumerate() {
             out.push((l.row_rect(i), Self::opt_action(*row)));
         }
         out.extend([
@@ -1005,10 +1049,35 @@ impl MenuState {
         let (tk, tfb) = tab.label_key();
         c.titled_panel(l.panel, &tr(tk, tfb));
 
-        let tabs = Self::opt_tab_rects(c.fonts, c.w, c.h, &lang);
-        if let (Some((a, _)), Some((b, _))) = (tabs.first(), tabs.last()) {
-            let active = OptTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
-            c.tabs(Rect::new(a.x, a.y, b.right() - a.x, a.h), &Self::opt_tab_labels(&lang), active);
+        // Phase 265: sidebar — search field on top, the tabs as a list
+        // below it (same list pattern as the lobby and browser screens).
+        {
+            let sr = l.search_rect();
+            let st = WState { hover: c.is_hover(sr), ..Default::default() };
+            let search = self.options.search.clone();
+            self.field(c, sr, &search, FocusField::OptSearch, &tr("ui.opt.search", "Search settings"), st);
+            for (r, t) in Self::opt_tab_rects(c.fonts, c.w, c.h, &lang) {
+                let on = t == tab && self.options.search.trim().is_empty();
+                c.list_row(r, on, c.is_hover(r));
+                let (k, fb) = t.label_key();
+                c.text_in(
+                    Rect::new(r.x + 10.0, r.y, r.w - 16.0, r.h),
+                    bold(crate::clean_tokens::PX_BODY),
+                    &tr(k, fb),
+                    if on { theme::TEXT } else { theme::DIM },
+                    Align::Left,
+                );
+            }
+            if !self.options.search.trim().is_empty() && self.options_visible_rows().is_empty() {
+                let r = l.row_rect(0);
+                c.text_in(
+                    Rect::new(l.ctrl_x - l.label_w - 16.0, r.y, l.label_w + l.ctrl_w, r.h),
+                    body(crate::clean_tokens::PX_BODY),
+                    &tr("ui.opt.search_none", "No settings match"),
+                    theme::DIM,
+                    Align::Left,
+                );
+            }
         }
         for (r, act) in self.options_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
@@ -1027,7 +1096,7 @@ impl MenuState {
             let (k, fb) = row.label_key();
             // Phase 176: a long label wraps onto two lines instead of being shortened.
             let lr = Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h);
-            c.text_in_2lines(lr, bold(14.0), &tr(k, fb), theme::DIM, Align::Left);
+            c.text_in_2lines(lr, bold(crate::clean_tokens::PX_BODY), &tr(k, fb), theme::DIM, Align::Left);
             self.draw_row(c, row, r, st, &lang);
             // An environment variable wins over the row (it is shown, not hidden); else when
             // the change takes effect (rows that are not live in the menu).
@@ -1041,11 +1110,12 @@ impl MenuState {
             if let Some(tag) = tag
                 && l.tag_x + 60.0 < l.panel.right() - 12.0
             {
-                let tw = (c.measure(bold(12.0), &tag) + 14.0).min(l.panel.right() - 12.0 - l.tag_x);
+                let tw =
+                    (c.measure(bold(crate::clean_tokens::PX_BODY), &tag) + 14.0).min(l.panel.right() - 12.0 - l.tag_x);
                 let tr_ = Rect::new(l.tag_x, r.y + (r.h - 20.0) * 0.5, tw, 20.0);
-                c.rect(tr_, [0.95, 0.82, 0.48, 0.07]);
-                let tag = c.fonts.fit(bold(12.0), &tag, tw - 6.0);
-                c.text_in(tr_, bold(12.0), &tag, theme::GOLD, Align::Center);
+                c.rect(tr_, crate::clean_tokens::with_alpha(crate::clean_tokens::WARN, 0.07));
+                let tag = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &tag, tw - 6.0);
+                c.text_in(tr_, bold(crate::clean_tokens::PX_BODY), &tag, theme::GOLD, Align::Center);
             }
         }
 
@@ -1053,6 +1123,7 @@ impl MenuState {
             self.draw_mouse_legend(c, &l);
         }
         if tab == OptTab::Network {
+            self.draw_net_status(c, &l, &lang);
             self.draw_telemetry_note(c, &l, &lang);
         }
         if tab == OptTab::About {
@@ -1238,7 +1309,7 @@ impl MenuState {
         let x = l.ctrl_x - l.label_w - 16.0;
         let y0 = l.top + l.step * n as f32 + 14.0;
         if y0 + 20.0 < l.panel.bottom() - 8.0 {
-            c.text(x, y0, bold(14.0), &crate::loc::tr("ui.opt.mouse", "MOUSE"), theme::GOLD);
+            c.text(x, y0, bold(crate::clean_tokens::PX_BODY), &crate::loc::tr("ui.opt.mouse", "MOUSE"), theme::GOLD);
         }
         let binds = [
             crate::loc::tr("ui.opt.mouse1", "LMB / Box : Select units   Dbl-click : Select same type"),
@@ -1250,7 +1321,7 @@ impl MenuState {
         for (i, line) in binds.iter().enumerate() {
             let y = y0 + 24.0 + i as f32 * 22.0;
             if y + 20.0 < l.panel.bottom() - 8.0 {
-                c.text(x, y, body(13.0), line.as_str(), theme::TEXT);
+                c.text(x, y, body(crate::clean_tokens::PX_BODY), line.as_str(), theme::TEXT);
             }
         }
     }
@@ -1321,9 +1392,16 @@ impl MenuState {
         let n = OptTab::Network.rows().len();
         let x = l.ctrl_x - l.label_w - 16.0;
         let w = (l.panel.right() - 16.0 - x).max(200.0);
-        let y0 = l.top + l.step * n as f32 + 12.0;
+        // Phase 265: below the server state line.
+        let y0 = l.top + l.step * n as f32 + 38.0;
         if y0 + 20.0 < l.panel.bottom() - 8.0 {
-            c.text(x, y0, bold(14.0), &tr("ui.opt.telemetry_note_title", "TELEMETRY & PRIVACY"), theme::GOLD);
+            c.text(
+                x,
+                y0,
+                bold(crate::clean_tokens::PX_BODY),
+                &tr("ui.opt.telemetry_note_title", "Telemetry and privacy"),
+                theme::GOLD,
+            );
         }
         let body_y = y0 + 22.0;
         let avail_h = l.panel.bottom() - 8.0 - body_y;
@@ -1332,8 +1410,79 @@ impl MenuState {
                 "ui.opt.telemetry_note_body",
                 "Off by default. Sends only frame-time percentiles, GPU model, preset, OS/arch, build version and anonymized crash signatures to your chosen server. Never sends names, IDs, IPs, paths, replays or chat.",
             );
-            c.text_wrapped(Rect::new(x, body_y, w, avail_h), body(13.0), &note, theme::TEXT);
+            c.text_wrapped(Rect::new(x, body_y, w, avail_h), body(crate::clean_tokens::PX_BODY), &note, theme::TEXT);
         }
+    }
+
+    /// Phase 265: starts the one status probe of the configured server
+    /// (network page only; never in snapshots or tests, so no traffic
+    /// there). A changed address starts a fresh probe.
+    pub(super) fn poll_net_status(&mut self) -> bool {
+        if self.screen != ScreenId::Options || self.options.tab != OptTab::Network || self.snapshot_mode || cfg!(test) {
+            return false;
+        }
+        if let Some(rx) = &self.options.net_probe {
+            match rx.try_recv() {
+                Ok((_, p)) => {
+                    self.options.net_probe = None;
+                    self.options.net_status = match p {
+                        crate::community_servers::Probe::Online { ping_ms, .. } => {
+                            NetStatus::Online { ping_ms, compat: String::new() }
+                        }
+                        crate::community_servers::Probe::OnlineCompat { ping_ms, compat, .. } => {
+                            NetStatus::Online { ping_ms, compat }
+                        }
+                        crate::community_servers::Probe::Offline(e) => NetStatus::Offline(e),
+                        crate::community_servers::Probe::Pending => NetStatus::Checking,
+                    };
+                    return true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.options.net_probe = None;
+                    self.options.net_status = NetStatus::Offline("no answer".into());
+                    return true;
+                }
+            }
+        }
+        let addr = self.draft.rendezvous_server.trim().to_string();
+        if addr.is_empty() || self.options.net_probed_addr == addr {
+            return false;
+        }
+        self.options.net_probed_addr = addr.clone();
+        self.options.net_status = NetStatus::Checking;
+        let entry = crate::community_servers::ServerEntry { addr, name: String::new(), builtin: false };
+        self.options.net_probe = Some(crate::community_servers::probe_all(&[entry]));
+        true
+    }
+
+    /// Phase 265: the server state line under the network rows.
+    fn draw_net_status(&self, c: &mut Canvas, l: &OptLayout, lang: &str) {
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(lang, k, fb);
+        let n = OptTab::Network.rows().len();
+        let x = l.ctrl_x - l.label_w - 16.0;
+        let w = (l.panel.right() - 16.0 - x).max(200.0);
+        let y = l.top + l.step * n as f32 + 12.0;
+        if y + 20.0 >= l.panel.bottom() - 8.0 {
+            return;
+        }
+        let addr = settings::effective_rendezvous(Some(&self.draft));
+        let (txt, col) = match &self.options.net_status {
+            NetStatus::Idle => (tr("ui.opt.net_idle", "Server: not checked yet"), theme::DIM),
+            NetStatus::Checking => (tr("ui.opt.net_checking", "Server: checking…"), theme::DIM),
+            NetStatus::Online { ping_ms, compat } => {
+                let base =
+                    tr("ui.opt.net_online", "Server: reachable ({ping} ms)").replace("{ping}", &ping_ms.to_string());
+                let txt = if compat.is_empty() { base } else { format!("{base} — {compat}") };
+                (txt, theme::good())
+            }
+            NetStatus::Offline(e) => {
+                (format!("{}: {e}", tr("ui.opt.net_offline", "Server: not reachable")), theme::bad())
+            }
+        };
+        let txt = format!("{txt}  ({addr})");
+        let (sty, txt) = c.fonts.fit_shrink(bold(crate::clean_tokens::PX_BODY), &txt, w, 9.0);
+        c.text(x, y, sty, &txt, col);
     }
 
     /// Slider drag on the Options screen; true when a slider moved.
@@ -1441,5 +1590,35 @@ mod tests {
         // Clicking CLOSE (button 0 == cancel) closes the dialog cleanly.
         st.dialog_choose(720.0, 0);
         assert!(st.kit.dialog.is_none());
+    }
+
+    /// Phase 265: the sidebar search filters rows across tabs, and the
+    /// network page starts no probe in tests (no traffic).
+    #[test]
+    fn options_search_filters_across_tabs_and_net_probe_stays_off_in_tests() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.screen = ScreenId::Options;
+        st.options.tab = OptTab::Graphics;
+        assert_eq!(st.options_visible_rows(), OptTab::Graphics.rows().to_vec());
+        st.options.search = "volume".into();
+        let rows = st.options_visible_rows();
+        assert!(!rows.is_empty() && rows.len() <= MAX_ROWS, "{rows:?}");
+        assert!(rows.iter().all(|r| {
+            let (k, fb) = r.label_key();
+            crate::loc::tr(k, fb).to_lowercase().contains("volume") || fb.to_lowercase().contains("volume")
+        }));
+        st.options.search = "zzz_no_match".into();
+        assert!(st.options_visible_rows().is_empty());
+        // The search field is a widget of the screen (keyboard and pad reach it).
+        st.options.search.clear();
+        assert!(
+            st.options_widgets(1280.0, 720.0).iter().any(|(_, a)| *a == Action::Focus(FocusField::OptSearch)),
+            "the search field must be in the widget list"
+        );
+        // Network page: no probe and no status change while testing.
+        st.options.tab = OptTab::Network;
+        assert!(!st.poll_net_status());
+        assert_eq!(st.options.net_status, NetStatus::Idle);
+        assert!(st.options.net_probe.is_none());
     }
 }

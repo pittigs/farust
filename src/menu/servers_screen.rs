@@ -353,12 +353,12 @@ impl MenuState {
         let rx = l.list.x + 10.0;
         for (i, hd) in heads.iter().enumerate() {
             let next = l.cols.get(i + 1).copied().unwrap_or(l.list.w - 20.0);
-            let hd = self.fonts.fit(bold(12.5), hd, (next - l.cols[i] - 8.0).max(20.0));
-            c.text(rx + l.cols[i], inner.y + 2.0, bold(12.5), &hd, theme::DIM);
+            let hd = self.fonts.fit(bold(crate::clean_tokens::PX_BODY), hd, (next - l.cols[i] - 8.0).max(20.0));
+            c.text(rx + l.cols[i], inner.y + 2.0, bold(crate::clean_tokens::PX_BODY), &hd, theme::DIM);
         }
         if page.entries.is_empty() {
             let msg = tr("ui.servers.empty", "No servers listed - type an address and press ADD");
-            c.text(inner.x, inner.y + 30.0, body(14.0), &msg, theme::DIM);
+            c.text(inner.x, inner.y + 30.0, body(crate::clean_tokens::PX_BODY), &msg, theme::DIM);
         }
         let dash = || ("-".to_string(), theme::DIM);
         for (i, (r, e)) in l.rows.iter().zip(&page.entries).enumerate() {
@@ -390,8 +390,14 @@ impl MenuState {
             for (k, (text, colr)) in cells.iter().enumerate() {
                 let next = l.cols.get(k + 1).copied().unwrap_or(r.w);
                 let w = (next - l.cols[k] - 8.0).max(20.0);
-                let shown = self.fonts.fit(body(14.0), text, w);
-                c.text_in(Rect::new(r.x + l.cols[k], r.y, w, r.h), body(14.0), &shown, *colr, Align::Left);
+                let shown = self.fonts.fit(body(crate::clean_tokens::PX_BODY), text, w);
+                c.text_in(
+                    Rect::new(r.x + l.cols[k], r.y, w, r.h),
+                    body(crate::clean_tokens::PX_BODY),
+                    &shown,
+                    *colr,
+                    Align::Left,
+                );
             }
         }
 
@@ -405,10 +411,10 @@ impl MenuState {
             _ => None,
         };
         if let Some((text, col)) = detail {
-            let shown = self.fonts.fit(body(14.0), &text, l.detail.w - 16.0);
+            let shown = self.fonts.fit(body(crate::clean_tokens::PX_BODY), &text, l.detail.w - 16.0);
             c.text_in(
                 Rect::new(l.detail.x + 8.0, l.detail.y, l.detail.w - 16.0, l.detail.h),
-                body(14.0),
+                body(crate::clean_tokens::PX_BODY),
                 &shown,
                 col,
                 Align::Left,

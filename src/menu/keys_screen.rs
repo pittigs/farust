@@ -224,7 +224,7 @@ impl MenuState {
         } else if rows.is_empty() {
             c.text_in(
                 Rect::new(l.list.x, l.list.y, l.list.w, 30.0),
-                body(15.0),
+                body(crate::clean_tokens::PX_TITLE),
                 &tr("ui.keys.none", "No binding matches the search."),
                 theme::DIM,
                 Align::Left,
@@ -263,7 +263,7 @@ impl MenuState {
                     // Phase 176: a long action name wraps onto two lines.
                     c.text_in_2lines(
                         Rect::new(row.x + 10.0, row.y, lab_w, row.h),
-                        body(14.0),
+                        body(crate::clean_tokens::PX_BODY),
                         &crate::keymap::localized_label_lang(info, &lang),
                         lab_col,
                         Align::Left,

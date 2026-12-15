@@ -192,6 +192,20 @@ pub const SERIES_PURPLE: [f32; 4] = [0.603, 0.132, 0.888, 1.0];
 #[allow(dead_code)] // token mirror (see ON_ACCENT)
 pub const SERIES_PINK: [f32; 4] = [0.888, 0.168, 0.522, 1.0];
 
+/// Phase 265: menu text sizes in px (the same three token sizes).
+pub const PX_TITLE: f32 = 15.0;
+pub const PX_BODY: f32 = 13.0;
+pub const PX_SMALL: f32 = 11.0;
+/// Phase 265: the app backdrop and hairline border of the token file.
+pub const APP: [f32; 4] = [0.0044, 0.0049, 0.0056, 1.0];
+pub const BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
+
+/// Phase 265: builds a content colour (map marks, medal ribbons, plot
+/// series) from its parts; chrome colours use the token consts above.
+pub const fn rgba4(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
+    [r, g, b, a]
+}
+
 pub const RADIUS_PANEL: f32 = 10.0;
 pub const RADIUS_CONTROL: f32 = 6.0;
 #[allow(dead_code)] // token mirror (see ON_ACCENT)

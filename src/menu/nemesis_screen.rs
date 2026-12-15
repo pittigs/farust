@@ -650,13 +650,13 @@ impl MenuState {
             tr("ui.nem.profile", "Profile"),
         ];
         for ((lr, _), label) in rows.iter().zip(&labels) {
-            c.text_in(*lr, body(15.0), label, theme::TEXT, Align::Left);
+            c.text_in(*lr, body(crate::clean_tokens::PX_TITLE), label, theme::TEXT, Align::Left);
         }
         let pct = self.nemesis.prefs.strength;
         let sr = rows[1].1;
         c.text_in(
             Rect::new(sr.right() - 50.0, sr.y, 50.0, sr.h),
-            bold(15.0),
+            bold(crate::clean_tokens::PX_TITLE),
             &format!("{pct} %"),
             theme::TEXT,
             Align::Right,
@@ -682,11 +682,11 @@ impl MenuState {
             "Everything stays in one folder on this computer and is never uploaded. Turning learning off stops new study but keeps what is stored until you delete it. Online and co-op lobbies do not offer the Nemesis level.",
         );
         for (text, col) in [(summary, theme::TEXT), (note, theme::DIM)] {
-            for l in c.fonts.wrap(body(14.0), &text, iw) {
+            for l in c.fonts.wrap(body(crate::clean_tokens::PX_BODY), &text, iw) {
                 if y + 20.0 > limit {
                     break;
                 }
-                c.text_in(Rect::new(x, y, iw, 20.0), body(14.0), &l, col, Align::Left);
+                c.text_in(Rect::new(x, y, iw, 20.0), body(crate::clean_tokens::PX_BODY), &l, col, Align::Left);
                 y += 20.0;
             }
             y += 8.0;
@@ -701,7 +701,8 @@ impl MenuState {
         let fonts = c.fonts;
         let mut wrapped: Vec<Line> = Vec::new();
         for l in self.nemesis_lines(&tr) {
-            let st = if l.tone == 1 { bold(16.0) } else { body(15.0) };
+            let st =
+                if l.tone == 1 { bold(crate::clean_tokens::PX_TITLE) } else { body(crate::clean_tokens::PX_TITLE) };
             let parts = fonts.wrap(st, &l.text, inner.w - 12.0);
             if parts.is_empty() {
                 wrapped.push(Line { text: String::new(), tone: l.tone });
@@ -713,11 +714,11 @@ impl MenuState {
         let mut ly = inner.y;
         for l in wrapped.iter().skip(start).take(visible) {
             let (st, col) = match l.tone {
-                1 => (bold(16.0), theme::ACCENT),
-                2 => (body(15.0), theme::good()),
-                3 => (body(15.0), theme::bad()),
-                4 => (body(15.0), theme::DIM),
-                _ => (body(15.0), theme::TEXT),
+                1 => (bold(crate::clean_tokens::PX_TITLE), theme::ACCENT),
+                2 => (body(crate::clean_tokens::PX_TITLE), theme::good()),
+                3 => (body(crate::clean_tokens::PX_TITLE), theme::bad()),
+                4 => (body(crate::clean_tokens::PX_TITLE), theme::DIM),
+                _ => (body(crate::clean_tokens::PX_TITLE), theme::TEXT),
             };
             c.text_in(Rect::new(inner.x + 6.0, ly, inner.w - 12.0, LINE_H), st, &l.text, col, Align::Left);
             ly += LINE_H;
@@ -736,7 +737,7 @@ impl MenuState {
                         let t = if stored.consent { tr("ui.on", "ON") } else { tr("ui.off", "OFF") };
                         c.text_in(
                             Rect::new(r.x + 48.0, r.y, r.w - 48.0, r.h),
-                            body(15.0),
+                            body(crate::clean_tokens::PX_TITLE),
                             &t,
                             theme::TEXT,
                             Align::Left,
@@ -821,13 +822,13 @@ mod tests {
         st.navigate(ScreenId::Nemesis);
         let texts = drawn(&st);
         let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
-        assert!(has("WHAT NEMESIS LEARNED ABOUT YOU"), "{texts:?}");
-        assert!(has("RIGHT") && has("Opening"), "a scored opening prediction: {texts:?}");
+        assert!(has("What nemesis learned about you"), "{texts:?}");
+        assert!(has("Right") && has("Opening"), "a scored opening prediction: {texts:?}");
         assert!(has("model from 3 games"), "{texts:?}");
 
         // VIEW DATA shows the stored model; EXPORT and DELETE exist while data is stored.
         press(&mut st, NemAct::View);
-        assert!(drawn(&st).iter().any(|t| t.contains("STORED DATA")));
+        assert!(drawn(&st).iter().any(|t| t.contains("Stored data")));
         press(&mut st, NemAct::View);
 
         press(&mut st, NemAct::Delete);
@@ -865,7 +866,7 @@ mod tests {
         let mut st = menu(&dir);
         st.nemesis.report = ReportState::Ready(Box::new(fixture_report()));
         let texts = drawn(&st);
-        for needle in ["RIGHT", "WRONG", "OPEN", "turtle-breaker", "2 OF 3 RIGHT", "raided twice as early", "2:42"] {
+        for needle in ["Right", "Wrong", "Open", "turtle-breaker", "2 OF 3 RIGHT", "raided twice as early", "2:42"] {
             assert!(texts.iter().any(|t| t.contains(needle)), "missing {needle}: {texts:?}");
         }
     }

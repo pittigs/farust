@@ -501,7 +501,8 @@ impl MenuState {
     fn fr_install_buttons(&self, left: Rect) -> Vec<(Rect, Action)> {
         let y = left.bottom() - 52.0;
         let width = |a: Action, min: f32, max: f32| {
-            (self.fonts.measure(bold(18.0), &self.fr_button_label(a)) + 30.0).clamp(min, max.max(min))
+            (self.fonts.measure(bold(crate::clean_tokens::PX_TITLE), &self.fr_button_label(a)) + 30.0)
+                .clamp(min, max.max(min))
         };
         let mut out = Vec::new();
         let mut x = left.x + 16.0;
@@ -672,7 +673,13 @@ impl MenuState {
             c.rect(r, bg);
             c.outline(r, 1.0, if cur { theme::ACCENT } else { theme::BORDER });
             let label = format!("{}  {}", i + 1, names[*i]);
-            c.text_in(r, bold(15.0), &label, if cur || done { theme::TEXT } else { theme::DIM }, Align::Center);
+            c.text_in(
+                r,
+                bold(crate::clean_tokens::PX_TITLE),
+                &label,
+                if cur || done { theme::TEXT } else { theme::DIM },
+                Align::Center,
+            );
         }
 
         match step {
@@ -711,8 +718,8 @@ impl MenuState {
     fn verdict(c: &mut Canvas, x: f32, y: f32, w: f32, d: &Diagnosis, lang: &str) -> f32 {
         let col = if d.ok() { theme::good() } else { theme::bad() };
         c.rect(Rect::new(x, y + 3.0, 12.0, 12.0), col);
-        let head = c.fonts.fit(bold(19.0), &d.headline(lang), w - 22.0);
-        c.text(x + 22.0, y - 2.0, bold(19.0), &head, col);
+        let head = c.fonts.fit(bold(crate::clean_tokens::PX_TITLE), &d.headline(lang), w - 22.0);
+        c.text(x + 22.0, y - 2.0, bold(crate::clean_tokens::PX_TITLE), &head, col);
         y + 30.0
     }
 
@@ -723,32 +730,32 @@ impl MenuState {
         let inner = c.titled_panel(left, &tr("ui.fr.folder", "FORGED ALLIANCE FOLDER"));
         let fr = &self.first_run;
         let path = if fr.selected.as_os_str().is_empty() { "-".to_string() } else { fr.selected.display().to_string() };
-        let p = c.fonts.fit(bold(15.0), &path, inner.w);
-        c.text(inner.x, inner.y + 2.0, bold(15.0), &p, theme::ACCENT);
+        let p = c.fonts.fit(bold(crate::clean_tokens::PX_TITLE), &path, inner.w);
+        c.text(inner.x, inner.y + 2.0, bold(crate::clean_tokens::PX_TITLE), &p, theme::ACCENT);
         let mut y = Self::verdict(c, inner.x, inner.y + 34.0, inner.w, &fr.diagnosis, lang);
         let buttons = self.fr_install_buttons(left);
         let limit = buttons.iter().map(|(r, _)| r.y).fold(left.bottom(), f32::min) - 8.0;
-        for line in wrap(c.fonts, body(15.0), &fr.diagnosis.detail(lang), inner.w, 3) {
+        for line in wrap(c.fonts, body(crate::clean_tokens::PX_TITLE), &fr.diagnosis.detail(lang), inner.w, 3) {
             if y + 20.0 > limit {
                 break;
             }
-            c.text(inner.x, y, body(15.0), &line, theme::TEXT);
+            c.text(inner.x, y, body(crate::clean_tokens::PX_TITLE), &line, theme::TEXT);
             y += 22.0;
         }
         y += 6.0;
         for wl in fr.diagnosis.warning_lines(lang) {
-            for line in wrap(c.fonts, body(14.0), &wl, inner.w - 14.0, 2) {
+            for line in wrap(c.fonts, body(crate::clean_tokens::PX_BODY), &wl, inner.w - 14.0, 2) {
                 if y + 20.0 > limit {
                     break;
                 }
-                c.text(inner.x + 14.0, y, body(14.0), &line, theme::GOLD);
+                c.text(inner.x + 14.0, y, body(crate::clean_tokens::PX_BODY), &line, theme::GOLD);
                 y += 20.0;
             }
         }
         if let Some(s) = fr.diagnosis.suggestion_line(lang) {
-            let s = c.fonts.fit(body(14.0), &s, inner.w);
+            let s = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &s, inner.w);
             if y + 20.0 <= limit {
-                c.text(inner.x, y + 4.0, body(14.0), &s, theme::good());
+                c.text(inner.x, y + 4.0, body(crate::clean_tokens::PX_BODY), &s, theme::good());
             }
         }
         for (r, act) in buttons {
@@ -761,7 +768,7 @@ impl MenuState {
         if fr.found.is_empty() {
             for (i, line) in wrap(
                 c.fonts,
-                body(14.0),
+                body(crate::clean_tokens::PX_BODY),
                 &tr("ui.fr.none_detected", "No installs found in the usual Steam, GOG and Proton locations."),
                 inner.w,
                 3,
@@ -769,7 +776,7 @@ impl MenuState {
             .into_iter()
             .enumerate()
             {
-                c.text(inner.x, inner.y + 4.0 + i as f32 * 20.0, body(14.0), &line, theme::DIM);
+                c.text(inner.x, inner.y + 4.0 + i as f32 * 20.0, body(crate::clean_tokens::PX_BODY), &line, theme::DIM);
             }
         }
         for (i, r) in Self::fr_found_rows(right, fr.found.len()).into_iter().enumerate() {
@@ -778,10 +785,11 @@ impl MenuState {
             c.list_row(r, sel, c.is_hover(r));
             let col = if it.diagnosis.ok() { theme::good() } else { theme::bad() };
             let head = format!("{}  -  {}", it.source, it.diagnosis.headline(lang));
-            let head = c.fonts.fit(bold(14.0), &head, r.w - 16.0);
-            c.text(r.x + 8.0, r.y + 5.0, bold(14.0), &head, col);
-            let p = c.fonts.fit(body(13.0), &it.diagnosis.path.display().to_string(), r.w - 16.0);
-            c.text(r.x + 8.0, r.y + 27.0, body(13.0), &p, theme::DIM);
+            let head = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &head, r.w - 16.0);
+            c.text(r.x + 8.0, r.y + 5.0, bold(crate::clean_tokens::PX_BODY), &head, col);
+            let p =
+                c.fonts.fit(body(crate::clean_tokens::PX_BODY), &it.diagnosis.path.display().to_string(), r.w - 16.0);
+            c.text(r.x + 8.0, r.y + 27.0, body(crate::clean_tokens::PX_BODY), &p, theme::DIM);
         }
     }
 
@@ -805,8 +813,8 @@ impl MenuState {
             let extra = if !d.ok() && d.suggestion.is_some() { d.suggestion_line(lang) } else { Some(d.detail(lang)) };
             if let Some(t) = extra {
                 let x = bd.x + bd.w * 0.47;
-                let t = c.fonts.fit(body(14.0), &t, bd.right() - x);
-                c.text(x, y, body(14.0), &t, theme::DIM);
+                let t = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &t, bd.right() - x);
+                c.text(x, y, body(crate::clean_tokens::PX_BODY), &t, theme::DIM);
             }
         }
     }
@@ -833,17 +841,29 @@ impl MenuState {
             ];
             let mut y = inner.y + 6.0;
             for (k, v) in rows {
-                c.text(inner.x, y, bold(14.0), &k, theme::DIM);
+                c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &k, theme::DIM);
                 let vr = Rect::new(inner.x + 170.0, y - 2.0, inner.w - 170.0, 22.0);
-                let v = c.fonts.fit(body(15.0), &v, vr.w);
-                c.text_in(vr, body(15.0), &v, theme::TEXT, Align::Left);
+                let v = c.fonts.fit(body(crate::clean_tokens::PX_TITLE), &v, vr.w);
+                c.text_in(vr, body(crate::clean_tokens::PX_TITLE), &v, theme::TEXT, Align::Left);
                 y += 34.0;
             }
             if hw.gpu == crate::first_run::GpuClass::None {
-                c.text(inner.x, y + 8.0, bold(15.0), &tr("ui.fr.no_gpu", "No GPU adapter found"), theme::bad());
+                c.text(
+                    inner.x,
+                    y + 8.0,
+                    bold(crate::clean_tokens::PX_TITLE),
+                    &tr("ui.fr.no_gpu", "No GPU adapter found"),
+                    theme::bad(),
+                );
             } else {
                 // Phase 93: the performance test behind the recommendation.
-                c.text(inner.x, y + 8.0, bold(14.0), &tr("ui.fr.bench", "PERFORMANCE TEST"), theme::GOLD);
+                c.text(
+                    inner.x,
+                    y + 8.0,
+                    bold(crate::clean_tokens::PX_BODY),
+                    &tr("ui.fr.bench", "PERFORMANCE TEST"),
+                    theme::GOLD,
+                );
                 let (line, color) = if let Some(p) = self.bench_progress_text(lang) {
                     (p, theme::TEXT)
                 } else if let (true, Some(rep)) = (fr.measured, self.options.last.as_ref()) {
@@ -853,8 +873,8 @@ impl MenuState {
                 } else {
                     (tr("ui.fr.bench_guess", "Recommendation from the GPU type"), theme::DIM)
                 };
-                let line = c.fonts.fit(body(14.0), &line, inner.w);
-                c.text(inner.x, y + 32.0, body(14.0), &line, color);
+                let line = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &line, inner.w);
+                c.text(inner.x, y + 32.0, body(crate::clean_tokens::PX_BODY), &line, color);
             }
         }
         let inner = c.titled_panel(right, &tr("ui.fr.preset", "GRAPHICS PRESET"));
@@ -878,12 +898,12 @@ impl MenuState {
             c.text(r.x + 14.0, r.y + 6.0, bold(tpx), &p.label(lang), theme::TEXT);
             if p == fr.recommended {
                 let tag = tr("ui.fr.recommended", "RECOMMENDED");
-                let tw = c.measure(bold(13.0), &tag) + 16.0;
+                let tw = c.measure(bold(crate::clean_tokens::PX_BODY), &tag) + 16.0;
                 let tr_ = Rect::new(r.right() - tw - 10.0, r.y + 6.0, tw, 22.0);
                 // Phase 176: a faint fill and a gold outline (the 20 % fill left GOLD at 3 : 1).
-                c.rect(tr_, [0.95, 0.82, 0.48, 0.06]);
-                c.outline(tr_, 1.0, [0.95, 0.82, 0.48, 0.55]);
-                c.text_in(tr_, bold(13.0), &tag, theme::GOLD, Align::Center);
+                c.rect(tr_, crate::clean_tokens::with_alpha(crate::clean_tokens::WARN, 0.06));
+                c.outline(tr_, 1.0, crate::clean_tokens::with_alpha(crate::clean_tokens::WARN, 0.55));
+                c.text_in(tr_, bold(crate::clean_tokens::PX_BODY), &tag, theme::GOLD, Align::Center);
             }
             let v = p.values();
             let onoff = |b: bool| if b { tr("ui.on", "ON") } else { tr("ui.off", "OFF") };
@@ -908,18 +928,20 @@ impl MenuState {
             );
             // Phase 170 (U-24): two lines when the card has room, else a smaller font.
             let area = Rect::new(r.x + 14.0, r.y + tpx + 14.0, r.w - 28.0, r.bottom() - 4.0 - (r.y + tpx + 14.0));
-            let lines = c.fonts.wrap(body(12.0), &summary, area.w).len() as f32;
-            let lh = (c.fonts.line_height(body(12.0)) * 1.35).max(12.0 * 1.2).round();
+            // Phase 265: the preset summary is small print (token small),
+            // so the long translated lines keep their room.
+            let lines = c.fonts.wrap(body(crate::clean_tokens::PX_SMALL), &summary, area.w).len() as f32;
+            let lh = (c.fonts.line_height(body(crate::clean_tokens::PX_SMALL)) * 1.35).max(12.0 * 1.2).round();
             if lines > 1.0 && lines * lh <= area.h {
-                c.text_wrapped(area, body(12.0), &summary, theme::DIM);
+                c.text_wrapped(area, body(crate::clean_tokens::PX_SMALL), &summary, theme::DIM);
             } else {
-                let (ss, summary) = c.fonts.fit_shrink(body(13.0), &summary, r.w - 28.0, 9.0);
+                let (ss, summary) = c.fonts.fit_shrink(body(crate::clean_tokens::PX_SMALL), &summary, r.w - 28.0, 9.0);
                 c.text(r.x + 14.0, r.bottom() - 22.0, ss, &summary, theme::DIM);
             }
         }
         let note = tr("ui.fr.preset_note", "You can change every setting later in Options.");
-        let note = c.fonts.fit(body(14.0), &note, inner.w);
-        c.text(inner.x, right.bottom() - 36.0, body(14.0), &note, theme::DIM);
+        let note = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &note, inner.w);
+        c.text(inner.x, right.bottom() - 36.0, body(crate::clean_tokens::PX_BODY), &note, theme::DIM);
     }
 
     fn draw_fr_language(&self, c: &mut Canvas, f: &Frame, lang: &str) {
@@ -927,7 +949,7 @@ impl MenuState {
         let bd = Self::fr_body(f);
         c.text_in(
             Rect::new(bd.x, bd.y, bd.w, 40.0),
-            bold(20.0),
+            bold(crate::clean_tokens::PX_TITLE),
             &tr("ui.fr.language_pick", "CHOOSE YOUR LANGUAGE"),
             theme::GOLD,
             Align::Center,
@@ -967,13 +989,25 @@ impl MenuState {
                 if primary || hover { theme::ACCENT } else { theme::BORDER },
             );
             let (t, d) = &items[i];
-            c.text_in(Rect::new(r.x, r.y + 22.0, r.w, 44.0), title(26.0), t, theme::TEXT, Align::Center);
+            c.text_in(
+                Rect::new(r.x, r.y + 22.0, r.w, 44.0),
+                title(crate::clean_tokens::PX_TITLE),
+                t,
+                theme::TEXT,
+                Align::Center,
+            );
             let mut y = r.y + 84.0;
-            for line in wrap(c.fonts, body(15.0), d, r.w - 40.0, 5) {
+            for line in wrap(c.fonts, body(crate::clean_tokens::PX_TITLE), d, r.w - 40.0, 5) {
                 if y + 20.0 > r.bottom() - 8.0 {
                     break;
                 }
-                c.text_in(Rect::new(r.x + 20.0, y, r.w - 40.0, 22.0), body(15.0), &line, theme::DIM, Align::Center);
+                c.text_in(
+                    Rect::new(r.x + 20.0, y, r.w - 40.0, 22.0),
+                    body(crate::clean_tokens::PX_TITLE),
+                    &line,
+                    theme::DIM,
+                    Align::Center,
+                );
                 y += 24.0;
             }
         }
@@ -989,12 +1023,24 @@ impl MenuState {
                 "ui.fr.update_check",
                 "Check GitHub once a day for a new version (only the request is sent; off by default)",
             );
-            c.text_in_2lines(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), body(15.0), &q, theme::TEXT, Align::Left);
+            c.text_in_2lines(
+                Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h),
+                body(crate::clean_tokens::PX_TITLE),
+                &q,
+                theme::TEXT,
+                Align::Left,
+            );
         }
         if !self.first_run.current_ok {
             let warn = tr("ui.fr.no_game_data", "Without a working game folder only Options and Replays work.");
-            let t = c.fonts.fit(body(14.0), &warn, bd.w);
-            c.text_in(Rect::new(bd.x, bd.bottom() - 26.0, bd.w, 22.0), body(14.0), &t, theme::bad(), Align::Center);
+            let t = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &warn, bd.w);
+            c.text_in(
+                Rect::new(bd.x, bd.bottom() - 26.0, bd.w, 22.0),
+                body(crate::clean_tokens::PX_BODY),
+                &t,
+                theme::bad(),
+                Align::Center,
+            );
         }
     }
 }

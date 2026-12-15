@@ -153,8 +153,8 @@ impl MenuState {
             } else {
                 page.note.clone()
             };
-            let msg = self.fonts.fit(body(14.0), &msg, l.list.w - 24.0);
-            c.text(l.list.x + 12.0, l.list.y + 52.0, body(14.0), &msg, theme::DIM);
+            let msg = self.fonts.fit(body(crate::clean_tokens::PX_BODY), &msg, l.list.w - 24.0);
+            c.text(l.list.x + 12.0, l.list.y + 52.0, body(crate::clean_tokens::PX_BODY), &msg, theme::DIM);
         }
         for (i, (r, v)) in l.rows.iter().zip(page.views.iter()).enumerate() {
             let sel = i == page.selected;
@@ -162,8 +162,14 @@ impl MenuState {
                 c.button(*r, "", WState { primary: true, ..Default::default() });
             }
             let label = format!("{} [{}] {}", v.cfg.name, v.cfg.format.label(), v.phase.label());
-            let label = self.fonts.fit(body(14.0), &label, r.w - 12.0);
-            c.text(r.x + 6.0, r.y + 6.0, body(14.0), &label, if sel { theme::TEXT } else { theme::DIM });
+            let label = self.fonts.fit(body(crate::clean_tokens::PX_BODY), &label, r.w - 12.0);
+            c.text(
+                r.x + 6.0,
+                r.y + 6.0,
+                body(crate::clean_tokens::PX_BODY),
+                &label,
+                if sel { theme::TEXT } else { theme::DIM },
+            );
         }
         let bin = c.titled_panel(l.bracket, &crate::loc::tr("ui.tournaments.bracket", "BRACKET"));
         let mut y = bin.y + 2.0;
@@ -172,8 +178,8 @@ impl MenuState {
                 if y + 20.0 > bin.bottom() {
                     break;
                 }
-                let line = self.fonts.fit(body(13.0), &line, bin.w - 8.0);
-                c.text(bin.x, y, body(13.0), &line, theme::TEXT);
+                let line = self.fonts.fit(body(crate::clean_tokens::PX_BODY), &line, bin.w - 8.0);
+                c.text(bin.x, y, body(crate::clean_tokens::PX_BODY), &line, theme::TEXT);
                 y += 20.0;
             }
         }

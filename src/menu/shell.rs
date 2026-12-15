@@ -802,8 +802,14 @@ impl MenuState {
             } else {
                 bx
             };
-        c.text(tx, 48.0, title(46.0), &tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
-        c.text(tx + 4.0, 104.0, bold(16.0), &tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
+        c.text(tx, 48.0, title(crate::clean_tokens::PX_TITLE), &tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
+        c.text(
+            tx + 4.0,
+            104.0,
+            bold(crate::clean_tokens::PX_TITLE),
+            &tr("ui.menu.tagline", "REAL-TIME STRATEGY"),
+            theme::ACCENT,
+        );
 
         let l = self.main_layout(w, h);
         c.panel(l.nav_box);
@@ -825,8 +831,22 @@ impl MenuState {
             };
             c.button(*r, &root_labels[i], st);
             if i < 4 {
-                let col = if open { theme::GOLD } else { theme::ACCENT };
-                c.text_in(Rect::new(r.right() - 22.0, r.y, 14.0, r.h), bold(20.0), "›", col, Align::Right);
+                // Phase 265: on a filled accent button the chevron takes the
+                // on-accent colour (gold / cyan stay for the dark buttons).
+                let col = if c.clean_look() && st.primary {
+                    crate::clean_tokens::ON_ACCENT
+                } else if open {
+                    theme::GOLD
+                } else {
+                    theme::ACCENT
+                };
+                c.text_in(
+                    Rect::new(r.right() - 22.0, r.y, 14.0, r.h),
+                    bold(crate::clean_tokens::PX_TITLE),
+                    "›",
+                    col,
+                    Align::Right,
+                );
             }
         }
         // Phase 175b: the hub panel slides/fades in (settled on first sight / in audits).
@@ -864,11 +884,11 @@ impl MenuState {
             }
             let hint =
                 hint.unwrap_or_else(|| if hub == Hub::Play { self.continue_detail(&lang) } else { hub.hint(&lang) });
-            let lines = c.fonts.wrap(body(14.0), &hint, l.hub_hint.w);
+            let lines = c.fonts.wrap(body(crate::clean_tokens::PX_BODY), &hint, l.hub_hint.w);
             for (i, line) in lines.iter().take(3).enumerate() {
                 c.text_in(
                     Rect::new(l.hub_hint.x, l.hub_hint.y + i as f32 * 19.0, l.hub_hint.w, 19.0),
-                    body(14.0),
+                    body(crate::clean_tokens::PX_BODY),
                     line,
                     theme::DIM,
                     Align::Left,
@@ -901,16 +921,16 @@ impl MenuState {
             c.text_in(r, st, &t, col, Align::Left);
         };
         for card in side.cards {
-            c.rect(card, [0.02, 0.03, 0.045, 0.55]);
-            c.outline(card, 1.0, [0.27, 0.34, 0.40, 0.6]);
+            c.rect(card, crate::clean_tokens::with_alpha(crate::clean_tokens::PANEL, 0.55));
+            c.outline(card, 1.0, crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_FAINT, 0.6));
         }
         // 1. Last match.
         let [last, chal, friends, news] = side.cards;
-        line(c, last, 0, &tr("ui.side.last_match", "LAST MATCH"), bold(13.0), theme::ACCENT);
+        line(c, last, 0, &tr("ui.side.last_match", "LAST MATCH"), bold(crate::clean_tokens::PX_BODY), theme::ACCENT);
         if let Some(i) = self.last_replay_index() {
             let e = &self.replays[i].entry;
             let name = if e.map_name.is_empty() { e.map_id.clone() } else { e.map_name.clone() };
-            line(c, last, 1, &name, bold(15.0), theme::TEXT);
+            line(c, last, 1, &name, bold(crate::clean_tokens::PX_TITLE), theme::TEXT);
             let winner = match &e.winner {
                 Some(crate::vault::VaultWinner::Draw) => tr("ui.side.draw", "Draw"),
                 Some(w) => tr("ui.side.winner", "Winner: {w}").replace("{w}", &w.label()),
@@ -918,22 +938,29 @@ impl MenuState {
             };
             // The date sits right-aligned on the card's title line.
             let dr = Rect::new(last.x + 10.0, last.y + 6.0, last.w - 20.0, 19.0);
-            c.text_in(dr, body(13.0), &e.date_ymd, theme::DIM, Align::Right);
+            c.text_in(dr, body(crate::clean_tokens::PX_BODY), &e.date_ymd, theme::DIM, Align::Right);
             let detail = format!("{} · {winner}", crate::campaign::fmt_ticks(e.duration_ticks));
-            line(c, last, 2, &detail, body(13.0), theme::DIM);
+            line(c, last, 2, &detail, body(crate::clean_tokens::PX_BODY), theme::DIM);
         } else {
-            line(c, last, 1, &tr("ui.side.no_match", "No match played yet"), body(14.0), theme::DIM);
+            line(
+                c,
+                last,
+                1,
+                &tr("ui.side.no_match", "No match played yet"),
+                body(crate::clean_tokens::PX_BODY),
+                theme::DIM,
+            );
         }
         // 2. Challenges.
         let total = self.challenges.list.len();
         let golds = self.challenges.progress.count_at_least(crate::mission::MedalTier::Gold);
-        line(c, chal, 0, &tr("ui.challenges", "CHALLENGES"), bold(13.0), theme::ACCENT);
+        line(c, chal, 0, &tr("ui.challenges", "CHALLENGES"), bold(crate::clean_tokens::PX_BODY), theme::ACCENT);
         let open = tr("ui.side.challenges_open", "{n} of {t} without a gold medal")
             .replace("{n}", &total.saturating_sub(golds).to_string())
             .replace("{t}", &total.to_string());
-        line(c, chal, 1, &open, body(14.0), theme::TEXT);
+        line(c, chal, 1, &open, body(crate::clean_tokens::PX_BODY), theme::TEXT);
         // 3. Friends.
-        line(c, friends, 0, &tr("ui.hub.friends", "FRIENDS"), bold(13.0), theme::ACCENT);
+        line(c, friends, 0, &tr("ui.hub.friends", "FRIENDS"), bold(crate::clean_tokens::PX_BODY), theme::ACCENT);
         let ftxt = match &self.friends.shown {
             Some(s) => {
                 let on = s.friends.iter().filter(|f| f.presence.online()).count();
@@ -943,19 +970,19 @@ impl MenuState {
             }
             None => tr("ui.side.friends_offline", "Not signed in to friends"),
         };
-        line(c, friends, 1, &ftxt, body(14.0), theme::TEXT);
+        line(c, friends, 1, &ftxt, body(crate::clean_tokens::PX_BODY), theme::TEXT);
         // 4. News / version.
-        line(c, news, 0, &tr("ui.side.news", "WHAT'S NEW"), bold(13.0), theme::ACCENT);
+        line(c, news, 0, &tr("ui.side.news", "WHAT'S NEW"), bold(crate::clean_tokens::PX_BODY), theme::ACCENT);
         let ver = tr("ui.side.version", "Version {v} · rules v{r}")
             .replace("{v}", env!("CARGO_PKG_VERSION"))
             .replace("{r}", &crate::skirmish::RULES_VERSION.to_string());
-        line(c, news, 1, &ver, body(14.0), theme::TEXT);
+        line(c, news, 1, &ver, body(crate::clean_tokens::PX_BODY), theme::TEXT);
         let upd = match self.update.newer() {
             Some(o) => tr("ui.side.update_new", "New version {tag} available").replace("{tag}", &o.latest.tag),
             None if self.settings.update_check => tr("ui.side.update_ok", "No newer version found"),
             None => tr("ui.side.update_off", "Update check is off"),
         };
-        line(c, news, 2, &upd, body(13.0), theme::DIM);
+        line(c, news, 2, &upd, body(crate::clean_tokens::PX_BODY), theme::DIM);
         for (r, act) in &side.buttons {
             let st = WState {
                 hover: c.is_hover(*r),
@@ -1001,19 +1028,27 @@ impl MenuState {
             let (uw, vh) = (uv[2] - uv[0], uv[3] - uv[1]);
             let (uw2, vh2) = if ia > ra { (uw * ra / ia, vh) } else { (uw, vh * ia / ra) };
             let (u0, v0) = (uv[0] + (uw - uw2) * 0.5, uv[1] + (vh - vh2) * 0.5);
-            c.image_uv(key, full, [u0, v0, u0 + uw2, v0 + vh2], [0.52, 0.54, 0.6, 1.0])
+            c.image_uv(key, full, [u0, v0, u0 + uw2, v0 + vh2], crate::clean_tokens::TEXT_FAINT)
         } else {
             c.image_cover(key, full, [1.0; 4])
         };
         if !drawn {
-            c.gradient_v(full, [0.04, 0.06, 0.09, 1.0], [0.01, 0.012, 0.02, 1.0]);
+            c.gradient_v(full, crate::clean_tokens::PANEL, crate::clean_tokens::APP);
         }
-        let edge = [0.0, 0.0, 0.0, 0.72];
-        let clear = [0.0, 0.0, 0.0, 0.0];
+        let edge = crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.72);
+        let clear = crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.0);
         let vw = (c.w * 0.30).min(420.0);
         c.gradient_h(Rect::new(0.0, 0.0, vw, c.h), edge, clear);
-        c.gradient_h(Rect::new(c.w - vw, 0.0, vw, c.h), clear, [0.0, 0.0, 0.0, 0.6]);
-        c.gradient_v(Rect::new(0.0, c.h - 160.0, c.w, 160.0), clear, [0.0, 0.0, 0.0, 0.6]);
+        c.gradient_h(
+            Rect::new(c.w - vw, 0.0, vw, c.h),
+            clear,
+            crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.6),
+        );
+        c.gradient_v(
+            Rect::new(0.0, c.h - 160.0, c.w, 160.0),
+            clear,
+            crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.6),
+        );
     }
 
     /// Battle backdrop: loads the cached engine render or starts one (not on low-end).
@@ -1109,11 +1144,11 @@ impl MenuState {
         let label_w = (area.w * 0.36).clamp(150.0, 320.0);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = area.y + i as f32 * pitch;
-            let (ks, kt) = c.fonts.fit_shrink(bold(14.0), k, label_w - 8.0, 10.5);
+            let (ks, kt) = c.fonts.fit_shrink(bold(crate::clean_tokens::PX_BODY), k, label_w - 8.0, 10.5);
             c.text_in(Rect::new(area.x, y, label_w - 8.0, pitch), ks, &kt, theme::DIM, Align::Left);
             let vr = Rect::new(area.x + label_w + 8.0, y, area.w - label_w - 8.0, pitch);
-            let vt = c.fonts.fit(body(15.0), v, vr.w);
-            c.text_in(vr, body(15.0), &vt, theme::TEXT, Align::Left);
+            let vt = c.fonts.fit(body(crate::clean_tokens::PX_TITLE), v, vr.w);
+            c.text_in(vr, body(crate::clean_tokens::PX_TITLE), &vt, theme::TEXT, Align::Left);
         }
     }
 }
@@ -1346,14 +1381,14 @@ pub(super) mod tests {
         press(&mut st, Action::Go(ScreenId::Campaign));
         press(&mut st, Action::CampaignBriefing);
         assert_eq!(st.screen, ScreenId::Briefing);
-        assert_eq!(st.crumb("us").as_deref(), Some("PLAY › CAMPAIGN ›"));
+        assert_eq!(st.crumb("us").as_deref(), Some("Play › Campaign ›"));
         // The header draws it.
         let mut c = Canvas::new(W, H, &st.fonts, &st.images, None);
         c.log = Some(Box::default());
         st.draw(&mut c);
         // Each level is its own label, with `›` separators between them.
         let texts: Vec<String> = c.log.unwrap().texts.iter().map(|t| t.text.clone()).collect();
-        for part in ["PLAY", "CAMPAIGN", "›"] {
+        for part in ["Play", "Campaign", "›"] {
             assert!(texts.iter().any(|t| t == part), "{part} in the header: {texts:?}");
         }
         // Every screen's own BACK button pops one level, like Esc.
@@ -1364,7 +1399,7 @@ pub(super) mod tests {
         // Online › Lobbies: its BACK (a Go(Multiplayer) button) returns to the main menu.
         press(&mut st, hub(Hub::Online));
         press(&mut st, Action::Go(ScreenId::LobbyBrowser));
-        assert_eq!(st.crumb("us").as_deref(), Some("ONLINE ›"));
+        assert_eq!(st.crumb("us").as_deref(), Some("Online ›"));
         press(&mut st, Action::Go(ScreenId::Multiplayer));
         assert_eq!((st.screen, st.nav.hub), (ScreenId::Main, Some(Hub::Online)));
         // Options › Keys › Back = Options; the draft survives (no question in between).

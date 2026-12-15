@@ -20891,12 +20891,62 @@ Phase 266: this phase leaves the layout room and builds no strip.
   Phase 265 takes the same tokens to the menus (368 literals left there), Phase 266 builds the
   ally strip in the reserved space under the top bar.
 
-#### Phase 265 — Menus, lobby and options in Clean (planned; UI)
+#### Phase 265 — Menus, lobby and options in Clean (implemented 2026-12-15; owner menu check open)
 - Options as a sidebar with search; switches, sliders and lists from one widget set (Phase
   170 kit, restyled); lobby and skirmish setup with the same list and card patterns; the
   network page shows server state (reachable, version match) instead of raw fields only.
 - Exit: token audit at 0 for `menu/`; every screen reachable by keyboard and pad; the owner's
   menu check.
+
+**Phase 265 as delivered.** The same tokens as the HUD (`data/ui/clean.toml` via
+`src/clean_tokens.rs`) now drive every menu screen.
+- *Tokens.* `python3 docs/ui-mockups/clean/audit_tokens.py`: `src/menu/` goes from 368
+  (49 colours, 319 sizes) to **0**, and `src/hud.rs` stays 0. Menu text uses the three token
+  sizes (`PX_TITLE` / `PX_BODY` / `PX_SMALL` in `src/clean_tokens.rs`); chrome colours are the
+  token consts, and content colours (map marks, medal ribbons, team chips) are built with
+  `clean_tokens::rgba4`, as in Phase 264.
+- *Chrome.* The Phase 170 widget kit is restyled once, in `src/ui_kit.rs` /
+  `src/ui_kit/widgets.rs`, gated on Modern + finish `clean` (Classic and the other finishes
+  keep their chrome): rounded panels (10 px) and controls (6 px) on the translucent token
+  panel, hairline border only, one Signal-blue accent for the primary action, the active
+  tab/row and the focus ring, pill switches, accent sliders, and list rows on the hover
+  surface. Every menu screen inherits it through `Canvas`.
+- *Options.* A sidebar inside the panel: a search field on top (filters rows across all
+  tabs by label or settings key, at most one page of rows), the tabs as a list below it.
+  The network tab shows the configured server's state under the raw fields (a word and a
+  state colour): one probe of the configured rendezvous (`community_servers::probe_all`,
+  the existing rendezvous calls, so reachable + version match) starts when the network
+  tab is shown and the address changes; snapshots and tests never probe
+  (`poll_net_status` returns at once there). The community-servers page keeps its per-row
+  state and now draws rows with the shared `list_row`; the lobby browser, mod browser and
+  Steam list do the same, and the skirmish setup draws through the same kit.
+- *Text.* Sentence case in Clean: the `ui.*` strings of all eight case languages
+  (us, de, fr, es, it, pl, cz, ru) are sentence case in `data/loc/farust/*.lua`
+  (abbreviations such as ADJ, FPS and GPU and names such as Frontier Rift stay as they
+  are; CJK scripts have no case). New strings (`ui.opt.search`, `ui.opt.search_none`,
+  `ui.opt.net_*`) are in all eleven languages. Values with placeholders that were never
+  translated stay as they were.
+- *Focus.* The keyboard walk (`every_menu_state_reaches_every_widget_by_keyboard`) still
+  covers every audit state; a new pad test
+  (`pad_reaches_every_widget_on_the_phase_265_screens`) D-pad-focuses every on-canvas
+  widget of the main menu, options (graphics and network), skirmish setup, the lobby and
+  the servers page. List rows below the view are reached by paging the list, as before.
+  The test found a real pad gap: with the selected map row below the view, the pad
+  dropped the focus instead of scrolling; `focus_key` / `pad_move` now scroll the map
+  list in that case (the keyboard already fell back to the screen's arrow handling).
+- *Stills* in `docs/phase265/` (see its README): main menu, options, the options network
+  tab, skirmish setup, the multiplayer lobby and the community-servers page at 1280×720
+  and 1920×1080, looked at by eye: no clipped or overlapping text.
+- *What still differs, and why.* The header title keeps its large title face (the mockup's
+  15 px title is the panel title size; the screen header is the shell's shipped layout).
+  The menu canvas has no blur pass, so Clean panels sit at the token `panel_alpha` over
+  the backdrop without the Phase 263 blur. Map names, the lobby rating line and strings
+  with placeholders keep their capitals (content, not chrome). Classic menus read the
+  same sentence-case `ui.*` strings, because the loc tables are shared; their chrome,
+  layout and widgets are unchanged.
+- *Open:* the owner's menu check (signoff row `p265-menus-clean`).
+- No rules or protocol change: `RULES_VERSION` stays 48 and
+  `farust sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`.
 
 #### Phase 266 — Team panel II (implemented 2026-12-15; owner play check open)
 - An ally strip that is always visible in team games: per ally colour, name, a mass and an
