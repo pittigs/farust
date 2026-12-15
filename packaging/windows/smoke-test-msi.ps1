@@ -119,8 +119,18 @@ function Assert-Installed([string]$Version) {
     $v = if ($e.PSObject.Properties[$k]) { $e.$k } else { $null }
     if ($v -ne $expect[$k]) { throw "Add/Remove Programs $k is '$v', expected '$($expect[$k])'" }
   }
-  if (-not ($e.PSObject.Properties['DisplayIcon'] -and $e.DisplayIcon)) { throw 'Add/Remove Programs entry has no icon' }
-  Write-Host "Add/Remove Programs: $($e.DisplayName) $($e.DisplayVersion), $($e.Publisher), icon $($e.DisplayIcon)"
+  # Windows Installer keeps the ARPPRODUCTICON of an MSI product as ProductIcon under
+  # Installer\Products (the Uninstall key has a DisplayIcon only for non-MSI installers).
+  $icon = if ($e.PSObject.Properties['DisplayIcon'] -and $e.DisplayIcon) { $e.DisplayIcon } else { $null }
+  if (-not $icon) {
+    $icon = Get-ChildItem 'HKLM:\SOFTWARE\Classes\Installer\Products' -ErrorAction SilentlyContinue |
+      ForEach-Object { Get-ItemProperty $_.PSPath } |
+      Where-Object { $_.PSObject.Properties['ProductName'] -and $_.ProductName -eq $e.DisplayName -and
+                     $_.PSObject.Properties['ProductIcon'] -and $_.ProductIcon } |
+      Select-Object -First 1 -ExpandProperty ProductIcon
+  }
+  if (-not $icon) { throw 'Add/Remove Programs entry has no icon' }
+  Write-Host "Add/Remove Programs: $($e.DisplayName) $($e.DisplayVersion), $($e.Publisher), icon $icon"
 }
 
 # ---- 1. install ---------------------------------------------------------------------------

@@ -163,7 +163,7 @@ jobs:
       - name: Install headless Wayland (weston), Xvfb and Mesa software Vulkan (lavapipe)
         run: >-
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
-          xvfb weston mesa-vulkan-drivers libvulkan1
+          xvfb weston mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libxkbcommon0
       - name: Build release binary
         run: cargo build --release --locked
       - name: HiDPI & multi-monitor layout maths unit tests

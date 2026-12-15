@@ -10708,6 +10708,24 @@ pub fn cmd_anim_snapshots(
     Ok(())
 }
 
+/// Phase 207: the faction look of the anti-nuke that most likely shot down `army`'s missile at
+/// `at` (the nearest enemy strategic-defence structure; the sim's intercept event names none).
+fn nearest_anti_nuke_look(
+    world: &crate::skirmish::Skirmish,
+    army: crate::skirmish::ArmyId,
+    at: [f32; 3],
+) -> crate::nuke_fx::NukeLook {
+    let s = crate::sim::SCALE as f32;
+    world
+        .units()
+        .filter(|u| u.role == crate::skirmish::Role::MissileDefense && !world.are_allies(army, u.army))
+        .min_by(|a, b| {
+            let d = |u: &crate::skirmish::Unit| (u.pos.x as f32 / s - at[0]).hypot(u.pos.y as f32 / s - at[2]);
+            d(a).total_cmp(&d(b))
+        })
+        .map_or(crate::nuke_fx::NukeLook::Uef, |u| crate::nuke_fx::NukeLook::of_army(world, u.army))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12026,22 +12044,4 @@ mod tests {
             assert_eq!(still, open, "{id}: door_open must not deform an FA factory without a door clip");
         }
     }
-}
-
-/// Phase 207: the faction look of the anti-nuke that most likely shot down `army`'s missile at
-/// `at` (the nearest enemy strategic-defence structure; the sim's intercept event names none).
-fn nearest_anti_nuke_look(
-    world: &crate::skirmish::Skirmish,
-    army: crate::skirmish::ArmyId,
-    at: [f32; 3],
-) -> crate::nuke_fx::NukeLook {
-    let s = crate::sim::SCALE as f32;
-    world
-        .units()
-        .filter(|u| u.role == crate::skirmish::Role::MissileDefense && !world.are_allies(army, u.army))
-        .min_by(|a, b| {
-            let d = |u: &crate::skirmish::Unit| (u.pos.x as f32 / s - at[0]).hypot(u.pos.y as f32 / s - at[2]);
-            d(a).total_cmp(&d(b))
-        })
-        .map_or(crate::nuke_fx::NukeLook::Uef, |u| crate::nuke_fx::NukeLook::of_army(world, u.army))
 }
