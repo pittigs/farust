@@ -2096,6 +2096,62 @@ source = "Phase 272, fault 7: Lattice fire may be the intended look or too faint
 state = "open"
 note = ""
 
+[[item]]
+id = "p255-income"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Since Phase 255 hard stalls far less (mass stall 74 -> 17 % of game time) and beats its pre-change self 57.8 % (320 games), but its mass income in the same games is lower from 10 minutes on: 34.7 against 38.7 mass/s at 10 min, 54 against 92 at 20 min. The old rationing put 37 % of a stall into extractor upgrades; the new layer keeps the army producing. Every variant that kept the old income lost games. Accept the trade, or tune towards income (eco_payback_s, base_eco in data/ai/needs.weights)?"
+how = "No scene: see the Phase 255 section in docs/PLAN.md (paired table)."
+scene = ""
+options = ["accept", "tune towards income"]
+source = "Phase 255, exit criterion 'mass income at 10 and 20 min not lower' not met."
+state = "open"
+note = ""
+
+[[item]]
+id = "p255-navy-response"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The Phase 250 navy response test fails since Phase 255: against a strong fleet (navy:3) hard puts 14.5 % of its army into ships, against no ships 19.3 %. It answers the fleet with aircraft (53 % air) and wins 26 of 32 games, where its pre-change self wins 10. Keep the test (the navy share must rise against a fleet), or count air against ships as an answer?"
+how = "No scene: `farust ai-tune respond --ai hard --vs navy:0,navy:3 --seeds 1-8` and the same with pre255:hard."
+scene = ""
+options = ["keep the test and fix the navy", "count air against ships"]
+source = "Phase 255, Phase 250 response tests."
+state = "open"
+note = ""
+
+[[item]]
+id = "p255-scmp013"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "play"
+look = "On SCMP_013 hard wins only 32.5 % against its pre-change self (both halves of 160 games), while it wins 60-74 % on the other three maps. Play hard there: does it fall behind early, and on what?"
+how = "Play SCMP_013 against hard, or `farust ai-tune eval hard pre255:hard --maps SCMP_013 --factions mirrors --seeds 401-410`."
+scene = "map SCMP_013; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune eval"
+source = "Phase 255, strength against pre255:hard per map."
+state = "open"
+note = ""
+
+[[item]]
+id = "p255-level-order"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "play"
+look = "In the rules-47 matrix on SCMP_016, normal beats hard 61.5 % (25 % at rules 46) and Nemesis beats hard 60.4 %. Play normal and hard there: is hard still the harder opponent to a player?"
+how = "Play SCMP_016 against normal, then hard, or `farust ai-tune matrix --maps SCMP_016 --seeds 1-3 --levels normal,hard,nemesis --factions uef,cybran,aeon,seraphim --max-ticks 36000`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune matrix"
+source = "Phase 255, tests/ai-matrix/rules-47.txt against rules-46.txt."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]

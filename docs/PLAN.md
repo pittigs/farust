@@ -19550,12 +19550,152 @@ hard play the need model, history line in `tests/golden-hashes.txt`). Protocol u
   drops. M27's hover-bombing is an engine exploit and stays out.
 - Exit: the base set beats no micro in the micro arena; think time inside the 236 budget.
 
-### Phase 255 — Economy under stall (planned; AI only; early: the other phases need the mass)
+### Phase 255 — Economy under stall (done 2026-12-15, branch `t3/phase-255-stall` on Phase 250's `3f09cdb1`; rules 46 → 47; AI only; awaits the owner's decisions)
+Planned as:
 - Phase 205 records that `hard` stalls most of the time. In a stall, pause what returns least
   for its drain at that moment and resume in reverse; several extractor and factory upgrades
   at once when their payback allows.
 - Exit: the share of game time in a mass or energy stall falls; mass income at 10 and 20 min
   is not lower; no strength loss.
+
+**Measured first** (`farust ai-tune power`, which now also prints a `stall` line per army:
+seconds in a mass and an energy stall — the sim's efficiency below full, every consumer paid
+only part of its request — mass lost at a full store, and in mass-stall samples the drain by
+class and the projects running or paused at once; `--ai A,B` seats contestants in turn.
+Mirror games, SCMP_009 / 013 / 023 / 004, seeds 401–410, 2 armies, 30 min, 80 armies;
+incomes are means over the armies alive at that minute):
+
+| rules 46 | mass stall | energy stall | mass/s at 5 / 10 / 15 / 20 min | lost at full store |
+| --- | --- | --- | --- | --- |
+| hard | 74.1 % | 24.7 % | 15.8 / 43.4 / 77.7 / 120.2 | 2 per army |
+| normal | 40.4 % | 23.5 % | 15.4 / 36.3 / 52.6 / 74.9 | 27 per army |
+
+In a mass stall hard ran 2.4 upgrades, 3.7 engineer builds and 7.5 factory productions at
+once and asked for 96 mass/s (its income about 40–120). Its drain then: extractor upgrades
+37 %, factory upgrades 5 %, economy builds 10 %, factory builds 5 %, other structures 8 %,
+engineers 5 %, units 30 %. Normal: 1.2 / 2.6 / 2.4 at once, 44 mass/s asked; extractor
+upgrades 20 %, factory upgrades 18 %, economy builds 21 %, units 31 %.
+
+**Done** (`src/skirmish_ai/stall.rs`; on for profiles with the need model on, normal, hard,
+Nemesis, Fortress; off for `pre255:LEVEL` and every profile with `need` 0):
+- *Pausing by return.* Each think every own project (engineer build, factory production,
+  structure upgrade) gets a return for its drain: an economy project its payback (the
+  mass-equivalent cost still to pay over what it adds per second, upkeep off, plus the time
+  to finish) against the horizon `eco_payback_s` (600 s, a new weight); an army project how
+  far its arm's recent spending stands below its share of the need model's split; an
+  engineer the extractor it would claim for the part of the free mass points no engineer
+  stands for, or the build power the income feeds. Economy projects are weighed the same way
+  by the economy arm's spending against its share (`Needs::arm_ratio`, one rule for every
+  arm). Energy is priced at the ratio of the mass and energy incomes times how scarce each
+  is; energy above what the army is short of counts for nothing. When the running requests
+  exceed what income and store can pay until the next think, the project that loses least
+  per unit of the short resource freed is paused, then the next; paused ones resume in
+  reverse order (last paused first) once their drain fits. No list, order or count.
+- *Extractor upgrades by payback* (replaces `mex_upgrade_income`, `mex_parallel`,
+  `mex_t3_income`): an upgrade starts when its return beats both the horizon and the army arm
+  furthest below its share, and the income and store can pay it over its whole build after
+  displacing lower-return projects; several at once when several pass, none when none does.
+- *Power from the army's own requests* (replaces `energy_margin`, `energy_ratio`,
+  `max_pgen_batch` — Phase 250's two hard margins among them): the target is the fading peak
+  (half-life `flow_half_s`) of the energy the requests draw at the part the mass can feed,
+  plus what a paying upgrade waits on; no batch cap.
+- *Assists:* in a stall an engineer with nothing to start, or only something to assist, goes
+  to the project that brings the short resource forward most (gain × ticks saved); one
+  assisting a paused project moves at once.
+- *Factory upgrades:* a factory the stall layer paused may leave its unit for its upgrade
+  (its unit's paid part is lost, as with Stop). The income gates `fac_t2_income` /
+  `fac_t3_income` stay.
+- `pre255:LEVEL` contestant; 6 of the 16 values listed for this phase moved, 10 stay
+  (`docs/balance/phase250_fixed_values.md`; `STALL_TICKS` is the army's stuck-push timer and
+  was filed here by mistake, now listed for 252).
+
+What did not work (measured, not shipped): pricing energy at a generator's cost per output
+spread over the horizon (generators became cheap enough to be paused first: hard 13–57 against
+`pre255:hard` in paired games), no economy weighing (economy starved the army), `base_eco` 400
+or 700 (more early income, 50.0 % in the eval), the power target from every request at full
+speed (18–39), the old margins with the stall layer (33–32), extractor upgrades with only the
+store of one think as their purse (upgrades at 39 s on 1 mass/s: mass at 5 min 15.8 → 8.8).
+
+**After** (same probe and games; the build shipped):
+
+| rules 47 | mass stall | energy stall | mass/s at 5 / 10 / 15 / 20 min | lost at full store |
+| --- | --- | --- | --- | --- |
+| hard | 18.6 % | 6.8 % | 17.0 / 32.5 / 45.1 / 61.4 | 30 per army |
+| normal | 5.9 % | 6.3 % | 17.8 / 31.8 / 42.2 / 62.2 | 80 per army |
+
+Hard in a mass stall: 1.0 upgrades, 1.6 builds, 5.0 productions running, 6.7 paused, 45 mass/s
+asked; units 44 % of the drain, extractor upgrades 16 %, factory upgrades 11 %.
+
+Paired (the new level and its `pre255:` self in the same games, both seats, 80 games; this
+removes the bias of which armies are still alive):
+
+| | wins–losses–time | mass stall | energy stall | mass/s at 5 / 10 / 15 / 20 min |
+| --- | --- | --- | --- | --- |
+| hard | 44–15–21 | 17.2 % | 7.6 % | 17.1 / 34.7 / 47.1 / 54.2 |
+| `pre255:hard` | | 74.2 % | 21.0 % | 15.9 / 38.7 / 65.6 / 92.0 |
+| normal | 37–27–16 | 4.9 % | 7.1 % | 17.8 / 32.5 / 46.3 / 66.1 |
+| `pre255:normal` | | 42.4 % | 22.3 % | 15.3 / 34.9 / 43.8 / 72.7 |
+
+**Exit criteria.**
+- Stall share falls for hard (mass 74 → 17–19 %, energy 25 → 7–8 %) and does not rise for
+  normal (40 → 5–6 %, 23 → 6–7 %): **met**.
+- Mass income at 10 and 20 min not lower: **not met.** Higher at 5 min for both; hard is 10 %
+  lower at 10 min and about 40 % lower at 20 min; normal 7 % lower at 10 and 9 % at 20 (it is
+  higher at 15). Every variant that kept the old mid-game income lost games: the stall layer
+  wins by keeping the army in production where the old rationing spent 37 % of a stall on
+  extractor upgrades. The upgrade bar (the army arm furthest below its share) trades income
+  for strength: with the share-weighted mean instead, 39–24 and 67 against 89 mass/s at 20 min.
+- No strength loss (`ai-tune eval LEVEL pre255:LEVEL --maps SCMP_009,SCMP_013,SCMP_023,SCMP_004
+  --factions mirrors`): hard **57.8 %** (320 games, seeds 401–440; 184–134–2; SCMP_009 60.0,
+  SCMP_013 32.5, SCMP_023 74.4, SCMP_004 64.4), Nemesis **67.2 %** (160, seeds 401–420),
+  Fortress **54.7 %** (160, seeds 401–420): **met**. SCMP_013 is the weak map (32.5 % in
+  both halves).
+- Phase 250 response tests (`ai-tune respond --seeds 1-4 --check`): 6 of 7 pass; **navy
+  fails** (navy 14.5 % of the army against `navy:3`, 19.3 % against `navy:0`). Against a
+  fleet hard now answers with aircraft (53 % air) and wins: seeds 1–8, 32 games each, hard
+  beats `navy:3` 26–6, `pre255:hard` 10–22; `pre255:hard`'s navy share 13.1 → 19.2 passes.
+  Defence (land rush) passes again (2.9 against 2.5 %; it failed, 1.7 against 2.7, before
+  the upgrade bar).
+- Think time: see *Tests*.
+
+**Open points for the owner.**
+1. *Mid-game income* (`p255-income`): accept a lower mass income at 15–20 min for the
+   strength gain, or tune `eco_payback_s` / `base_eco` towards income?
+2. *Navy response* (`p255-navy-response`): hard answers a fleet with aircraft and wins; keep
+   the response test as it is (navy share must rise), or count air against ships as an
+   answer?
+3. *SCMP_013* (`p255-scmp013`): hard loses there to its pre-change self (32.5 %).
+4. Left fixed: `eng_base` / `eng_max` / `eng_parallel`, `fac_t2_income` / `fac_t3_income`,
+   `stall_expand`, the other `POWER_*`, `PACE_*`, `power_t1_cap`; normal's `fac_slack` /
+   `fac_press`.
+5. *Level order on SCMP_016* (`p255-level-order`): in the rules-47 matrix normal beats hard
+   61.5 % (25.0 % at rules 46), and Nemesis beats hard 60.4 % (40.1 %). The exit evals ran
+   against each level's own pre-change self on four other maps, so this did not show there.
+   Hard against Fortress rose from 58.3 to 80.2 %.
+6. *Field test* (`hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it`, new
+   failure): the synthetic Lattice game (scripted 150 mass/s, invulnerable foe) reaches the
+   1000-unit cap at tick ~9000 with one Phase Gate (needs 2). The upgrade bar holds
+   extractor upgrades back while the mass store is full, so fewer static nodes stand and
+   the second gate finds no forward anchor before the cap. Tried: no army bar when the mass
+   would overflow the store anyway. That brings the upgrades back, but then the Lattice
+   army's own energy draws (drones, weapons) outgrow the income. The field-faction
+   generator guard (`field_wants`) blocks more power, so energy stays at 0 from tick ~8000.
+   Not shipped; the test is left failing as it is.
+
+*Tests.* `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean.
+`cargo test --release --no-fail-fast`: 1712 passed, 3 failed, 26 ignored. Known failures:
+`phase134_exit_nemesis_climbs…` and `phase135_guard_keeps_the_phase134_climb` (as before);
+`fortress_plays_the_content_factions` now passes; new failure: the field test above. The
+Fortress intel test (`fortress_scouts_and_knows_more_than_before`) failed on 13 rejected
+Assist orders (stall assists sent to upgrading extractors). Fixed: stall assists go only
+to builders and upgrading factories (0 rejections). `farust sim-run --ticks 10000 --hash`
+35db8f2bd7a6faf2 (unchanged). Golden re-pin for rules 47: `ai.hard_vs_normal_4242` and
+`ai.hard52_vs_normal_4242` (hard52 moves because its opponent normal changed);
+`scripts/golden-rebaseline.sh --check` clean. Perf gate against `3f09cdb1`: +4.1 % ticks/s,
+PASS. Think time (SCMP_009 seed 1, 12 000 ticks, 8 armies, one thread): hard 0.50 ms/tick
+against `pre255:hard` 1.13; normal 0.14 against 0.21, inside the Phase 236 budget.
+Matrix: `tests/ai-matrix/rules-47.txt` (960 games, `--diff` against rules 46; see open
+point 5). `pre255:LEVEL` reproduces the rules-46 probe numbers bit for bit.
 
 ### Phase 256 — A fortress that pays for its walls (in progress as Phase 206, second pass)
 - Phase 199 promised "massive defence", a creeping artillery line and big timed pushes.

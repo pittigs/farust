@@ -1364,7 +1364,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      leaning per army; factories go up in order of how far each kind is below its want.
 ///      Easy, the benchmarks, stand-ins, the adaptive floor and Legacy are unchanged.
 ///      Changes every game with one of those AIs.
-pub const RULES_VERSION: u32 = 46;
+/// 47 = Phase 255 economy under stall (AI only, no sim rule changed): normal, hard, Nemesis
+///      and the Fortress pause the projects that return least for their drain while the
+///      requests run short and resume them in reverse order; extractor upgrades start by
+///      payback (several at once when that pays), the power target follows the army's own
+///      requests, assisting engineers move to what brings the short resource forward.
+///      Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 47;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

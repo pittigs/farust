@@ -43,6 +43,32 @@ struct ArmyLog {
     /// Phase 250: wall time of this army's `think` calls (ns) and the ticks they ran.
     think_ns: u128,
     ticks: u64,
+    /// Phase 255: the stall record ([`Stall`]).
+    st: Stall,
+}
+
+/// Phase 255: drain classes of a stall (what the mass is spent on while it runs short).
+pub const DRAIN_KINDS: [&str; 8] =
+    ["mex_upg", "fac_upg", "other_upg", "eco_build", "fac_build", "struct_build", "eng_prod", "unit_prod"];
+
+/// Phase 255: an army's stalls over one game. Ticks alive, ticks with the sim's mass /
+/// energy efficiency below full (every consumer paid only part of its request), mass lost
+/// at a full store (income above the drain), and in mass-stall samples (every tenth tick)
+/// the drain by class and how many projects ran or stood paused at once.
+#[derive(Debug, Clone, Default)]
+struct Stall {
+    alive: u64,
+    mass: u64,
+    energy: u64,
+    /// Milli-mass.
+    waste: i64,
+    samples: u64,
+    /// Milli-mass per tick requested, summed over the samples.
+    drain: [i64; 8],
+    upgrades: u64,
+    builds: u64,
+    prods: u64,
+    paused: u64,
 }
 
 fn teams_by_axis(map: &MapContext, n: usize) -> Vec<u8> {
@@ -68,7 +94,7 @@ fn play(
     map: &MapContext,
     factions: &[usize],
     seed: u64,
-    who: &Contestant,
+    who: &[Contestant],
     max_ticks: u64,
     options: GameOptions,
     layout: bool,
@@ -82,7 +108,7 @@ fn play(
         })
         .collect();
     let mut w = crate::game_mode::build_world(catalog.clone(), map, setups, seed, options, None)?;
-    let mut ais: Vec<_> = (0..n).map(|i| who.ai(i as u8)).collect();
+    let mut ais: Vec<_> = (0..n).map(|i| who[i % who.len()].ai(i as u8)).collect();
     let mut logs = vec![ArmyLog::default(); n];
     let samples: Vec<u64> = SAMPLE_MIN.iter().map(|m| m * 60 * TICK_HZ).filter(|t| *t <= max_ticks).collect();
     while w.tick() < max_ticks && w.result().is_none() {
@@ -97,13 +123,23 @@ fn play(
         for (a, log) in logs.iter_mut().enumerate() {
             if let Some(ar) = w.army(a as u8)
                 && !ar.defeated
-                && ar.eff_energy_ppm < EFF_FULL
             {
-                log.stall_ticks += 1;
+                if ar.eff_energy_ppm < EFF_FULL {
+                    log.stall_ticks += 1;
+                    log.st.energy += 1;
+                }
+                log.st.alive += 1;
+                if ar.eff_mass_ppm < EFF_FULL {
+                    log.st.mass += 1;
+                }
+                if ar.mass >= ar.mass_cap {
+                    log.st.waste += (ar.income_mass - ar.req_mass).max(0);
+                }
             }
         }
         if tick.is_multiple_of(10) {
             observe(&w, &mut logs, tick);
+            stall_sample(&w, &mut logs);
         }
         if samples.contains(&tick) {
             for (a, log) in logs.iter_mut().enumerate() {
@@ -154,6 +190,54 @@ fn observe(w: &Skirmish, logs: &mut [ArmyLog], tick: u64) {
             }
             _ => {}
         }
+    }
+}
+
+/// Phase 255: in a mass stall, the drain by class and the projects running or paused.
+fn stall_sample(w: &Skirmish, logs: &mut [ArmyLog]) {
+    let stalled: Vec<bool> =
+        (0..logs.len()).map(|a| w.army(a as u8).is_some_and(|ar| !ar.defeated && ar.eff_mass_ppm < EFF_FULL)).collect();
+    if !stalled.contains(&true) {
+        return;
+    }
+    for (a, log) in logs.iter_mut().enumerate() {
+        if stalled[a] {
+            log.st.samples += 1;
+        }
+    }
+    let cat = w.catalog();
+    for u in w.units() {
+        let a = u.army as usize;
+        if !u.alive || a >= logs.len() || !stalled[a] {
+            continue;
+        }
+        let Some(j) = &u.build else { continue };
+        let st = &mut logs[a].st;
+        if u.build_paused {
+            st.paused += 1;
+            continue;
+        }
+        let upgrade = !u.role.is_builder() && matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
+        let target = cat.get(&j.unit_type).map(|t| t.role);
+        let k = if upgrade {
+            st.upgrades += 1;
+            match u.role {
+                Role::Extractor => 0,
+                r if r.is_factory() => 1,
+                _ => 2,
+            }
+        } else if u.role.is_builder() {
+            st.builds += 1;
+            match target {
+                Some(Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage) => 3,
+                Some(r) if r.is_factory() => 4,
+                _ => 5,
+            }
+        } else {
+            st.prods += 1;
+            if target == Some(Role::Engineer) { 6 } else { 7 }
+        };
+        st.drain[k] += j.project.cost_per_step().0;
     }
 }
 
@@ -345,7 +429,7 @@ fn power_table(cat: &Catalog) {
 }
 
 /// `farust ai-tune power [GAME_DIR] --maps M1,M2 --seeds 1-2 --factions a,b,..|all
-/// [--armies N] [--ai hard|FILE] [--max-ticks N] [--threads K]`.
+/// [--armies N] [--ai hard|FILE|A,B,..] [--max-ticks N] [--threads K]`.
 pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut game_dir: Option<PathBuf> = None;
     let mut maps = "SCMP_009".to_string();
@@ -381,7 +465,11 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
     let catalog = Catalog::load(&game_dir)?;
     // Phase 204: a menu level name plays as the matrix plays it (`nemesis` = hard + `auto` plan).
-    let who = crate::ai_matrix::level_contestant(&ai).or_else(|_| Contestant::parse(&ai))?;
+    // Phase 255: a comma list seats the contestants in turn (army i plays entry i mod n).
+    let who: Vec<Contestant> = ai
+        .split(',')
+        .map(|a| crate::ai_matrix::level_contestant(a.trim()).or_else(|_| Contestant::parse(a.trim())))
+        .collect::<Result<_, _>>()?;
     let fac: Vec<usize> = if factions == "all" {
         (0..catalog.factions.len()).collect()
     } else {
@@ -396,6 +484,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         loaded.push(MapContext::load(&game_dir, id)?);
     }
     power_table(&catalog);
+    println!("stallkinds\t{}", DRAIN_KINDS.join(","));
     // Games: per map and seed; armies get the faction list rotated by the seed so every
     // faction plays every slot over the seeds.
     let mut games: Vec<(usize, u64, Vec<usize>)> = Vec::new();
@@ -431,6 +520,24 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 log.t1_after_t2
             );
             println!("refused\t{map}\t{s}\t{a}\t{key}\t{}", log.build_refused);
+            // Phase 255: stalls (seconds), mass wasted at a full store, and in mass-stall
+            // samples the drain by class (mass/s, mean) and the projects at once (mean).
+            let st = &log.st;
+            let n = st.samples.max(1) as f64;
+            let drain: Vec<String> =
+                st.drain.iter().map(|d| format!("{:.2}", *d as f64 * TICK_HZ as f64 / 1000.0 / n)).collect();
+            println!(
+                "stall\t{map}\t{s}\t{a}\t{key}\talive_s {}\tmass_s {}\tenergy_s {}\twaste {}\tupg {:.2}\tbuild {:.2}\tprod {:.2}\tpaused {:.2}\tdrain {}",
+                st.alive / TICK_HZ,
+                st.mass / TICK_HZ,
+                st.energy / TICK_HZ,
+                st.waste / 1000,
+                st.upgrades as f64 / n,
+                st.builds as f64 / n,
+                st.prods as f64 / n,
+                st.paused as f64 / n,
+                drain.join(",")
+            );
             // Phase 250: AI cost (wall clock; pin the process to one core to compare).
             println!(
                 "think\t{map}\t{s}\t{a}\t{key}\ttotal_ms {}\tus_per_tick {:.1}",

@@ -26,10 +26,11 @@ contestant. They are benchmarks and are bit-identical on purpose.
 | --- | --- |
 | decides behaviour | 92 |
 | — moved onto the need model in Phase 250 | 40 |
+| — moved by Phase 255 (stall layer, payback) | 6 |
 | — left, for Phase 251 (air and land follow the game) | 6 |
 | — left, for Phase 252 (army groups) | 14 |
 | — left, for Phase 253 (commander) | 2 |
-| — left, for Phase 255 (economy under stall, payback) | 16 |
+| — left from Phase 255's list (economy under stall, payback) | 10 |
 | — left, for Phase 256 / 257 (fortress, siege) | 7 |
 | — left, for Phase 258 (defence for every level) | 1 |
 | — left, no phase yet (strategic weapons and tech gates) | 6 |
@@ -85,6 +86,32 @@ tunes them with `needs:FILE:CONTESTANT`. Each one is a gain on something measure
 | turtle support curves (Phase 206b: AA 10–30 % with air, shields with artillery) | `fort_support_pick` | composition | the anti-air and siege arms |
 | fixed land factory order land → air → naval | `pick_job_any` | which factory goes up first | the factory furthest below its want goes first (this was a plain bug under the split: the naval yard never came) |
 
+## Moved by Phase 255 (economy under stall)
+
+For profiles with the need model on (normal, hard, Nemesis, Fortress), not for `pre255:`
+contestants. The logic is `src/skirmish_ai/stall.rs`; its one new weight is `eco_payback_s`
+(600 s, `data/ai/needs.weights`).
+
+| value (rules 46) | where | what it decided | now |
+| --- | --- | --- | --- |
+| `energy_margin` 100 (hard, Nemesis), 110 (Fortress), normal's | profile, `compute_wants` | energy target = drain × margin | the fading peak (half-life `flow_half_s`) of the energy the army's requests draw at the part of them the mass income and store can feed, plus the energy a paying extractor upgrade waits on |
+| `energy_ratio` 6 / 5 | profile, `compute_wants` | energy target ≥ mass income × ratio | same |
+| `max_pgen_batch` 4 / 2 | profile, `compute_wants` | generators asked for at once | no cap: the shortfall decides; the stall layer pauses a generator when others return more |
+| `mex_upgrade_income` 14 / 18 | profile, `plan_mex_upgrades` | income gate of extractor upgrades | an upgrade starts when its payback (mass-equivalent cost over the added output, upkeep off, plus build time) beats the horizon and the army arm furthest below its share, and the income and store can pay it over its whole build (displacing lower-return projects) |
+| `mex_parallel` 1 (+ income / 25 with `micro`) | profile, `plan_mex_upgrades` | upgrades at once | as many as pass the rule above in one think |
+| `mex_t3_income` 35 / 40 | profile, `plan_mex_upgrades` | income gate of T3 extractors | same rule |
+
+Also new for those profiles, without a value it replaces: in a stall (the requests of the
+running projects exceed what income and store pay until the next think) the project that
+loses least per unit of the short resource freed is paused, then the next, and paused projects
+resume in reverse order once their drain fits; a factory the stall layer paused may leave its
+unit for its upgrade; assisting engineers in a stall move to the project that brings the short
+resource forward most (`POWER_ASSISTS` still caps the power assists outside a stall).
+
+Phase 250's four tuning values: hard's two power margins (`energy_margin` 100, `energy_ratio`
+6) no longer decide for hard and Nemesis (see above); normal's `fac_slack` 500 and `fac_press`
+300 stay (they set factory capacity, which the stall layer does not touch).
+
 ## Changed with the need model (values that stay fixed knobs for now)
 
 | value | where | before | now | why |
@@ -112,14 +139,15 @@ tunes them with `needs:FILE:CONTESTANT`. Each one is a gain on something measure
 | `fleet_power` 600 | profile | fleet sortie strength | 252 |
 | `ACU_LEASH` 60 m, `ACU_MEX_RANGE` | `skirmish_ai.rs` | how far the commander plays | 253 |
 | no commander upgrade at all; `fortress.acu_upgrade_income` 20 | Fortress | ACU upgrade gate | 253 |
-| `energy_margin` 110, `energy_ratio` 5, `max_pgen_batch` 4 | profile | power building | 255 |
-| `eng_base` 4, `eng_max` 14, `eng_parallel` 3 | profile | engineer counts | 255 |
-| `mex_upgrade_income` 14, `mex_parallel` 1, `mex_t3_income` 35 | profile | extractor upgrades | 255 |
-| `fac_t2_income` 15, `fac_t3_income` 35 | profile | factory tech gates | 255 (251 for air tiers) |
-| `STALL_TICKS` 1 200, `stall_expand` | `skirmish_ai.rs` | stall handling | 255 |
-| `POWER_*` (afford 120 s, assists 6, engineers 2 / income 50 / max 6, T1 tech 10, tech factories 2) | `skirmish_ai.rs` | power tech | 255 |
-| `PACE_AFTER` 2 400, `PACE_MEX` 4 | `skirmish_ai.rs` | opening pace | 255 |
-| `power_t1_cap` 20 | profile | power before tech | 255 |
+| `energy_margin` 110, `energy_ratio` 5, `max_pgen_batch` 4 | profile | power building | moved by 255 |
+| `eng_base` 4, `eng_max` 14, `eng_parallel` 3 | profile | engineer counts | left by 255 (no rule tried; next: build power from the spare of income over the running drain) |
+| `mex_upgrade_income` 14, `mex_parallel` 1, `mex_t3_income` 35 | profile | extractor upgrades | moved by 255 |
+| `fac_t2_income` 15, `fac_t3_income` 35 | profile | factory tech gates | left by 255 (251 for air tiers) |
+| `STALL_TICKS` 1 200 | `skirmish_ai.rs` | the army's stuck-push timer (Phase 68), not the economy | 252 (filed under 255 by mistake) |
+| `stall_expand` | profile | expansion held for factories, not in a mass stall | left by 255 |
+| `POWER_*` (afford 120 s, assists 6, engineers 2 / income 50 / max 6, T1 tech 10, tech factories 2) | `skirmish_ai.rs` | power tech | left by 255 (assists: replaced inside a stall only) |
+| `PACE_AFTER` 2 400, `PACE_MEX` 4 | `skirmish_ai.rs` | opening pace | left by 255 |
+| `power_t1_cap` 20 | profile | power before tech | left by 255 |
 | `arty` / `arty_income` 250 (Fortress 180), `ARTY_MAX_COST` | profile, `strategic.rs` | heavy artillery gate | 257 |
 | `fortress.firebase_income` 30, `firebase_max` 4, `firebase_threat` 400 | Fortress | firebases | 257 |
 | `fortress.push_power` 2 200, `push_ratio` 150, `push_cooldown` 1 200 | Fortress | Fortress pushes | 256 |

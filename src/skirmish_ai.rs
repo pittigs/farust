@@ -35,6 +35,7 @@ pub mod needs;
 pub mod power_probe;
 pub mod respond;
 mod salvage;
+mod stall;
 mod strategic;
 pub mod team_share;
 pub use navy::sea_report;
@@ -1508,6 +1509,16 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 255: plays this AI's profile without the stall layer (pausing by return,
+    /// upgrades and power by payback): the level's pre-change self (rules 46) for
+    /// `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase255(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre255 = true;
+        }
+        self
+    }
+
     /// Phase 250: plays the need model with these weights instead of the shipped set
     /// (`ai-tune` experiments). Ignored by the legacy AI and by profiles with `need` off.
     pub fn with_need_weights(mut self, w: needs::Weights) -> Self {
@@ -2395,6 +2406,10 @@ struct Smart {
     pre250: bool,
     /// Phase 250: the scripted opponent's strength (`None`: the Phase 206b plan).
     script_level: Option<u8>,
+    /// Phase 255: plays the need model without the stall layer (`pre255:LEVEL`).
+    pre255: bool,
+    /// Phase 255: the stall layer ([`stall`]).
+    stall: stall::StallState,
     /// Phase 250: need weights replacing the shipped set (`ai-tune` experiments).
     need_weights: Option<needs::Weights>,
     /// Phase 250: the need model ([`needs`]).
@@ -2499,6 +2514,8 @@ impl Smart {
             script: None,
             pre250: false,
             script_level: None,
+            pre255: false,
+            stall: stall::StallState::default(),
             need_weights: None,
             needs: needs::Needs::default(),
             intel: intel::Intel::default(),
@@ -2735,6 +2752,10 @@ impl Smart {
         if Self::strat_on(&p) {
             self.strat_intel(&v);
         }
+        if self.stall_on() {
+            let other = self.strat_energy(&v);
+            self.stall_note(&v, other);
+        }
         self.compute_wants(&mut v);
         self.field_wants(&mut v);
         self.need_note(&v);
@@ -2754,6 +2775,8 @@ impl Smart {
             p.team_share = on;
         }
         self.share.plan(w, self.army, &p, &mut out);
+        // Phase 255: pause what returns least while the requests run short; resume in reverse.
+        self.plan_stall(&v, &mut out);
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
         self.plan_salvage(&v, &mut out);
@@ -3407,7 +3430,15 @@ impl Smart {
         } else {
             v.dem_e
         } + self.strat_energy(v);
-        let target = (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
+        // Phase 255: with the stall layer the target comes from the army's own requests (their
+        // fading peak, and the energy its spending asks per mass at the mass income) instead
+        // of the profile's margin and ratio.
+        let stall = self.stall_on();
+        let target = if stall {
+            self.stall_energy_target()
+        } else {
+            (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio)
+        };
         v.e_target = target;
         let deficit = target - v.inc_e - planned_out;
         let full = v.energy_cap > 0 && v.energy * 10 >= v.energy_cap * 9;
@@ -3418,7 +3449,9 @@ impl Smart {
         if pg == 0 && v.energy * 10 < v.energy_cap && v.inc_e < dem_e && planned_out == 0 {
             pg = 1;
         }
-        want.pgens = pg.min(p.max_pgen_batch);
+        // Phase 255: no batch cap with the stall layer (generators the stall pauses when
+        // others return more).
+        want.pgens = if stall { pg } else { pg.min(p.max_pgen_batch) };
         want.power_tier = if p.power_tech { self.power_tier(v) } else { 1 };
         // Phase 196: an energy emergency always wants power, even with a big generator
         // under construction (it crawls while the army stalls; `power_job` decides
@@ -5683,10 +5716,12 @@ impl Smart {
         // sinks the income that should build the T3 engineers and the experimental.
         let frontier_only = !(maxed || v.mass_float() || wl);
         let reserve = self.tech_reserve(v);
+        let stall = self.stall_on();
         let mut cands: Vec<&&Unit> = v
             .factories
             .iter()
-            .filter(|f| reserve || (is_idle(f) && f.production.is_empty()))
+            // Phase 255: a factory the stall layer paused counts as free for its upgrade.
+            .filter(|f| reserve || (is_idle(f) && f.production.is_empty()) || (stall && f.build_paused))
             .filter(|f| match (f.role, f.tier) {
                 (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
                 (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
@@ -5776,6 +5811,23 @@ impl Smart {
                     _ => v.gather,
                 };
                 out.push(Command::Rally { factory: fac.id, x: r.0, y: r.1 });
+            }
+            // Phase 255: a factory the stall layer paused leaves its unit for its upgrade.
+            if !upg
+                && fac.build_paused
+                && let Some((uid, ty)) = &upgrade
+                && *uid == fac.id
+                && !self.recent(fac.id, tick, p.reorder)
+            {
+                if out.push(Command::Stop { units: vec![fac.id] })
+                    && out.push(Command::SetBuildPaused { units: vec![fac.id], paused: false })
+                    && out.push(Command::Upgrade { unit: fac.id, target_type: ty.clone() })
+                {
+                    self.mark(&[fac.id], tick);
+                    self.upgrade_reserve = None;
+                    self.stall.paused.retain(|x| *x != fac.id);
+                }
+                continue;
             }
             if upg || !fac.production.is_empty() || fac.build.is_some() || !fac.orders.is_empty() {
                 continue;
@@ -5884,6 +5936,10 @@ impl Smart {
     }
 
     fn plan_mex_upgrades(&mut self, v: &View, out: &mut Out) {
+        if self.stall_on() {
+            self.plan_mex_upgrades_by_payback(v, out);
+            return;
+        }
         let p = v.p;
         let inc = v.inc_m_s();
         if inc < p.mex_upgrade_income || !out.room() {
@@ -5995,7 +6051,9 @@ impl Smart {
                 }
                 continue;
             }
-            if !(idle || assisting) || self.recent(e.id, tick, if idle { p.reorder } else { 300 }) {
+            // Phase 255: an engineer assisting a paused project moves at once.
+            let on_paused = assisting && self.assists_paused(v, e);
+            if !(idle || assisting) || (!on_paused && self.recent(e.id, tick, if idle { p.reorder } else { 300 })) {
                 continue;
             }
             if idle && !self.idle_ready(e.id, tick, p.idle_delay) {
@@ -6008,7 +6066,17 @@ impl Smart {
                 }
                 continue;
             }
-            match self.pick_job(v, e, false) {
+            let job = self.pick_job(v, e, false);
+            // Phase 255: in a stall an engineer with nothing to start, or only something to
+            // assist, assists what brings the short resource forward most.
+            let job = match job {
+                None | Some(Work::Assist(_)) => {
+                    let rate = v.w.catalog().get(&e.type_id).map(|t| t.build_rate).unwrap_or(0);
+                    self.stall_assist_target(v, pos(e), rate).filter(|t| *t != e.id).map(Work::Assist).or(job)
+                }
+                j => j,
+            };
+            match job {
                 Some(Work::Build(items)) => self.issue_builds(v, e.id, items, out),
                 Some(Work::Reclaim(wp)) => {
                     if out.push(Command::Reclaim { units: vec![e.id], x: wp.0, y: wp.1, queue: false }) {

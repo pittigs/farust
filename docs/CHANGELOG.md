@@ -8,7 +8,25 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v46 — current (protocol v35, replay header v11, save v3, settings schema 20)
+### rules v47 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 255: economy under stall** (rules bump; AI only; replays of rules 46 play in the
+  archived build `3f09cdb`).
+  - Normal, hard, Nemesis and Fortress pause the projects that return least for their drain
+    while their requests run short (economy by payback, army arms by how far they stand below
+    their share of the split) and resume them in reverse order. Extractor upgrades start by
+    payback, several at once when that pays; power follows the army's own requests; engineers
+    in a stall assist what brings the short resource forward most.
+  - Hard's share of game time in a mass stall 74 → 17–19 %, energy 25 → 7–8 %; normal 40 →
+    5–6 %. Against their pre-change selves: hard 57.8 % (320 games), Nemesis 67.2 %, Fortress
+    54.7 %. Mid-game mass income is lower (hard at 20 min about 40 % less in the same games);
+    the navy response test fails (hard answers a fleet with aircraft, and wins).
+  - Matrix (SCMP_016): normal now beats hard 61.5 % (25 % before); an open point for the
+    owner.
+  - `farust ai-tune power` prints stall time, mass lost at a full store and the stall drain
+    by class; `--ai A,B` seats several contestants; `pre255:LEVEL` contestant.
+
+### rules v46 (protocol v35, replay header v11, save v3, settings schema 20)
 
 - **Phase 250: the need model** (rules bump; AI only; replays of rules 45 play in the archived
   build `f960c86`).

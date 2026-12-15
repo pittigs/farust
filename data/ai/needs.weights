@@ -71,6 +71,9 @@ fac_slack = 1300
 fac_press = 1000
 # a new factory only once its arms' spare budget would pay its own mass back within this
 fac_payback_s = 60
+# Phase 255: the horizon an economy project (extractor, generator, an upgrade to one) is
+# weighed against: paying back within it ranks with an arm at its share of the split
+eco_payback_s = 600
 # growth room of the army when its arms compare their recent spending (seconds of income),
 # and how long spending is remembered (half-life)
 army_pad_s = 20

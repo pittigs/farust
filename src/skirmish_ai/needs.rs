@@ -137,6 +137,7 @@ need_weights!(
     air_first = 0,
     flow_half_s = 120,
     fac_payback_s = 60,
+    eco_payback_s = 600,
     land_vs_ratio = 0,
     def_vs_ratio = 0,
     air_aa_ratio = 0,
@@ -379,6 +380,29 @@ impl Needs {
         let total: i64 = open.iter().map(|&a| self.flow[a]).sum::<i64>() / 1_000;
         let pad = inc_m_s.max(1) * self.w.army_pad_s;
         self.share[arm] * (total + pad) / tot_share - self.flow[arm] / 1_000
+    }
+
+    /// Phase 255: how an arm's recent spending stands against its share of all recent
+    /// spending (permille: 1000 at its share, more below it, less above), over every arm that
+    /// can spend now; `army_pad_s` seconds of income at the shares are the evidence it starts
+    /// from, so an army that has spent nothing stands at 1000 everywhere.
+    pub fn arm_ratio(&self, arm: usize, inc_m_s: i64) -> i64 {
+        let open = (0..ARMS).filter(|&a| !ARMY.contains(&a) || self.servable[a] || a == arm);
+        let (tot_share, total) =
+            open.fold((0i64, 0i64), |acc, a| (acc.0 + self.share[a], acc.1 + self.flow[a] / 1_000));
+        let tot_share = tot_share.max(1);
+        let pad = inc_m_s.max(1) * self.w.army_pad_s.max(1);
+        let want = self.share[arm] as i128 * (total + pad) as i128 / tot_share as i128;
+        let have = (self.flow[arm] / 1_000) as i128 + self.share[arm] as i128 * pad as i128 / tot_share as i128;
+        if want <= 0 {
+            return 1;
+        }
+        ((want * 1_000 / have.max(1)) as i64).max(1)
+    }
+
+    /// Phase 255: whether a producer for the arm stands (an arm nobody can build for yet).
+    pub fn can_serve(&self, arm: usize) -> bool {
+        self.servable[arm]
     }
 
     pub fn report(&self) -> Report {
@@ -885,7 +909,7 @@ impl Smart {
 }
 
 /// `ai_threat::decay` on 64-bit values.
-fn decay_i64(v: i64, dt: u64, half_life: u64) -> i64 {
+pub(super) fn decay_i64(v: i64, dt: u64, half_life: u64) -> i64 {
     if v <= 0 || dt == 0 {
         return v.max(0);
     }
@@ -932,6 +956,24 @@ mod tests {
         for l in draw(9) {
             assert!((1_000 - w.lean..=1_000 + w.lean).contains(&l), "{l}");
         }
+    }
+
+    /// Phase 255: an arm stands at 1000 with nothing spent, above it while it spends less
+    /// than its share, below while it spends more.
+    #[test]
+    fn arm_ratio_follows_spending_against_share() {
+        let mut n = Needs { w: weights(1).unwrap(), ..Default::default() };
+        n.servable = [true; ARMS];
+        n.share = [400, 100, 50, 50, 50, 50, 250, 50];
+        for a in 0..ARMS {
+            assert_eq!(n.arm_ratio(a, 20), 1_000, "arm {a}");
+        }
+        n.flow[ECO] = 2_000_000;
+        n.flow[LAND] = 500_000;
+        assert!(n.arm_ratio(ECO, 20) < 1_000, "economy over its share");
+        assert!(n.arm_ratio(LAND, 20) > 1_000 && n.arm_ratio(AIR, 20) > 1_000, "the army short of its share");
+        n.share[TECH] = 0;
+        assert_eq!(n.arm_ratio(TECH, 20), 1, "an arm without a share returns least");
     }
 
     #[test]
