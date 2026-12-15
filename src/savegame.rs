@@ -911,9 +911,9 @@ mod tests {
         orig.world.issue(0, Command::SetShare { to: 1, resource: SHARE_ENERGY, pct: 35 });
         // Phase 260: an open ask and a one-off gift travel the same way (B's storage is full
         // here, so the gift is rejected in both runs alike; B is an AI and may answer the ask).
-        orig.world.issue(0, Command::Ask { resource: 0, amount: 50 * SCALE as i64 });
+        orig.world.issue(0, Command::Ask { resource: 0, amount: 50 * SCALE });
         run(&mut orig, 10);
-        orig.world.issue(0, Command::Gift { to: 1, mass: 20 * SCALE as i64, energy: 30 * SCALE as i64 });
+        orig.world.issue(0, Command::Gift { to: 1, mass: 20 * SCALE, energy: 30 * SCALE });
         run(&mut orig, 190);
         assert_eq!(orig.world.team_shares().pct_of(0, 1, SHARE_ENERGY), 35);
         assert!(orig.world.team_shares().ask_log.iter().any(|c| c.army == 0 && c.resource == 0));

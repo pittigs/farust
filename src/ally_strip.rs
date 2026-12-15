@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(ally, 1);
         let pop = pop_layout(&view, ally, strip.cells[0].0, 1280.0, 720.0, 0).expect("popover");
         // Click 2: the first mass chip gives exactly what Bob lacks (capped by Ann's stock).
-        let (rect, resource, amount) = pop.chips.iter().find(|c| c.1 == 0).copied().expect("mass chip");
+        let (rect, _resource, amount) = pop.chips.iter().find(|c| c.1 == 0).copied().expect("mass chip");
         assert_eq!(amount, view.rows[0].gift[0]);
         let (cx, cy) = centre(rect);
         let act = pop_hit(&pop, cx, cy).expect("chip hit");

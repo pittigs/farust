@@ -17060,6 +17060,7 @@ pub(crate) mod tests {
         w.issue(0, Command::Attack { units: vec![b], target, queue: false });
 
         // id -> (spawn tick, start, landing, fall ticks, drop height)
+        #[allow(clippy::type_complexity)]
         let mut bombs: std::collections::BTreeMap<u32, (u32, (i64, i64), (i64, i64), u32, i64)> = Default::default();
         for t in 0..200u32 {
             w.step();

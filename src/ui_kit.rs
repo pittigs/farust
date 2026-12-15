@@ -341,7 +341,7 @@ pub const fn title(px: f32) -> TextStyle {
 }
 
 pub struct Fonts {
-    pub atlas: RgbaImage,
+    pub atlas: std::sync::Arc<RgbaImage>,
     faces: Vec<(FontKind, AtlasFace)>,
     white_uv: [f32; 2],
     /// Phase 90: physical pixels per logical UI pixel the text is rasterised for (`f32`
@@ -409,12 +409,14 @@ const NOTO_BODY_LINE: (f32, f32) = (0.905, 0.212);
 const NOTO_TITLE_LINE: (f32, f32) = (0.756, 0.195);
 
 /// A baked atlas: image, faces, white texel.
-type BakedAtlas = (RgbaImage, Vec<(FontKind, AtlasFace)>, [f32; 2]);
+/// The image is shared: the Noto atlas is baked once per process and every [`Fonts`] points
+/// at the same 16 MiB of pixels instead of holding a copy.
+type BakedAtlas = (std::sync::Arc<RgbaImage>, Vec<(FontKind, AtlasFace)>, [f32; 2]);
 
 fn bake(specs: &[(FontKind, &Font, f32)]) -> BakedAtlas {
     let atlas_specs: Vec<(&Font, f32)> = specs.iter().map(|(_, f, px)| (*f, *px)).collect();
     let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 2048);
-    (atlas, specs.iter().map(|(k, _, _)| *k).zip(faces).collect(), white_uv)
+    (std::sync::Arc::new(atlas), specs.iter().map(|(k, _, _)| *k).zip(faces).collect(), white_uv)
 }
 
 fn face_specs<'f>(
@@ -463,7 +465,7 @@ impl Fonts {
     /// HUD glyph font only (no TrueType faces).
     pub fn fallback() -> Self {
         Self {
-            atlas: RgbaImage { width: 4, height: 4, pixels: vec![255; 64] },
+            atlas: std::sync::Arc::new(RgbaImage { width: 4, height: 4, pixels: vec![255; 64] }),
             faces: Vec::new(),
             white_uv: [0.5, 0.5],
             raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
