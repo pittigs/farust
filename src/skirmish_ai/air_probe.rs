@@ -305,7 +305,9 @@ impl Observer {
             }
         }
         self.seen = now;
-        // First enemy aircraft seen (vision or radar), checked every second.
+        // First enemy aircraft seen (vision or radar), checked every second. Phase 252: or an
+        // enemy air factory seen (Phase 250's need model counts one as air and answers it with
+        // fighters; the army groups changed which the scouts see first on SCMP_016).
         if tick.is_multiple_of(TICK_HZ) {
             for (a, log) in logs.iter_mut().enumerate() {
                 if log.first_enemy_air_seen.is_some() {
@@ -314,8 +316,9 @@ impl Observer {
                 let a = a as u8;
                 let seen = w.units().any(|e| {
                     e.alive
-                        && e.domain == NavDomain::Air
-                        && e.speed > 0
+                        && ((e.domain == NavDomain::Air && e.speed > 0)
+                            || (e.role == crate::skirmish::Role::AirFactory
+                                && w.intel_visibility(a, e) == crate::skirmish::IntelVisibility::Visible))
                         && !w.are_allies(a, e.army)
                         && w.intel_visibility(a, e) != crate::skirmish::IntelVisibility::Hidden
                 });
@@ -623,7 +626,7 @@ mod tests {
     /// Phase 205 on a land map (FA install, SCMP_016, UEF against Aeon: neither opens with
     /// an air factory). The air war opens before any air factory stands, each army fields an
     /// air scout and strike aircraft and trades with them by 20 minutes, interceptors come only
-    /// after enemy aircraft were seen; the pre-change AI (`pre205:hard`) builds no scout.
+    /// after enemy aircraft (or, since Phase 250, an enemy air factory) were seen; the pre-change AI (`pre205:hard`) builds no scout.
     #[test]
     fn hard_fights_in_the_air_on_a_land_map_after_its_land_opening() {
         let Some((cat, gd)) = fa() else { return };

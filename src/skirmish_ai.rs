@@ -28,6 +28,7 @@ pub mod air_probe;
 pub mod engage;
 mod fields;
 pub mod fortress;
+mod groups;
 mod intel;
 pub mod intel_probe;
 mod navy;
@@ -328,11 +329,23 @@ pub enum Script {
     /// as one push along one road in fixed waves from the first minutes, never retreating
     /// and never weighing the defence it meets.
     Rush,
+    /// Phase 252: a two-prong attack (`ai-tune respond`): the rush's fixed waves, each split
+    /// in two halves, one along the main road at the base, one at a flank expansion.
+    Prong,
 }
 
 impl Script {
-    pub const ALL: [Script; 8] =
-        [Script::Air, Script::Navy, Script::Land, Script::Arty, Script::Tml, Script::Turtle, Script::Aa, Script::Rush];
+    pub const ALL: [Script; 9] = [
+        Script::Air,
+        Script::Navy,
+        Script::Land,
+        Script::Arty,
+        Script::Tml,
+        Script::Turtle,
+        Script::Aa,
+        Script::Rush,
+        Script::Prong,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -344,14 +357,14 @@ impl Script {
             Script::Turtle => "turtle",
             Script::Aa => "aa",
             Script::Rush => "rush",
+            Script::Prong => "prong",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self, String> {
-        Self::ALL
-            .into_iter()
-            .find(|x| x.name() == s.trim())
-            .ok_or_else(|| format!("unknown scripted opponent '{s}' (air, navy, land, arty, tml, turtle, aa, rush)"))
+        Self::ALL.into_iter().find(|x| x.name() == s.trim()).ok_or_else(|| {
+            format!("unknown scripted opponent '{s}' (air, navy, land, arty, tml, turtle, aa, rush, prong)")
+        })
     }
 
     /// Phase 250: the profile `p` committed to this plan at strength `level` (`None`: the
@@ -375,7 +388,7 @@ impl Script {
             },
             // Phase 258: the land spam of the same level, sent whole in fixed waves (smaller
             // and earlier by level), never retreating, raiding or guarding.
-            Script::Rush => Profile {
+            Script::Rush | Script::Prong => Profile {
                 wave_units: (10 * l).max(5) as usize,
                 wave_grow: 10,
                 attack_ratio: 0,
@@ -408,7 +421,7 @@ impl Script {
                 max_land_fac: 2,
                 ..p
             },
-            Script::Land | Script::Rush => {
+            Script::Land | Script::Rush | Script::Prong => {
                 Profile { air: false, air_war: 0, exps: false, nukes: false, ..Personality::Rush.apply(p) }
             }
             Script::Arty => Profile { arty: true, arty_income: 100, ..p },
@@ -1560,6 +1573,24 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 252: plays this AI's profile without Phase 252's army groups: the level's
+    /// pre-change self (rules 49) for `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase252(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre252 = true;
+        }
+        self
+    }
+
+    /// Phase 252: the prong of a unit of the scripted `prong` opponent's wave out (0 the
+    /// main road, 1 the flank), for `ai-tune respond`.
+    pub fn prong_of(&self, id: UnitId) -> Option<u8> {
+        match &self.brain {
+            Brain::Smart(s) => s.prong_of.get(&id).copied(),
+            _ => None,
+        }
+    }
+
     /// Phase 250: plays the need model with these weights instead of the shipped set
     /// (`ai-tune` experiments). Ignored by the legacy AI and by profiles with `need` off.
     pub fn with_need_weights(mut self, w: needs::Weights) -> Self {
@@ -2459,6 +2490,14 @@ struct Smart {
     /// Phase 258: plays the need model without Phase 258's approaches (`pre258:LEVEL`, its
     /// rules-48 self).
     pre258: bool,
+    /// Phase 252: plays without the army groups (`pre252:LEVEL`, its rules-49 self).
+    pre252: bool,
+    /// Phase 252: army units in a defender group, with the approach they were sent to.
+    group_of: BTreeMap<UnitId, (i64, i64)>,
+    /// Phase 252 (scripted `prong` opponent only): the prong of each unit of the wave out
+    /// and each prong's target.
+    prong_of: BTreeMap<UnitId, u8>,
+    prong_target: [Option<(i64, i64)>; 2],
     /// Phase 255: the stall layer ([`stall`]).
     stall: stall::StallState,
     /// Phase 250: need weights replacing the shipped set (`ai-tune` experiments).
@@ -2568,6 +2607,10 @@ impl Smart {
             pre255: false,
             pre251: false,
             pre258: false,
+            pre252: false,
+            group_of: BTreeMap::new(),
+            prong_of: BTreeMap::new(),
+            prong_target: [None; 2],
             stall: stall::StallState::default(),
             need_weights: None,
             needs: needs::Needs::default(),
@@ -6499,7 +6542,22 @@ impl Smart {
     fn plan_army(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
+        if self.script == Some(Script::Prong) {
+            self.plan_prongs(v, out);
+            return;
+        }
         let army = self.task_units(v, Task::Army);
+        // Phase 252: defender groups at the approaches take their units out of the main army.
+        let groups = if self.groups_on() {
+            let g = self.plan_groups(v, &army, self.phase == Phase::Attack, out);
+            Some(g)
+        } else {
+            None
+        };
+        let army: Vec<&Unit> = match &groups {
+            Some(g) if !g.members.is_empty() => army.into_iter().filter(|u| !g.members.contains(&u.id)).collect(),
+            _ => army,
+        };
         let guards = self.task_units(v, Task::Guard);
         let power: i64 = army.iter().map(|u| ai_threat::unit_power(u).surface as i64).sum();
 
@@ -6548,12 +6606,18 @@ impl Smart {
             let tm = self.tm();
             tm.sum(&tm.ally, v.start, DEFEND_RADIUS) - power.min(tm.sum(&tm.ally, v.start, DEFEND_RADIUS))
         };
-        let defend_at = if let Some(ip) = bt.pos {
+        // Phase 252: with the groups, the main army defends only an approach the groups could
+        // not cover (the largest shortfall), and the base raid the switch sees only then.
+        let uncovered = groups.as_ref().map(|g| g.uncovered);
+        let defend_at = if let Some(Some(up)) = uncovered {
+            let urgent = bt.power * 100 > home_def * p.defend_urgent;
+            (self.phase != Phase::Attack || urgent).then_some(up)
+        } else if let Some(ip) = bt.pos.filter(|_| uncovered.is_none()) {
             let urgent = bt.power * 100 > home_def * p.defend_urgent;
             (self.phase != Phase::Attack || urgent).then_some(ip)
         } else if p.team_coord && bt.ally_power >= 100 && self.phase != Phase::Attack {
             bt.ally_pos.filter(|ap| d2(*ap, v.start) <= sq(450 * U))
-        } else if p.react && bt.exp_power >= 200 && self.phase != Phase::Attack {
+        } else if uncovered.is_none() && p.react && bt.exp_power >= 200 && self.phase != Phase::Attack {
             // Phase 155: a real raid force on an outlying extractor pulls the army
             // back (smaller raids are the guards' job, above).
             bt.exp_pos

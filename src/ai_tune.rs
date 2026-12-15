@@ -62,6 +62,9 @@ pub enum Kind {
     /// Phase 258: `pre258:<contestant>` — that contestant without Phase 258's approaches
     /// (its rules-48 self).
     Pre258(Box<Contestant>),
+    /// Phase 252: `pre252:<contestant>` — that contestant without Phase 252's army groups
+    /// (its rules-49 self).
+    Pre252(Box<Contestant>),
     /// Phase 250: `needs:<file>:<contestant>` — that contestant's need model with the weights
     /// of another weight file (the set its profile picks).
     Needs(Box<Contestant>, Box<crate::skirmish_ai::needs::Weights>),
@@ -83,6 +86,10 @@ impl Contestant {
         if let Some(rest) = spec.strip_prefix("pre260:") {
             let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
             return Ok(Self { name: spec.to_string(), kind: Kind::Pre260(Box::new(inner)) });
+        }
+        if let Some(rest) = spec.strip_prefix("pre252:") {
+            let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Pre252(Box::new(inner)) });
         }
         if let Some(rest) = spec.strip_prefix("pre258:") {
             let inner = crate::ai_matrix::level_contestant(rest).or_else(|_| Self::parse(rest))?;
@@ -166,6 +173,7 @@ impl Contestant {
             Kind::Pre255(c) => c.profile(),
             Kind::Pre251(c) => c.profile(),
             Kind::Pre258(c) => c.profile(),
+            Kind::Pre252(c) => c.profile(),
             Kind::Needs(c, _) => c.profile(),
         }
     }
@@ -187,6 +195,7 @@ impl Contestant {
             Kind::Pre255(c) => c.ai(army).before_phase255(),
             Kind::Pre251(c) => c.ai(army).before_phase251(),
             Kind::Pre258(c) => c.ai(army).before_phase258(),
+            Kind::Pre252(c) => c.ai(army).before_phase252(),
             Kind::Needs(c, w) => c.ai(army).with_need_weights(**w),
         }
     }
@@ -272,6 +281,8 @@ pub struct Strat {
     pub nuke_hits: u32,
     pub nukes_vs_smd: u32,
     pub first_nuke: u64,
+    /// Phase 252: mass of mobile army units (not engineers or the commander) this side lost.
+    pub army_lost: i64,
 }
 
 /// Phase 81: watches one game for [`Strat`] counters.
@@ -283,6 +294,8 @@ struct StratWatch {
     seen: BTreeSet<u32>,
     /// Nukes in flight by projectile id.
     nukes: std::collections::BTreeMap<u32, InFlight>,
+    /// Phase 252: alive mobile army units: side and mass.
+    mobiles: std::collections::BTreeMap<u32, (u8, i64)>,
 }
 
 /// A nuke in flight: (side, last pos, target, speed, ticks lived, total ticks).
@@ -367,6 +380,21 @@ impl StratWatch {
                 }
             }
         }
+        // Phase 252: mobile army mass lost per side.
+        let mut now = std::collections::BTreeMap::new();
+        for u in w.units().filter(|u| u.alive && u.army < 2 && u.drone_of.is_none()) {
+            if u.role.is_structure() || matches!(u.role, Role::Engineer | Role::Commander) || u.weapons.is_empty() {
+                continue;
+            }
+            let m = w.catalog().get(&u.type_id).map_or(0, |t| t.cost_mass / crate::sim::SCALE);
+            now.insert(u.id, (u.army, m));
+        }
+        for (id, (army, m)) in &self.mobiles {
+            if !now.contains_key(id) {
+                self.s[*army as usize].army_lost += m;
+            }
+        }
+        self.mobiles = now;
         let dead: Vec<(u32, u8)> =
             self.exps.iter().filter(|(id, _)| !alive_exps.contains(id)).map(|(a, b)| (*a, *b)).collect();
         for (id, army) in dead {
@@ -1493,6 +1521,20 @@ fn cmd_eval(
             );
         }
     }
+    // Phase 252: mobile army mass lost per mass killed (the other side's losses).
+    for (k, c) in who.iter().enumerate() {
+        let (mut lost, mut killed) = (0i64, 0i64);
+        for (g, o) in games.iter().zip(&out) {
+            let side = if g.left == k { 0 } else { 1 };
+            lost += o.strat[side].army_lost;
+            killed += o.strat[1 - side].army_lost;
+        }
+        println!(
+            "  {} army mass lost per mass killed: {:.3} (lost {lost}, killed {killed})",
+            c.name,
+            lost as f64 / killed.max(1) as f64
+        );
+    }
     for (k, c) in who.iter().enumerate() {
         if let Some(line) = adapt_summary(&games, &out, k) {
             println!("  {} {line}", c.name);
@@ -1716,6 +1758,18 @@ mod tests {
         for lvl in ["hard", "normal", "fortress", "nemesis"] {
             let c = Contestant::parse(&format!("pre258:{lvl}")).unwrap();
             assert!(matches!(c.kind, Kind::Pre258(_)));
+            let inner = crate::ai_matrix::level_contestant(lvl).unwrap();
+            assert_eq!(c.profile(), inner.profile(), "{lvl}");
+        }
+    }
+
+    /// Phase 252: `pre252:LEVEL` plays the level's own profile; only the brain flag (no army
+    /// groups) differs.
+    #[test]
+    fn pre252_contestant_parses() {
+        for lvl in ["hard", "normal", "fortress", "nemesis"] {
+            let c = Contestant::parse(&format!("pre252:{lvl}")).unwrap();
+            assert!(matches!(c.kind, Kind::Pre252(_)));
             let inner = crate::ai_matrix::level_contestant(lvl).unwrap();
             assert_eq!(c.profile(), inner.profile(), "{lvl}");
         }

@@ -76,6 +76,11 @@ pub struct Game {
     /// Phase 258: the subject's need model's defence share at its first think after minute
     /// 5, 10 and 20 (permille of income).
     pub def_share: [Option<i64>; 3],
+    /// Phase 252 (`prong` opponents): mass of the subject's structures each prong destroyed
+    /// by minute 15 (0 the main road at the base, 1 the flank), and the mass of each prong's
+    /// units the subject killed by then.
+    pub prong_lost: [i64; 2],
+    pub prong_killed: [i64; 2],
 }
 
 /// Phase 258: the kinds of static defence the defence table splits.
@@ -98,7 +103,7 @@ fn threat_answer(sc: Script, level: u8) -> Option<(usize, usize)> {
         Script::Air => Some((AIR, AA)),
         Script::Aa if level > 0 => Some((AA, AIR)),
         Script::Turtle if level > 0 => Some((DEF, SIEGE)),
-        Script::Land | Script::Rush => Some((LAND, DEF)),
+        Script::Land | Script::Rush | Script::Prong => Some((LAND, DEF)),
         Script::Navy if level > 0 => Some((NAVY, NAVY)),
         Script::Arty => Some((SIEGE, LAND)),
         _ => None,
@@ -149,6 +154,13 @@ fn play(
     let mut arrivals: Vec<(i64, i64)> = Vec::new();
     let mut pds: Vec<(i64, i64)> = Vec::new();
     let share_at: [u64; 3] = [5, 10, 20].map(|m| m * 60 * TICK_HZ);
+    // Phase 252: the prong of every opponent unit seen in a wave, the subject's structures
+    // (mass, last hitter) and the prong units alive (prong, mass).
+    let prong = opp.0 == Script::Prong;
+    let cut = 15 * 60 * TICK_HZ;
+    let mut prong_seen: BTreeMap<UnitId, u8> = BTreeMap::new();
+    let mut structs: BTreeMap<UnitId, (i64, Option<UnitId>)> = BTreeMap::new();
+    let mut prong_alive: BTreeMap<UnitId, (u8, i64)> = BTreeMap::new();
     let mut ks = 0;
     while w.tick() < max_ticks && w.result().is_none() {
         for ai in &mut ais {
@@ -215,6 +227,34 @@ fn play(
                 }
             }
             watched = now;
+            if prong && tick <= cut {
+                let mut alive: BTreeMap<UnitId, (u8, i64)> = BTreeMap::new();
+                for u in w.units().filter(|u| u.army as usize != me && u.alive) {
+                    if let Some(k) = ais[1 - me].prong_of(u.id) {
+                        prong_seen.insert(u.id, k);
+                        alive.insert(u.id, (k, cat.get(&u.type_id).map_or(0, |t| t.cost_mass / SCALE)));
+                    }
+                }
+                for (id, (k, m)) in &prong_alive {
+                    if !alive.contains_key(id) {
+                        g.prong_killed[*k as usize] += m;
+                    }
+                }
+                prong_alive = alive;
+                let mut now: BTreeMap<UnitId, (i64, Option<UnitId>)> = BTreeMap::new();
+                for u in w.units().filter(|u| u.army as usize == me && u.alive && u.role.is_structure()) {
+                    let m = cat.get(&u.type_id).map_or(0, |t| t.cost_mass / SCALE);
+                    now.insert(u.id, (m, u.last_hit_by_unit()));
+                }
+                for (id, (m, by)) in &structs {
+                    if !now.contains_key(id)
+                        && let Some(k) = by.and_then(|b| prong_seen.get(&b))
+                    {
+                        g.prong_lost[*k as usize] += m;
+                    }
+                }
+                structs = now;
+            }
             if let Some(c) = w.units().find(|u| u.army as usize == me && u.alive && u.role == Role::Commander) {
                 acu_at = (c.pos.x, c.pos.y);
             }
@@ -620,6 +660,34 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             kinds(2),
             gs.len(),
         );
+    }
+    // Phase 252: the two-prong attack, front by front.
+    if opps.iter().any(|o| o.0 == Script::Prong) {
+        println!(
+            "\nprong\topponent\tgames\tsurvived 15 min\tfront held (no structure lost to it by 15 min) base / flank / both\tstructure mass lost per game base / flank\tprong mass killed per game base / flank"
+        );
+        for (o, gs) in by_opp.iter().filter(|(o, _)| opps[**o].0 == Script::Prong) {
+            let n = gs.len().max(1) as f64;
+            let cut = 15 * 60 * TICK_HZ;
+            let survived = gs.iter().filter(|g| g.lost_tick.is_none_or(|t| t >= cut)).count();
+            let held = |k: usize| gs.iter().filter(|g| g.prong_lost[k] == 0).count();
+            let lost = |k: usize| gs.iter().map(|g| g.prong_lost[k]).sum::<i64>() as f64 / n;
+            let killed = |k: usize| gs.iter().map(|g| g.prong_killed[k]).sum::<i64>() as f64 / n;
+            println!(
+                "prong\t{}:{}\t{}\t{survived}/{}\t{} / {} / {}\t{:.0} / {:.0}\t{:.0} / {:.0}",
+                opps[*o].0.name(),
+                opps[*o].1,
+                gs.len(),
+                gs.len(),
+                held(0),
+                held(1),
+                gs.iter().filter(|g| g.prong_lost == [0, 0]).count(),
+                lost(0),
+                lost(1),
+                killed(0),
+                killed(1)
+            );
+        }
     }
     let failed = response_checks(&at30);
     if check && failed > 0 {

@@ -106,6 +106,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(46, "3f09cdb1f9b252b1374aceff65f030787d48c3a3", "Phase 250 need model (rules 46)"),
     lb(47, "0e84bb8e305c84694015a1744c5ab29c0364486c", "Phase 255 economy under stall (rules 47)"),
     lb(48, "ef9442e4c3a2f7b6d518a8cbd3562dde89e6c9bb", "Phase 251 air and land (rules 48)"),
+    lb(49, "1e465254014ee2c7e946b2b50e3c18c9b45d72bc", "Phase 258 defence for every level (rules 49)"),
 ];
 
 /// How a replay of `rules` is played.

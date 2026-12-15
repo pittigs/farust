@@ -24,13 +24,14 @@ contestant. They are benchmarks and are bit-identical on purpose.
 
 | | values |
 | --- | --- |
-| decides behaviour | 92 |
+| decides behaviour | 93 |
 | — moved onto the need model in Phase 250 | 40 |
 | — moved by Phase 255 (stall layer, payback) | 6 |
 | — moved by Phase 251 (air tiers by the air budget) | 1 |
 | — moved by Phase 258 (defence by approach) | 1 |
+| — moved by Phase 252 (army groups; a threshold not listed before) | 1 |
 | — left from Phase 251's list (in-flight bomber targeting, scouts, drops) | 5 |
-| — left, for Phase 252 (army groups) | 14 |
+| — left from Phase 252's list (army groups) | 14 |
 | — left, for Phase 253 (commander) | 2 |
 | — left from Phase 255's list (economy under stall, payback) | 10 |
 | — left, for Phase 256 / 257 (fortress, siege) | 7 |
@@ -86,6 +87,28 @@ tunes them with `needs:FILE:CONTESTANT`. Each one is a gain on something measure
 | `fortress.support_shield` 8 % | Fortress profile | mobile shields in the army | the shield part of the defence share × `mobile_shield` |
 | turtle support curves (Phase 206b: AA 10–30 % with air, shields with artillery) | `fort_support_pick` | composition | the anti-air and siege arms |
 | fixed land factory order land → air → naval | `pick_job_any` | which factory goes up first | the factory furthest below its want goes first (this was a plain bug under the split: the naval yard never came) |
+
+## Moved by Phase 252 (army groups)
+
+For profiles with the need model on (normal, hard, Nemesis, Fortress), not for `pre252:`
+contestants. The logic is `src/skirmish_ai/groups.rs`; its two new weights are
+`group_cover` (2500) and `group_spare` (1000) in `data/ai/needs.weights`, each with its
+derivation and measurements there. At `group_cover = 0` the army plays the rules-49 switch.
+
+| value (rules 49) | where | what it decided | now |
+| --- | --- | --- | --- |
+| `bt.exp_power >= 200` | `plan_army` (Phase 155) | a raid on an outlying extractor pulls the whole army once its power reaches 200 | a defender group goes to every approach (base or extractor) where enemy ground units are in sight, sized `group_cover` permille of the enemy mass met there less the static defence there; no threshold |
+| (no value: a rule) | `plan_army` | any intruder within the defend radius pulls the whole army while it is not attacking, all to the nearest intruder | the groups take the nearest free units, the approach short of the most first; while the army only gathers, `group_spare` permille of its spare strength also joins, each unit to the front where the own mass stands lowest against the enemy mass; the whole army defends only an approach the groups cannot cover |
+
+Still fixed for those profiles (left from the list below): `defend_urgent` 80 decides whether
+the push that is out turns back for an approach the groups could not cover from the units at
+home; `guards` 5 base guards keep their own task; the raid party (`raids`, `raid_start`), the
+experimental escort (`exp_escort`, `exp_retreat`), `attack_ratio`, `retreat_ratio`,
+`min_attack_power`, `hurt_pct`, `mex_danger`, `fleet_power`, `STALL_TICKS` and the air wing
+minimums were not changed (see docs/PLAN.md, Phase 252). Geometry reused, not decisions: a
+group's members count as arrived within `FRONT_OWN` (20 m) of the approach, sightings merge
+within `FRONT_MERGE` (30 m), and units within 50 m of the rally point count as at home (the
+push's own home radius).
 
 ## Moved by Phase 255 (economy under stall)
 

@@ -159,6 +159,8 @@ need_weights!(
     eco_front = 0,
     push_hold = 0,
     front_prior = 1,
+    group_cover = 0,
+    group_spare = 0,
 );
 
 impl Weights {
@@ -307,6 +309,11 @@ pub(super) struct Front {
     pub traffic: i64,
     pub own_def: i64,
     pub counted: Vec<UnitId>,
+    /// Phase 252: enemy ground mass in sight here at the latest think (0: none), and the
+    /// ground mass of the latest sighting (what a defender group is sized against while it
+    /// walks there through the fog).
+    pub now: i64,
+    pub met: i64,
 }
 
 impl Front {
@@ -327,11 +334,11 @@ impl Front {
 /// Phase 258: geometry of the fronts (not decisions): sightings this close merge into one
 /// front, an extractor this close is what a sighting threatens, own units this far past the
 /// line between the guard and the front stand there.
-const FRONT_MERGE: i64 = 30 * SCALE;
+pub(super) const FRONT_MERGE: i64 = 30 * SCALE;
 /// Units remembered per front so each counts once toward its traffic (bookkeeping).
 const FRONT_COUNTED: usize = 256;
 const FRONT_MEX: i64 = 25 * SCALE;
-const FRONT_OWN: i64 = 20 * SCALE;
+pub(super) const FRONT_OWN: i64 = 20 * SCALE;
 
 /// Mass by arm (whole mass).
 pub type ArmMass = [i64; ARMS];
@@ -965,6 +972,8 @@ impl Smart {
                         traffic: 0,
                         own_def: 0,
                         counted: Vec::new(),
+                        now: 0,
+                        met: 0,
                     });
                     acc.push((0, 0, 0, 0));
                     fronts.len() - 1
@@ -999,6 +1008,10 @@ impl Smart {
             }
             f.ground = f.ground.max(a.0);
             f.air = f.air.max(a.1);
+            f.now = a.0;
+            if a.0 > 0 {
+                f.met = a.0;
+            }
             f.peak = f.peak.max(f.ground + f.air);
         }
         // Forgotten once faded to a twentieth of the most met there (and of the traffic).
@@ -1358,6 +1371,8 @@ mod tests {
             traffic,
             own_def,
             counted: Vec::new(),
+            now: 0,
+            met: 0,
         }
     }
 
@@ -1386,6 +1401,9 @@ mod tests {
         assert_ne!(h, f);
         assert!(h.base_land > 0 && h.base_air > 0, "{h:?}");
         assert!(f.base_def > h.base_def, "the fortress set leans on static defence");
+        // Phase 252: the army groups are data; 0 would turn them off (the rules-49 switch).
+        assert!(Weights::KNOBS.contains(&"group_cover"));
+        assert_eq!(Weights::default().group_cover, 0, "groups off unless a set asks for them");
         assert!(parse("base_land = 1\n").is_err(), "a weight before the first set");
         assert!(parse("[hard]\nnope = 1\n[normal]\n[fortress]\n").is_err());
     }

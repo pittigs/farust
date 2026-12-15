@@ -1384,7 +1384,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      there (the defence, anti-air, economy and push-hold weights on them ship at 0); a
 ///      commander the enemy outweighs no longer charges an intruder, and a hurt one falls
 ///      back to where its own side is stronger. Changes every game with one of those AIs.
-pub const RULES_VERSION: u32 = 49;
+/// 50 = Phase 252 several army groups (AI only, no sim rule changed): for normal, hard,
+///      Nemesis and the Fortress a defender group stands at every approach where enemy ground
+///      units are in sight, sized by the enemy mass met there (`group_cover`) less the static
+///      defence there; the main army keeps the push and defends only what the groups cannot
+///      cover; while it gathers, its spare strength joins the front it outnumbers least.
+///      Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 50;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

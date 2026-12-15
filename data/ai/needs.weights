@@ -122,6 +122,25 @@ aa_front = 0
 eco_front = 0
 push_hold = 0
 front_prior = 300
+# --- Phase 252: several army groups ---
+# A defender group stands at every approach where enemy ground units are in sight, sized
+# group_cover permille of the enemy ground mass met there less the static defence standing
+# there; the approach short of the most takes the nearest free army units first, and the
+# rest stays with the main push. Derivation: by the square law of aimed fire two armies of
+# equal mass (and equal mass-for-mass quality) trade evenly, so 1000 is the break-even group;
+# above it the group wins and keeps sqrt(1 - (1000 / cover)^2) of its mass (2500: about 92 %,
+# so it is still whole for the next wave). Measured against pre252:hard (400 games each, pool
+# maps, seeds 401-440, group_spare 1000): 1000 49.6 %, 1500 49.8 %, 2500 52.5 %, 4000 48.9 %
+# (all within the noise of about +-2.5). 0 turns the groups off (the rules-49 defence switch).
+group_cover = 2500
+# While the main army only gathers (no push out), this permille of its spare strength (the
+# units no group asked for) joins the fronts too, each unit to the front where the own mass
+# stands lowest against the enemy mass met there. 1000: all of it, as the rules-49 switch
+# sent the whole army to one raid; 0: the gathering army waits for its push. Ships at 0: at
+# 1000 the whole gathering army chased single scouts (12 mass) seen at outlying extractors,
+# never pushed on Varga Pass (phase155 test: 0 attacks in 20 min, income 7 m/s), and scored
+# 52.5 % against pre252:hard, against 49.0 % at 0 (400 games each, inside the noise).
+group_spare = 0
 
 [normal]
 base_air = 100
