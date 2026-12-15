@@ -377,7 +377,7 @@ impl MenuState {
                     dash(),
                     dash(),
                 ),
-                Probe::Online { info, ping_ms } => (
+                Probe::Online { info, ping_ms } | Probe::OnlineCompat { info, ping_ms, .. } => (
                     (tr("ui.servers.online", "ONLINE"), theme::good()),
                     (info.name.clone(), theme::TEXT),
                     (format!("{ping_ms} ms"), theme::TEXT),
@@ -397,6 +397,7 @@ impl MenuState {
 
         // The selected server's message of the day (or why it did not answer).
         let detail = match page.selected.map(|i| (page.entries.get(i), page.probes.get(i))) {
+            Some((Some(_), Some(Probe::OnlineCompat { compat, .. }))) => Some((compat.clone(), theme::TEXT)),
             Some((Some(_), Some(Probe::Online { info, .. }))) if !info.motd.is_empty() => {
                 Some((info.motd.clone(), theme::TEXT))
             }
@@ -476,7 +477,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
-            matches!(&st.servers.probes[builtin], Probe::Online { info, .. } if info.name == crate::rendezvous::DEFAULT_SERVER_NAME),
+            matches!(&st.servers.probes[builtin], Probe::Online { info, .. } | Probe::OnlineCompat { info, .. } if info.name == crate::rendezvous::DEFAULT_SERVER_NAME),
             "{:?}",
             st.servers.probes[builtin]
         );

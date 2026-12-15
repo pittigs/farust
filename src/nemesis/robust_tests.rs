@@ -997,6 +997,7 @@ fn phase135_exit_switching_and_baiting_stand_ins() {
 /// push, [`TIMED_PUSH`]; same seeds as its exit test), six cold-start 15-game runs with the
 /// guarded learner. Strength band: the bars are pinned in `tests/ai-bands.txt`.
 #[test]
+#[ignore = "owner decision 2026-12-15: known open since the need model (rules 46); a Nemesis pass must make it pass again (sign-off row p250-nemesis-bands)"]
 fn phase135_guard_keeps_the_phase134_climb() {
     let fixed = Policy::Switching { styles: vec![TIMED_PUSH], patience: usize::MAX };
     let runs = measure(41_000, &fixed, &[Learner::Robust], 6, 15);

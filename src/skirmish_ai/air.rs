@@ -64,6 +64,18 @@ pub(super) struct AirOps {
     pub bomb_cell: Option<(i64, i64)>,
 }
 
+/// Phase 251: a strike wing as the expected-return model sees it: whole mass, power (surface,
+/// or all for gunships), damage per pass (milli-hp), speed (slowest plane, per tick) and
+/// where it flies from.
+#[derive(Debug, Clone, Copy)]
+struct Wing {
+    mass: i64,
+    power: i64,
+    dmg: i64,
+    speed: i64,
+    from: (i64, i64),
+}
+
 /// One transport drop: board → fly → unload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DropOp {
@@ -173,7 +185,17 @@ impl Smart {
         }
         let fighters = self.task_units(v, Task::AirDef);
         let my_aa: i64 = fighters.iter().map(|u| ai_threat::unit_power(u).aa as i64).sum();
-        if self.enemy_air_seen > 0 && my_aa * 3 < self.enemy_air_seen as i64 * 4 {
+        let need = self.needs.on;
+        // Phase 250 scripted anti-air: no interceptors at level 0, a standing screen by level.
+        let script_aa = (self.script == Some(Script::Aa)).then(|| self.script_level.unwrap_or(2) as usize);
+        if let Some(l) = script_aa
+            && l > 0
+            && fighters.len() < 2 * l
+            && let Some(f) = best(0, false)
+        {
+            return Some(f);
+        }
+        if !need && script_aa != Some(0) && self.enemy_air_seen > 0 && my_aa * 3 < self.enemy_air_seen as i64 * 4 {
             return best(0, false).or_else(|| best(2, false));
         }
         if v.p.drops > 0
@@ -199,13 +221,69 @@ impl Smart {
             return best(0, false).or_else(|| best(1, false));
         }
         let (bombers, gunships) = (count(Task::Bomber), count(Task::Gunship));
-        if war && (bombers + gunships >= STRIKE_MAX || !self.air_share_left(v, bombers + gunships)) {
+        // Phase 250: the need model picks fighters (the anti-air arm) or strike aircraft (the
+        // air arm), whichever is further below its share; neither while both are full and
+        // the mass does not float. No cap on the count.
+        if need {
+            let mut arms = Vec::new();
+            if by.contains_key(&0) {
+                arms.push(needs::AA);
+            }
+            if by.contains_key(&1) || by.contains_key(&2) {
+                arms.push(needs::AIR);
+            }
+            let mut short = self.need_arms_short(v, &arms);
+            if short.is_empty() {
+                if !v.mass_float() {
+                    return None;
+                }
+                short = arms.iter().map(|&a| (a, self.needs.share[a].max(1))).collect();
+            }
+            match self.needs.pick(&short) {
+                Some(needs::AA) => return best(0, false),
+                Some(_) => {}
+                None => return None,
+            }
+            // Phase 251: a strike class is bought only while a wing of it would find a target
+            // that pays (expected return, with the flak seen and the class's own exchange);
+            // otherwise the air budget buys fighters while the anti-air arm is short, or waits.
+            if self.strike_by_return() {
+                // The class's best type as it would be built.
+                let top = |k: u8| {
+                    by.get(&k).and_then(|l| l.iter().copied().max_by_key(|t| (t.tier, std::cmp::Reverse(t.id.clone()))))
+                };
+                // Where land reaches the enemy, the class must also have paid back lately (its
+                // measured exchange at break-even or better); without a land route air is the
+                // only arm that reaches it, so the target model alone decides.
+                let paid = |c: usize| !self.needs.land_reach || self.class_return(c) >= 1_000;
+                let bomb_ok = paid(needs::BOMBER) && top(1).is_some_and(|t| self.strike_pays(v, t, false));
+                let gun_ok = paid(needs::GUNSHIP) && top(2).is_some_and(|t| self.strike_pays(v, t, true));
+                if !bomb_ok && !gun_ok {
+                    let aa_short = by.contains_key(&0) && self.needs.deficit(needs::AA, v.inc_m_s()) > 0;
+                    return if aa_short { best(0, false) } else { None };
+                }
+                let items: Vec<(usize, i64)> = [(1usize, bomb_ok, needs::BOMBER), (2, gun_ok, needs::GUNSHIP)]
+                    .into_iter()
+                    .filter(|x| x.1)
+                    .map(|x| (x.0, self.class_return(x.2)))
+                    .collect();
+                // A full bomber wing first (as before), then by return.
+                let pick = if bomb_ok && bombers < WAR_WING { Some(1) } else { self.needs.pick(&items) };
+                let fleet = self.fleet.enemy.is_some_and(|(.., t)| v.tick < t + 1_800);
+                return match pick {
+                    Some(2) => best(2, false),
+                    _ => best(1, fleet),
+                };
+            }
+        } else if war && (bombers + gunships >= STRIKE_MAX || !self.air_share_left(v, bombers + gunships)) {
             return None;
         }
-        if war || bombers + gunships < 12 {
+        if war || need || bombers + gunships < 12 {
             let fleet = self.fleet.enemy.is_some_and(|(.., t)| v.tick < t + 1_800);
             // Phase 205: a full bomber wing first (alternating from the first plane split a
             // few early planes into two classes that never reached a wing).
+            // Phase 251: with the need model bombers or gunships by their own recent returns
+            // (close calls by weighted chance); a full bomber wing first as before.
             let gun = gunships < bombers && by.contains_key(&2) && (!war || bombers >= WAR_WING);
             return if gun { best(2, false) } else { best(1, fleet) }.or_else(|| best(1, false));
         }
@@ -463,6 +541,161 @@ impl Smart {
         self.push_group(out, ids, goal, mode, tick);
     }
 
+    /// Phase 251: strike targets are chosen by expected return (need model on, not a
+    /// `pre251:` / `pre255:` contestant).
+    pub(super) fn strike_by_return(&self) -> bool {
+        self.needs.on && !self.pre251 && !self.pre255
+    }
+
+    /// Phase 251: mass a wing of `power` (and `mass`) is expected to lose to `threat` (the
+    /// anti-air, for gunships also the defences, at the target and on the way): the share a
+    /// square-law fight gives the threat, `(threat / power)²`, all of the wing at parity;
+    /// divided by the class's measured exchange (`ret`, permille: enemy mass killed per own
+    /// mass lost lately), so a class that has been losing more than it killed expects more
+    /// loss from the same flak, and one that has been winning less.
+    fn strike_loss(threat: i64, power: i64, mass: i64, ret: i64) -> i64 {
+        let (t, p) = (threat.max(0) as i128, power.max(1) as i128);
+        let raw = if t >= p { mass as i128 } else { mass as i128 * t * t / (p * p) };
+        (raw * 1_000 / ret.max(1) as i128).min(i64::MAX as i128) as i64
+    }
+
+    /// Phase 251: anti-air over a target at `at` and on the way from `from` (a third and two
+    /// thirds of the route), and the enemy fighters seen (they can meet any raid).
+    fn flak_on_run(&self, from: (i64, i64), at: (i64, i64)) -> i64 {
+        let tm = self.tm();
+        let mut aa = tm.sum(&tm.anti_air, at, 30 * U) + self.needs.fighter_aa;
+        // The enemy force around the target carries anti-air in the share seen of the enemy's
+        // army (flak not yet seen there).
+        {
+            let seen = &self.needs.seen_mass;
+            let army: i64 = needs::ARMY.iter().map(|&a| seen[a]).sum::<i64>().max(1);
+            let force = tm.surface_threat(at, 30 * U) + tm.sum(&tm.defense, at, 30 * U);
+            aa += force * seen[needs::AA] / army;
+        }
+        for f in [1, 2] {
+            let pt = (from.0 + (at.0 - from.0) * f / 3, from.1 + (at.1 - from.1) * f / 3);
+            aa += tm.sum(&tm.anti_air, pt, 25 * U);
+        }
+        aa
+    }
+
+    /// Phase 251: a wing of `n` new planes of type `t` at home (the build decision).
+    fn wing_of_type(v: &View, t: &UnitType, n: i64, gunships: bool) -> Wing {
+        let (mut s, mut a, mut dmg) = (0i64, 0i64, 0i64);
+        for w in &t.weapons {
+            let d = ai_threat::weapon_dps(w.damage * w.burst.shots(), w.reset);
+            if w.anti_surface {
+                s += d;
+                dmg += w.damage * w.burst.shots();
+            }
+            if w.anti_air {
+                a += d;
+            }
+        }
+        let p = ai_threat::power_of(s, t.max_hp) as i64
+            + if gunships { ai_threat::power_of(a, t.max_hp) as i64 } else { 0 };
+        Wing {
+            mass: n * t.cost_mass / SCALE,
+            power: n * p,
+            dmg: n * dmg,
+            speed: t.speed_per_tick.max(1),
+            from: v.start,
+        }
+    }
+
+    /// Phase 251: whether a wing of the class's best type (`by` holds it) would find a
+    /// target that pays now (a contact in sight or a remembered eco cell).
+    fn strike_pays(&self, v: &View, t: &UnitType, gunships: bool) -> bool {
+        // Nothing of the enemy known yet: the first wing finds out.
+        let tm = self.tm();
+        if v.contacts.iter().all(|k| k.air) && (0..tm.len()).all(|i| tm.eco[i] <= 0) {
+            return true;
+        }
+        let wing = Self::wing_of_type(v, t, WAR_WING as i64, gunships);
+        if gunships {
+            self.cell_by_return(v, &wing, true).is_some()
+        } else {
+            self.bomb_by_return(v, &wing).is_some() || self.cell_by_return(v, &wing, false).is_some()
+        }
+    }
+
+    /// Phase 251: the best target a bomber wing could fly now, by expected return per second
+    /// of flight (`None`: nothing pays; used by the build decision). A
+    /// target in sight is worth its mass, plus what a producer makes over `strike_deny_s`
+    /// (the commander: the enemy mass seen, which falls with it); a pass takes the part of
+    /// its hit points the wing's bombs carry, at `strike_hit_moving` of the chance while it
+    /// moves; the expected loss to the flak there and on the way is taken off
+    /// ([`Self::strike_loss`]).
+    fn bomb_by_return(&self, v: &View, wing: &Wing) -> Option<UnitId> {
+        let (w, cat) = (v.w, v.w.catalog());
+        let wt = self.needs.w;
+        let Wing { mass, power, dmg, speed, from } = *wing;
+        let enemy_seen: i64 = needs::ARMY.iter().map(|&a| self.needs.seen_mass[a]).sum();
+        let ret = self.class_return(needs::BOMBER);
+        let mut best: Option<(i64, std::cmp::Reverse<UnitId>)> = None;
+        for k in &v.contacts {
+            if k.air || k.sub {
+                continue;
+            }
+            let Some(u) = w.unit(k.id) else { continue };
+            let Some(t) = cat.get(&u.type_id) else { continue };
+            let made = (t.mass_per_tick - t.ext.maint_mass_per_tick).max(0) * TICK_HZ as i64 / SCALE;
+            // The commander ends the game only if the pass kills it; short of that the damage
+            // is repaired and worth nothing.
+            let value = match k.role {
+                Role::Commander if dmg >= u.hp => enemy_seen,
+                Role::Commander => continue,
+                _ => t.cost_mass / SCALE + made * wt.strike_deny_s,
+            };
+            let part = (dmg * 1_000 / u.hp.max(1)).min(1_000);
+            let hit = if u.moving { wt.strike_hit_moving } else { 1_000 };
+            let gain = value * part / 1_000 * hit / 1_000;
+            let loss = Self::strike_loss(self.flak_on_run(from, k.pos), power, mass, ret);
+            if gain <= loss {
+                continue;
+            }
+            let ticks = dist(from, k.pos) / speed + 60 * U / speed;
+            let score = (gain - loss) * 1_000 / ticks.max(1);
+            let key = (score, std::cmp::Reverse(k.id));
+            if best.is_none_or(|b| key > b) {
+                best = Some(key);
+            }
+        }
+        best.map(|b| b.1.0)
+    }
+
+    /// Phase 251: the remembered enemy eco cell a wing raids by expected return: the cell's
+    /// eco value against the loss to the anti-air (and, for gunships, which fight there, the
+    /// defences) at it and on the way, per tick of flight.
+    fn cell_by_return(&self, v: &View, wing: &Wing, gunships: bool) -> Option<(i64, i64)> {
+        let _ = v;
+        let tm = self.tm();
+        let Wing { mass, power, speed, from, .. } = *wing;
+        let ret = self.class_return(if gunships { needs::GUNSHIP } else { needs::BOMBER });
+        let mut best: Option<(i64, (i64, i64))> = None;
+        for i in 0..tm.len() {
+            let eco = tm.eco[i] as i64;
+            if eco <= 0 {
+                continue;
+            }
+            let pt = tm.center(i);
+            let mut threat = self.flak_on_run(from, pt);
+            if gunships {
+                threat += tm.defense[i] as i64;
+            }
+            let loss = Self::strike_loss(threat, power, mass, ret);
+            if eco <= loss {
+                continue;
+            }
+            let ticks = dist(from, pt) / speed + 60 * U / speed;
+            let score = (eco - loss) * 1_000 / ticks.max(1);
+            if best.is_none_or(|(bs, bp)| score > bs || (score == bs && pt < bp)) {
+                best = Some((score, pt));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
     /// Phase 205: the remembered enemy eco cell a strike wing of `power` at `from` raids
     /// when nothing is in sight: no anti-air at it or on the way above half the wing's
     /// power, no defences above 60 %; outlying eco first.
@@ -496,7 +729,7 @@ impl Smart {
     /// strength (`min_attack_power`, all of it for a light air war: its first wave can be
     /// held), launched a push, the enemy flew, or [`AIR_OPEN_TICK`] passed. Latched.
     pub(super) fn air_war_gate(&mut self, v: &View) {
-        if self.air.open.is_some() {
+        if self.air.open.is_some() || self.needs.on {
             return;
         }
         let land: i64 = v
@@ -556,7 +789,7 @@ impl Smart {
         units
     }
 
-    fn air_scouts<'a>(&self, v: &View<'a>) -> Vec<&'a Unit> {
+    pub(super) fn air_scouts<'a>(&self, v: &View<'a>) -> Vec<&'a Unit> {
         let cat = v.w.catalog();
         v.w.units()
             .filter(|u| {
@@ -573,7 +806,18 @@ impl Smart {
 
     /// Phase 205: the air scout type to build now, if one is due.
     fn air_scout_pick(&self, v: &View, fac: &Unit) -> Option<String> {
-        if !self.air_scouts(v).is_empty() || (self.air.scout_lost > 0 && v.tick < self.air.scout_lost + AIR_SCOUT_WAIT)
+        // Phase 206: more air scouts by intel level, replaced sooner.
+        let lvl = v.p.intel;
+        let (want, wait) = if lvl > 0 {
+            let late = v.tick >= 12_000 || v.factories.iter().any(|f| f.tier >= 3);
+            (intel::air_scouts_wanted(lvl, late), intel::replace_wait(lvl, true))
+        } else {
+            (1, AIR_SCOUT_WAIT)
+        };
+        let lost = if lvl > 0 { self.intel.air_lost } else { self.air.scout_lost };
+        if self.air_scouts(v).len() >= want
+            || (lost > 0 && v.tick < lost + wait)
+            || (lvl > 0 && self.intel.built_air.len() >= intel::scout_budget(lvl, true))
         {
             return None;
         }
@@ -613,6 +857,13 @@ impl Smart {
         }
         let scouts = self.air_scouts(v);
         let Some(s) = scouts.iter().filter(|u| u.carried_by.is_none()).min_by_key(|u| u.id) else { return };
+        // Phase 206: the first air scout keeps the route over the enemy's start and
+        // expansions (what the air war's bomber targets come from); the extra ones work the
+        // interest list.
+        if v.p.intel > 0 {
+            let rest: Vec<&Unit> = scouts.iter().copied().filter(|u| u.carried_by.is_none() && u.id != s.id).collect();
+            self.plan_intel_air_scouts(v, &rest, out);
+        }
         self.air.scout = Some(s.id);
         if self.air.route_idx >= self.air.route.len() {
             let mut route: Vec<(i64, i64)> = Vec::new();

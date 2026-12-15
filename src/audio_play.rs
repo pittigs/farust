@@ -5323,8 +5323,10 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
         let world = |c: crate::skirmish::Catalog| Skirmish::on_map(c, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
         // Long enough for the two AIs to trade unit hits: under rules 41 (Phase 204) the
-        // first hit on a unit in this match lands after tick 4500.
-        let ticks = 6000;
+        // first hit on a unit in this match lands after tick 4500. Under rules 46 (Phase 250)
+        // the first terrain hits come after tick 6000 and the Titan, out at 8 600, first
+        // fires at 9 084.
+        let ticks = 10_500;
         let mut plain = PlaySession::new(world(catalog.clone()), 0, true, 1);
         for _ in 0..ticks {
             if plain.world.result().is_none() {

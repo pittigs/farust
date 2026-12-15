@@ -26,6 +26,91 @@ use crate::udp_transport::{
 };
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:15050";
+/// Phase 276: the built-in public rendezvous. One constant, so the name is
+/// easy to change; tests never contact it (they inject loopback lists).
+pub const PUBLIC_DEFAULT_ADDR: &str = "play.frontierrift.eu:15050";
+/// Phase 276: servers tried, in order, when the player has set nothing:
+/// the public server first, then a server on this machine.
+pub const DEFAULT_SERVER_ADDRS: &[&str] = &[PUBLIC_DEFAULT_ADDR, DEFAULT_ADDR];
+/// Phase 276: the slowly changing version of the rendezvous wire itself
+/// (the frame byte and the `WireHello` negotiation). It is not the game
+/// rules or lockstep protocol version and changes only when rendezvous
+/// messages change incompatibly.
+pub const SERVER_WIRE_VERSION: u16 = 1;
+
+/// Phase 276: one game build's rules + lockstep protocol version, as
+/// carried by lobbies, listings, the ranked queue and reports. The server
+/// brings players of the same version together; it needs its own sim only
+/// for the versions in [`GameVersion::known_by_server`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct GameVersion {
+    pub rules: u32,
+    pub protocol: u32,
+}
+
+impl GameVersion {
+    /// This build's version.
+    pub const LOCAL: Self = Self { rules: crate::skirmish::RULES_VERSION, protocol: crate::net::PROTOCOL_VERSION };
+    /// A version this server build can judge itself (ranked results, stored
+    /// replays): only its own sim. Other versions still play unranked.
+    pub fn known_by_server(self) -> bool {
+        self == Self::LOCAL
+    }
+    /// Plain words for a mismatch between `self` (mine) and `other`.
+    pub fn mismatch_text(self, other: Self, what: &str) -> String {
+        format!(
+            "{what} is for rules v{} / protocol v{}; you are rules v{} / protocol v{} — players on different game versions cannot meet; update the older game (unranked play on your own version is unaffected on a server that lists it)",
+            other.rules, other.protocol, self.rules, self.protocol
+        )
+    }
+}
+
+/// Phase 276: what a client learns about a server before trusting it with
+/// a lobby or a queue join (shown on the network page).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerCompat {
+    pub reachable: bool,
+    /// The server speaks this client's rendezvous wire version.
+    pub wire_ok: bool,
+    /// A pre-276 server (no `WireHello`): it only serves its own build.
+    pub legacy_server: bool,
+    pub server_version: Option<GameVersion>,
+    /// The server can judge ranked results and replays of my version.
+    pub known_for_my_version: bool,
+    pub note: String,
+}
+
+impl ServerCompat {
+    pub fn summary(&self, mine: GameVersion) -> String {
+        if !self.reachable {
+            return "server unreachable".into();
+        }
+        if self.legacy_server {
+            return format!(
+                "server reachable; pre-276 server (serves only its own build: rules v{} / protocol v{} assumed)",
+                mine.rules, mine.protocol
+            );
+        }
+        let sv = self.server_version.unwrap_or(GameVersion::LOCAL);
+        if !self.wire_ok {
+            return format!(
+                "server reachable but rendezvous wire mismatch (server rules v{} / protocol v{})",
+                sv.rules, sv.protocol
+            );
+        }
+        if self.known_for_my_version {
+            format!(
+                "server reachable; wire v{SERVER_WIRE_VERSION} ok; ranked and replays available for your version (server build rules v{} / protocol v{})",
+                sv.rules, sv.protocol
+            )
+        } else {
+            format!(
+                "server reachable; wire v{SERVER_WIRE_VERSION} ok; unranked play available, but this server does not know rules v{} / protocol v{}, so ranked results and replay storage are refused (server build rules v{} / protocol v{})",
+                mine.rules, mine.protocol, sv.rules, sv.protocol
+            )
+        }
+    }
+}
 /// Phase 47: maximum single replay upload size (8 MiB).
 pub const MAX_REPLAY_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 /// Phase 47: default total replay storage quota on the rendezvous server (256 MiB).
@@ -59,6 +144,13 @@ const MSG_UDP_REGISTERED: u8 = 15;
 const MSG_CLIENT_PUNCH: u8 = 16;
 const MSG_HOST_PUNCH: u8 = 17;
 const MSG_PUNCH_INFO: u8 = 18;
+// Phase 276 backward-compatible extensions (version negotiation and
+// version-carrying variants of the room, lobby and queue messages; the
+// old ids keep their old bodies, so pre-276 peers still work):
+pub(super) const MSG_WIRE_HELLO: u8 = 107;
+const MSG_WIRE_WELCOME: u8 = 108;
+const MSG_REGISTER_V2: u8 = 109;
+const MSG_LOOKUP_V2: u8 = 110;
 // Phase 47 backward-compatible extensions (replay upload & download):
 const MSG_REPLAY_UPLOAD: u8 = 19;
 const MSG_REPLAY_UPLOADED: u8 = 20;
@@ -89,17 +181,19 @@ pub use broadcast::{
 mod matchmaking;
 #[cfg(test)]
 pub(crate) use matchmaking::{FactionStat, test_server};
+#[allow(unused_imports)]
 pub use matchmaking::{
     GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchResolution, MatchmakingConfig,
     NO_PUBLIC_PROFILE, Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, default_ratings_dir,
-    export_profile, profile_from_bytes, profile_to_bytes, query_profile, query_ratings, report_result_with_factions,
-    set_profile, valid_name,
+    export_profile, profile_from_bytes, profile_to_bytes, query_profile, query_ratings, report_result_versioned,
+    report_result_with_factions, set_profile, valid_name,
 };
 
 /// Phase 85 public lobby browser (child module: same framing, listings live in the rooms).
 #[path = "rendezvous_lobby.rs"]
 mod lobby_list;
-pub use lobby_list::{ListingHandle, query_lobbies};
+#[allow(unused_imports)]
+pub use lobby_list::{ListingHandle, query_lobbies, query_lobbies_versioned};
 
 /// Phase 87 mod index (child module: same framing; hash-addressed mod bundles).
 #[path = "rendezvous_mods.rs"]
@@ -375,6 +469,31 @@ enum RvMsg {
     Relay(relay_node::RlMsg),
     /// Phase 113: server info for the community-server list (ids `105..=106`).
     Ops(ops::OpsMsg),
+    /// Phase 276: wire negotiation (ids 107/108).
+    WireHello {
+        wire: u16,
+        version: GameVersion,
+    },
+    WireWelcome {
+        wire: u16,
+        server_version: GameVersion,
+        known: bool,
+    },
+    /// Phase 276: `Register` carrying the host's game version (id 109).
+    RegisterV2 {
+        code: String,
+        token: u64,
+        listen_port: u16,
+        local_addrs: Vec<SocketAddr>,
+        host_name: String,
+        map_id: String,
+        version: GameVersion,
+    },
+    /// Phase 276: `Lookup` carrying the joiner's game version (id 110).
+    LookupV2 {
+        code: String,
+        version: GameVersion,
+    },
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -595,8 +714,43 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Moderation(m) => moderation::encode(&mut out, m),
         RvMsg::Relay(m) => relay_node::encode(&mut out, m),
         RvMsg::Ops(m) => ops::encode(&mut out, m),
+        RvMsg::WireHello { wire, version } => {
+            out.push(MSG_WIRE_HELLO);
+            write_u16(&mut out, *wire);
+            write_game_version(&mut out, *version);
+        }
+        RvMsg::WireWelcome { wire, server_version, known } => {
+            out.push(MSG_WIRE_WELCOME);
+            write_u16(&mut out, *wire);
+            write_game_version(&mut out, *server_version);
+            out.push(*known as u8);
+        }
+        RvMsg::RegisterV2 { code, token, listen_port, local_addrs, host_name, map_id, version } => {
+            out.push(MSG_REGISTER_V2);
+            write_str(&mut out, code);
+            out.extend_from_slice(&token.to_le_bytes());
+            write_u16(&mut out, *listen_port);
+            write_addrs(&mut out, local_addrs);
+            write_str(&mut out, host_name);
+            write_str(&mut out, map_id);
+            write_game_version(&mut out, *version);
+        }
+        RvMsg::LookupV2 { code, version } => {
+            out.push(MSG_LOOKUP_V2);
+            write_str(&mut out, code);
+            write_game_version(&mut out, *version);
+        }
     }
     out
+}
+
+fn write_game_version(out: &mut Vec<u8>, v: GameVersion) {
+    out.extend_from_slice(&v.rules.to_le_bytes());
+    out.extend_from_slice(&v.protocol.to_le_bytes());
+}
+
+fn read_game_version(data: &[u8], pos: &mut usize) -> Result<GameVersion, String> {
+    Ok(GameVersion { rules: read_u32(data, pos)?, protocol: read_u32(data, pos)? })
 }
 
 fn write_blob(out: &mut Vec<u8>, data: &[u8]) {
@@ -718,8 +872,15 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ matchmaking::MSG_QUEUE_JOIN..=matchmaking::MSG_PROFILE_EXPORT_DATA => {
             RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?)
         }
+        id @ matchmaking::MSG_QUEUE_JOIN_V3..=114 => RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?),
         id @ lobby_list::MSG_LOBBY_PUBLISH..=lobby_list::MSG_LOBBY_LIST => {
             RvMsg::Lobby(lobby_list::decode(id, data, &mut pos)?)
+        }
+        id @ lobby_list::MSG_LOBBY_PUBLISH_V2..=lobby_list::MSG_LOBBY_QUERY_V2 => {
+            RvMsg::Lobby(lobby_list::decode(id, data, &mut pos)?)
+        }
+        lobby_list::MSG_LOBBY_LIST_V2 => {
+            RvMsg::Lobby(lobby_list::decode(lobby_list::MSG_LOBBY_LIST_V2, data, &mut pos)?)
         }
         id @ mods_index::MSG_MOD_PUBLISH..=mods_index::MSG_MOD_DATA => {
             RvMsg::Mods(mods_index::decode(id, data, &mut pos)?)
@@ -736,6 +897,26 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             RvMsg::Relay(relay_node::decode(id, data, &mut pos)?)
         }
         id @ ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO => RvMsg::Ops(ops::decode(id, data, &mut pos)?),
+        MSG_WIRE_HELLO => {
+            RvMsg::WireHello { wire: read_u16(data, &mut pos)?, version: read_game_version(data, &mut pos)? }
+        }
+        MSG_WIRE_WELCOME => RvMsg::WireWelcome {
+            wire: read_u16(data, &mut pos)?,
+            server_version: read_game_version(data, &mut pos)?,
+            known: read_u8(data, &mut pos)? != 0,
+        },
+        MSG_REGISTER_V2 => RvMsg::RegisterV2 {
+            code: read_str(data, &mut pos)?,
+            token: read_u64(data, &mut pos)?,
+            listen_port: read_u16(data, &mut pos)?,
+            local_addrs: read_addrs(data, &mut pos)?,
+            host_name: read_str(data, &mut pos)?,
+            map_id: read_str(data, &mut pos)?,
+            version: read_game_version(data, &mut pos)?,
+        },
+        MSG_LOOKUP_V2 => {
+            RvMsg::LookupV2 { code: read_str(data, &mut pos)?, version: read_game_version(data, &mut pos)? }
+        }
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -911,6 +1092,8 @@ struct RoomEntry {
     map_id: String,
     /// Phase 85: the lobby's public browser listing (and when it was published).
     listing: Option<(crate::lobby_ii::LobbyListing, Instant)>,
+    /// Phase 276: the host's game version (old `Register` = this build's).
+    version: GameVersion,
 }
 
 struct PendingTunnel {
@@ -1471,7 +1654,9 @@ fn class_action(m: &RvMsg) -> Option<moderation::Action> {
     use moderation::Action as A;
     Some(match m {
         RvMsg::Register { .. } | RvMsg::Ping | RvMsg::Pong => return None,
-        RvMsg::Lookup { .. } => A::Lookup,
+        RvMsg::Lookup { .. } | RvMsg::LookupV2 { .. } => A::Lookup,
+        RvMsg::RegisterV2 { .. } => return None,
+        RvMsg::WireHello { .. } | RvMsg::WireWelcome { .. } => A::ServerInfo,
         RvMsg::Ops(ops::OpsMsg::InfoQuery) => A::ServerInfo,
         RvMsg::ClientRelay { .. } | RvMsg::HostTunnel { .. } => A::RelayRequest,
         RvMsg::Relay(relay_node::RlMsg::ClientRelayV2 { .. } | relay_node::RlMsg::HostTunnelV2 { .. }) => {
@@ -1488,7 +1673,7 @@ fn class_action(m: &RvMsg) -> Option<moderation::Action> {
             | matchmaking::MmMsg::ProfileSet { .. }
             | matchmaking::MmMsg::ProfileExport { .. },
         ) => A::ProfileAccess,
-        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. }) => return None,
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. } | matchmaking::MmMsg::QueueJoinV3 { .. }) => return None,
         RvMsg::Lobby(lobby_list::LbMsg::Query { .. }) => A::LobbyQuery,
         RvMsg::Lobby(_) => A::LobbyPublish,
         RvMsg::BcastOpen { .. } => A::BroadcastOpen,
@@ -1544,9 +1729,8 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
     // Queue joins and party queue joins also count against the address, so a
     // flood of fresh names cannot walk around the per-name limit (finding 9).
     let queue_by_ip = match &first {
-        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. }) | RvMsg::Social(social::SoMsg::PartyQueueJoin { .. }) => {
-            Some(moderation::Action::QueueJoinIp)
-        }
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. } | matchmaking::MmMsg::QueueJoinV3 { .. })
+        | RvMsg::Social(social::SoMsg::PartyQueueJoin { .. }) => Some(moderation::Action::QueueJoinIp),
         _ => None,
     };
     if let Some(action) = queue_by_ip
@@ -1557,7 +1741,36 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         return;
     }
 
+    // Phase 276: the versioned variants fold into the old handlers with
+    // their version remembered; old messages mean "this build's version".
+    let mut register_version = GameVersion::LOCAL;
+    let mut lookup_version = GameVersion::LOCAL;
+    let first = match first {
+        RvMsg::RegisterV2 { code, token, listen_port, local_addrs, host_name, map_id, version } => {
+            register_version = version;
+            RvMsg::Register { code, token, listen_port, local_addrs, host_name, map_id }
+        }
+        RvMsg::LookupV2 { code, version } => {
+            lookup_version = version;
+            RvMsg::Lookup { code }
+        }
+        other => other,
+    };
     match first {
+        RvMsg::WireHello { wire, version } => {
+            let reply = if wire != SERVER_WIRE_VERSION {
+                RvMsg::Error(format!(
+                    "server wire version mismatch: server v{SERVER_WIRE_VERSION}, client v{wire} — update the older side (the game version does not matter here)"
+                ))
+            } else {
+                RvMsg::WireWelcome {
+                    wire: SERVER_WIRE_VERSION,
+                    server_version: GameVersion::LOCAL,
+                    known: version.known_by_server(),
+                }
+            };
+            let _ = send_msg(&mut stream, &reply);
+        }
         RvMsg::Register { code, token, listen_port, local_addrs, host_name, map_id } => {
             let Some(norm) = normalize_code(&code) else {
                 let _ = send_msg(&mut stream, &RvMsg::Error("invalid invite code".into()));
@@ -1606,6 +1819,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                         host_name,
                         map_id,
                         listing: None,
+                        version: register_version,
                     },
                 );
             }
@@ -1674,6 +1888,9 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let reply = match state.rooms.lock().unwrap_or_else(|p| p.into_inner()).get(&norm) {
+                Some(r) if r.version != lookup_version => {
+                    RvMsg::Error(lookup_version.mismatch_text(r.version, &format!("invite code '{norm}'")))
+                }
                 Some(r) => RvMsg::Found {
                     code: norm,
                     addrs: r.addrs.clone(),
@@ -1769,6 +1986,11 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let reply = match parsed {
                 Err(e) => RvMsg::Error(e),
+                Ok(rep) if rep.header.rules != crate::skirmish::RULES_VERSION => RvMsg::Error(format!(
+                    "replay is for rules v{}; this server knows rules v{} — replay not stored (ask the server operator to update it; unranked play is unaffected)",
+                    rep.header.rules,
+                    crate::skirmish::RULES_VERSION
+                )),
                 Ok(_) => match state.replays.lock() {
                     Ok(mut store) => match store.store_preparsed(&data) {
                         Ok(up) => RvMsg::ReplayUploaded { code: up.code, size: up.size, content_hash: up.content_hash },
@@ -1794,12 +2016,33 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         }
         RvMsg::BcastWatch { code } => broadcast::serve_watch(stream, &state.broadcasts, &code),
         RvMsg::Mm(matchmaking::MmMsg::QueueJoin { mode, name, key, faction, profile }) => {
-            // Phase 110: banned / cleared names and queue-join floods are refused.
             if let Err(e) = state.admit(&name, moderation::Action::QueueJoin) {
                 let _ = send_msg(&mut stream, &RvMsg::Error(e));
                 return;
             }
-            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile, None);
+            matchmaking::serve_queue(
+                stream,
+                &state.matchmaker,
+                mode,
+                name,
+                key,
+                faction,
+                profile,
+                None,
+                GameVersion::LOCAL,
+            );
+        }
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoinV3 { mode, name, key, faction, profile, version }) => {
+            if let Err(e) = state.admit(&name, moderation::Action::QueueJoin) {
+                let _ = send_msg(&mut stream, &RvMsg::Error(e));
+                return;
+            }
+            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile, None, version);
+        }
+        RvMsg::Mm(matchmaking::MmMsg::ReportV3 { match_id, ticket, report, factions, .. }) => {
+            matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions, || {
+                state.flush_result_flags()
+            });
         }
         RvMsg::Mm(matchmaking::MmMsg::Report { match_id, ticket, report, factions }) => {
             matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions, || {
@@ -1845,6 +2088,69 @@ fn hand_host_tunnel(stream: TcpStream, state: &ServerState, code: &str, token: u
 }
 
 // ---------------------------------------------------------------------------
+// Phase 276: server compatibility probe and default server list
+// ---------------------------------------------------------------------------
+
+/// Asks `addr` which game versions it serves. A pre-276 server answers
+/// `unknown rendezvous message`; that is reported as `legacy_server`, not
+/// as an error, so a new client still works against the deployed server.
+pub fn query_server_compat(addr: &str, mine: GameVersion, timeout: Duration) -> Result<ServerCompat, String> {
+    let (mut s, _) = connect_with_timeout(addr, timeout)?;
+    let _ = s.set_read_timeout(Some(timeout));
+    let _ = s.set_write_timeout(Some(timeout));
+    send_msg(&mut s, &RvMsg::WireHello { wire: SERVER_WIRE_VERSION, version: mine })?;
+    match recv_msg(&mut s) {
+        Ok(RvMsg::WireWelcome { wire, server_version, known }) => Ok(ServerCompat {
+            reachable: true,
+            wire_ok: wire == SERVER_WIRE_VERSION,
+            legacy_server: false,
+            server_version: Some(server_version),
+            known_for_my_version: known,
+            note: String::new(),
+        }),
+        Ok(RvMsg::Error(e)) if e.contains("unknown rendezvous message") || e.contains("unexpected initial") => {
+            Ok(ServerCompat {
+                reachable: true,
+                wire_ok: true,
+                legacy_server: true,
+                server_version: None,
+                known_for_my_version: mine.known_by_server(),
+                note: "pre-276 server: serves only its own build".into(),
+            })
+        }
+        Ok(RvMsg::Error(e)) => Ok(ServerCompat {
+            reachable: true,
+            wire_ok: false,
+            legacy_server: false,
+            server_version: None,
+            known_for_my_version: false,
+            note: e,
+        }),
+        Ok(other) => Err(format!("unexpected wire negotiation reply {other:?}")),
+        Err(e) => Err(e),
+    }
+}
+
+/// The first reachable server of `addrs` for `mine`, with its compat.
+/// Tests inject loopback lists; the built-in [`DEFAULT_SERVER_ADDRS`] is
+/// only used by the game itself, never by tests.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn first_reachable_server(addrs: &[&str], mine: GameVersion, timeout: Duration) -> Option<(String, ServerCompat)> {
+    addrs.iter().find_map(|a| query_server_compat(a, mine, timeout).ok().map(|c| (a.to_string(), c)))
+}
+
+/// Resolves the rendezvous to use: an explicit `setting` (non-empty and
+/// not the old loopback default placeholder left by an untouched install)
+/// wins; otherwise the built-in default list in order.
+pub fn resolve_server_addrs(setting: &str) -> Vec<String> {
+    let s = setting.trim();
+    if !s.is_empty() && s != DEFAULT_ADDR {
+        return vec![s.to_string()];
+    }
+    DEFAULT_SERVER_ADDRS.iter().map(|a| a.to_string()).collect()
+}
+
+// ---------------------------------------------------------------------------
 // Host registration
 // ---------------------------------------------------------------------------
 
@@ -1882,6 +2188,33 @@ impl HostRegistration {
             connect_timeout,
             Arc::from(on_tunnel),
             None,
+            GameVersion::LOCAL,
+        )
+    }
+
+    /// Phase 276: registers under an explicit game version (tests and
+    /// builds whose version differs from this build's own).
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn register_versioned(
+        rendezvous_addr: &str,
+        bound: SocketAddr,
+        host_name: &str,
+        map_id: &str,
+        connect_timeout: Duration,
+        on_tunnel: Box<dyn Fn(TcpStream, SocketAddr) + Send + Sync + 'static>,
+        version: GameVersion,
+    ) -> Result<Self, String> {
+        Self::register_inner(
+            rendezvous_addr,
+            bound,
+            None,
+            host_name,
+            map_id,
+            connect_timeout,
+            Arc::from(on_tunnel),
+            None,
+            version,
         )
     }
 
@@ -1906,6 +2239,7 @@ impl HostRegistration {
             connect_timeout,
             Arc::from(on_tunnel),
             None,
+            GameVersion::LOCAL,
         )
     }
 
@@ -1931,6 +2265,7 @@ impl HostRegistration {
             connect_timeout,
             Arc::from(on_tunnel),
             Some((udp_mux, Arc::from(on_punch))),
+            GameVersion::LOCAL,
         )
     }
 
@@ -1944,29 +2279,50 @@ impl HostRegistration {
         connect_timeout: Duration,
         on_tunnel: TunnelCallback,
         udp: Option<(Arc<UdpMux>, PunchCallback)>,
+        version: GameVersion,
     ) -> Result<Self, String> {
         let local_addrs = discover_local_addrs(bound);
         let token = generate_token();
         let mut last_err = String::new();
+        let mut legacy_server = false;
 
-        for _attempt in 0..3 {
+        for _attempt in 0..4 {
             let code = fixed_code.map_or_else(generate_code, str::to_string);
             let (mut ctrl, rv_sa) = connect_with_timeout(rendezvous_addr, connect_timeout)?;
             let _ = ctrl.set_nodelay(true);
             let _ = ctrl.set_read_timeout(Some(Duration::from_secs(3)));
             let _ = ctrl.set_write_timeout(Some(Duration::from_secs(3)));
 
-            send_msg(
-                &mut ctrl,
-                &RvMsg::Register {
-                    code: code.clone(),
-                    token,
-                    listen_port: bound.port(),
-                    local_addrs: local_addrs.clone(),
-                    host_name: host_name.to_string(),
-                    map_id: map_id.to_string(),
-                },
-            )?;
+            // Phase 276: register with this build's version; a pre-276
+            // server answers `unknown rendezvous message` and the retry
+            // below then uses the old `Register` (that server only ever
+            // served its own build, which is this version).
+            if legacy_server {
+                send_msg(
+                    &mut ctrl,
+                    &RvMsg::Register {
+                        code: code.clone(),
+                        token,
+                        listen_port: bound.port(),
+                        local_addrs: local_addrs.clone(),
+                        host_name: host_name.to_string(),
+                        map_id: map_id.to_string(),
+                    },
+                )?;
+            } else {
+                send_msg(
+                    &mut ctrl,
+                    &RvMsg::RegisterV2 {
+                        code: code.clone(),
+                        token,
+                        listen_port: bound.port(),
+                        local_addrs: local_addrs.clone(),
+                        host_name: host_name.to_string(),
+                        map_id: map_id.to_string(),
+                        version,
+                    },
+                )?;
+            }
             match recv_msg(&mut ctrl)? {
                 RvMsg::Registered { code: assigned, .. } => {
                     let (udp_mux, on_punch) = match &udp {
@@ -2049,6 +2405,10 @@ impl HostRegistration {
                         udp_mux,
                         thread: Some(thread),
                     });
+                }
+                RvMsg::Error(e) if e.contains("unknown rendezvous message") && !legacy_server => {
+                    legacy_server = true;
+                    last_err = e;
                 }
                 RvMsg::Error(e) => last_err = e,
                 other => return Err(format!("unexpected register reply: {other:?}")),
@@ -2212,12 +2572,26 @@ pub fn connect_via_code(
     let _ = q.set_nodelay(true);
     let _ = q.set_read_timeout(Some(RELAY_HANDSHAKE_TIMEOUT));
     let _ = q.set_write_timeout(Some(Duration::from_secs(4)));
-    send_msg(&mut q, &RvMsg::Lookup { code: code.clone() })?;
-    let addrs = match recv_msg(&mut q)? {
-        RvMsg::Found { addrs, .. } => addrs,
-        RvMsg::Error(e) => return Err(e),
-        other => return Err(format!("unexpected lookup response {other:?}")),
+    // Phase 276: versioned lookup (a mismatch is refused in plain words);
+    // a pre-276 server gets the old lookup on a fresh connection.
+    send_msg(&mut q, &RvMsg::LookupV2 { code: code.clone(), version: GameVersion::LOCAL })?;
+    let found = match recv_msg(&mut q) {
+        Ok(RvMsg::Found { addrs, .. }) => addrs,
+        Ok(RvMsg::Error(e)) if e.contains("unknown rendezvous message") => {
+            let (mut q2, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
+            let _ = q2.set_read_timeout(Some(RELAY_HANDSHAKE_TIMEOUT));
+            send_msg(&mut q2, &RvMsg::Lookup { code: code.clone() })?;
+            match recv_msg(&mut q2)? {
+                RvMsg::Found { addrs, .. } => addrs,
+                RvMsg::Error(e) => return Err(e),
+                other => return Err(format!("unexpected lookup response {other:?}")),
+            }
+        }
+        Ok(RvMsg::Error(e)) => return Err(e),
+        Ok(other) => return Err(format!("unexpected lookup response {other:?}")),
+        Err(e) => return Err(e),
     };
+    let addrs = found;
     drop(q);
 
     let env_relay = crate::settings::force_relay();
@@ -2352,6 +2726,18 @@ fn fuzz_samples() -> Vec<RvMsg> {
         RvMsg::Pong,
         RvMsg::Unregister { code: "ABCD-EFGH".into(), token: 7 },
         RvMsg::Lookup { code: "ABCD-EFGH".into() },
+        RvMsg::WireHello { wire: SERVER_WIRE_VERSION, version: GameVersion::LOCAL },
+        RvMsg::WireWelcome { wire: SERVER_WIRE_VERSION, server_version: GameVersion::LOCAL, known: true },
+        RvMsg::RegisterV2 {
+            code: "ABCD-EFGH".into(),
+            token: 7,
+            listen_port: 15000,
+            local_addrs: vec![a4],
+            host_name: "H".into(),
+            map_id: "M".into(),
+            version: GameVersion::LOCAL,
+        },
+        RvMsg::LookupV2 { code: "ABCD-EFGH".into(), version: GameVersion::LOCAL },
         RvMsg::Found { code: "ABCD-EFGH".into(), addrs: vec![a6], host_name: "Ash".into(), map_id: "SCMP_009".into() },
         RvMsg::ClientRelay { code: "ABCD-EFGH".into() },
         RvMsg::OpenTunnel { tunnel_id: 99, client_addr: a4 },
@@ -2543,6 +2929,8 @@ mod tests {
         // Phase 113: relay nodes / v2 relay requests (95–104) and server info (105–106).
         want.extend(relay_node::MSG_RELAY_HELLO..=relay_node::MSG_HOST_TUNNEL_V2);
         want.extend(ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO);
+        // Phase 276: wire negotiation, versioned rooms / lobbies / queue (107–115).
+        want.extend(MSG_WIRE_HELLO..=lobby_list::MSG_LOBBY_LIST_V2);
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);
@@ -2994,5 +3382,135 @@ mod tests {
         x2.write_all(b"0123456789ABCDEF").unwrap();
         let limited = t.join().unwrap();
         assert!(limited, "byte budget should end the tunnel");
+    }
+}
+
+#[cfg(test)]
+mod phase276_tests {
+    use super::*;
+    use crate::lobby_ii::{LobbyFilter, LobbyListing};
+
+    fn listing(host: &str) -> LobbyListing {
+        LobbyListing {
+            host_name: host.into(),
+            map_id: "SCMP_015".into(),
+            map_name: "Map".into(),
+            mode: "1v1".into(),
+            players: 1,
+            max_players: 2,
+            free: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn default_server_list_and_explicit_setting() {
+        assert_eq!(DEFAULT_SERVER_ADDRS, ["play.frontierrift.eu:15050", "127.0.0.1:15050"]);
+        assert_eq!(resolve_server_addrs(""), DEFAULT_SERVER_ADDRS);
+        assert_eq!(resolve_server_addrs("127.0.0.1:15050"), DEFAULT_SERVER_ADDRS, "the pre-276 untouched default");
+        assert_eq!(
+            resolve_server_addrs("10.0.0.5:15050"),
+            vec!["10.0.0.5:15050".to_string()],
+            "an explicit setting wins"
+        );
+        assert!(!GameVersion { rules: 43, protocol: 34 }.known_by_server());
+        assert!(GameVersion::LOCAL.known_by_server());
+    }
+
+    #[test]
+    fn wire_negotiation_reports_unknown_version_but_still_answers() {
+        let srv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv = srv.local_addr().to_string();
+        let mine = GameVersion::LOCAL;
+        let c = query_server_compat(&rv, mine, Duration::from_secs(2)).unwrap();
+        assert!(c.reachable && c.wire_ok && !c.legacy_server && c.known_for_my_version, "{c:?}");
+        assert!(c.summary(mine).contains("ranked and replays available"), "{}", c.summary(mine));
+        let other = GameVersion { rules: 43, protocol: 34 };
+        let c2 = query_server_compat(&rv, other, Duration::from_secs(2)).unwrap();
+        assert!(c2.wire_ok && !c2.known_for_my_version, "{c2:?}");
+        assert!(c2.summary(other).contains("unranked play available"), "{}", c2.summary(other));
+        let (found, compat) = first_reachable_server(&["127.0.0.1:1", &rv], mine, Duration::from_millis(500)).unwrap();
+        assert_eq!(found, rv);
+        assert!(compat.wire_ok);
+    }
+
+    #[test]
+    fn replay_of_an_unknown_rules_version_is_refused_with_the_reason() {
+        use crate::replay::ReplayRecorder;
+        use crate::skirmish::ArmySetup;
+        let dir = crate::platform::test_sandbox().join(format!("farust_rv276_{}", generate_token()));
+        let srv = RendezvousServer::bind_with_replays(
+            "127.0.0.1:0",
+            ReplayStoreConfig { dir: dir.clone(), ..Default::default() },
+        )
+        .unwrap();
+        let rv = srv.local_addr().to_string();
+        let setups = vec![
+            ArmySetup { name: "UEF".into(), faction: 0, start: (1000, 1000), team: 0 },
+            ArmySetup { name: "Cybran".into(), faction: 2, start: (9000, 9000), team: 1 },
+        ];
+        let mut rep = ReplayRecorder::new("SCMP_009", 11, setups).finish(300, 0xaaaa);
+        let good = rep.to_bytes();
+        upload_replay(&rv, &good, Duration::from_secs(3)).expect("a replay of the server's rules still stores");
+        rep.header.rules = 43;
+        let old = rep.to_bytes();
+        let e = upload_replay(&rv, &old, Duration::from_secs(3)).unwrap_err();
+        assert!(e.contains("rules v43") && e.contains("not stored"), "{e}");
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two game versions use one server at once: the lobby list and the
+    /// invite-code lookup keep them apart, in plain words, and each version
+    /// still finds its own.
+    #[test]
+    fn two_versions_share_one_server_without_meeting() {
+        let srv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv = srv.local_addr().to_string();
+        let other = GameVersion { rules: 43, protocol: 34 };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bound = listener.local_addr().unwrap();
+        let mut old = HostRegistration::register_versioned(
+            &rv,
+            bound,
+            "OldHost",
+            "M",
+            Duration::from_secs(2),
+            Box::new(|_, _| {}),
+            other,
+        )
+        .unwrap();
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bound2 = listener2.local_addr().unwrap();
+        let mut new =
+            HostRegistration::register(&rv, bound2, "NewHost", "M", Duration::from_secs(2), Box::new(|_, _| {}))
+                .unwrap();
+        old.listing_handle().publish_versioned(&listing("OldHost"), other).unwrap();
+        new.listing_handle().publish(&listing("NewHost")).unwrap();
+        let names = |v| {
+            query_lobbies_versioned(&rv, &LobbyFilter::default(), 50, v)
+                .unwrap()
+                .into_iter()
+                .map(|l| l.host_name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(other), vec!["OldHost".to_string()]);
+        assert_eq!(names(GameVersion::LOCAL), vec!["NewHost".to_string()]);
+        let shown = query_lobbies_versioned(&rv, &LobbyFilter::default(), 50, other).unwrap();
+        assert_eq!((shown[0].rules, shown[0].protocol), (43, 34), "the listing carries its version");
+        // The other version's invite code is refused in plain words, not found.
+        let (mut s, _) = connect_with_timeout(&rv, Duration::from_secs(2)).unwrap();
+        send_msg(&mut s, &RvMsg::LookupV2 { code: old.code.clone(), version: GameVersion::LOCAL }).unwrap();
+        match recv_msg(&mut s).unwrap() {
+            RvMsg::Error(e) => {
+                assert!(e.contains("rules v43") && e.contains("cannot meet"), "{e}");
+            }
+            other_msg => panic!("expected a version refusal, got {other_msg:?}"),
+        }
+        // Its own version resolves it (direct connect to the bound listener).
+        let (_stream, via) = connect_via_code(&rv, &new.code, false, Duration::from_millis(500)).unwrap();
+        assert!(!via.is_relayed());
+        old.close();
+        new.close();
     }
 }

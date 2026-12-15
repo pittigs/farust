@@ -742,6 +742,7 @@ fn nemesis_ai_plays_the_bandit_plan_on_a_portfolio_less_faction() {
 /// `tests/ai-bands.txt`): plain `hard` near 50 % and flat, Nemesis starting at <= 50 %
 /// and climbing to >= 80 % within 15 games.
 #[test]
+#[ignore = "owner decision 2026-12-15: known open since the need model (rules 46); a Nemesis pass must make it pass again (sign-off row p250-nemesis-bands)"]
 fn phase134_exit_nemesis_climbs_and_every_game_replays() {
     let cat = crate::skirmish::tests::test_catalog();
     let map = synthetic_map("SYN_VALLEY");

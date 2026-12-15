@@ -26,6 +26,21 @@ smd_tick = 15000
 # Experimentals as the spearhead of a push, with a bigger escort.
 exp_income = 90
 exp_escort = 10
+# Phase 206: a fortress lives on knowing what comes: the most scouting of any level (three
+# land scouts in a 1v1, two air scouts and a third late, replaced soonest), radar early and
+# upgraded to omni from 60 mass/s, shields upgraded step by step (the Cybran chain), and its
+# rings answer what was seen (anti-air, shore torpedo defence and sonar, shields and
+# counter-artillery, TMD, point defence against experimentals); new firebases raise their
+# guns in their own build lane.
+intel = 3
+# Phase 250: the need model with the `fortress` weight set (data/ai/needs.weights): the
+# same split as hard with more weight on static defence and anti-air; the defence budget
+# (fortress.share_*) and the army's support share (fortress.support_*) follow it.
+need = 3
+# Phase 250 lowered hard's power margins (energy_margin 100, energy_ratio 6); the Fortress
+# keeps the ones it was measured with.
+energy_margin = 110
+energy_ratio = 5
 
 # --- fortress knobs ------------------------------------------------------------------------
 # Ring radii (world units): inner gate and outer firebase on each approach path.

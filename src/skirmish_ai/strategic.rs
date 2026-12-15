@@ -310,7 +310,7 @@ impl Smart {
 
     /// The faction's heavy artillery and a site near our base with the focus enemy's start
     /// in range.
-    fn arty_site(&self, v: &View) -> Option<(String, (i64, i64))> {
+    pub(super) fn arty_site(&self, v: &View) -> Option<(String, (i64, i64))> {
         let w = v.w;
         let cat = w.catalog();
         let fi = cat.factions.iter().position(|x| x.key == v.f.key)?;

@@ -28,9 +28,14 @@ pub mod air_probe;
 pub mod engage;
 mod fields;
 pub mod fortress;
+mod intel;
+pub mod intel_probe;
 mod navy;
+pub mod needs;
 pub mod power_probe;
+pub mod respond;
 mod salvage;
+mod stall;
 mod strategic;
 pub mod team_share;
 pub use navy::sea_report;
@@ -295,6 +300,99 @@ impl Personality {
             },
             Personality::Air => Profile { air_focus: true, air: true, ..p },
             Personality::Tech => Profile { tech_push: true, tech: true, fac_upgrade: true, exp_income: 45, ..p },
+        }
+    }
+}
+
+/// Phase 206b: a scripted opponent for the Fortress adaptation measurements
+/// (`fortress-report --opponents script:air,...`): `hard` that commits to one plan so the
+/// Fortress's answer to it can be measured. Never offered in the lobby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Script {
+    /// Air factories early and many, few land factories.
+    Air,
+    /// Naval factories early and many (on maps with a sea lane).
+    Navy,
+    /// Land spam: early, frequent T1 / T2 land attacks, no air.
+    Land,
+    /// Mobile artillery as most of the land army and heavy artillery from 100 mass/s.
+    Arty,
+    /// Tactical missile launchers from 12 mass/s.
+    Tml,
+    /// The Phase 53 turtle personality.
+    Turtle,
+    /// Phase 250: anti-air by strength (`ai-tune respond`): level 0 builds none at all
+    /// (no anti-air structures, mobile anti-air or interceptors), 1–3 more and more.
+    Aa,
+}
+
+impl Script {
+    pub const ALL: [Script; 7] =
+        [Script::Air, Script::Navy, Script::Land, Script::Arty, Script::Tml, Script::Turtle, Script::Aa];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Script::Air => "air",
+            Script::Navy => "navy",
+            Script::Land => "land",
+            Script::Arty => "arty",
+            Script::Tml => "tml",
+            Script::Turtle => "turtle",
+            Script::Aa => "aa",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|x| x.name() == s.trim())
+            .ok_or_else(|| format!("unknown scripted opponent '{s}' (air, navy, land, arty, tml, turtle, aa)"))
+    }
+
+    /// Phase 250: the profile `p` committed to this plan at strength `level` (`None`: the
+    /// Phase 206b plan). Scripted opponents play without the need model: they are fixed on
+    /// purpose, to measure the answers of the AI that faces them.
+    pub fn apply_level(self, p: Profile, level: Option<u8>) -> Profile {
+        if self == Script::Turtle && level == Some(0) {
+            return Profile { need: 0, ..p };
+        }
+        let p = Profile { need: 0, ..self.apply(p) };
+        let Some(l) = level.map(i64::from) else { return p };
+        match self {
+            Script::Air => Profile { max_land_fac: (5 - l).max(1) as usize, ..p },
+            // Land spam by strength: more factories, fewer engineers, earlier and smaller waves.
+            Script::Land => Profile {
+                fac_per_income: (4 - l).max(1),
+                max_land_fac: (6 + 2 * l) as usize,
+                eng_max: (p.eng_max as i64 - 2 * l).max(4) as usize,
+                min_attack_power: (p.min_attack_power * (4 - l) / 3).max(150),
+                ..p
+            },
+            // Level 0: no ships at all (the water-map baseline of the navy response).
+            Script::Navy if l == 0 => Profile { naval: false, navy: false, ..p },
+            Script::Navy => Profile { max_naval_fac: (1 + 2 * l) as usize, naval_fac_income: (10 - 2 * l).max(2), ..p },
+            _ => p,
+        }
+    }
+
+    /// The profile `p` committed to this plan.
+    pub fn apply(self, p: Profile) -> Profile {
+        match self {
+            Script::Air => Profile { max_land_fac: 2, ..Personality::Air.apply(p) },
+            Script::Navy => Profile {
+                naval: true,
+                navy: true,
+                naval_income: 4,
+                naval_fac_income: 6,
+                max_naval_fac: 5,
+                max_land_fac: 2,
+                ..p
+            },
+            Script::Land => Profile { air: false, air_war: 0, exps: false, nukes: false, ..Personality::Rush.apply(p) },
+            Script::Arty => Profile { arty: true, arty_income: 100, ..p },
+            Script::Tml => p,
+            Script::Turtle => Personality::Turtle.apply(p),
+            Script::Aa => p,
         }
     }
 }
@@ -582,6 +680,31 @@ pub struct Profile {
     /// strength and the first air factory goes before further expansion. Off for the
     /// benchmarks, stand-ins, adaptive floor and easy (which builds no air at all).
     pub air_war: i64,
+    /// Phase 206 scouting and intel ([`intel`]): 0 = off (the rules-42 scouting: one fast
+    /// combat unit on a route, one air scout under the air war); 1 the menu's normal,
+    /// 2 the tuned hard and what builds on it, 3 Fortress. With it:
+    /// - real scouts (the faction's `SCOUT` land unit; air scouts) are kept and replaced as
+    ///   they die: land 1 / 2 / 2 + enemies (at most 3), air 1 / 1-2 / 2-3 by level;
+    /// - land scouts and the extra air scouts work an interest list (enemy starts, structures
+    ///   seen, mass points, radar contacts nobody identified) by staleness, priority and
+    ///   distance, and explore the stalest map cells when nothing is due; air scouts avoid
+    ///   remembered flak, land scouts remembered defences; the first air scout keeps the
+    ///   rules-42 route (the air war's bomber targets come from it);
+    /// - a radar from 4 / 6 mass/s, radar upgrades to T2 and omni, and (Fortress) shield
+    ///   upgrades (the Cybran chain, UEF / Seraphim T3) as income and energy carry them;
+    /// - remembered sightings drive answers: anti-air while aircraft were seen, tactical
+    ///   missile defence once a launcher was seen (Fortress: its rings, see `fortress`).
+    pub intel: i64,
+    /// Phase 250 need model ([`needs`]): 0 = off (the rules-45 production decisions); 1, 2, 3
+    /// = on with the `hard`, `normal` or `fortress` weight set of `data/ai/needs.weights`.
+    /// With it the mass income is split across the arms by need (what was seen of the enemy,
+    /// what the own spending returned, the map, the income), and these follow the split
+    /// instead of fixed shares, caps and income or minute gates: land / air / naval factory
+    /// counts, the land and air factories' choice of arm (line, artillery, anti-air,
+    /// fighters, strike aircraft), naval production, the static defence / anti-air / shield
+    /// wants, and the Fortress's defence budget and army support. Off for the benchmarks,
+    /// the stand-ins, the adaptive floor, Legacy and easy.
+    pub need: i64,
 }
 
 impl Profile {
@@ -666,6 +789,8 @@ impl Profile {
             power_site: false,
             power_t1_cap: 0,
             air_war: 0,
+            intel: 0,
+            need: 0,
         };
         match d {
             Difficulty::Easy => Self {
@@ -762,7 +887,8 @@ impl Profile {
             // Phase 204: the menu's normal sites its generators at the factories and builds
             // power at its tier (Phase 196's rules), the tier from a bigger economy than hard.
             // Phase 205: and fights in the air with a smaller share than hard.
-            Difficulty::Normal => Self { power_site: true, power_t1_cap: 20, air_war: 10, ..normal },
+            // Phase 250: and splits its mass by need with the `normal` weight set.
+            Difficulty::Normal => Self { power_site: true, power_t1_cap: 20, air_war: 10, intel: 1, need: 2, ..normal },
             Difficulty::Adaptive | Difficulty::Legacy => normal,
         }
     }
@@ -942,6 +1068,8 @@ profile_knobs!(
     power_site,
     power_t1_cap,
     air_war,
+    intel,
+    need,
 );
 
 impl Profile {
@@ -995,6 +1123,21 @@ impl Profile {
     /// Phase 260: this profile with Phase 195's team sharing rule instead of sharing by need.
     pub fn before_phase260(self) -> Self {
         Self { team_need: false, ..self }
+    }
+
+    /// Phase 206: this profile without Phase 206's scouting, intel and reactions (`intel` off).
+    pub fn before_phase206(self) -> Self {
+        Self { intel: 0, ..self }
+    }
+
+    /// Phase 250: this profile without the need model (`need` off). A profile with the `hard`
+    /// weight set (hard, Nemesis) also gets back the power margins Phase 250 lowered with it
+    /// (`energy_margin` 110, `energy_ratio` 5): its rules-45 self.
+    pub fn before_phase250(self) -> Self {
+        if self.need == 1 {
+            return Self { need: 0, energy_margin: 110, energy_ratio: 5, ..self };
+        }
+        Self { need: 0, ..self }
     }
 
     /// Profile file listing every key over `base`; keys that differ from it are marked.
@@ -1064,6 +1207,8 @@ pub fn profiles_digest() -> u64 {
     let h = splitmix(h ^ adaptive::floor().digest());
     // Phase 199: the fortress profile and its fortress knobs.
     let h = splitmix(h ^ fortress::profile().digest() ^ fortress::cfg().digest());
+    // Phase 250: the need model's weight sets.
+    let h = splitmix(h ^ needs::digest());
     // Phase 131: the strategy portfolio is AI behaviour too, so it joins the handshake.
     strategy_portfolio()
         .iter()
@@ -1336,6 +1481,88 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 206: plays this AI's profile without the scouting / intel / reaction layer
+    /// (`intel` off): the level's pre-change self (rules 44) for `ai-tune eval`. Ignored by
+    /// the legacy AI.
+    pub fn before_phase206(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre206 = true;
+        }
+        self
+    }
+
+    /// Phase 206b: the Fortress as it played after the first Phase 206 pass (before the
+    /// turtle / adaptation rework): `pre206b:fortress`. Ignored by every other level.
+    pub fn before_phase206b(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre206b = true;
+        }
+        self
+    }
+
+    /// Phase 250: plays this AI's profile without the need model (`need` off): the level's
+    /// pre-change self (rules 45) for `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase250(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre250 = true;
+        }
+        self
+    }
+
+    /// Phase 255: plays this AI's profile without the stall layer (pausing by return,
+    /// upgrades and power by payback): the level's pre-change self (rules 46) for
+    /// `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase255(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre255 = true;
+        }
+        self
+    }
+
+    /// Phase 251: plays this AI's profile without Phase 251's air and land rules: the
+    /// level's pre-change self (rules 47) for `ai-tune eval`. Ignored by the legacy AI.
+    pub fn before_phase251(mut self) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.pre251 = true;
+        }
+        self
+    }
+
+    /// Phase 250: plays the need model with these weights instead of the shipped set
+    /// (`ai-tune` experiments). Ignored by the legacy AI and by profiles with `need` off.
+    pub fn with_need_weights(mut self, w: needs::Weights) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.need_weights = Some(w);
+        }
+        self
+    }
+
+    /// Phase 250: the need model's state at the last think (`None` with `need` off).
+    pub fn need_report(&self) -> Option<needs::Report> {
+        match &self.brain {
+            Brain::Smart(s) if s.needs.on => Some(s.needs.report()),
+            _ => None,
+        }
+    }
+
+    /// Phase 206b: `hard` committed to a scripted plan (adaptation measurements).
+    pub fn with_script(army: ArmyId, script: Script) -> Self {
+        let mut ai = Self::with_difficulty(army, Difficulty::Hard);
+        if let Brain::Smart(s) = &mut ai.brain {
+            s.script = Some(script);
+        }
+        ai
+    }
+
+    /// Phase 250: `hard` committed to a scripted plan at a strength (`ai-tune respond`).
+    pub fn with_script_level(army: ArmyId, script: Script, level: u8) -> Self {
+        let mut ai = Self::with_script(army, script);
+        if let Brain::Smart(s) = &mut ai.brain {
+            s.script_level = Some(level);
+        }
+        ai
+    }
+
     /// Phase 195: team shares this AI started and stopped.
     pub fn share_counts(&self) -> (u32, u32) {
         match &self.brain {
@@ -1503,6 +1730,17 @@ impl ScriptedAi {
         match &self.brain {
             Brain::Smart(s) => s.fort.as_deref(),
             Brain::Legacy(_) => None,
+        }
+    }
+
+    /// Phase 206: the scouting timeline (first sightings per threat class, intel upgrades)
+    /// and `[scouts lost, places visited, places on the interest list]`; reports only.
+    pub fn intel_report(&self) -> (Vec<(u64, String)>, [u32; 3]) {
+        match &self.brain {
+            Brain::Smart(s) => {
+                (s.intel.notes.clone(), [s.intel.scouts_lost, s.intel.visits, s.intel.pois.len() as u32])
+            }
+            Brain::Legacy(_) => (Vec::new(), [0; 3]),
         }
     }
 
@@ -1953,6 +2191,8 @@ struct Wants {
     mstor: u32,
     shield: u32,
     tml: u32,
+    /// Phase 206: tactical missile defences (answering a launcher seen).
+    tmd: u32,
     exp: u32,
     /// Phase 30: air staging platforms.
     staging: u32,
@@ -1986,12 +2226,18 @@ struct View<'a> {
     inc_e: i64,
     dem_m: i64,
     dem_e: i64,
+    /// Phase 255b: the part of `dem_m` / `dem_e` that builds power (generators, hydrocarbon
+    /// plants): a one-off draw for more energy, not a consumer the power must follow.
+    pow_m: i64,
+    pow_e: i64,
     acu: Option<&'a Unit>,
     engineers: Vec<&'a Unit>,
     factories: Vec<&'a Unit>,
     mexes: Vec<&'a Unit>,
     combat: Vec<&'a Unit>,
     silos: Vec<&'a Unit>,
+    /// Phase 206 (`intel` > 0): own land scouts (armed or not).
+    scouts: Vec<&'a Unit>,
     have: [u32; ROLES],
     planned: [u32; ROLES],
     contacts: Vec<Contact>,
@@ -2163,6 +2409,29 @@ struct Smart {
     pre205: bool,
     /// Phase 260: plays the profile with Phase 195's sharing rule (`pre260:LEVEL`).
     pre260: bool,
+    /// Phase 206: plays the profile without scouting / intel (`pre206:LEVEL`).
+    pre206: bool,
+    /// Phase 206b: the Fortress plays its first Phase 206 pass (`pre206b:fortress`).
+    pre206b: bool,
+    /// Phase 206b: a scripted opponent's committed plan (measurements only).
+    script: Option<Script>,
+    /// Phase 250: plays the profile without the need model (`pre250:LEVEL`).
+    pre250: bool,
+    /// Phase 250: the scripted opponent's strength (`None`: the Phase 206b plan).
+    script_level: Option<u8>,
+    /// Phase 255: plays the need model without the stall layer (`pre255:LEVEL`).
+    pre255: bool,
+    /// Phase 251: plays the need model without Phase 251's air and land rules
+    /// (`pre251:LEVEL`, its rules-47 self).
+    pre251: bool,
+    /// Phase 255: the stall layer ([`stall`]).
+    stall: stall::StallState,
+    /// Phase 250: need weights replacing the shipped set (`ai-tune` experiments).
+    need_weights: Option<needs::Weights>,
+    /// Phase 250: the need model ([`needs`]).
+    needs: needs::Needs,
+    /// Phase 206: interest list, sightings, scouts ([`intel`]).
+    intel: intel::Intel,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
@@ -2256,6 +2525,17 @@ impl Smart {
             pre204: false,
             pre205: false,
             pre260: false,
+            pre206: false,
+            pre206b: false,
+            script: None,
+            pre250: false,
+            script_level: None,
+            pre255: false,
+            pre251: false,
+            stall: stall::StallState::default(),
+            need_weights: None,
+            needs: needs::Needs::default(),
+            intel: intel::Intel::default(),
             team_share: None,
             plan: None,
             plan_resolved: None,
@@ -2299,7 +2579,12 @@ impl Smart {
         };
         let p = if self.pre204 { p.before_phase204() } else { p };
         let p = if self.pre205 { p.before_phase205() } else { p };
-        if self.pre260 { p.before_phase260() } else { p }
+        let p = if self.pre260 { p.before_phase260() } else { p };
+        // Phase 250: every pre-change contestant of an earlier phase plays without the need
+        // model too (its rules-45 self, bit-identical to before this phase).
+        let older = self.pre204 || self.pre205 || self.pre260 || self.pre206 || self.pre206b;
+        let p = if self.pre250 || older { p.before_phase250() } else { p };
+        if self.pre206 { p.before_phase206() } else { p }
     }
 
     fn rand(&mut self) -> u64 {
@@ -2439,6 +2724,13 @@ impl Smart {
         }
         self.adapt(w);
         let mut p = self.personality.apply(self.profile());
+        if let Some(sc) = self.script {
+            p = sc.apply_level(p, self.script_level);
+        }
+        // Phase 206b: the turtle's endgame plan.
+        if let Some(fo) = self.fort.as_ref().filter(|fo| fo.turtle) {
+            p = fortress::Finisher::apply(fo.finisher, p);
+        }
         // Phase 127: a content faction's own AI knobs (`Ai.Profile`) and its reactions to
         // what it has seen (`Ai.React`); FA factions declare none.
         if let Some(def) = f.def.as_ref() {
@@ -2468,6 +2760,8 @@ impl Smart {
             _ => true,
         } || p.air_war > 0;
         self.update_intel(&mut v);
+        self.intel_update(&v);
+        self.need_update(&v);
         if p.air_war > 0 {
             self.air_war_gate(&v);
         }
@@ -2475,8 +2769,13 @@ impl Smart {
         if Self::strat_on(&p) {
             self.strat_intel(&v);
         }
+        if self.stall_on() {
+            let other = self.strat_energy(&v);
+            self.stall_note(&v, other);
+        }
         self.compute_wants(&mut v);
         self.field_wants(&mut v);
+        self.need_note(&v);
         self.assign_tasks(&v);
         let bt = self.base_threat(&v);
         if Self::strat_on(&p) {
@@ -2493,6 +2792,8 @@ impl Smart {
             p.team_share = on;
         }
         self.share.plan(w, self.army, &p, &mut out);
+        // Phase 255: pause what returns least while the requests run short; resume in reverse.
+        self.plan_stall(&v, &mut out);
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
         self.plan_salvage(&v, &mut out);
@@ -2510,6 +2811,7 @@ impl Smart {
         }
         self.plan_engineers(&mut v, &mut out);
         self.plan_mex_upgrades(&v, &mut out);
+        self.plan_intel_upgrades(&v, &mut out);
         self.plan_air_naval(&v, &bt, &mut out);
         self.plan_raids(&v, &mut out);
         self.plan_drops(&v, &mut out);
@@ -2595,12 +2897,15 @@ impl Smart {
             inc_e: a.income_energy,
             dem_m: 0,
             dem_e: 0,
+            pow_m: 0,
+            pow_e: 0,
             acu: None,
             engineers: Vec::new(),
             factories: Vec::new(),
             mexes: Vec::new(),
             combat: Vec::new(),
             silos: Vec::new(),
+            scouts: Vec::new(),
             have: [0; ROLES],
             planned: [0; ROLES],
             contacts: Vec::new(),
@@ -2626,6 +2931,17 @@ impl Smart {
                     Role::Factory | Role::AirFactory | Role::NavalFactory => v.factories.push(u),
                     Role::Extractor => v.mexes.push(u),
                     Role::MissileSilo => v.silos.push(u),
+                    Role::Mobile
+                        if p.intel > 0
+                            && self.real_land_scouts()
+                            && u.domain != NavDomain::Air
+                            && cat.get(&u.type_id).is_some_and(|t| intel::scout_kind(t) == Some(false)) =>
+                    {
+                        v.scouts.push(u);
+                        if !u.weapons.is_empty() {
+                            v.combat.push(u);
+                        }
+                    }
                     Role::Mobile | Role::Experimental if !u.weapons.is_empty() => v.combat.push(u),
                     _ => {}
                 }
@@ -2633,6 +2949,10 @@ impl Smart {
                     let (m, e) = j.project.cost_per_step();
                     v.dem_m += m;
                     v.dem_e += e;
+                    if power_of(w, &j.unit_type).is_some() {
+                        v.pow_m += m;
+                        v.pow_e += e;
+                    }
                     if u.role.is_builder()
                         && let Some(r) = role_of(w, &j.unit_type)
                     {
@@ -2680,6 +3000,28 @@ impl Smart {
                     }
                 }
             }
+        }
+        // Phase 206: an armed scout type can be a faction's line unit too (the Seraphim
+        // Selen): unarmed scouts always scout, armed ones only those already scouting and,
+        // up to the level's scout count, new ones without a task; the rest fight.
+        if p.intel > 0 {
+            let cap = intel::land_scouts_for(&v);
+            let mut n =
+                v.scouts.iter().filter(|u| u.weapons.is_empty() || self.tasks.get(&u.id) == Some(&Task::Scout)).count();
+            v.scouts.retain(|u| {
+                if u.weapons.is_empty() {
+                    return true;
+                }
+                match self.tasks.get(&u.id) {
+                    Some(Task::Scout) => true,
+                    Some(_) => false,
+                    None if n < cap => {
+                        n += 1;
+                        true
+                    }
+                    None => false,
+                }
+            });
         }
         // Orders issued but not yet applied (lockstep input delay).
         for (id, job) in &self.jobs {
@@ -2767,7 +3109,13 @@ impl Smart {
                     v.contacts.push(c);
                 }
                 // Phase 124: spore clouds are radar-transparent.
-                VIS_RADAR if !w.in_spore_cloud(u) => tm.add_blip(p),
+                VIS_RADAR if !w.in_spore_cloud(u) => {
+                    tm.add_blip(p);
+                    // Phase 206: unidentified contacts become places to see.
+                    if v.p.intel > 0 && self.intel.blips.len() < 64 {
+                        self.intel.blips.push(p);
+                    }
+                }
                 _ => {}
             }
         }
@@ -3105,7 +3453,15 @@ impl Smart {
         } else {
             v.dem_e
         } + self.strat_energy(v);
-        let target = (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
+        // Phase 255: with the stall layer the target comes from the army's own requests (their
+        // fading peak, and the energy its spending asks per mass at the mass income) instead
+        // of the profile's margin and ratio.
+        let stall = self.stall_on();
+        let target = if stall {
+            self.stall_energy_target()
+        } else {
+            (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio)
+        };
         v.e_target = target;
         let deficit = target - v.inc_e - planned_out;
         let full = v.energy_cap > 0 && v.energy * 10 >= v.energy_cap * 9;
@@ -3116,7 +3472,9 @@ impl Smart {
         if pg == 0 && v.energy * 10 < v.energy_cap && v.inc_e < dem_e && planned_out == 0 {
             pg = 1;
         }
-        want.pgens = pg.min(p.max_pgen_batch);
+        // Phase 255: no batch cap with the stall layer (generators the stall pauses when
+        // others return more).
+        want.pgens = if stall { pg } else { pg.min(p.max_pgen_batch) };
         want.power_tier = if p.power_tech { self.power_tier(v) } else { 1 };
         // Phase 196: an energy emergency always wants power, even with a big generator
         // under construction (it crawls while the army stalls; `power_job` decides
@@ -3128,14 +3486,19 @@ impl Smart {
         }
 
         let lands = v.count(Role::Factory);
+        // Phase 250: factories and the static answers follow the need model's split.
+        let need = self.needs.on;
         want.land = ((1 + inc / p.fac_per_income.max(1)) as u32).clamp(1, p.max_land_fac as u32);
-        if v.mass_float() && lands >= want.land {
+        if need {
+            self.need_wants(v, &mut want);
+        } else if v.mass_float() && lands >= want.land {
             // Phase 155: a persistent float buys up to two factories past the profile
             // cap (the coach's own advice for mass overflow) instead of overflowing.
             let cap = (p.max_land_fac as u32) + if p.react { 2 } else { 0 };
             want.land = (lands + 1).min(cap);
         }
-        if p.air_war > 0 {
+        if need {
+        } else if p.air_war > 0 {
             // Phase 205: air factories by the share of income, once the land army can hold
             // its first wave (an enemy air force opens it at once).
             if p.air && has(w, &f.air_factory) && lands >= 1 {
@@ -3144,7 +3507,7 @@ impl Smart {
         } else if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
             want.air = 1 + u32::from(p.micro && inc >= 45);
         }
-        if p.naval && self.naval_home.is_some() && has(w, &f.naval_factory) && inc >= 10 && lands >= 2 {
+        if !need && p.naval && self.naval_home.is_some() && has(w, &f.naval_factory) && inc >= 10 && lands >= 2 {
             want.naval = 1 + u32::from(p.micro && inc >= 30);
         }
         if p.air_focus && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 6 {
@@ -3152,7 +3515,7 @@ impl Smart {
         }
         // Phase 52 map awareness: when no enemy base is reachable by land (island maps),
         // scale air / naval production with income.
-        if self.island(v) {
+        if !need && self.island(v) {
             if p.air && has(w, &f.air_factory) && lands >= 1 {
                 want.air = (2 + (inc / 30) as u32).min(5);
             }
@@ -3161,13 +3524,27 @@ impl Smart {
             }
         }
         // Phase 80: a navy only where a sea lane reaches the enemy; air scales on island maps.
-        if p.navy {
+        if p.navy && !need {
             self.navy_wants(v, &mut want);
         }
-        if self.air.on && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
+        if self.script == Some(Script::Navy)
+            && self.script_level != Some(0)
+            && self.naval_home.is_some()
+            && has(w, &f.naval_factory)
+            && lands >= 1
+        {
+            // Phase 250 `ai-tune respond`: a level sets how many yards (level + level per
+            // 12 mass/s, at most 1 + 2 per level).
+            let yards = match self.script_level.map(|l| i64::from(l).max(1)) {
+                None => (1 + inc / 12).min(5),
+                Some(l) => (l + inc * l / 12).min(1 + 2 * l),
+            };
+            want.naval = want.naval.max(yards as u32);
+        }
+        if !need && self.air.on && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
             want.air = want.air.max((2 + (inc / 30) as u32).min(4));
         }
-        if has(w, &f.point_defense) {
+        if !need && has(w, &f.point_defense) {
             let attacked = self.base_hit_tick > 0 && v.tick < self.base_hit_tick + 1_500;
             let base_inc = if p.pd_income > 0 {
                 p.pd_income
@@ -3187,7 +3564,7 @@ impl Smart {
                 want.pd = (want.pd + 2 + (inc / 20) as u32).min(10);
             }
         }
-        if has(w, &f.anti_air) && self.enemy_air_seen > 0 && inc >= 3 {
+        if !need && has(w, &f.anti_air) && self.enemy_air_seen > 0 && inc >= 3 {
             want.aa = (1 + self.enemy_air_seen as u32 / 250).min(if p.tech { 5 } else { 1 });
         }
         if p.tech && inc >= 6 && has(w, &f.radar) {
@@ -3216,18 +3593,28 @@ impl Smart {
         if p.react && v.mass_float() && has(w, &f.mass_storage) {
             want.mstor = want.mstor.max((v.count(Role::MassStorage) + 2).min(12));
         }
-        if p.turtle && inc >= 15 && has(w, &f.shield) {
+        if need {
+        } else if p.turtle && inc >= 15 && has(w, &f.shield) {
             want.shield = 1 + u32::from(inc >= 35);
         } else if p.tech && inc >= 30 && has(w, &f.shield) {
             want.shield = 1 + u32::from(inc >= 60);
         }
         // Phase 155: shields also answer what was actually seen — enemy artillery worth
         // countering (`Ai.ReactArty` trigger) or a real air force — instead of income alone.
-        if p.react && inc >= 20 && has(w, &f.shield) && (self.enemy_arty_dps >= 25 || self.enemy_air_seen > 300) {
+        if !need
+            && p.react
+            && inc >= 20
+            && has(w, &f.shield)
+            && (self.enemy_arty_dps >= 25 || self.enemy_air_seen > 300)
+        {
             want.shield = want.shield.max(1 + u32::from(inc >= 50));
         }
         if p.micro && p.tech && inc >= 35 && has(w, &f.tac_missile) {
             want.tml = 1;
+        }
+        // Phase 206b scripted opponents (measurements only).
+        if self.script == Some(Script::Tml) && inc >= 12 && has(w, &f.tac_missile) {
+            want.tml = (1 + inc / 15).min(5) as u32;
         }
         // Phase 30: one staging platform (two with a big air force) once aircraft fly.
         let aircraft =
@@ -3266,6 +3653,41 @@ impl Smart {
             }
         }
         v.want = want;
+        // Phase 206: answers to what the scouts saw.
+        self.intel_wants(v);
+        self.script_wants(v);
+    }
+
+    /// Phase 250: the scripted opponent never builds anti-air (`aa` at level 0).
+    fn script_no_aa(&self) -> bool {
+        self.script == Some(Script::Aa) && self.script_level == Some(0)
+    }
+
+    /// Phase 250: the scripted opponents' fixed wants by strength (measurements only).
+    fn script_wants(&self, v: &mut View) {
+        let Some(sc) = self.script else { return };
+        let (w, f, p) = (v.w, v.f, v.p);
+        let inc = v.inc_m_s();
+        let lands = v.count(Role::Factory);
+        let lvl = self.script_level.map(i64::from);
+        match (sc, lvl) {
+            (Script::Aa, Some(0)) => v.want.aa = 0,
+            (Script::Aa, l) => {
+                let l = l.unwrap_or(2);
+                if has(w, &f.anti_air) && inc >= 3 {
+                    v.want.aa = v.want.aa.max((2 * l + inc * l / 15) as u32);
+                }
+            }
+            (Script::Turtle, Some(0)) => v.want.pd = 0,
+            (Script::Navy, Some(0)) => v.want.naval = 0,
+            (Script::Turtle, Some(l)) if has(w, &f.point_defense) && inc >= 3 => {
+                v.want.pd = v.want.pd.max((2 * l + inc * l / 15).min(8 * l) as u32);
+            }
+            (Script::Air, Some(l)) if p.air && has(w, &f.air_factory) && lands >= 1 => {
+                v.want.air = v.want.air.max((l + inc * l / 20).min(2 + 2 * l) as u32);
+            }
+            _ => {}
+        }
     }
 
     fn assign_tasks(&mut self, v: &View) {
@@ -3314,7 +3736,11 @@ impl Smart {
                 Task::Naval
             } else if u.role == Role::Experimental {
                 Task::Army
+            } else if p.intel > 0 && v.scouts.iter().any(|s| s.id == u.id) {
+                // Phase 206: real scouts scout; combat units fight.
+                Task::Scout
             } else if p.scouting
+                && (p.intel == 0 || !self.real_land_scouts())
                 && n[slot(Task::Scout)] == 0
                 && fast_land
                 && v.tick >= self.scout_lost_tick + if p.micro { 900 } else { 1_800 }
@@ -3852,11 +4278,12 @@ impl Smart {
     /// may start (FA: a T1 engineer does not place a T2 shield). 0 when nothing waits.
     fn job_tier_needed(&self, v: &View) -> u8 {
         let (w, f) = (v.w, v.f);
-        if v.want.shield + v.want.tml + v.want.exp + v.want.staging + v.want.radar == 0 {
+        if v.want.shield + v.want.tml + v.want.exp + v.want.staging + v.want.radar + v.want.tmd == 0 {
             return 0;
         }
         let staging = if v.want.staging > 0 { staging_type(w, f).unwrap_or_default() } else { String::new() };
-        let rows: [(Role, &String, u32); 5] = [
+        let rows: [(Role, &String, u32); 6] = [
+            (Role::MissileDefense, &f.tac_defense, v.want.tmd),
             (Role::Shield, &f.shield, v.want.shield),
             (Role::MissileSilo, &f.tac_missile, v.want.tml),
             (Role::Experimental, &f.experimental, v.want.exp),
@@ -4363,7 +4790,10 @@ impl Smart {
         // expansion, also in a mass stall (it waited behind every free extractor and every
         // stall until 11-13 minutes; the hard AIs stall most of the opening). Not for a
         // light air war (normal): its air factory keeps its place in the build order.
-        if v.p.air_war >= air::AIR_WAR_FULL
+        // Phase 250: with the need model the weight set says whether the first air factory
+        // jumps the queue (`air_first`).
+        let jump = if self.needs.on { self.needs.w.air_first > 0 } else { v.p.air_war >= air::AIR_WAR_FULL };
+        if jump
             && v.want.air > 0
             && v.count(Role::AirFactory) == 0
             && builder_may_build(w, f, b, &f.air_factory)
@@ -4383,7 +4813,12 @@ impl Smart {
             && !self.field_faction(w)
             && v.count(Role::Factory) < v.want.land
             && v.count(Role::Extractor) >= 6
-            && !(v.p.stall_expand && v.mass_stall());
+            && !(v.p.stall_expand && v.mass_stall())
+            // Phase 255b: with the stall layer, only while what stands cannot spend the
+            // income (more factories on an army that already asks for more than it earns are
+            // paused; the extractor is not: hard held 13 extractors against normal's 16 on
+            // SCMP_016 at 5 min, six factories against three).
+            && (!self.stall_on() || v.dem_m < v.inc_m || v.mass_float());
         if !fac_short && let Some(job) = self.mex_job(v, bp, is_acu) {
             return Some(job);
         }
@@ -4404,7 +4839,7 @@ impl Smart {
         };
         let pg_anchor = self.pgen_anchor(v);
         let staging_ty = staging_type(w, f).unwrap_or_default();
-        let wants: [WantRow; 12] = [
+        let mut wants: [WantRow; 13] = [
             (Role::Factory, &f.factory, v.want.land, Some(v.start), 14),
             (Role::AntiAir, &f.anti_air, v.want.aa, Some(v.start), 10),
             (Role::PointDefense, &f.point_defense, v.want.pd, Some(pd_anchor), 8),
@@ -4415,9 +4850,21 @@ impl Smart {
             (Role::Shield, &f.shield, v.want.shield, Some(v.start), 10),
             (Role::MassStorage, &f.mass_storage, v.want.mstor, Some(v.start), 10),
             (Role::MissileSilo, &f.tac_missile, v.want.tml, Some(v.start), 12),
+            (Role::MissileDefense, &f.tac_defense, v.want.tmd, Some(v.start), 10),
             (Role::Experimental, &f.experimental, v.want.exp, Some(v.start), 14),
             (Role::AirStaging, &staging_ty, v.want.staging, Some(v.start), 14),
         ];
+        // Phase 250: with the need model the factory kinds take turns by how far each stands
+        // from its want (a fixed order let the land and air wants starve the naval yards).
+        // The levelled scripted opponents of `ai-tune respond` too, so their levels tell.
+        if self.needs.on || self.script_level.is_some() {
+            let slots = [0usize, 3, 4];
+            let mut rows: Vec<WantRow> = slots.iter().map(|&i| wants[i]).collect();
+            rows.sort_by_key(|r| if r.2 == 0 { i64::MAX } else { v.count(r.0) as i64 * 1_000 / i64::from(r.2) });
+            for (i, r) in slots.into_iter().zip(rows) {
+                wants[i] = r;
+            }
+        }
         for (role, ty, want, anchor, ring) in wants {
             let Some(anchor) = anchor else { continue };
             if want == 0 || v.count(role) >= want || !has(w, ty) {
@@ -4893,6 +5340,23 @@ impl Smart {
     }
 
     fn land_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
+        // Phase 206b: the scripted artillery opponent fills three quarters of its army with
+        // artillery (Phase 250 `ai-tune respond`: a quarter per level).
+        if self.script == Some(Script::Arty) && self.rand() % 4 >= 4 - self.script_level.map_or(3, u64::from).min(4) {
+            let arty: Vec<(String, u32)> = producible(v.w, v.f, fac, &[])
+                .into_iter()
+                .filter(|t| {
+                    t.role == Role::Mobile
+                        && matches!(t.domain, NavDomain::Land | NavDomain::Amphibious)
+                        && t.tier <= fac.tier
+                        && is_artillery(t)
+                })
+                .map(|t| (t.id.clone(), 1 + u32::from(t.tier)))
+                .collect();
+            if let Some(id) = self.weighted(&arty) {
+                return Some(id);
+            }
+        }
         // Phase 199: the fortress mixes mobile shields / anti-air / artillery into its army.
         if self.fort.is_some()
             && let Some(id) = self.fort_support_pick(v, fac)
@@ -5001,6 +5465,70 @@ impl Smart {
                 cands.push((id, t));
             }
         }
+        // Phase 250 scripted anti-air: none at level 0, a share of the production by level.
+        if self.script == Some(Script::Aa) {
+            let l = u64::from(self.script_level.unwrap_or(2));
+            if l == 0 {
+                cands.retain(|(_, t)| kind_of(t) != Kind::AntiAir);
+            } else if self.rand() % 6 < l {
+                let aa: Vec<(String, u32)> = producible(v.w, f, fac, &[])
+                    .into_iter()
+                    .filter(|t| {
+                        t.role == Role::Mobile
+                            && matches!(t.domain, NavDomain::Land | NavDomain::Amphibious)
+                            && t.tier <= fac.tier
+                            && kind_of(t) == Kind::AntiAir
+                    })
+                    .map(|t| (t.id.clone(), 1 + u32::from(t.tier)))
+                    .collect();
+                if let Some(id) = self.weighted(&aa) {
+                    return Some(id);
+                }
+            }
+        }
+        // Phase 250: the need model picks the arm (line, artillery, anti-air) furthest below
+        // its share of the army, from the factory's whole roster; the unit within the arm
+        // is picked as before.
+        let need_arm = if self.needs.on && !self.water_locked(v) {
+            for t in producible(v.w, f, fac, &[]) {
+                if t.role == Role::Mobile
+                    && matches!(t.domain, NavDomain::Land | NavDomain::Amphibious)
+                    && t.tier <= fac.tier
+                    && matches!(needs::arm_of(t), Some(needs::SIEGE | needs::AA))
+                    && !cands.iter().any(|(id, _)| **id == t.id)
+                {
+                    cands.push((&t.id, t));
+                }
+            }
+            let have: Vec<usize> = cands.iter().filter_map(|(_, t)| needs::arm_of(t)).collect();
+            let arms: Vec<usize> =
+                [needs::LAND, needs::SIEGE, needs::AA].into_iter().filter(|a| have.contains(a)).collect();
+            // A land factory never waits for other arms (it holds the ground and makes the
+            // engineers): with none of its arms short it builds for the one least over.
+            let mut short = self.need_arms_short(v, &arms);
+            // Phase 251: with none of its arms short the land factory gives way while another
+            // arm a standing producer serves is short (air or navy leads), and while an own
+            // experimental is being built, unless the mass floats.
+            if short.is_empty() && self.land_gives_way(v) {
+                return None;
+            }
+            if short.is_empty() {
+                let inc = v.inc_m_s();
+                short = arms
+                    .iter()
+                    .map(|&a| (a, self.needs.deficit(a, inc)))
+                    .max_by_key(|x| (x.1, std::cmp::Reverse(x.0)))
+                    .map(|(a, _)| vec![(a, 1)])
+                    .unwrap_or_default();
+            }
+            let arm = self.needs.pick(&short);
+            if let Some(a) = arm {
+                cands.retain(|(_, t)| needs::arm_of(t) == Some(a));
+            }
+            arm
+        } else {
+            None
+        };
         if cands.is_empty() {
             return None;
         }
@@ -5013,18 +5541,27 @@ impl Smart {
         let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= self.nemesis_raid_start(v.p);
         let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
         let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
+        let turtle = self.fort.as_ref().is_some_and(|f| f.turtle);
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
                 let k = kind_of(t);
                 let mut wgt: u32 = match k {
                     Kind::Line if t.tier == top => 45,
+                    // Phase 206b: the turtle retires its T1 line units once T3 stands (they
+                    // were a fifth of its T3-era production).
+                    Kind::Line if turtle && t.tier + 1 < top => 4,
                     Kind::Line => 20,
                     Kind::Artillery => 16,
+                    Kind::Fast if turtle && top >= 2 => 2,
                     Kind::Fast => 8,
                     Kind::AntiAir => 0,
                 };
-                if k == Kind::Artillery && self.enemy_def_seen > 250 {
+                // Phase 206b: the turtle keeps its T1 artillery at the normal weight (the
+                // Seraphim Fortress lost to easy without it) but skips the bonus once enemy
+                // defences are seen; its siege comes from the support share instead, which
+                // follows the defences it has seen (`fort_support_pick`).
+                if k == Kind::Artillery && self.enemy_def_seen > 250 && !turtle && need_arm.is_none() {
                     wgt += 30;
                 }
                 // Phase 134 (Nemesis only): a predicted land-heavy composition
@@ -5059,7 +5596,11 @@ impl Smart {
                 // factions keep exactly their Phase 127 tuning (their own curve above
                 // plus any `Ai.React` build weights); the generic curve must not
                 // stack on top of it.
-                if v.p.react && k == Kind::Artillery && counter.is_none() && !react_build.iter().any(|(x, _)| x == *id)
+                if v.p.react
+                    && need_arm.is_none()
+                    && k == Kind::Artillery
+                    && counter.is_none()
+                    && !react_build.iter().any(|(x, _)| x == *id)
                 {
                     let curve = v.f.def.as_ref().and_then(|d| d.react_ai).unwrap_or(crate::faction::ReactAi::DEFAULT);
                     wgt += curve.arty_weight_at(self.enemy_arty_dps);
@@ -5067,12 +5608,20 @@ impl Smart {
                 if k == Kind::Fast && raid_short {
                     wgt += 40;
                 }
-                if self.enemy_air_seen > 0 && t.weapons.iter().any(|w| w.anti_air) {
+                if need_arm.is_none()
+                    && self.enemy_air_seen > 0
+                    && t.weapons.iter().any(|w| w.anti_air)
+                    && !self.script_no_aa()
+                {
                     wgt += 40;
                 }
                 // Phase 81: anti-air for experimental escorts.
                 if escort_aa_short && k == Kind::AntiAir {
                     wgt += 30;
+                }
+                // Phase 250: within an arm every candidate has a chance (anti-air had none).
+                if need_arm.is_some() {
+                    wgt = wgt.max(1);
                 }
                 ((*id).clone(), wgt)
             })
@@ -5119,9 +5668,38 @@ impl Smart {
         None
     }
 
+    /// Phase 251: whether a land factory with none of its arms short waits: not while the
+    /// mass floats; yes while air or navy leads (its share of the split above the land
+    /// army's) and is short of it with a factory standing for it, or while an own
+    /// experimental is under construction (it is the land arm's sink). (Giving way to any
+    /// short arm cost hard 8 points on SCMP_009 against its pre-change self.)
+    fn land_gives_way(&self, v: &View) -> bool {
+        if !self.needs.on || self.pre251 || self.pre255 || v.mass_float() {
+            return false;
+        }
+        let inc = v.inc_m_s();
+        let land = self.needs.share[needs::LAND] + self.needs.share[needs::SIEGE];
+        let other = [needs::AIR, needs::NAVY]
+            .into_iter()
+            .any(|a| self.needs.share[a] > land && self.needs.can_serve(a) && self.needs.deficit(a, inc) > 0);
+        other
+            || v.w.units().any(|u| {
+                u.army == self.army
+                    && u.alive
+                    && u.build
+                        .as_ref()
+                        .is_some_and(|b| v.w.catalog().get(&b.unit_type).is_some_and(|t| t.role == Role::Experimental))
+            })
+    }
+
     fn naval_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
         let navy = self.tasks.values().filter(|t| **t == Task::Naval).count();
-        if navy >= 16 {
+        // Phase 250: with the need model the navy arm's share decides, not a cap.
+        if self.needs.on {
+            if !self.need_navy_short(v) {
+                return None;
+            }
+        } else if navy >= 16 {
             return None;
         }
         let cat = v.w.catalog();
@@ -5196,13 +5774,18 @@ impl Smart {
         // sinks the income that should build the T3 engineers and the experimental.
         let frontier_only = !(maxed || v.mass_float() || wl);
         let reserve = self.tech_reserve(v);
+        let stall = self.stall_on();
+        // Phase 251: air factory tiers follow the air arms' budget, not income gates.
+        let air_by_need = self.needs.on && !self.pre251 && !self.pre255;
         let mut cands: Vec<&&Unit> = v
             .factories
             .iter()
-            .filter(|f| reserve || (is_idle(f) && f.production.is_empty()))
+            // Phase 255: a factory the stall layer paused counts as free for its upgrade.
+            .filter(|f| reserve || (is_idle(f) && f.production.is_empty()) || (stall && f.build_paused))
             .filter(|f| match (f.role, f.tier) {
                 (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
                 (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
+                (Role::AirFactory, 1 | 2) if air_by_need => self.need_air_tier_up(v, f),
                 (Role::AirFactory, 1) => {
                     (p.micro && inc >= 30)
                         || (p.air_war > 0 && inc >= p.fac_t2_income + 10 && lands.iter().any(|l| l.tier >= 2))
@@ -5271,6 +5854,7 @@ impl Smart {
         let mut power_short = self.power_engineers_short(v);
         let (mut job_short, job_tier) = self.job_engineers_short(v);
         let top_land = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.tier).max().unwrap_or(1);
+        let at_cap = v.w.at_unit_cap(self.army);
         let mut facs = v.factories.clone();
         if p.busy_fac > 0 {
             // Phase 82: only the oldest `busy_fac` factories take new orders.
@@ -5289,6 +5873,23 @@ impl Smart {
                 };
                 out.push(Command::Rally { factory: fac.id, x: r.0, y: r.1 });
             }
+            // Phase 255: a factory the stall layer paused leaves its unit for its upgrade.
+            if !upg
+                && fac.build_paused
+                && let Some((uid, ty)) = &upgrade
+                && *uid == fac.id
+                && !self.recent(fac.id, tick, p.reorder)
+            {
+                if out.push(Command::Stop { units: vec![fac.id] })
+                    && out.push(Command::SetBuildPaused { units: vec![fac.id], paused: false })
+                    && out.push(Command::Upgrade { unit: fac.id, target_type: ty.clone() })
+                {
+                    self.mark(&[fac.id], tick);
+                    self.upgrade_reserve = None;
+                    self.stall.paused.retain(|x| *x != fac.id);
+                }
+                continue;
+            }
             if upg || !fac.production.is_empty() || fac.build.is_some() || !fac.orders.is_empty() {
                 continue;
             }
@@ -5302,6 +5903,11 @@ impl Smart {
                     self.mark(&[fac.id], tick);
                     self.upgrade_reserve = None;
                 }
+                continue;
+            }
+            // Phase 206: at the unit cap the sim refuses every production order, so send
+            // none (on water maps a capped army sent one per factory per reorder window).
+            if at_cap {
                 continue;
             }
             // Phase 155 stall discipline, production side: while mass-stalled with an
@@ -5330,6 +5936,9 @@ impl Smart {
                                 is_eng = true;
                                 Self::engineer_for(v, fac.tier)
                             }
+                            FactoryStep::Scout if p.intel > 0 => {
+                                self.land_scout_type(v, fac).or_else(|| Self::scout_type(v))
+                            }
                             FactoryStep::Scout => Self::scout_type(v),
                             FactoryStep::Line => self.land_choice(v, fac),
                         }
@@ -5351,6 +5960,9 @@ impl Smart {
                     } else if eng_total < v.want.eng && eng_now < p.eng_parallel {
                         is_eng = true;
                         Self::engineer_for(v, fac.tier)
+                    } else if let Some(s) = self.land_scout_due(v, fac) {
+                        // Phase 206: scouts kept up and replaced.
+                        Some(s)
                     } else if let Some(h) = self.salvage_factory_choice(v) {
                         // Phase 125: salvage factions keep their haulers up with the salvagers.
                         Some(h)
@@ -5385,6 +5997,10 @@ impl Smart {
     }
 
     fn plan_mex_upgrades(&mut self, v: &View, out: &mut Out) {
+        if self.stall_on() {
+            self.plan_mex_upgrades_by_payback(v, out);
+            return;
+        }
         let p = v.p;
         let inc = v.inc_m_s();
         if inc < p.mex_upgrade_income || !out.room() {
@@ -5447,12 +6063,14 @@ impl Smart {
                 self.mark(&flee, tick);
             }
         }
+        // Phase 255b: builders stuck on the way to a site they have not started drop it.
+        self.stall_unstick(v, out);
         let mut assist: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
         let mut reclaimed = false;
         // Phase 204: lone T1 generators to reclaim once T2 / T3 power carries the drain.
         let lone = if p.power_site { self.lone_pgens(v) } else { Vec::new() };
         for e in engs {
-            if self.lent.contains_key(&e.id) {
+            if self.lent.contains_key(&e.id) || self.stall_benched(e.id) {
                 continue;
             }
             // Phase 199: the fortress crew takes its orders from the fortress layer.
@@ -5496,7 +6114,9 @@ impl Smart {
                 }
                 continue;
             }
-            if !(idle || assisting) || self.recent(e.id, tick, if idle { p.reorder } else { 300 }) {
+            // Phase 255: an engineer assisting a paused project moves at once.
+            let on_paused = assisting && self.assists_paused(v, e);
+            if !(idle || assisting) || (!on_paused && self.recent(e.id, tick, if idle { p.reorder } else { 300 })) {
                 continue;
             }
             if idle && !self.idle_ready(e.id, tick, p.idle_delay) {
@@ -5509,7 +6129,17 @@ impl Smart {
                 }
                 continue;
             }
-            match self.pick_job(v, e, false) {
+            let job = self.pick_job(v, e, false);
+            // Phase 255: in a stall an engineer with nothing to start, or only something to
+            // assist, assists what brings the short resource forward most.
+            let job = match job {
+                None | Some(Work::Assist(_)) => {
+                    let rate = v.w.catalog().get(&e.type_id).map(|t| t.build_rate).unwrap_or(0);
+                    self.stall_assist_target(v, pos(e), rate).filter(|t| *t != e.id).map(Work::Assist).or(job)
+                }
+                j => j,
+            };
+            match job {
                 Some(Work::Build(items)) => self.issue_builds(v, e.id, items, out),
                 Some(Work::Reclaim(wp)) => {
                     if out.push(Command::Reclaim { units: vec![e.id], x: wp.0, y: wp.1, queue: false }) {
@@ -6224,6 +6854,10 @@ impl Smart {
         if !v.p.scouting {
             return;
         }
+        if v.p.intel > 0 && self.real_land_scouts() {
+            self.plan_intel_scouts(v, out);
+            return;
+        }
         let scouts = self.task_units(v, Task::Scout);
         if scouts.is_empty() {
             return;
@@ -6714,6 +7348,36 @@ mod tests {
         assert!(a1 * 2 < a0, "army came to defend the alert ({a0} -> {a1})");
     }
 
+    /// Phase 206b: scripted opponents parse and commit their profile to one plan.
+    #[test]
+    fn scripted_opponents_commit_to_one_plan() {
+        for sc in Script::ALL {
+            assert_eq!(Script::parse(sc.name()).unwrap(), sc);
+        }
+        assert!(Script::parse("bogus").is_err());
+        let hard = Profile::of(Difficulty::Hard);
+        assert!(Script::Air.apply(hard).air_focus);
+        assert!(!Script::Land.apply(hard).air);
+        assert!(Script::Arty.apply(hard).arty);
+        assert!(Script::Turtle.apply(hard).turtle);
+        assert!(Script::Navy.apply(hard).max_naval_fac > hard.max_naval_fac);
+        assert_eq!(ScriptedAi::with_script(1, Script::Tml).difficulty, Difficulty::Hard);
+        // Phase 250: scripted opponents never split by need, at any strength.
+        assert_eq!(Script::parse("aa").unwrap(), Script::Aa);
+        for sc in Script::ALL {
+            for l in [None, Some(0), Some(1), Some(3)] {
+                assert_eq!(sc.apply_level(hard, l).need, 0, "{} {l:?}", sc.name());
+            }
+        }
+        assert!(
+            Script::Land.apply_level(hard, Some(3)).max_land_fac > Script::Land.apply_level(hard, Some(1)).max_land_fac
+        );
+        assert!(
+            Script::Navy.apply_level(hard, Some(3)).max_naval_fac
+                > Script::Navy.apply_level(hard, Some(1)).max_naval_fac
+        );
+    }
+
     #[test]
     fn personalities_shape_the_profile() {
         let base = Profile::of(Difficulty::Normal);
@@ -6817,7 +7481,10 @@ mod tests {
         assert!(e.sloppy_opening && !n.sloppy_opening);
         // Phase 204: the menu's normal gained the power siting and tiers; the adaptive base
         // keeps the plain normal.
-        assert_eq!(Profile::of(Difficulty::Adaptive), Profile { power_site: false, power_t1_cap: 0, air_war: 0, ..n });
+        assert_eq!(
+            Profile::of(Difficulty::Adaptive),
+            Profile { power_site: false, power_t1_cap: 0, air_war: 0, intel: 0, need: 0, ..n }
+        );
     }
 
     #[test]
@@ -6886,8 +7553,9 @@ mod tests {
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
         // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
         // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-        // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need).
-        assert_eq!(Profile::KNOBS.len(), 79);
+        // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need),
+        // +1 in Phase 206 (intel), +1 in Phase 250 (need).
+        assert_eq!(Profile::KNOBS.len(), 81);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -6934,8 +7602,9 @@ mod tests {
             assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
             // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
             // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
-            // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need).
-            assert_eq!(Profile::KNOBS.len(), 79);
+            // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need),
+            // +1 in Phase 206 (intel), +1 in Phase 250 (need).
+            assert_eq!(Profile::KNOBS.len(), 81);
         }
         let normal = Profile::of(Difficulty::Normal);
         assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
@@ -6973,6 +7642,44 @@ mod tests {
         }
         assert_eq!(adaptive::floor().air_war, 0, "adaptive floor stays frozen");
         assert_eq!(hard.before_phase205(), Profile { air_war: 0, ..hard });
+        // Phase 206: scouting and reactions scale from normal (1) through hard (2) to the
+        // Fortress (3); easy, the benchmarks, stand-ins and the adaptive floor keep the old intel.
+        assert_eq!((normal.intel, hard.intel, Profile::of(Difficulty::Fortress).intel), (1, 2, 3));
+        assert!(Profile::of(Difficulty::Nemesis).intel > 0, "nemesis scouts");
+        for d in [
+            Difficulty::Easy,
+            Difficulty::Hard19,
+            Difficulty::Hard52,
+            Difficulty::StandinWeak,
+            Difficulty::StandinStrong,
+        ] {
+            assert_eq!(Profile::of(d).intel, 0, "{d}: no Phase 206 intel");
+        }
+        assert_eq!(adaptive::floor().intel, 0, "adaptive floor stays frozen");
+        assert_eq!(hard.before_phase206(), Profile { intel: 0, ..hard });
+        // Phase 250: the need model splits the mass for normal (set 2), hard and Nemesis
+        // (set 1) and the Fortress (set 3); easy, the benchmarks, stand-ins and the adaptive
+        // floor keep the rules-45 production decisions.
+        assert_eq!((normal.need, hard.need, Profile::of(Difficulty::Fortress).need), (2, 1, 3));
+        assert_eq!(Profile::of(Difficulty::Nemesis).need, 1, "nemesis splits by need");
+        for d in [
+            Difficulty::Easy,
+            Difficulty::Hard19,
+            Difficulty::Hard52,
+            Difficulty::StandinWeak,
+            Difficulty::StandinStrong,
+        ] {
+            assert_eq!(Profile::of(d).need, 0, "{d}: no need model");
+        }
+        assert_eq!(adaptive::floor().need, 0, "adaptive floor stays frozen");
+        assert_eq!(hard.before_phase250(), Profile { need: 0, energy_margin: 110, energy_ratio: 5, ..hard });
+        assert_eq!(normal.before_phase250(), Profile { need: 0, ..normal });
+        let fortress = Profile::of(Difficulty::Fortress);
+        assert_eq!((fortress.energy_margin, fortress.energy_ratio), (110, 5), "the Fortress keeps its power margins");
+        assert_eq!(fortress.before_phase250(), Profile { need: 0, ..fortress });
+        for n in 1..=3 {
+            assert!(needs::weights(n).is_some(), "weight set {n} ships");
+        }
         let floor = adaptive::floor();
         assert!(!floor.react && !floor.tech_afford && !floor.stall_expand, "adaptive floor stays frozen");
     }
@@ -7319,8 +8026,10 @@ mod tests {
         assert_eq!(probe(54_000, 30_000, true), vec![lone_pos], "only the lone generator, not the factory's");
         // The T2 generator alone does not carry a 52 000 drain.
         assert!(probe(60_000, 52_000, true).is_empty(), "T2 / T3 power must carry the drain");
-        // Income just at the target: a reclaim would open a new shortfall.
-        assert!(probe(35_000, 30_000, true).is_empty(), "never below the energy target");
+        // Income just at the target (drain × hard's margin): a reclaim would open a new
+        // shortfall. Phase 250 moved hard's margin from 110 to 100, so the income follows it.
+        let at = 30_000 * Profile::of(Difficulty::Hard).energy_margin / 100 + 2_000;
+        assert!(probe(at, 30_000, true).is_empty(), "never below the energy target");
 
         // Played: the hard AI with this army never stalls on energy while it reclaims.
         let mut ai = ScriptedAi::with_difficulty(0, Difficulty::Hard);

@@ -1670,6 +1670,119 @@ state = "open"
 note = ""
 
 [[item]]
+id = "p206-fortress-play"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Play one match against Fortress: does it scout (scout units around the map, again and again), does it react (anti-air once you fly, missile defence once you build a launcher), and is it a fortress (rings of defences, shields, firebase guns before its builders walk out)?"
+how = "Play a land map (e.g. SCMP_023) against Fortress for 25 minutes; fly a few aircraft at minute 10 and watch its scouts. Or look at the stills under /tmp/p206-stills if they still exist."
+scene = "map SCMP_023; armies uef cybran; skirmish; ai fortress"
+scratch = "/tmp/p206-stills/uef-fortress-vs-hard-base-25m.png"
+tool = "farust ai-tune intel"
+source = "Phase 206, owner reports 2026-12-13 (\"the fortress ai is really bad\") and 2026-12-14 (\"it needs much more scouts\")."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-exit-numbers"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Proposed exit numbers for scouting and reacting: scouts and map knowledge above the rules-42 level at 5 / 10 / 20 / 30 min; the first counter to enemy air within 90 s of its build for normal / hard and pre-built for Fortress; Fortress' counter to artillery, missiles and nukes pre-built; navy counter within 300 s; Fortress at least 50 % against its pre-change self with no map below 45 %. Accept them?"
+how = "No scene: see the before / after tables in the Phase 206 section (farust ai-tune intel)."
+scene = ""
+options = ["accept", "raise them", "lower them"]
+source = "Phase 206, open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-fortress-vs-normal"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Fortress now scouts, reacts and builds firebase guns, and beats its pre-change self (52.5 %), but it still loses to normal more often than hard does (58 % vs 72 % on fixed sides, 64.6 % vs 75.0 % with sides swapped), and it is 6 points weaker against hard in the level matrix. Keep it a defensive level, or tune it to attack more?"
+how = "No scene: see the re-measure of Phase 199's weak points in the Phase 206 section (farust fortress-report)."
+scene = ""
+options = ["keep it as it is", "tune it to attack more", "decide after playing it"]
+source = "Phase 206, open points for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-hard-cybran"
+phase = 206
+faction = "cybran"
+area = "ai"
+kind = "decision"
+look = "hard and Nemesis Cybran mirrors score about 30 % against their rules-42 selves (all other factions 44 to 71 %). The cause was not found. Accept for now, or make it a follow-up before release?"
+how = "No scene: see the evaluation table in the Phase 206 section (farust ai-tune eval hard pre206:hard)."
+scene = ""
+options = ["accept for now", "follow-up phase"]
+source = "Phase 206, open points for the owner (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-bloom-cocoon-band"
+phase = 206
+faction = "bloom"
+area = "ai"
+kind = "decision"
+look = "The band phase124.bloom_cocoon_samples_fa ([1, -]) now reads 0: its single cocoon came from one game (Bloom vs Seraphim) that Seraphim hard now wins earlier. Over 12 games the cocoon rate is unchanged (29 vs 30 samples). Re-pin it to 0 for rules 43, or widen the test to more seeds?"
+how = "No scene: a test decision. See Tests in the Phase 206 section."
+scene = ""
+options = ["re-pin to 0 for rules 43", "widen the test to more seeds", "fix the mutation planner first"]
+source = "Phase 206, open points for the owner (4)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-turtle-play"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Does Fortress now read as a turtle by minute 15-20: point defence and anti-air at the edge of its base first, walls, T2 defences, outposts only near home, anti-air soon after you fly, missile defence once you build a launcher, and a shield over its core later? Is its army no longer mostly artillery?"
+how = "Play a land map (e.g. SCMP_023) against Fortress for 25 minutes; fly a few aircraft at minute 8 and build a tactical launcher at minute 12. Compare with pre206b:fortress (the first pass) via farust fortress-report --mix if wanted."
+scene = "map SCMP_023; armies uef cybran; skirmish; ai fortress"
+tool = "farust fortress-report --mix"
+source = "Phase 206b, owner report 2026-12-14 (\"I don't see any fortress or turtle tactic ... artillery all the time\")."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-turtle-strength"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Every step towards a visible fortress cost Fortress win rate against the other AIs (their mobile artillery outranges T1 point defence). The light turtle on this branch is 7-11 points weaker in the level matrix than the first pass (easy 87.5 -> 81.2 %, normal 74.0 -> 63.0 %, hard 52.1 -> 44.8 %). A stronger turtle (core shields early, factory hold, no timer launch) won only 4-21 % of its games. Which one should Fortress be?"
+how = "No scene: see the Phase 206b part of the Phase 206 section (win-rate tables and the dropped-feature table)."
+scene = ""
+options = ["keep the light turtle", "back to the first pass (pre206b)", "the strong turtle, weaker but clearer", "decide after playing it"]
+source = "Phase 206b, open points for the owner (1)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p206-shared-artillery"
+phase = 206
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The land unit mix every AI level shares gives T1 artillery a +30 bonus once 250 mass of enemy defences was seen, so artillery is 15-33 % of production all game for hard and the others, and it makes 60 % of hard's kills. Fortress no longer takes the bonus. Drop or scale it for the other levels too (changes every level and the matrix), or leave them?"
+how = "No scene: see 'Why artillery all the time' in the Phase 206b part of the Phase 206 section."
+scene = ""
+options = ["leave the other levels", "follow-up phase for all levels"]
+source = "Phase 206b, open points for the owner (2)."
+state = "open"
+note = ""
+
+[[item]]
 id = "p203-produce-hole"
 phase = 203
 faction = "all"
@@ -1705,6 +1818,62 @@ look = "Fortress Cybran has no T3 shield slot now (ED2-ED5 are upgrades): add an
 how = "No scene: an AI decision."
 options = ["add the upgrade step", "leave it"]
 source = "Phase 203, Open points for the owner (3)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p250-need-play"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Play two matches against hard on the same map. Does what it builds follow what you do: more anti-air once you fly, more bombers while you have no anti-air and fewer once you build it, more artillery once you build point defence? Do the two matches look different?"
+how = "Play SCMP_016 against hard twice, once flying early, once turtling behind point defence. Or read the table of `farust ai-tune respond --by-seed`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+source = "Phase 250, the owner's rule: no fixed amounts or timings in AI behaviour; the mix follows what the AI has seen."
+state = "open"
+note = ""
+
+[[item]]
+id = "p250-defence-response"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "hard builds barely more static defence against a land rush than against a plain opponent: the response test 'defence' passes only narrowly (7.5 against 6.5 % of its army, 32 games; with the weights before the last tuning it failed, 4.5 against 5.3 %), and hard still loses most games against land spam (26 won, 52 lost over land:1-3). Every weight that raised defence against land cost 15-20 points of strength, because mobile artillery outranges T1 point defence. Leave it to Phase 258 (defence for every level), or accept a weaker hard now?"
+how = "No scene: see the response table and 'Point defence against land spam' in docs/balance/phase250_fixed_values.md."
+scene = ""
+options = ["leave it to Phase 258", "raise defence now and accept the strength loss"]
+source = "Phase 250, exit criteria: response tests for every arm."
+state = "open"
+note = ""
+
+[[item]]
+id = "p250-nemesis-bands"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Two Nemesis band tests fail under rules 46 and were not re-pinned. In the final build: plain hard beats the Phase 134 stand-in 3 of 15 (band 4-11), and the guarded Nemesis wins 11 of 18 in games 13-15 (bar: at least 80 %). Earlier builds on the branch failed the early bars instead (Nemesis 10 of 18 in games 1-3, bar: at most half) and the baiting block. The bands play the hand-made test catalog, where the need levels behave differently from FA data. Re-pin these bands under rules 46, or change the stand-in?"
+how = "No scene: see the Tests part of the Phase 250 section in docs/PLAN.md and tests/ai-bands.txt."
+scene = ""
+options = ["re-pin under rules 46", "make the stand-in stronger", "tune hard's early game"]
+source = "Phase 250, tests."
+state = "open"
+note = "Owner decision 2026-12-15: both tests are marked ignored (not re-pinned) so main is green; a dedicated Nemesis pass must make them pass again and remove the ignore. While ignored, the replay gate inside the Phase 134 test does not run either."
+
+[[item]]
+id = "p250-easy-wins"
+phase = 250
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "In the level matrix (SCMP_016, seeds 1-3) easy takes more games off every level that splits by need than before: against normal 6 -> 16 %, hard 3 -> 23 %, Fortress 19 -> 31 %, Nemesis 10 -> 29 % (tests/ai-matrix/rules-45.txt and rules-46.txt). On a 96-game eval of the same map hard beats easy 87 %, as before the change. Accept, or tune the need levels' opening against early waves next?"
+how = "No scene: compare tests/ai-matrix/rules-45.txt and rules-46.txt (`farust ai-tune matrix --diff`)."
+scene = ""
+options = ["accept", "tune the opening (Phase 255 or 258)"]
+source = "Phase 250, level matrix."
 state = "open"
 note = ""
 
@@ -1951,6 +2120,177 @@ kind = "look"
 look = "Lattice shots are thin pale lines from small drones and are barely visible at play zoom on the Lattice contact sheet. Is that the faction's intended faint look, or too faint to read in a fight?"
 how = "Look at docs/phase272/lattice.png rows, then watch a Lattice drone fight in a skirmish at play zoom."
 source = "Phase 272, fault 7: Lattice fire may be the intended look or too faint; no FA reference (content faction)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p255-income"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Since Phase 255 hard stalls far less (mass stall 74 -> 17 % of game time) and beats its pre-change self 57.8 % (320 games), but its mass income in the same games is lower from 10 minutes on: 34.7 against 38.7 mass/s at 10 min, 54 against 92 at 20 min. The old rationing put 37 % of a stall into extractor upgrades; the new layer keeps the army producing. Every variant that kept the old income lost games. Accept the trade, or tune towards income (eco_payback_s, base_eco in data/ai/needs.weights)?"
+how = "No scene: see the Phase 255 section in docs/PLAN.md (paired table)."
+scene = ""
+options = ["accept", "tune towards income"]
+source = "Phase 255, exit criterion 'mass income at 10 and 20 min not lower' not met."
+state = "open"
+note = "Second pass (branch t3/phase-255b-level-order): mass income in the mirror probe is higher than the first pass (hard 34.0 / 64.1 mass/s at 10 / 20 min, was 32.5 / 61.4; normal 35.0 / 68.3, was 31.8 / 62.2), but in paired games still below pre255:hard at 20 min (67 against 80). Still the owner's call."
+
+[[item]]
+id = "p255-navy-response"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The Phase 250 navy response test fails since Phase 255: against a strong fleet (navy:3) hard puts 14.5 % of its army into ships, against no ships 19.3 %. It answers the fleet with aircraft (53 % air) and wins 26 of 32 games, where its pre-change self wins 10. Keep the test (the navy share must rise against a fleet), or count air against ships as an answer?"
+how = "No scene: `farust ai-tune respond --ai hard --vs navy:0,navy:3 --seeds 1-8` and the same with pre255:hard."
+scene = ""
+options = ["keep the test and fix the navy", "count air against ships"]
+source = "Phase 255, Phase 250 response tests."
+state = "open"
+note = "Second pass: unchanged, still fails (navy 15.2 % against navy:3, 16.0 % against navy:0; ai-tune respond --seeds 1-4 --check, 6 of 7 pass)."
+
+[[item]]
+id = "p255-scmp013"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "play"
+look = "On SCMP_013 hard wins only 32.5 % against its pre-change self (both halves of 160 games), while it wins 60-74 % on the other three maps. Play hard there: does it fall behind early, and on what?"
+how = "Play SCMP_013 against hard, or `farust ai-tune eval hard pre255:hard --maps SCMP_013 --factions mirrors --seeds 401-410`."
+scene = "map SCMP_013; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune eval"
+source = "Phase 255, strength against pre255:hard per map."
+state = "open"
+note = "Second pass: hard now wins 78.8 % against pre255:hard on SCMP_013 (80 games, seeds 401-440; 82.4 % over the pool) and 61.2 % against normal there (160 games). The early deficit was too many factories and too little expansion; left open for the owner's play check."
+
+[[item]]
+id = "p255-level-order"
+phase = 255
+faction = "all"
+area = "ai"
+kind = "play"
+look = "In the rules-47 matrix on SCMP_016, normal beats hard 61.5 % (25 % at rules 46) and Nemesis beats hard 60.4 %. Play normal and hard there: is hard still the harder opponent to a player?"
+how = "Play SCMP_016 against normal, then hard, or `farust ai-tune matrix --maps SCMP_016 --seeds 1-3 --levels normal,hard,nemesis --factions uef,cybran,aeon,seraphim --max-ticks 36000`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune matrix"
+source = "Phase 255, tests/ai-matrix/rules-47.txt against rules-46.txt."
+state = "open"
+note = "Second pass (branch t3/phase-255b-level-order, rules 47): target met. Hard against normal 79.4 / 61.2 / 66.9 / 82.5 / 60.3 % on SCMP_009 / 013 / 023 / 004 / 016 (160 games per map, seeds 401-480; was 55.0 / 45.0 / 67.5 / 81.2 / 44.4), against pre255:hard 82.4 % (lowest map 78.8 %), Nemesis against hard 50.0 %. Regenerated matrix (SCMP_016, seeds 1-3): hard against normal 56.2 %, Nemesis against hard 53.1 %. Cause and fix: docs/PLAN.md, Phase 255, second pass."
+
+[[item]]
+id = "p251-air-play"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "play"
+look = "Hard now builds more bombers when they pay (air 26.5 % of army mass against no anti-air, was 17.8 %) and pauses land factories while air leads. Play hard without anti-air, then with flak: does it raid hard when you leave gaps and back off when you cover them?"
+how = "Play SCMP_016 against hard, or `farust ai-tune respond --levels hard --seeds 1-4`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+source = "Phase 251, respond table (air share, bombers built per opponent)."
+state = "open"
+note = "aa:0 26.5 % air, 22.9 bombers (14.9 before); aa:1 bombers 27.4 -> 16.6, aa:2 21.9 -> 12.9, aa:3 15.6 -> 16.1."
+
+[[item]]
+id = "p251-aa0-damage"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Exit 'air damage to ground at 20 min at least doubles against no anti-air' is not met: 41 283 -> 34 895 hp. Hard wins against aa:0 at about 12.4 min, so the 20-min mark is past the game's end. Reword the exit (e.g. damage per minute or by 10 min: 8 912 -> 9 657), or keep it as a target?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4` (air table, aa:0 row)."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["reword the exit (damage by 10 min or per minute)", "keep the 20-min target and push air further"]
+source = "Phase 251 exit criteria."
+state = "open"
+note = "Not met as worded. Air share 17.8 -> 26.5 %, bombers kill 9.6x their mass."
+
+[[item]]
+id = "p251-heavy-flak"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Against heavy anti-air (aa:3) hard still builds about 16 bombers and loses 15. The first wings fly before any loss is known, and aa:3's mobile flak is seen late. Accept, or make the opening prior more cautious (weight `strike_prior`)?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4` (aa:3 row)."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["accept", "make the opening prior more cautious"]
+source = "Phase 251 exit criteria."
+state = "open"
+note = "Not met at aa:3 (15.6 -> 16.1); met at aa:1 and aa:2."
+
+[[item]]
+id = "p251-nemesis"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Nemesis wins only 42.2 % against its pre-251 self (SCMP_013 35.0 %, SCMP_004 32.5 %), while hard (52.0 %) and Fortress (51.9 %) hold. Keep Phase 251 off for Nemesis, or tune its weights?"
+how = "`farust ai-tune eval nemesis pre251:nemesis --maps SCMP_009,SCMP_013,SCMP_023,SCMP_004 --factions mirrors --seeds 401-420 --threads 12`."
+scene = "map SCMP_004; armies uef cybran; skirmish; ai nemesis"
+tool = "farust ai-tune eval"
+options = ["keep Phase 251 for Nemesis and tune its weights", "turn Phase 251 off for Nemesis"]
+source = "Phase 251 exit criteria."
+state = "open"
+note = "Not met: 42.2 % (160 games); 009 51.2, 013 35.0, 023 50.0, 004 32.5."
+
+[[item]]
+id = "p251-defence-response"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The defence response test (static defence share against land:3 above turtle:0) passed at rules 47 (2.6 > 2.1) and fails at rules 48 (2.2 vs 2.9). Navy now passes (18.1 > 15.8). Both shares are small. Accept, or leave it to Phase 258 (defence for every level)?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4 --check`."
+scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["accept the swap (navy passes, defence fails)", "fix defence now", "leave it to Phase 258"]
+source = "Phase 251 exit criteria (nothing that passes may fail)."
+state = "open"
+note = "Not met: one previously passing test fails."
+
+[[item]]
+id = "p251-navy-air"
+phase = 251
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "Against a fleet with no land route (SCMP_008) hard is not forced into ships. It keeps answering with aircraft (air 41.5 %, navy 18.1 %, 111 bombers per game), but wins navy:3 10 of 16 (was 15 of 16); the rest time out. Is air the right answer to a fleet, or should ships be weighed again?"
+how = "`farust ai-tune respond --levels hard --seeds 1-4` (navy rows)."
+scene = "map SCMP_008; armies uef cybran; skirmish; ai hard"
+tool = "farust ai-tune respond"
+options = ["keep air as the answer to a fleet", "weigh ships again (navy need)"]
+source = "Phase 251, against a fleet."
+state = "open"
+note = "Bombers kill 1.0-1.4x their mass against ships; fighters 50 per game with nothing to shoot."
+
+[[item]]
+id = "p276-default-server"
+phase = 276
+faction = "all"
+area = "server"
+kind = "decision"
+look = "Is play.frontierrift.eu:15050 right as the built-in default server every fresh install tries first (then 127.0.0.1:15050), and is that name ready to be pointed at the public rendezvous?"
+how = "Read the Phase 276 section of docs/SELF-HOSTING.md (Game versions). Nothing was deployed and no DNS was changed; the name is one constant (PUBLIC_DEFAULT_ADDR in src/rendezvous.rs)."
+options = ["keep play.frontierrift.eu:15050", "use another name (say which)", "no built-in public default"]
+source = "Phase 276: the default ships in code and in data/community-servers.txt; pointing the name at a server is the owner's outward step (Phase 278)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p276-old-default"
+phase = 276
+faction = "all"
+area = "server"
+kind = "decision"
+look = "An untouched pre-276 install saved rendezvous_server=127.0.0.1:15050; Phase 276 treats that one value as 'nothing set', so such installs now try the public server first. A player who deliberately set exactly 127.0.0.1:15050 is treated the same way."
+how = "Read resolve_server_addrs in src/rendezvous.rs and the Phase 276 section of docs/SELF-HOSTING.md."
+options = ["keep this migration", "treat a saved 127.0.0.1:15050 as explicit"]
+source = "Phase 276: there is no marker that separates an untouched saved default from a deliberate one."
 state = "open"
 note = ""
 

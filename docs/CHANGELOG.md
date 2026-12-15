@@ -8,7 +8,126 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v44 — current (protocol v35, replay header v11, save v3, settings schema 20)
+### rules v48 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 251: air and land that follow the game** (rules bump; AI only; replays of rules 47
+  play in the archived build `0e84bb8`).
+  - Normal, hard, Nemesis and Fortress track what bombers, gunships and fighters kill for the
+    mass they lose. The air need grows while strike aircraft pay back, with no cap, and
+    shrinks below break-even. Strike aircraft are bought only while a wing would find a
+    target worth more than the flak, fighters and army around it are expected to take.
+    Bombers or gunships go by their own returns. Land factories pause while air or navy
+    leads the split or an experimental is being built. Air factory tiers follow the air
+    budget instead of fixed income gates.
+  - Against no anti-air, hard's air share is 26.5 % (17.8 % before) and it builds 22.9
+    bombers per game (14.9). Against medium anti-air it builds fewer bombers (27.4 → 16.6 and
+    21.9 → 12.9), but against heavy anti-air not (15.6 → 16.1).
+  - Strength against the pre-change selves: hard 52.0 %, Fortress 51.9 %, Nemesis 42.2 %.
+    Hard against normal is 61–82 % per pool map.
+  - The navy response test passes again, and the defence response test now fails. Against a
+    fleet, hard still answers with aircraft and wins fewer games (`navy:3` 10 of 16, was 15).
+  - `ai-tune respond` prints air damage, per-class returns and land reachability;
+    `pre251:LEVEL` contestant.
+
+### rules v47 (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 255: economy under stall** (rules bump; AI only; replays of rules 46 play in the
+  archived build `3f09cdb`).
+  - Normal, hard, Nemesis and Fortress pause the projects that return least for their drain
+    while their requests run short (economy by payback, army arms by how far they stand below
+    their share of the split) and resume them in reverse order. Extractor upgrades start by
+    payback, several at once when that pays; power follows the army's own requests; engineers
+    in a stall assist what brings the short resource forward most.
+  - Hard's share of game time in a mass stall 74 → 17–19 %, energy 25 → 7–8 %; normal 40 →
+    5–6 %. Against their pre-change selves: hard 57.8 % (320 games), Nemesis 67.2 %, Fortress
+    54.7 %. Mid-game mass income is lower (hard at 20 min about 40 % less in the same games);
+    the navy response test fails (hard answers a fleet with aircraft, and wins).
+  - Matrix (SCMP_016): normal now beats hard 61.5 % (25 % before); an open point for the
+    owner.
+  - Second pass (still rules 47): the level order holds again. Hard's power target no longer
+    counts the draw of generators being built (it fed on itself and kept every engineer on
+    power while mass points stood free), a power project is weighed with its own output, hard
+    holds expansion for factories only while it cannot spend its income, extractor upgrades
+    take mass that would overflow, and builders stuck on the way to a site drop the order so
+    another builder takes it (this brings the second Lattice Phase Gate back). Hard's
+    `fac_slack` / `fac_press` / `eco_payback_s` weights 1000 / 0 / 400 (normal and Fortress
+    keep theirs). Hard against normal 79 / 61 / 67 / 83 / 60 % on SCMP_009 / 013 / 023 / 004 /
+    016 (was 55 / 45 / 68 / 81 / 44), against its pre-change self 82 %, Cybran mirror against
+    normal 25 → 52 %.
+  - `farust ai-tune power` prints stall time, mass lost at a full store and the stall drain
+    by class; `--ai A,B` seats several contestants; `pre255:LEVEL` contestant.
+
+### rules v46 (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 250: the need model** (rules bump; AI only; replays of rules 45 play in the archived
+  build `f960c86`).
+  - Normal, hard, Nemesis and Fortress split their income over the arms (land, air,
+    anti-air, static defence, siege, navy, economy, tech) by need. A need comes from the
+    enemy units the AI has seen (fading with time, nothing read out of sight), from what each
+    arm has killed and lost for its cost, from the map (land route, sea lane, distance,
+    contested mass points) and from income. Factory counts, the land and air factories'
+    unit choice, ships, point defence, static anti-air, shields and the Fortress's defence
+    budget follow the split. The weights are data (`data/ai/needs.weights`).
+  - Gone for those levels: the fixed air share and caps, the factory and fleet caps, the
+    income gates for navy, point defence, anti-air and shields, the artillery and anti-air
+    bonuses, the Fortress's fixed shares and minute gates. 40 of 92 deciding values moved;
+    the rest are listed in `docs/balance/phase250_fixed_values.md` with their phase.
+  - Each army draws its own leaning at the start (from the match seed), and close calls go
+    by weighted chance: two seeds of the same match give visibly different armies. Lockstep
+    and replays stay exact.
+  - Against scripted opponents, 30-minute army mass: air 18 % against no anti-air, 8 %
+    against heavy anti-air; anti-air 9 → 27 % as enemy air grows; siege 4 → 32 % against a
+    turtle; navy 14 → 20 % against a fleet. Static defence against land spam barely moves
+    (6.5 → 7.5 %); left for Phase 258.
+  - Each level against its pre-change self (four maps, all factions mirrored): hard 62.0 %
+    (320 games), Nemesis 54.7 %, Fortress 71.2 %, normal 47.5 %. Hard's power margins
+    changed with it (`energy_margin` 110 → 100, `energy_ratio` 5 → 6).
+  - Easy takes more games off the need levels on SCMP_016 in the level matrix (hard 3 →
+    23 %); an open point.
+  - Bombers: the drop in AI bomb damage since Phase 259 is the new drop rule (one string
+    per pass), not an AI choice; the need-model hard builds about twice the bombers and is
+    back at the old damage. Targeting is left for Phase 251.
+  - Tools: `farust ai-tune respond` (scripted opponents, army split per arm, `--check`),
+    contestants `pre250:LEVEL` and `needs:FILE:LEVEL`, think time in `ai-tune power`.
+
+### rules v45 (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 206: Fortress AI, second pass — scouting and reacting** (rules bump; AI only;
+  replays of rules 44 play in the archived build `1c495b1`).
+  - The AIs from normal up build real scout units (normal 1, hard 2, Fortress up to 3) and
+    replace them. They keep a list of places to look at again (enemy starts, structures
+    they saw, where their units died, expansions), and idle scouts go to the part of the
+    map seen longest ago. The first air scout keeps its Phase 205 route; hard and Fortress
+    send more along the list. Seraphim keeps its old scouting (its scout is also a line unit).
+  - Land maps, four FA factions: share of the map seen at 10 minutes normal 42 → 44 %,
+    hard 50 → 53 %, Fortress 37 → 43 %; scout trips by 20 minutes 3.5 / 3.3 / 2.5 →
+    7.4 / 9.3 / 12.0.
+  - They react to what they saw: anti-air while enemy aircraft were seen in the last five
+    minutes, missile defence once an enemy launcher was seen, radar upgrades by income.
+  - Fortress builds the guns of a firebase first and sends its builders only with an escort
+    (first gun standing in 10 of 29 firebases against hard, before 6 of 26). It upgrades
+    shields along the chain (Cybran up to URB4207, UEF to UEB4301).
+  - No production orders while the army is at its unit cap.
+  - Each level against its pre-change self (240 games): normal 48.1 %, hard 53.8 %, Fortress
+    52.5 %, Nemesis 51.9 %. Fortress still loses to normal more often than hard does. Details
+    and open points in `docs/PLAN.md`.
+- **Phase 206b: Fortress plays a turtle** (AI only; no rules bump).
+  - Fortress fortifies its perimeter first and keeps building: 4 / 18 / 35 defences in its
+    base at 10 / 20 / 30 minutes against hard (before 3 / 13 / 26; hard 2 / 5 / 8), with
+    walls, T2 point defence and anti-air rings and core shields later.
+  - It answers what it scouted: anti-air by enemy air seen (within about 20 s of the first
+    aircraft), torpedo defence by enemy fleet size, point defence where it was hit, shields
+    against artillery fire, missile defence from 8 minutes or once a launcher is seen.
+  - Its army takes less T1 artillery (no bonus once enemy defences are seen) and drops T1
+    tanks once T3 stands. Its endgame (experimentals, nukes, heavy artillery or a T3 army)
+    is picked from what it scouted.
+  - Outposts only at extractor clusters near home; firebases from 24 mass/s.
+  - It is weaker than before against the other AIs (matrix: easy 87.5 → 81.2 %, normal
+    74.0 → 63.0 %, hard 52.1 → 44.8 %); the trade-off is an open owner decision.
+  - Tools: `fortress-report --mix`, contestants `pre206b:fortress` (the previous Fortress)
+    and scripted opponents `script:air|navy|land|arty|tml|turtle`.
+
+### rules v44 (protocol v35, replay header v11, save v3, settings schema 20)
 
 - **Phase 272: weapon-fire scenes for air, sea and mixed targets** (render tooling only;
   no rules or protocol change).
@@ -26,6 +145,26 @@ of every phase are in `docs/PLAN.md`.
     the owner's look check or decision (content-faction beam pillar, a UEF destroyer's
     firing glow, missile defence timing, faint Lattice shots); all are listed in
     `docs/PLAN.md` and as sign-off rows.
+- **Phase 276: one server for every version** (server and client; no rules or lockstep
+  protocol change, so rules stays 44 and protocol stays 35).
+  - Lobbies, invite codes, the lobby list, the ranked queue and reports now carry the
+    players' rules and protocol version. One server serves several game versions at
+    once and only brings players of the same version together; another version's lobby
+    or code is refused in plain words. A rules bump needs no server redeploy for
+    unranked play.
+  - Ranked results and stored replays from a version the server was not built with
+    are refused with the reason (the result counts as unrated; unranked play and
+    downloads are unaffected). Broadcasts stay byte-relayed; the watcher's build
+    refuses another protocol in its handshake.
+  - The rendezvous wire has its own slow version, negotiated on connect
+    (`WireHello`); the ONLINE > SERVERS page now shows whether a server serves your
+    version (ranked and replays available, or unranked only). Pre-276 clients and
+    servers still work both ways (verified with the deployed rules 44 / protocol 35
+    binary against the new build and back).
+  - A fresh install reaches a server with no setting changed: the built-in default
+    is `play.frontierrift.eu:15050`, then `127.0.0.1:15050`. An address you set
+    still wins. The owner still has to confirm the public default (see the signoff
+    checklist) — nothing was deployed.
 - **Phase 274: server hardening I — connections and limits** (server and client; no
   protocol or rules change, current builds keep working both ways).
   - The rendezvous caps connections (1024 total, 512 per address), serves them with a

@@ -421,6 +421,11 @@ pub struct LobbyListing {
     pub rating_max: i32,
     /// Seconds since the listing was published (server side).
     pub age_secs: u32,
+    /// Phase 276: the host's rules version (0 = a pre-276 listing; the server
+    /// treats it as its own build's version).
+    pub rules: u32,
+    /// Phase 276: the host's lockstep protocol version (0 = as `rules`).
+    pub protocol: u32,
 }
 
 /// Tri-state filter value.
@@ -595,6 +600,8 @@ pub fn listing_of(state: &NetLobbyState, host_name: &str, has_password: bool) ->
         rating_min: seated.iter().copied().min().unwrap_or(avg) as i32,
         rating_max: seated.iter().copied().max().unwrap_or(avg) as i32,
         age_secs: 0,
+        rules: crate::skirmish::RULES_VERSION,
+        protocol: crate::net::PROTOCOL_VERSION,
     }
 }
 
@@ -827,6 +834,8 @@ mod tests {
             rating_min: 1400,
             rating_max: 1900,
             age_secs: 3,
+            rules: 0,
+            protocol: 0,
         };
         let any = LobbyFilter::default();
         assert!(any.matches(&l));

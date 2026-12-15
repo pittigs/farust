@@ -14,6 +14,11 @@ use super::*;
 use crate::lobby_ii::{LobbyFilter, LobbyListing, MAX_LISTING_MODS, MAX_LISTING_STR, Want};
 
 pub(super) const MSG_LOBBY_PUBLISH: u8 = 48;
+/// Phase 276: publish / query carrying the game version (ids 111/112).
+pub(super) const MSG_LOBBY_PUBLISH_V2: u8 = 111;
+pub(super) const MSG_LOBBY_QUERY_V2: u8 = 112;
+/// Phase 276: lobby list carrying each listing's version (id 115).
+pub(super) const MSG_LOBBY_LIST_V2: u8 = 115;
 const MSG_LOBBY_UNPUBLISH: u8 = 49;
 const MSG_LOBBY_OK: u8 = 50;
 const MSG_LOBBY_QUERY: u8 = 51;
@@ -24,11 +29,36 @@ pub const MAX_QUERY_LISTINGS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LbMsg {
-    Publish { code: String, token: u64, listing: LobbyListing },
-    Unpublish { code: String, token: u64 },
+    Publish {
+        code: String,
+        token: u64,
+        listing: LobbyListing,
+    },
+    Unpublish {
+        code: String,
+        token: u64,
+    },
     Ok,
-    Query { filter: LobbyFilter, limit: u16 },
+    Query {
+        filter: LobbyFilter,
+        limit: u16,
+    },
     List(Vec<LobbyListing>),
+    /// Phase 276: publish with the host's game version.
+    PublishV2 {
+        code: String,
+        token: u64,
+        listing: LobbyListing,
+        version: GameVersion,
+    },
+    /// Phase 276: query for one game version only.
+    QueryV2 {
+        filter: LobbyFilter,
+        limit: u16,
+        version: GameVersion,
+    },
+    /// Phase 276: list where every listing carries its version.
+    ListV2(Vec<LobbyListing>),
 }
 
 fn write_opt_i32(out: &mut Vec<u8>, v: Option<i32>) {
@@ -96,6 +126,8 @@ fn read_listing(data: &[u8], pos: &mut usize) -> Result<LobbyListing, String> {
         rating_min,
         rating_max,
         age_secs,
+        rules: 0,
+        protocol: 0,
     })
 }
 
@@ -123,6 +155,34 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &LbMsg) {
             write_opt_i32(out, f.rating_max);
             out.extend_from_slice(&[f.mods.byte(), f.password.byte()]);
             write_u16(out, *limit);
+        }
+        LbMsg::PublishV2 { code, token, listing, version } => {
+            out.push(MSG_LOBBY_PUBLISH_V2);
+            write_str(out, code);
+            out.extend_from_slice(&token.to_le_bytes());
+            write_listing(out, listing);
+            write_game_version(out, *version);
+        }
+        LbMsg::QueryV2 { filter: f, limit, version } => {
+            out.push(MSG_LOBBY_QUERY_V2);
+            for s in [&f.map, &f.mode, &f.mod_name, &f.host] {
+                write_str(out, s);
+            }
+            out.push(f.min_free);
+            write_opt_i32(out, f.rating_min);
+            write_opt_i32(out, f.rating_max);
+            out.extend_from_slice(&[f.mods.byte(), f.password.byte()]);
+            write_u16(out, *limit);
+            write_game_version(out, *version);
+        }
+        LbMsg::ListV2(list) => {
+            out.push(MSG_LOBBY_LIST_V2);
+            write_u16(out, list.len().min(MAX_QUERY_LISTINGS) as u16);
+            for l in list.iter().take(MAX_QUERY_LISTINGS) {
+                write_listing(out, l);
+                out.extend_from_slice(&l.rules.to_le_bytes());
+                out.extend_from_slice(&l.protocol.to_le_bytes());
+            }
         }
         LbMsg::List(list) => {
             out.push(MSG_LOBBY_LIST);
@@ -159,6 +219,44 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<LbMsg, Stri
                 limit,
             }
         }
+        MSG_LOBBY_PUBLISH_V2 => LbMsg::PublishV2 {
+            code: read_str(data, pos)?,
+            token: read_u64(data, pos)?,
+            listing: read_listing(data, pos)?,
+            version: read_game_version(data, pos)?,
+        },
+        MSG_LOBBY_QUERY_V2 => {
+            let map = read_str(data, pos)?;
+            let mode = read_str(data, pos)?;
+            let mod_name = read_str(data, pos)?;
+            let host = read_str(data, pos)?;
+            let min_free = read_u8(data, pos)?;
+            let rating_min = read_opt_i32(data, pos)?;
+            let rating_max = read_opt_i32(data, pos)?;
+            let mods = Want::from_byte(read_u8(data, pos)?);
+            let password = Want::from_byte(read_u8(data, pos)?);
+            let limit = read_u16(data, pos)?;
+            let version = read_game_version(data, pos)?;
+            LbMsg::QueryV2 {
+                filter: LobbyFilter { map, mode, min_free, rating_min, rating_max, mods, mod_name, password, host },
+                limit,
+                version,
+            }
+        }
+        MSG_LOBBY_LIST_V2 => {
+            let n = read_u16(data, pos)? as usize;
+            if n > MAX_QUERY_LISTINGS {
+                return Err(format!("lobby list of {n} entries"));
+            }
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n {
+                let mut l = read_listing(data, pos)?;
+                l.rules = read_u32(data, pos)?;
+                l.protocol = read_u32(data, pos)?;
+                v.push(l);
+            }
+            LbMsg::ListV2(v)
+        }
         MSG_LOBBY_LIST => {
             let n = read_u16(data, pos)? as usize;
             if n > MAX_QUERY_LISTINGS {
@@ -175,7 +273,51 @@ fn clip(s: &str) -> String {
 }
 
 /// Server: one-shot publish / unpublish / query.
+fn effective_version(l: &LobbyListing) -> GameVersion {
+    if l.rules == 0 && l.protocol == 0 {
+        GameVersion::LOCAL
+    } else {
+        GameVersion { rules: l.rules, protocol: l.protocol }
+    }
+}
+
 pub(super) fn serve(mut stream: TcpStream, state: &ServerState, m: LbMsg) {
+    // Phase 276: a versioned publish is the old publish with its version
+    // stamped onto the listing; a versioned query is the old query plus
+    // an exact-version filter (other versions are simply not shown, and
+    // the listing itself names its version when shown to same-version peers).
+    let m = match m {
+        LbMsg::PublishV2 { code, token, mut listing, version } => {
+            listing.rules = version.rules;
+            listing.protocol = version.protocol;
+            LbMsg::Publish { code, token, listing }
+        }
+        LbMsg::QueryV2 { filter, limit, version } => {
+            // Handled below via Query after stamping the wanted version:
+            // reuse Query and filter in the Query arm through a thread-local-free trick:
+            // encode the version into the filter path by handling here.
+            let reply = match state.rooms.lock() {
+                Ok(rooms) => {
+                    let mut list: Vec<LobbyListing> = rooms
+                        .values()
+                        .filter_map(|r| r.listing.as_ref())
+                        .map(|(l, at)| LobbyListing {
+                            age_secs: at.elapsed().as_secs().min(u32::MAX as u64) as u32,
+                            ..l.clone()
+                        })
+                        .filter(|l| effective_version(l) == version && filter.matches(l))
+                        .collect();
+                    list.sort_by(|a, b| (b.free > 0, b.players, &a.code).cmp(&(a.free > 0, a.players, &b.code)));
+                    list.truncate((limit as usize).clamp(1, MAX_QUERY_LISTINGS));
+                    RvMsg::Lobby(LbMsg::ListV2(list))
+                }
+                Err(_) => RvMsg::Error("lobby browser unavailable".into()),
+            };
+            let _ = send_msg(&mut stream, &reply);
+            return;
+        }
+        other => other,
+    };
     let reply = match m {
         LbMsg::Publish { code, token, listing } => match normalize_code(&code) {
             Some(norm) => match state.rooms.lock() {
@@ -256,7 +398,26 @@ fn request(rendezvous: &str, m: LbMsg) -> Result<LbMsg, String> {
 impl ListingHandle {
     /// Lists / updates the lobby in the browser.
     pub fn publish(&self, listing: &LobbyListing) -> Result<(), String> {
-        let m = LbMsg::Publish { code: self.code.clone(), token: self.token, listing: listing.clone() };
+        // Phase 276: versioned first; a pre-276 server gets the old publish.
+        let m = LbMsg::PublishV2 {
+            code: self.code.clone(),
+            token: self.token,
+            listing: listing.clone(),
+            version: GameVersion::LOCAL,
+        };
+        match request(&self.rendezvous.to_string(), m) {
+            Err(e) if e.contains("unknown rendezvous message") => {
+                let m = LbMsg::Publish { code: self.code.clone(), token: self.token, listing: listing.clone() };
+                request(&self.rendezvous.to_string(), m).map(|_| ())
+            }
+            r => r.map(|_| ()),
+        }
+    }
+
+    /// Phase 276: publishes under an explicit version (tests, other builds).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn publish_versioned(&self, listing: &LobbyListing, version: GameVersion) -> Result<(), String> {
+        let m = LbMsg::PublishV2 { code: self.code.clone(), token: self.token, listing: listing.clone(), version };
         request(&self.rendezvous.to_string(), m).map(|_| ())
     }
 
@@ -269,8 +430,33 @@ impl ListingHandle {
 
 /// The public lobbies on `rendezvous` matching `filter` (at most `limit`).
 pub fn query_lobbies(rendezvous: &str, filter: &LobbyFilter, limit: u16) -> Result<Vec<LobbyListing>, String> {
-    match request(rendezvous, LbMsg::Query { filter: filter.clone(), limit })? {
-        LbMsg::List(l) => Ok(l),
+    // Phase 276: ask for this build's version; a pre-276 server answers
+    // `unknown rendezvous message` and gets the old query (it only ever
+    // listed its own build's lobbies).
+    match request(rendezvous, LbMsg::QueryV2 { filter: filter.clone(), limit, version: GameVersion::LOCAL }) {
+        Err(e) if e.contains("unknown rendezvous message") => {
+            match request(rendezvous, LbMsg::Query { filter: filter.clone(), limit })? {
+                LbMsg::List(l) => Ok(l),
+                other => Err(format!("unexpected lobby list reply {other:?}")),
+            }
+        }
+        r => match r? {
+            LbMsg::List(l) | LbMsg::ListV2(l) => Ok(l),
+            other => Err(format!("unexpected lobby list reply {other:?}")),
+        },
+    }
+}
+
+/// Phase 276: lobbies for one explicit game version.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn query_lobbies_versioned(
+    rendezvous: &str,
+    filter: &LobbyFilter,
+    limit: u16,
+    version: GameVersion,
+) -> Result<Vec<LobbyListing>, String> {
+    match request(rendezvous, LbMsg::QueryV2 { filter: filter.clone(), limit, version })? {
+        LbMsg::List(l) | LbMsg::ListV2(l) => Ok(l),
         other => Err(format!("unexpected lobby list reply {other:?}")),
     }
 }
@@ -292,8 +478,18 @@ pub(super) fn fuzz_samples() -> Vec<LbMsg> {
         rating_min: avg - 100,
         rating_max: avg + 100,
         age_secs: 7,
+        rules: 0,
+        protocol: 0,
     };
     vec![
+        LbMsg::PublishV2 {
+            code: "ABCD-EFGH".into(),
+            token: 77,
+            listing: listing("Ash", "SCMP_015", 2, 1600, &["M"], true),
+            version: GameVersion::LOCAL,
+        },
+        LbMsg::QueryV2 { filter: LobbyFilter::default(), limit: 10, version: GameVersion::LOCAL },
+        LbMsg::ListV2(vec![listing("A", "M1", 1, 1500, &[], false)]),
         LbMsg::Publish {
             code: "ABCD-EFGH".into(),
             token: 77,
@@ -339,6 +535,8 @@ mod tests {
             rating_min: avg - 100,
             rating_max: avg + 100,
             age_secs: 0,
+            rules: 0,
+            protocol: 0,
         }
     }
 

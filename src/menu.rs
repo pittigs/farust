@@ -2297,7 +2297,7 @@ impl MenuState {
                         r,
                         &self.mp_rendezvous,
                         FocusField::MpRendezvous,
-                        crate::rendezvous::DEFAULT_ADDR,
+                        crate::rendezvous::PUBLIC_DEFAULT_ADDR,
                         st,
                     );
                 }
