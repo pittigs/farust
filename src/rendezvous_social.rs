@@ -1302,6 +1302,7 @@ fn serve_party_queue(
         faction,
         ProfileChoice::Keep,
         Some(matchmaking::PartyTag { id: party, size }),
+        GameVersion::LOCAL,
     );
     if state.social.queue_ended(party) {
         state.matchmaker.cancel_party(party, "a party member left the queue");

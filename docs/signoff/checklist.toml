@@ -2241,6 +2241,32 @@ source = "Phase 251, against a fleet."
 state = "open"
 note = "Bombers kill 1.0-1.4x their mass against ships; fighters 50 per game with nothing to shoot."
 
+[[item]]
+id = "p276-default-server"
+phase = 276
+faction = "all"
+area = "server"
+kind = "decision"
+look = "Is play.frontierrift.eu:15050 right as the built-in default server every fresh install tries first (then 127.0.0.1:15050), and is that name ready to be pointed at the public rendezvous?"
+how = "Read the Phase 276 section of docs/SELF-HOSTING.md (Game versions). Nothing was deployed and no DNS was changed; the name is one constant (PUBLIC_DEFAULT_ADDR in src/rendezvous.rs)."
+options = ["keep play.frontierrift.eu:15050", "use another name (say which)", "no built-in public default"]
+source = "Phase 276: the default ships in code and in data/community-servers.txt; pointing the name at a server is the owner's outward step (Phase 278)."
+state = "open"
+note = ""
+
+[[item]]
+id = "p276-old-default"
+phase = 276
+faction = "all"
+area = "server"
+kind = "decision"
+look = "An untouched pre-276 install saved rendezvous_server=127.0.0.1:15050; Phase 276 treats that one value as 'nothing set', so such installs now try the public server first. A player who deliberately set exactly 127.0.0.1:15050 is treated the same way."
+how = "Read resolve_server_addrs in src/rendezvous.rs and the Phase 276 section of docs/SELF-HOSTING.md."
+options = ["keep this migration", "treat a saved 127.0.0.1:15050 as explicit"]
+source = "Phase 276: there is no marker that separates an untouched saved default from a deliberate one."
+state = "open"
+note = ""
+
 # ---------------------------------------------------------------- exemptions
 
 [[exempt]]

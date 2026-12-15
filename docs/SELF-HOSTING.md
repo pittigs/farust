@@ -112,6 +112,42 @@ farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:P
              [--relay-key-file FILE] [--metrics ADDR]
 ```
 
+### Game versions (Phase 276)
+
+One server serves every game version at the same time. A lobby, an invite
+code, a lobby listing, the ranked queue and a broadcast carry the players'
+own rules and lockstep protocol version, and the server only brings
+players of the same version together. Players on another version do not
+see those lobbies and get a plain reason when they use an invite code
+("invite code ... is for rules v43 / protocol v34; you are rules v44 /
+protocol v35").
+
+What the server still needs its own build for:
+
+- **Ranked results.** The server only rates a match played under the rules
+  it was built with (currently rules 44 / protocol 35). A result from a
+  version it does not know is refused as unrated, with that reason; the
+  match itself and all unranked play for that version work.
+- **Stored replays.** An uploaded replay whose header names another rules
+  version is refused with the reason and not stored. Downloads of stored
+  replays are unchanged.
+- **Broadcasts** are relayed byte for byte; the version sits inside the
+  lockstep handshake, and a watcher's own build refuses a broadcast of
+  another protocol when it decodes that handshake.
+
+So a rules bump no longer needs a redeploy for unranked play. A redeploy
+is still needed when you want ranked rating and replay storage for the
+new rules, and when the rendezvous wire itself changes (its own slow
+version, `SERVER_WIRE_VERSION`, negotiated when a client connects; that
+is not the game version). Old and new builds interoperate: a pre-276
+client or server only ever served its own build, and the new side falls
+back to the old messages when it meets one.
+
+The game now ships with a built-in default server: `play.frontierrift.eu:15050`
+first, then `127.0.0.1:15050`. An address a player sets (Options >
+Multiplayer, `FARUST_RENDEZVOUS`, or ONLINE > SERVERS) always wins. The
+public name is one constant (`PUBLIC_DEFAULT_ADDR` in `src/rendezvous.rs`).
+
 ### Server limits (Phase 274)
 
 Every limit has a flag and the `FR_*` variable above; a flag wins. The

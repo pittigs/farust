@@ -34,7 +34,16 @@ pub struct ServerEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
     Pending,
-    Online { info: ServerInfo, ping_ms: u32 },
+    Online {
+        info: ServerInfo,
+        ping_ms: u32,
+    },
+    /// Phase 276: reachable, with the version state for this build.
+    OnlineCompat {
+        info: ServerInfo,
+        ping_ms: u32,
+        compat: String,
+    },
     Offline(String),
 }
 
@@ -103,7 +112,18 @@ pub fn probe_all(entries: &[ServerEntry]) -> mpsc::Receiver<(usize, Probe)> {
         let (tx, addr) = (tx.clone(), e.addr.clone());
         std::thread::spawn(move || {
             let p = match crate::rendezvous::query_server_info(&addr, PROBE_TIMEOUT) {
-                Ok((info, rtt)) => Probe::Online { info, ping_ms: rtt.as_millis().min(9999) as u32 },
+                Ok((info, rtt)) => {
+                    // Phase 276: the network page also shows whether this
+                    // server can serve my game version (ranked, replays).
+                    let compat = crate::rendezvous::query_server_compat(
+                        &addr,
+                        crate::rendezvous::GameVersion::LOCAL,
+                        PROBE_TIMEOUT,
+                    )
+                    .map(|c| c.summary(crate::rendezvous::GameVersion::LOCAL))
+                    .unwrap_or_else(|e| format!("server version check failed: {e}"));
+                    Probe::OnlineCompat { info, ping_ms: rtt.as_millis().min(9999) as u32, compat }
+                }
                 Err(e) => Probe::Offline(e),
             };
             let _ = tx.send((i, p));
@@ -150,7 +170,9 @@ mod tests {
             let (i, p) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
             got[i] = p;
         }
-        assert!(matches!(&got[0], Probe::Online { info, .. } if info.name == crate::rendezvous::DEFAULT_SERVER_NAME));
+        assert!(
+            matches!(&got[0], Probe::Online { info, .. } | Probe::OnlineCompat { info, .. } if info.name == crate::rendezvous::DEFAULT_SERVER_NAME)
+        );
         assert!(matches!(got[1], Probe::Offline(_)));
         drop(srv);
         let _ = std::fs::remove_dir_all(&dir);

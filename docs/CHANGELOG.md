@@ -145,6 +145,26 @@ of every phase are in `docs/PLAN.md`.
     the owner's look check or decision (content-faction beam pillar, a UEF destroyer's
     firing glow, missile defence timing, faint Lattice shots); all are listed in
     `docs/PLAN.md` and as sign-off rows.
+- **Phase 276: one server for every version** (server and client; no rules or lockstep
+  protocol change, so rules stays 44 and protocol stays 35).
+  - Lobbies, invite codes, the lobby list, the ranked queue and reports now carry the
+    players' rules and protocol version. One server serves several game versions at
+    once and only brings players of the same version together; another version's lobby
+    or code is refused in plain words. A rules bump needs no server redeploy for
+    unranked play.
+  - Ranked results and stored replays from a version the server was not built with
+    are refused with the reason (the result counts as unrated; unranked play and
+    downloads are unaffected). Broadcasts stay byte-relayed; the watcher's build
+    refuses another protocol in its handshake.
+  - The rendezvous wire has its own slow version, negotiated on connect
+    (`WireHello`); the ONLINE > SERVERS page now shows whether a server serves your
+    version (ranked and replays available, or unranked only). Pre-276 clients and
+    servers still work both ways (verified with the deployed rules 44 / protocol 35
+    binary against the new build and back).
+  - A fresh install reaches a server with no setting changed: the built-in default
+    is `play.frontierrift.eu:15050`, then `127.0.0.1:15050`. An address you set
+    still wins. The owner still has to confirm the public default (see the signoff
+    checklist) — nothing was deployed.
 - **Phase 274: server hardening I — connections and limits** (server and client; no
   protocol or rules change, current builds keep working both ways).
   - The rendezvous caps connections (1024 total, 512 per address), serves them with a

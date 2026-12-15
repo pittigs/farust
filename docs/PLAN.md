@@ -20925,3 +20925,139 @@ Left for later phases: the rest of finding 8 (mod publish decode still under the
 lock; the rate and quota check now runs before it), finding 11 (reply page sizes),
 finding 14 (admin attempt counting), and finding 13 / IPv6 announcements (Phase 276).
 Nothing here needed a wire change, so nothing is owed to Phase 275/276 on that account.
+
+## Phase 276 — One server for every version (done 2026-12-14; server and client, no rules or lockstep protocol change)
+
+### The coupling list (written before the change)
+
+Needed for correctness (kept, now carried by the players, not by the server build):
+
+- Two players in one match must share rules and lockstep protocol: the lockstep
+  handshake (`src/net.rs` `Handshake`, `PROTOCOL_VERSION` 35) and the lobby
+  (`src/net_lobby.rs`) already refuse a peer on another protocol. The rendezvous
+  only has to stop players on different versions from being brought together.
+- A ranked result must belong to rules the server can judge: reports agree on a
+  state hash, but the hash only means something under the rules that made it.
+- A stored replay belongs to a rules version: `ReplayHeader.rules`
+  (`src/replay.rs`); the store parses with the server build's parser.
+- A broadcast's bundles belong to one lockstep protocol: the version sits inside
+  the opaque handshake the server relays; the watcher's own handshake decode
+  refuses another protocol.
+
+Only "server build must equal client build" (removed):
+
+- The rendezvous frame byte (`VERSION` 1 in `src/rendezvous.rs`) and every
+  sub-protocol version (`BCAST_VERSION`, `SOCIAL_VERSION`, `MODERATION_VERSION`,
+  `TOURNAMENT_VERSION`, `RELAY_PROTOCOL_VERSION`, `SERVER_INFO_VERSION`) gate
+  the whole server on one build, although no message carried a rules or
+  protocol version at all: rooms (`Register`/`Lookup`), lobby listings
+  (`LobbyPublish`/`LobbyQuery`), the ranked queue (`QueueJoin`), broadcasts and
+  the mod index matched everyone with everyone and relied on the deployed
+  server being the players' build (seen live 2026-12-14: server on rules 39,
+  game on rules 44).
+- `ServerInfo.build` is the package version; nothing in it said which game
+  versions the server can serve.
+- The replay store parsed uploads with the server's build and stored any
+  parseable replay, whatever its `header.rules`.
+- The default rendezvous address was `127.0.0.1:15050`
+  (`src/rendezvous.rs` `DEFAULT_ADDR`, also the `Settings` default), so every
+  player had to type an address.
+
+### What was done
+
+- `GameVersion { rules, protocol }` (`src/rendezvous.rs`) is carried by the new
+  messages 107–115; every old message keeps its old body. `WireHello` (107)
+  negotiates `SERVER_WIRE_VERSION` 1 — the rendezvous wire's own slow version,
+  separate from rules 44 and lockstep protocol 35, which did not change.
+  `ServerCompat` / `query_server_compat` report reachable, wire ok, whether the
+  server knows my version, and a pre-276 server as `legacy_server`; the ONLINE >
+  SERVERS probe shows that text for the selected server.
+- Rooms: `RegisterV2` / `LookupV2`. A lookup for another version gets
+  `mismatch_text` ("invite code … is for rules v43 / protocol v34; you are … —
+  players on different game versions cannot meet"). Old `Register` / `Lookup`
+  mean "this build's version", so the deployed build works unchanged.
+- Lobby browser: `PublishV2` stamps the listing (`LobbyListing.rules/protocol`),
+  `QueryV2` returns only the caller's exact version, `ListV2` carries each
+  listing's version. Old publish / query still work against both sides.
+- Ranked queue: `QueueJoinV3` carries the version; the matcher only pairs equal
+  versions (parties must be homogeneous), queue status counts only same-version
+  players. `ReportV3` carries the version; a match under a version the server
+  does not know (anything but its own build's, currently 44/35) is voided
+  unrated with "server does not know rules v… / protocol v…: ranked result not
+  rated". Unranked play for that version is unaffected.
+- Replay store: an upload whose `header.rules` is not the server build's rules
+  is refused with the reason and not stored; stored replays and downloads are
+  unchanged.
+- Broadcasts: unchanged on the wire (byte relay). The version lives in the
+  opaque lockstep handshake; a watcher's build refuses another protocol when
+  it decodes it. The broadcast list is not version-filtered (see "left").
+- Default server: `PUBLIC_DEFAULT_ADDR = play.frontierrift.eu:15050` (one
+  constant), `DEFAULT_SERVER_ADDRS = [public, 127.0.0.1:15050]`.
+  `resolve_server_addrs` / `Settings::effective_rendezvous_list`: an explicit
+  setting or `FARUST_RENDEZVOUS` wins; an empty setting (new default) or the
+  pre-276 saved `127.0.0.1:15050` counts as "nothing set" (signoff row
+  `p276-old-default`). The community-server list ships the public name first.
+  No test contacts the public name: tests inject loopback lists only.
+- Fallbacks so both directions keep working: the new client tries the
+  versioned register, lookup, lobby publish / query, queue join and report
+  first and falls back to the old message when a pre-276 server answers
+  `unknown rendezvous message`; the new server treats every old message as
+  its own build's version.
+- Docs: `docs/SELF-HOSTING.md` (Game versions), `docs/CHANGELOG.md`,
+  `docs/THREAT-MODEL.md` (rows for 107–115, finding 13 closed),
+  `docs/signoff/checklist.toml` (`p276-default-server`, `p276-old-default`).
+
+### Compatibility run (real binaries, loopback only, 2026-12-14)
+
+Old side: the prebuilt deployed binary `/home/bas_pit/.local/share/frontier-rift/farust`
+(rules 44, protocol 35, commit `1c495b10`; `sim-run --ticks 10000 --hash` =
+`35db8f2bd7a6faf2` before and after). New side: this branch's release build.
+Servers were started only on `127.0.0.1:15176` (new) and `127.0.0.1:15178`
+(old) and stopped afterwards.
+
+- Old client → new server: `server-info` answered (0.4 ms), `lobbies` answered
+  "no public lobbies … match" (the old query path).
+- New client → old server: `server-info` answered (20.4 ms, the old accept
+  poll), `lobbies` answered through the `unknown rendezvous message` fallback.
+- New client → new server: `server-info` and `lobbies` answered.
+- The ranked queue and the invite-code flow in both directions are covered by
+  the unit tests, which run the old message ids (`QueueSession::join`, old
+  `Register` / `Lookup`, old lobby publish / query) against the new server and
+  the new client's fallback paths against its error replies.
+
+### Numbers
+
+- Tests: `cargo test --release --no-fail-fast` — 1704 passed, 0 failed,
+  26 ignored (before the last fixes a first run showed 10 failures, all from
+  this phase's changes: the empty-setting round trip and the new probe
+  variant; each was fixed and the suite re-run green).
+- New tests: `two_versions_share_one_server_without_meeting` (lobby list and
+  invite code keep 43/34 and 44/35 apart on one server, same version finds
+  its own), `queue_only_matches_same_version_and_unknown_version_result_is_refused`
+  (cross-version queue never pairs, same version pairs, the 43/34 result is
+  unrated with the reason and rates nobody),
+  `replay_of_an_unknown_rules_version_is_refused_with_the_reason`,
+  `wire_negotiation_reports_unknown_version_but_still_answers`,
+  `default_server_list_and_explicit_setting`.
+- `cargo fmt --check` clean; `cargo clippy --release -- -D warnings` clean;
+  `farust sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2` (unchanged);
+  `RULES_VERSION` 44 and `PROTOCOL_VERSION` 35 unchanged (no lockstep bump was
+  needed); `scripts/golden-rebaseline.sh --check` — 0 of 6 pins changed;
+  `farust signoff check` — 136 rows, ok; `farust modding-ref --check` — up to
+  date; perf gate (`scripts/perf-gate.sh --base HEAD`) — PASS (head
+  1158.3 vs base 918.9 ticks/s on a busy machine; read as noise, not a gain).
+- Phase 274 limits: their tests are in the green suite above (connection cap,
+  per-address limits, broadcast budget, tunnel cap).
+
+### What is left
+
+- The broadcast list is not filtered by version (watching still refuses a
+  foreign protocol at the handshake). Filtering it needs a broadcast-list
+  wire change; left for a phase that bumps `BCAST_VERSION`.
+- The mod index, friends / parties, tournaments and moderation carry no game
+  version: they share names and bundles across versions on purpose (a mod
+  bundle names its own version; a party that queues together enters the
+  queue, which then enforces one version).
+- Pointing `play.frontierrift.eu` at the public server and any redeploy are
+  the owner's outward steps (Phase 278); the signoff rows are open.
+- IPv6 announcement (the other half of threat-model finding 13) is unchanged.
