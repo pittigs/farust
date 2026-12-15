@@ -2149,7 +2149,7 @@ how = "Play SCMP_016 against normal, then hard, or `farust ai-tune matrix --maps
 scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
 tool = "farust ai-tune matrix"
 source = "Phase 255, tests/ai-matrix/rules-47.txt against rules-46.txt."
-state = "pass"
+state = "open"
 note = "Second pass (branch t3/phase-255b-level-order, rules 47): target met. Hard against normal 79.4 / 61.2 / 66.9 / 82.5 / 60.3 % on SCMP_009 / 013 / 023 / 004 / 016 (160 games per map, seeds 401-480; was 55.0 / 45.0 / 67.5 / 81.2 / 44.4), against pre255:hard 82.4 % (lowest map 78.8 %), Nemesis against hard 50.0 %. Regenerated matrix (SCMP_016, seeds 1-3): hard against normal 56.2 %, Nemesis against hard 53.1 %. Cause and fix: docs/PLAN.md, Phase 255, second pass."
 
 # ---------------------------------------------------------------- exemptions
