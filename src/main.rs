@@ -137,6 +137,7 @@ mod motion_audit;
 mod nemesis;
 mod net;
 mod net_lobby;
+mod notifications;
 mod nuke_fx;
 mod pack_lint;
 mod pad_input;

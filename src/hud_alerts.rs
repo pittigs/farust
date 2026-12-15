@@ -594,6 +594,7 @@ pub const ALERT_TTL_TICKS: u64 = 15 * TICK_HZ;
 /// How long an alert's minimap flash pulses (8 s of sim time).
 pub const ALERT_FLASH_TICKS: u64 = 8 * TICK_HZ;
 /// Maximum simultaneous alert cards drawn on screen.
+#[allow(dead_code)] // Phase 267: the notification queue owns the visible cap now.
 pub const MAX_VISIBLE_ALERTS: usize = 5;
 /// Spatial radius within which repeated combat alerts merge into one entry (80 m).
 pub const ALERT_MERGE_RADIUS: i64 = 80 * SCALE;
@@ -614,12 +615,14 @@ pub enum AlertKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Phase 267: severity now maps to notification priority; kept for tests.
 pub enum AlertSeverity {
     Critical,
     Warning,
     Info,
 }
 
+#[allow(dead_code)] // Phase 267: labels/severity are kept for tests and the feed's callers.
 impl AlertKind {
     pub fn severity(self) -> AlertSeverity {
         match self {
@@ -699,6 +702,7 @@ pub struct AlertEntry {
     pub minimap_flash_until: u64,
 }
 
+#[allow(dead_code)] // Phase 267: kept for tests and the feed's callers.
 impl AlertEntry {
     /// Localized display text for the alert card.
     pub fn display_text(&self) -> String {
@@ -745,6 +749,7 @@ pub struct AlertFeed {
     last_jump_pos: Option<(i64, i64)>,
 }
 
+#[allow(dead_code)] // Phase 267: kept for tests and the feed's callers.
 impl AlertFeed {
     /// Seeds baseline unit / objective state from `world` without emitting startup alerts.
     pub fn prime(&mut self, world: &Skirmish, human_army: ArmyId) {

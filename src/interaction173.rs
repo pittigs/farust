@@ -200,6 +200,7 @@ impl PlaySession {
             if !types.is_empty() {
                 self.ui.queue_clipboard = Some(QueueClipboard::Factory { types, repeat });
                 self.status_banner = crate::loc::tr("173.copied", "Queue copied");
+                self.sync_notifications();
                 return;
             }
         }
@@ -220,6 +221,7 @@ impl PlaySession {
             if !items.is_empty() {
                 self.ui.queue_clipboard = Some(QueueClipboard::Build { items });
                 self.status_banner = crate::loc::tr("173.copied", "Queue copied");
+                self.sync_notifications();
                 return;
             }
         }
@@ -247,6 +249,7 @@ impl PlaySession {
                     }
                 }
                 self.status_banner = crate::loc::tr("173.pasted", "Queue pasted");
+                self.sync_notifications();
             }
             QueueClipboard::Build { items } => {
                 let builders = self.selected_builders();
@@ -258,6 +261,7 @@ impl PlaySession {
                     self.issue_local(Command::Build { builder: b, unit_type: t.clone(), x: *x, y: *y, queue: i > 0 });
                 }
                 self.status_banner = crate::loc::tr("173.pasted", "Queue pasted");
+                self.sync_notifications();
             }
         }
     }

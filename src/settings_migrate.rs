@@ -30,12 +30,13 @@
 //! | 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay now) |
 //! | 19 | 117 | telemetry, telemetry_url | |
 //! | 20 | 191 | (none) | `last_skirmish` / `skirmish_presets`: setups `v1` (faction = list index) → `v2` (faction = key) |
+//! | 21 | 267 | notif_sound_ask, notif_sound_gift, notif_sound_attack, notif_sound_commander, notif_sound_build, notif_sound_network | |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 20;
+pub const SCHEMA_VERSION: u32 = 21;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -46,7 +47,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 20] = [
+pub const FORMATS: [Format; 21] = [
     Format {
         schema: 1,
         phase: "20",
@@ -107,6 +108,18 @@ pub const FORMATS: [Format; 20] = [
     Format { schema: 18, phase: "174", added: &["hints", "hints_seen"] },
     Format { schema: 19, phase: "117", added: &["telemetry", "telemetry_url"] },
     Format { schema: 20, phase: "191", added: &[] },
+    Format {
+        schema: 21,
+        phase: "267",
+        added: &[
+            "notif_sound_ask",
+            "notif_sound_gift",
+            "notif_sound_attack",
+            "notif_sound_commander",
+            "notif_sound_build",
+            "notif_sound_network",
+        ],
+    },
 ];
 
 /// One `key=value` line of the file.
@@ -513,6 +526,16 @@ mod tests {
                         "Duel=v2|SCMP_001|7|h:bloom:0:1:0,a:rustborn:1:2:1;Odd=v2|SCMP_002|9|h:uef:0:1:0,a:#9:1:1:1"
                     );
                     assert!(!s.telemetry);
+                }),
+            ),
+            (
+                "v20_phase191.ini",
+                20,
+                Box::new(|s: &Settings| {
+                    // Phase 267: a file from before the notification sounds gets every kind on.
+                    assert_eq!(s.last_skirmish, "v2|SCMP_009|64087|a:uef:0:1:0,h:aeon:1:1:1");
+                    assert!(s.notif_sound_ask && s.notif_sound_gift && s.notif_sound_attack);
+                    assert!(s.notif_sound_commander && s.notif_sound_build && s.notif_sound_network);
                 }),
             ),
             (

@@ -120,6 +120,8 @@ pub enum Action {
     PasteQueue,
     /// Phase 172: jump camera to the most recent alert (FA Space-style; Alt+Space because Space pauses).
     JumpLastAlert,
+    /// Phase 267: open / close the notification history (last 50).
+    NotificationHistory,
     /// Phase 174: the in-match hotkey overlay (FA's `F1` "key bindings").
     HotkeyOverlay,
     /// Control group `0..=9`.
@@ -281,6 +283,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::CopyQueue, "copy_queue", "Copy factory / build queue", Exact, "Ctrl+Shift+C"),
         (A::PasteQueue, "paste_queue", "Paste factory / build queue", Exact, "Ctrl+Shift+V"),
         (A::JumpLastAlert, "jump_last_alert", "Go to last alert", Exact, "Alt+Space"),
+        (A::NotificationHistory, "notif_history", "Notification history", Exact, "Alt+N"),
         (A::HotkeyOverlay, "hotkey_overlay", "Show hotkeys (help)", Exact, "F1"),
     ];
     let mut out: Vec<ActionInfo> = fixed
@@ -895,6 +898,7 @@ impl KeyGroup {
             | A::CasterFollowNext
             | A::GotoCommander
             | A::JumpLastAlert => KeyGroup::Camera,
+            A::NotificationHistory => KeyGroup::Camera,
             A::SelectAcu
             | A::SelectFactories
             | A::SelectArmy
@@ -1332,6 +1336,7 @@ mod tests {
             A::CopyQueue,
             A::PasteQueue,
             A::JumpLastAlert,
+            A::NotificationHistory,
             A::HotkeyOverlay,
         ];
         v.extend((0..=9).map(A::Group));
@@ -1364,6 +1369,7 @@ mod tests {
                 A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
                 A::FactoryGroup(_) | A::CopyQueue | A::PasteQueue => {}
                 A::JumpLastAlert | A::HotkeyOverlay => {}
+                A::NotificationHistory => {}
             }
         }
         v

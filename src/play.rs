@@ -797,6 +797,10 @@ pub struct PlaySession {
     pub signoff: Option<crate::signoff::Overlay>,
     /// Phase 266: the ally whose strip popover is open (`None` in replays / for observers).
     pub ally_popover: Option<ArmyId>,
+    /// Phase 267: the one notification queue (asks, gifts, attacks, build done, network).
+    pub notifications: crate::notifications::NotificationQueue,
+    /// Phase 267: the notification history panel (last 50) is open.
+    pub notif_history_open: bool,
 }
 
 impl PlaySession {
@@ -827,6 +831,8 @@ impl PlaySession {
         });
         let mut alerts = crate::hud_alerts::AlertFeed::default();
         alerts.prime(&world, human_army);
+        let mut notifications = crate::notifications::NotificationQueue::default();
+        notifications.prime(&world);
         Self {
             achievements,
             achievements_done: false,
@@ -837,6 +843,8 @@ impl PlaySession {
             playtest: Default::default(),
             signoff: None,
             ally_popover: None,
+            notifications,
+            notif_history_open: false,
             top_bar: Default::default(),
             alerts,
             world,
@@ -897,6 +905,8 @@ impl PlaySession {
             playtest: Default::default(),
             signoff: None,
             ally_popover: None,
+            notifications: Default::default(),
+            notif_history_open: false,
             top_bar: Default::default(),
             alerts: Default::default(),
             world,
@@ -1081,6 +1091,42 @@ impl PlaySession {
         self.stats.observe(&self.world, &counts);
     }
 
+    /// Phase 267: feed the one notification queue (alerts, asks, gifts, ally
+    /// damage, build done, network and status) and play per-kind sounds.
+    pub fn sync_notifications(&mut self) {
+        let read_only = self.spectate || self.replay.is_some();
+        self.notifications.read_only = read_only;
+        let tick = self.world.tick();
+        let mut new_kinds = self.notifications.sync_alerts(&self.alerts, tick);
+        new_kinds.extend(self.notifications.observe_world(&self.world, self.human_army, read_only));
+        if !self.spectate {
+            let banner = self.status_banner.clone();
+            if self.notifications.push_status(tick, banner) {
+                new_kinds.push(crate::notifications::NotifKind::Status);
+            }
+        }
+        if let Some(net) = &self.net {
+            let text = net.failure_banner().or_else(|| net.reconnect_banner());
+            match text {
+                Some(text) => {
+                    if self.notifications.push_network(tick, text) {
+                        new_kinds.push(crate::notifications::NotifKind::Network);
+                    }
+                }
+                None => self.notifications.reset_network(),
+            }
+        }
+        self.notifications.prune(tick);
+        if !read_only {
+            let settings = crate::settings::effective();
+            for kind in new_kinds {
+                if kind.sound_enabled(&settings) {
+                    self.ui_sound(kind.sound());
+                }
+            }
+        }
+    }
+
     pub fn step_sim(&mut self) {
         if self.world.result().is_some() {
             return;
@@ -1092,6 +1138,7 @@ impl PlaySession {
             let _p = crate::profiler::scope("net.step_session");
             net.step_session(self);
             self.alerts.observe(&self.world, self.human_army, self.spectate);
+            self.sync_notifications();
             let now = self.ui.now_secs();
             self.pending.reconcile(&self.world, true, now);
             return;
@@ -1112,6 +1159,7 @@ impl PlaySession {
             self.world.step();
             // Phase 72: replays feed the caster graphs too (read-only on the world).
             self.stats.observe(&self.world, &counts);
+            self.sync_notifications();
             self.selected.retain(|id| self.world.unit(*id).is_some());
             return;
         }
@@ -1123,6 +1171,7 @@ impl PlaySession {
         }
         self.step_recorded();
         self.alerts.observe(&self.world, self.human_army, self.spectate);
+        self.sync_notifications();
         self.selected.retain(|id| self.world.unit(*id).is_some());
         let now = self.ui.now_secs();
         self.pending.reconcile(&self.world, false, now);
@@ -1662,17 +1711,44 @@ impl PlaySession {
                 self.select_idle_factories(shift);
             }
             HudAction::AlertItem(idx) => {
-                if let Some(entry) = self.alerts.entry_at(idx as usize, self.world.tick()).cloned() {
+                let tick = self.world.tick();
+                if let Some(entry) = self.notifications.visible(tick).get(idx as usize).cloned() {
                     if let Some(pos) = entry.world_pos {
                         self.top_bar.pending_camera_jump = Some(pos);
                     }
-                    match entry.kind {
-                        crate::hud_alerts::AlertKind::IdleEngineers => self.select_idle_engineers(shift),
-                        crate::hud_alerts::AlertKind::IdleFactories => self.select_idle_factories(shift),
-                        _ => {}
+                    if entry.kind == crate::notifications::NotifKind::Idle {
+                        self.select_idle_engineers(shift);
                     }
                 }
             }
+            HudAction::NotifGive(id) => {
+                if let Some(n) = self.notifications.entries.iter().find(|e| e.id == id).cloned() {
+                    if let Some(crate::notifications::NotifAction::Give { to, resource, amount }) =
+                        n.actions(self.notifications.read_only).into_iter().next()
+                    {
+                        let amount = if amount > 0 {
+                            amount
+                        } else {
+                            crate::team_share_ui::ShareView::compute(&self.world, hud::share_viewer(self))
+                                .rows
+                                .iter()
+                                .find(|r| r.army == to)
+                                .map_or(n.amount, |r| r.gift[(resource & 1) as usize])
+                        };
+                        if amount > 0 {
+                            let (mass, energy) = if resource == 0 { (amount, 0) } else { (0, amount) };
+                            self.share_gift(to, [mass, energy]);
+                        }
+                    }
+                    self.notifications.dismiss(id);
+                }
+            }
+            HudAction::NotifThank(id) => {
+                self.notifications.dismiss(id);
+                self.ui_sound(crate::ui_parity::UiSound::Economy);
+            }
+            HudAction::NotifDismiss(id) => self.notifications.dismiss(id),
+            HudAction::NotifHistory => self.notif_history_open = !self.notif_history_open,
         }
     }
 
@@ -3659,6 +3735,45 @@ pub fn render_skirmish_snapshot_fixed(
     } else {
         session
     };
+    // Phase 267: `FARUST_SNAPSHOT_NOTIF=1` shows a stack of three notifications
+    // (an ask with its Give button on top); `=history` also opens the history.
+    let notified;
+    let session = if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_NOTIF") {
+        let mut s = session.clone();
+        if s.world.armies().len() > 1 {
+            s.world.set_alliance(0, 1, crate::skirmish::ALLIANCE_ALLY);
+            s.world.issue(1, crate::skirmish::Command::Ask { resource: 0, amount: 1_200_000 });
+            for _ in 0..3 {
+                s.step_sim();
+            }
+            let tick = s.world.tick();
+            s.notifications.push(
+                crate::notifications::NotifKind::BuildDone,
+                tick,
+                "Land factory".into(),
+                None,
+                None,
+                0,
+                0,
+            );
+            s.notifications.push(
+                crate::notifications::NotifKind::GiftReceived,
+                tick,
+                "Bob".into(),
+                None,
+                Some(1),
+                0,
+                0,
+            );
+            if spec.trim() == "history" {
+                s.notif_history_open = true;
+            }
+        }
+        notified = s;
+        &notified
+    } else {
+        session
+    };
     let (scene, minimap_img) = build_terrain_loaded_scene(game_dir, map, camera.clone());
 
     let instance = crate::gpu_ctx::instance();
@@ -4748,8 +4863,14 @@ impl PlayApp {
                 self.center_on_selection_or_commander();
                 return;
             }
+            KA::NotificationHistory => {
+                self.session.notif_history_open = !self.session.notif_history_open;
+                ui_changed = true;
+            }
             KA::JumpLastAlert => {
-                if let Some(pos) = self.session.alerts.last_jump_target() {
+                if let Some(pos) =
+                    self.session.notifications.last_jump_target().or_else(|| self.session.alerts.last_jump_target())
+                {
                     self.session.top_bar.pending_camera_jump = Some(pos);
                     if let Some(st) = self.state.as_mut() {
                         let wx = (pos.0 as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_width);

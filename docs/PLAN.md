@@ -20984,12 +20984,38 @@ Stills of the strip and the popover at 1280×720 and 1920×1080 are in `docs/pha
 sound on an AI ask, and the defeated-ally unit default stay open owner decisions; the
 owner's play check (signoff row `p266-team-strip`).
 
-#### Phase 267 — One notification system (planned; UI)
+#### Phase 267 — One notification system (implemented 2026-12-15; owner play check open)
 - Asks, gifts received, ally under attack, commander in danger, build done and network
   state through one queue with priorities, a history, and per-kind sound; replaces the
   scattered status lines.
 - Exit: no event class draws its own banner any more; the history lists the last 50; the
   owner's play check.
+
+**Phase 267 as delivered.** The one queue is `src/notifications.rs`
+(`NotificationQueue`), drawn only by `src/hud.rs::draw_notifications` and fed by
+`PlaySession::sync_notifications` in `src/play.rs`: the existing alert feed (base and
+commander under attack, unit lost, experimental, stall, idle, objective), ally asks and
+gifts received and ally-under-attack and build-done observed from the world, network
+failure and reconnect state, and the old transient status line. Cards sort by priority
+(commander, ally attack, ask, base, network, gift, the rest), repeats stack into one card
+with a count, cards fade over their last two seconds (instant swap under reduced motion),
+and the history keeps the last 50, opened by Alt+N (remappable) or the small History
+button above the cards. The scattered draws are gone: the status banner, the network
+failure banner and the reconnect banner no longer draw in `hud.rs`; a test
+(`no_event_class_draws_its_own_banner`) pins that, and a gift to an asking ally is one
+click on the card's Give button through the real layout hit test
+(`ask_notification_gives_in_one_click_and_gift_thanks`). An ask carries the asker's map
+position: clicking the card moves the camera there and a marker shows on the minimap
+(this closes the map ping Phase 266 left open). Gifts received answer with Thank or
+Dismiss. Answers use the existing lockstep `Gift` command, so there is no rules or
+protocol change: `RULES_VERSION` stays 49 and `farust sim-run --ticks 10000 --hash` stays
+`35db8f2bd7a6faf2`. Replays and observers see the cards and history read-only (no answer
+buttons). Each kind plays a sound the game already loads (`UiSound` cues, no new assets),
+with a per-kind on/off setting on the Audio tab (`notif_sound_*`, settings schema 21).
+New `notif.*` strings are sentence case in all eleven languages and the drawing uses the
+Clean tokens only (`audit_tokens.py` TOTAL 0). Stills of a three-card stack (ask with its
+Give button) and the open history at 1280x720 and 1920x1080 are in `docs/phase267/`.
+*Open:* the owner's play check (signoff row `p267-notifications`).
 
 #### Phase 268 — Clean sign-off sweep (planned; UI)
 - Colour-blind sets, text scale, reduced motion, the focus audit and the controller pass on

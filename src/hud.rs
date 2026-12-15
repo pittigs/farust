@@ -657,6 +657,12 @@ pub enum HudAction {
     IdleFactoriesClick,
     /// Phase 172: click on a visible alert card jumps camera to its location.
     AlertItem(u8),
+    /// Phase 267: notification answers (give what was asked, thank, dismiss)
+    /// and the history toggle.
+    NotifGive(u64),
+    NotifThank(u64),
+    NotifDismiss(u64),
+    NotifHistory,
     /// Phase 174: first-time hint card buttons ("Got it" / "Turn off hints").
     HintOk,
     HintsOff,
@@ -1472,6 +1478,12 @@ pub struct HudLayout {
     pub ally_pop: Option<crate::ally_strip::AllyPopLayout>,
     /// Phase 172: visible notification feed cards `(rect, visible_index)` under economy.
     pub alerts: Vec<([f32; 4], usize)>,
+    /// Phase 267: answer buttons of the visible notification cards.
+    pub notif_buttons: Vec<([f32; 4], HudAction)>,
+    /// Phase 267: the small history button above the notification cards.
+    pub notif_history_btn: Option<[f32; 4]>,
+    /// Phase 267: the history panel while it is open (last 50).
+    pub notif_history: Option<[f32; 4]>,
     /// Phase 174: first-time hint card `(card, "Got it", "Turn off hints")` while one shows.
     pub hint: Option<([f32; 4], [f32; 4], [f32; 4])>,
     /// Phase 174: the open hotkey overlay window (blocks the HUD under it).
@@ -1661,17 +1673,45 @@ impl HudLayout {
         let transmission =
             crate::hud_parity::transmission_rect(session, w, classic, &top_panels, idle_right, observer_w);
         let mut alerts = Vec::new();
-        if !session.menu.is_open() && !session.spectate {
+        let mut notif_buttons: Vec<([f32; 4], HudAction)> = Vec::new();
+        let mut notif_history_btn = None;
+        let notif_history = (session.notif_history_open && !session.menu.is_open()).then(|| {
+            let pw = 420.0f32.min((w - 24.0).max(240.0));
+            [((w - pw) * 0.5).round(), 96.0, pw, 300.0f32.min((h - 120.0).max(120.0))]
+        });
+        if !session.menu.is_open() && ally_pop.is_none() {
             let mm_top_left = classic && minimap[1] < 160.0;
             let ax = if mm_top_left { minimap[0] + minimap[2] + 8.0 } else { econ[0] };
-            // Phase 266: the alert feed starts under the ally strip when it shows.
-            let ay = ally_strip.as_ref().map_or(econ[1] + econ[3] + 6.0, |s| s.panel[1] + s.panel[3] + 6.0);
-            let aw = 264.0f32.min((w - ax - 12.0).max(160.0));
+            // Phase 266: the feed starts under the ally strip; Phase 267: the
+            // history button sits above the one notification queue.
+            let ay0 = ally_strip.as_ref().map_or(econ[1] + econ[3] + 6.0, |s| s.panel[1] + s.panel[3] + 6.0);
+            notif_history_btn = Some([ax, ay0, 92.0, 20.0]);
+            let ay = ay0 + 24.0;
+            let aw = 300.0f32.min((w - ax - 12.0).max(160.0));
             let max_y = cluster[1] - 6.0;
-            for (k, _) in session.alerts.visible(session.world.tick()).iter().enumerate() {
-                let y = ay + k as f32 * 29.0;
-                if y + 26.0 <= max_y {
-                    alerts.push(([ax, y, aw, 26.0], k));
+            let tick = session.world.tick();
+            for (k, n) in session.notifications.visible(tick).iter().enumerate() {
+                let y = ay + k as f32 * 41.0;
+                if y + 38.0 > max_y {
+                    break;
+                }
+                let r = [ax, y, aw, 38.0];
+                alerts.push((r, k));
+                for act in n.actions(session.notifications.read_only) {
+                    match act {
+                        crate::notifications::NotifAction::Give { .. } => {
+                            notif_buttons
+                                .push(([r[0] + r[2] - 128.0, r[1] + 8.0, 62.0, 22.0], HudAction::NotifGive(n.id)));
+                        }
+                        crate::notifications::NotifAction::Thank { .. } => {
+                            notif_buttons
+                                .push(([r[0] + r[2] - 128.0, r[1] + 8.0, 62.0, 22.0], HudAction::NotifThank(n.id)));
+                        }
+                        crate::notifications::NotifAction::Dismiss => {
+                            notif_buttons
+                                .push(([r[0] + r[2] - 58.0, r[1] + 8.0, 50.0, 22.0], HudAction::NotifDismiss(n.id)));
+                        }
+                    }
                 }
             }
         }
@@ -1725,6 +1765,9 @@ impl HudLayout {
             ally_strip,
             ally_pop,
             alerts,
+            notif_buttons,
+            notif_history_btn,
+            notif_history,
             hint: (session.ui.hints.current.is_some() && !session.menu.is_open())
                 .then(|| crate::hints::card_rects(w, h)),
             hotkey_overlay: (session.ui.hotkey_overlay.is_some() && !session.menu.is_open())
@@ -1925,6 +1968,12 @@ impl HudLayout {
         }
         if self.score_toggle.is_some_and(|r| rect_hit(r, px, py)) {
             return Some(HudAction::ToggleScorePod);
+        }
+        if let Some((_, a)) = self.notif_buttons.iter().find(|(r, _)| rect_hit(*r, px, py)) {
+            return Some(*a);
+        }
+        if self.notif_history_btn.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::NotifHistory);
         }
         if let Some((_, k)) = self.alerts.iter().find(|(r, _)| rect_hit(*r, px, py)) {
             return Some(HudAction::AlertItem(*k as u8));
@@ -2191,7 +2240,7 @@ fn build_hud_geometry_layers(
         draw_share_badge(session, &layout, &mut hb);
         draw_ally_strip(session, &layout, &mut hb);
         draw_top_right_pod(session, &layout, &mut hb);
-        draw_alert_feed(session, &layout, &mut hb);
+        draw_notifications(session, &layout, &mut hb);
     }
 
     // 2b. Match-end victory banner, transient status banner, game-mode line & lockstep banners.
@@ -2229,27 +2278,6 @@ fn build_hud_geometry_layers(
                 w,
                 h,
             );
-        } else if !session.status_banner.is_empty() && !session.spectate {
-            let trunc: String = session.status_banner.chars().take(40).collect();
-            let bw = (text_w(&trunc, 1.35) + 14.0).min(clock[2]);
-            let bx = clock[0] + clock[2] - bw;
-            push_rect(&mut v, &mut i, bx, right_y, bw, 18.0, panel_bg_default, w, h);
-            push_rect_outline(&mut fg_v, &mut fg_i, bx, right_y, bw, 18.0, 1.0, brd_default, w, h);
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                bx + 7.0,
-                right_y + 4.0,
-                1.35,
-                &trunc,
-                pal.map_or(ct::with_alpha(ct::ACCENT, 0.96), |p| p.accent),
-                w,
-                h,
-            );
-            right_y += 22.0;
         }
         // Phase 103: hill score / wave progress under the top-right pod.
         if let Some(line) = mode_hud_line(session) {
@@ -2274,68 +2302,33 @@ fn build_hud_geometry_layers(
         }
         // Phase 15 lockstep status (ping / turn buffer) and desync / network-failure banner.
         // Phase 200: `PING` is the measured network round trip, coloured when it is high.
-        if let Some(net) = &session.net {
-            if let Some(status) = net.hud_status() {
-                let base = ct::with_alpha(ct::GOOD, 0.95);
-                let parts = [
-                    (status.before.as_str(), base),
-                    (status.ping.as_str(), net_ping_color(status.level, base)),
-                    (status.after.as_str(), base),
-                ];
-                let widths = parts.map(|(t, _)| label_w(ttf_fonts.as_deref(), 1.35, t));
-                let mut nx = clock[0] + clock[2] - widths.iter().sum::<f32>() - 12.0;
-                for ((text, col), tw) in parts.into_iter().zip(widths) {
-                    draw_label(
-                        &mut fg_v,
-                        &mut fg_i,
-                        &mut ttf_v,
-                        &mut ttf_i,
-                        ttf_fonts.as_deref(),
-                        nx,
-                        right_y,
-                        1.35,
-                        text,
-                        col,
-                        w,
-                        h,
-                    );
-                    nx += tw;
-                }
-            }
-            if let Some(fail) = net.failure_banner() {
-                let fail: String = fail.chars().take(60).collect();
-                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 88.0, 520.0, 30.0, ct::with_alpha(ct::WARN, 0.92), w, h);
+        if let Some(net) = &session.net
+            && let Some(status) = net.hud_status()
+        {
+            let base = ct::with_alpha(ct::GOOD, 0.95);
+            let parts = [
+                (status.before.as_str(), base),
+                (status.ping.as_str(), net_ping_color(status.level, base)),
+                (status.after.as_str(), base),
+            ];
+            let widths = parts.map(|(t, _)| label_w(ttf_fonts.as_deref(), 1.35, t));
+            let mut nx = clock[0] + clock[2] - widths.iter().sum::<f32>() - 12.0;
+            for ((text, col), tw) in parts.into_iter().zip(widths) {
                 draw_label(
                     &mut fg_v,
                     &mut fg_i,
                     &mut ttf_v,
                     &mut ttf_i,
                     ttf_fonts.as_deref(),
-                    w * 0.5 - 250.0,
-                    96.0,
-                    2.0,
-                    &fail,
-                    ct::TEXT,
+                    nx,
+                    right_y,
+                    1.35,
+                    text,
+                    col,
                     w,
                     h,
                 );
-            }
-            if let Some(text) = net.reconnect_banner() {
-                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 88.0, 520.0, 30.0, ct::with_alpha(ct::ALLY, 0.92), w, h);
-                draw_label(
-                    &mut fg_v,
-                    &mut fg_i,
-                    &mut ttf_v,
-                    &mut ttf_i,
-                    ttf_fonts.as_deref(),
-                    w * 0.5 - 250.0,
-                    96.0,
-                    2.0,
-                    &text,
-                    ct::TEXT,
-                    w,
-                    h,
-                );
+                nx += tw;
             }
         }
     }
@@ -2553,6 +2546,14 @@ fn build_hud_geometry_layers(
             );
             push_rect(&mut fg_v, &mut fg_i, ux - 3.0, uy - 3.0, 6.0, 6.0, [rgb[0], rgb[1], rgb[2], a], w, h);
         }
+    }
+    // Phase 267: notification map pings (an ask carries its map position).
+    for (kind, (px, pz)) in session.notifications.markers(session.world.tick()) {
+        let ux = mx + ((px as f32 / SCALE as f32) / map_w).clamp(0.0, 1.0) * mw;
+        let uy = my + ((pz as f32 / SCALE as f32) / map_h).clamp(0.0, 1.0) * mh;
+        let col = notif_color(kind);
+        push_rect_outline(&mut fg_v, &mut fg_i, ux - 7.0, uy - 7.0, 14.0, 14.0, 1.8, col, w, h);
+        push_rect(&mut fg_v, &mut fg_i, ux - 2.5, uy - 2.5, 5.0, 5.0, col, w, h);
     }
     // Phase 67: mission playable area (outside shaded) and active objective markers.
     if let Some(rt) = session.world.mission() {
@@ -4871,61 +4872,83 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
 
 /// Phase 172: unified notification feed under the economy panel (combat, ACU,
 /// experimental, stall, idle, objective) with icon, merged count, and jump-to key.
-fn draw_alert_feed(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
-    if layout.alerts.is_empty() {
-        return;
+fn notif_color(kind: crate::notifications::NotifKind) -> [f32; 4] {
+    use crate::notifications::NotifKind as K;
+    match kind {
+        K::CommanderInDanger | K::AllyUnderAttack | K::BaseUnderAttack => ct::BAD,
+        K::Ask | K::GiftReceived => ct::ACCENT,
+        K::Network | K::Stall | K::UnitLost => ct::WARN,
+        K::BuildDone => ct::GOOD,
+        _ => ct::ALLY,
     }
-    let visible = session.alerts.visible(session.world.tick());
-    let keymap = crate::keymap::active_arc();
-    let jump_lbl = keymap.display_label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
-    let first_spatial = visible.iter().position(|e| e.world_pos.is_some());
+}
 
+/// Phase 267: the one notification queue (cards with one-click answers, the
+/// history button, and the history panel of the last 50).
+fn draw_notifications(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    let tick = session.world.tick();
+    let reduced = crate::settings::reduced_motion();
+    if let Some(r) = layout.notif_history_btn {
+        let hover = session.ui.hud_hover == Some(HudAction::NotifHistory);
+        b.bg(r, if hover { ct::with_alpha(ct::HOVER, 0.95) } else { ct::with_alpha(ct::RAISED, 0.9) });
+        b.outline(r, 1.0, ct::with_alpha(ct::ACCENT, 0.8));
+        let lbl = crate::loc::tr("notif.history", "History");
+        b.draw_px(r[0] + 8.0, r[1] + 4.0, 11.0, false, &lbl, r[2] - 12.0, ct::TEXT);
+    }
+    let visible = session.notifications.visible(tick);
     for &(r, idx) in &layout.alerts {
-        let Some(entry) = visible.get(idx) else {
+        let Some(entry) = visible.get(idx) else { continue };
+        let alpha = entry.alpha(tick, reduced);
+        if alpha <= 0.01 {
             continue;
-        };
-        let rgb = entry.kind.rgb();
+        }
+        let col = notif_color(entry.kind);
         let hover = session.ui.hud_hover == Some(HudAction::AlertItem(idx as u8));
-        let bg = if hover { ct::with_alpha(ct::RAISED, 0.94) } else { ct::with_alpha(ct::PANEL, 0.88) };
-        b.bg(r, bg);
-        b.fg([r[0], r[1], 3.5, r[3]], [rgb[0], rgb[1], rgb[2], 0.98]);
-        let brd =
-            if hover { [rgb[0], rgb[1], rgb[2], 1.0] } else { [rgb[0] * 0.65, rgb[1] * 0.65, rgb[2] * 0.65, 0.78] };
-        b.outline(r, 1.1, brd);
-
-        // Icon (16×16)
-        let ir = [r[0] + 7.0, r[1] + (r[3] - 16.0) * 0.5, 16.0, 16.0];
-        if !b.icon(entry.kind.icon_id(), ir, 0.98) {
-            b.fg([ir[0] + 2.0, ir[1] + 2.0, 12.0, 12.0], [rgb[0], rgb[1], rgb[2], 0.95]);
-        }
-
-        // Optional jump-to keycap pill on the newest spatial alert.
-        let mut right_pad = 6.0;
-        if first_spatial == Some(idx) && !jump_lbl.is_empty() {
-            let kw = (b.measure_px(&jump_lbl, 9.5, true) + 8.0).clamp(28.0, 74.0);
-            let kr = [r[0] + r[2] - kw - 5.0, r[1] + 4.5, kw, r[3] - 9.0];
-            b.fg(kr, ct::with_alpha(ct::RAISED, 0.95));
-            b.outline(kr, 1.0, [rgb[0], rgb[1], rgb[2], 0.75]);
-            b.draw_px(kr[0] + 4.0, kr[1] + 2.5, 9.5, true, &jump_lbl, kw - 6.0, ct::TEXT);
-            right_pad = kw + 10.0;
-        }
-
+        b.bg(r, ct::with_alpha(if hover { ct::HOVER } else { ct::PANEL }, 0.9 * alpha));
+        b.fg([r[0], r[1], 3.5, r[3]], ct::with_alpha(col, alpha));
+        b.outline(r, 1.0, ct::with_alpha(col, 0.7 * alpha));
         let txt = entry.display_text();
-        let strong = entry.kind.severity() == crate::hud_alerts::AlertSeverity::Critical;
-        let col = match entry.kind.severity() {
-            crate::hud_alerts::AlertSeverity::Critical => ct::TEXT,
-            crate::hud_alerts::AlertSeverity::Warning => ct::WARN,
-            crate::hud_alerts::AlertSeverity::Info => ct::TEXT,
+        let has_buttons = !entry.actions(session.notifications.read_only).is_empty();
+        let tw = if has_buttons { (r[2] - 140.0).max(40.0) } else { (r[2] - 16.0).max(40.0) };
+        let strong = entry.kind.priority() >= 80;
+        b.draw_px_shrink(r[0] + 10.0, r[1] + 6.0, 11.5, 8.0, strong, &txt, tw, ct::with_alpha(ct::TEXT, alpha));
+        if entry.world_pos.is_some() {
+            let ping = crate::loc::tr("notif.history", "History");
+            let _ = ping;
+            b.fg([r[0] + 10.0, r[1] + r[3] - 4.0, 18.0, 2.0], ct::with_alpha(ct::ACCENT, alpha));
+        }
+    }
+    for (r, act) in &layout.notif_buttons {
+        let (lbl, id) = match act {
+            HudAction::NotifGive(id) => (crate::loc::tr("notif.give", "Give"), *id),
+            HudAction::NotifThank(id) => (crate::loc::tr("notif.thank", "Thank"), *id),
+            HudAction::NotifDismiss(id) => (crate::loc::tr("notif.dismiss", "Dismiss"), *id),
+            _ => continue,
         };
-        b.draw_px(
-            r[0] + 27.0,
-            r[1] + (r[3] - 12.5) * 0.5,
-            11.5,
-            strong,
-            &txt,
-            (r[2] - 27.0 - right_pad).max(32.0),
-            col,
-        );
+        let _ = id;
+        let hover = session.ui.hud_hover == Some(*act);
+        b.bg(*r, if hover { ct::with_alpha(ct::ACCENT, 0.95) } else { ct::with_alpha(ct::RAISED, 0.95) });
+        b.outline(*r, 1.0, ct::with_alpha(ct::ACCENT, 0.8));
+        let col = if hover { ct::ON_ACCENT } else { ct::TEXT };
+        b.draw_px_shrink(r[0] + 5.0, r[1] + 5.0, 10.5, 7.5, true, &lbl, r[2] - 8.0, col);
+    }
+    if let Some(panel) = layout.notif_history {
+        b.panel(panel);
+        let title = crate::loc::tr("notif.history_title", "Notification history");
+        b.draw_px(panel[0] + 12.0, panel[1] + 8.0, 13.0, true, &title, panel[2] - 24.0, ct::TEXT);
+        let hist = &session.notifications.history;
+        if hist.is_empty() {
+            let empty = crate::loc::tr("notif.empty", "No notifications yet");
+            b.draw_px(panel[0] + 12.0, panel[1] + 34.0, 11.0, false, &empty, panel[2] - 24.0, ct::TEXT_DIM);
+        }
+        for (i, n) in hist.iter().take(12).enumerate() {
+            let y = panel[1] + 34.0 + i as f32 * 20.0;
+            if y + 16.0 > panel[1] + panel[3] {
+                break;
+            }
+            b.fg([panel[0] + 12.0, y + 3.0, 8.0, 8.0], notif_color(n.kind));
+            b.draw_px_shrink(panel[0] + 26.0, y, 11.0, 8.0, false, &n.display_text(), panel[2] - 38.0, ct::TEXT);
+        }
     }
 }
 
@@ -5778,7 +5801,7 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             ]
         }
         HudAction::AlertItem(idx) => {
-            let Some(entry) = session.alerts.entry_at(idx as usize, session.world.tick()) else {
+            let Some(entry) = session.notifications.visible(session.world.tick()).get(idx as usize).cloned() else {
                 return Vec::new();
             };
             let mut v = vec![entry.display_text()];
@@ -7654,6 +7677,7 @@ mod tests {
             None,
             "42%".to_string(),
         );
+        with_alerts.sync_notifications();
         let mut sessions = vec![
             ("player", player),
             ("enhance", enhance),
