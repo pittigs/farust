@@ -1861,7 +1861,7 @@ scene = ""
 options = ["re-pin under rules 46", "make the stand-in stronger", "tune hard's early game"]
 source = "Phase 250, tests."
 state = "open"
-note = ""
+note = "Owner decision 2026-12-15: both tests are marked ignored (not re-pinned) so main is green; a dedicated Nemesis pass must make them pass again and remove the ignore. While ignored, the replay gate inside the Phase 134 test does not run either."
 
 [[item]]
 id = "p250-easy-wins"
