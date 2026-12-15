@@ -2060,12 +2060,40 @@ pub fn effective_rendezvous_list(override_s: Option<&Settings>) -> Vec<String> {
         return vec![v.trim().to_string()];
     }
     let s = with_env(override_s.cloned().unwrap_or_else(input_settings));
-    crate::rendezvous::resolve_server_addrs(&s.rendezvous_server)
+    let addrs = crate::rendezvous::resolve_server_addrs(&s.rendezvous_server);
+    // Tests never talk to a machine other than this one: with nothing set explicitly, a test
+    // build drops the public default and keeps loopback (a test that hosts a lobby would
+    // otherwise register it with the public server wherever that server is reachable).
+    #[cfg(test)]
+    let addrs: Vec<String> = {
+        let mut a = addrs;
+        a.retain(|x| x != crate::rendezvous::PUBLIC_DEFAULT_ADDR);
+        if a.is_empty() {
+            a.push(crate::rendezvous::DEFAULT_ADDR.to_string());
+        }
+        a
+    };
+    addrs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests must not reach the public server: the built-in default list loses it in a test
+    /// build, and what is left is loopback.
+    #[test]
+    fn test_builds_never_default_to_the_public_rendezvous() {
+        if std::env::var_os("FARUST_RENDEZVOUS").is_some() {
+            return;
+        }
+        for setting in ["", crate::rendezvous::DEFAULT_ADDR] {
+            let s = Settings { rendezvous_server: setting.to_string(), ..Settings::default() };
+            let list = effective_rendezvous_list(Some(&s));
+            assert_eq!(list, [crate::rendezvous::DEFAULT_ADDR], "{setting:?}");
+            assert_eq!(effective_rendezvous(Some(&s)), crate::rendezvous::DEFAULT_ADDR);
+        }
+    }
 
     /// Phase 111: the handheld preset is the largest scale with a 1280×720 logical canvas.
     #[test]

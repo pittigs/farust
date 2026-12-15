@@ -1854,6 +1854,9 @@ pub(super) fn serve_profile(mut stream: TcpStream, mm: &Matchmaker, msg: MmMsg) 
 /// receive it and confirm the army.
 pub struct QueueSession {
     stream: TcpStream,
+    /// A match that arrived before the queue confirmation (the join completed a pairing and
+    /// the server's two replies crossed); [`Self::wait_matched`] hands it out first.
+    early: Option<MatchAssignment>,
 }
 
 fn wait_for<T>(
@@ -1979,11 +1982,18 @@ impl QueueSession {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
         send_msg(&mut stream, &join)?;
+        // The join that completes a pairing can be answered with the match before (or instead
+        // of) the queue status: keep that match for `wait_matched` instead of failing the join.
+        let mut early = None;
         let st = wait_for(&mut stream, Duration::from_secs(5), "the queue confirmation", |m| match m {
             RvMsg::Mm(MmMsg::QueueStatus(s)) => Ok(Some(s)),
+            RvMsg::Mm(MmMsg::Matched(a)) => {
+                early = Some(a);
+                Ok(Some(QueueStatus { queued: 1, window: 0, waited_ms: 0 }))
+            }
             other => Err(format!("unexpected queue reply {other:?}")),
         })?;
-        Ok((Self { stream }, st))
+        Ok((Self { stream, early }, st))
     }
 
     /// Waits for `Matched`, calling `on_status` for every queue status.
@@ -1992,6 +2002,9 @@ impl QueueSession {
         timeout: Duration,
         on_status: &mut dyn FnMut(QueueStatus),
     ) -> Result<MatchAssignment, String> {
+        if let Some(a) = self.early.take() {
+            return Ok(a);
+        }
         wait_for(&mut self.stream, timeout, "a match", |m| match m {
             RvMsg::Mm(MmMsg::QueueStatus(s)) => {
                 on_status(s);
