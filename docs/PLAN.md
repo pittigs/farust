@@ -19920,12 +19920,142 @@ re-pinned.
 - Exit: firebases whose first gun stands, siege wins and firebases lost before a gun, each
   against the Phase 206 numbers.
 
-### Phase 258 — Defence for every level (planned; AI only; after 250)
+### Phase 258 — Defence for every level (done 2026-12-15, branch `t3/phase-258-defence` on Phase 251's `ef9442e4`; rules 48 → 49; AI only; the approach model ships with every weight at 0; defence, rush, Fortress and Nemesis exits not met; awaits the owner's decisions)
+Planned as:
 - Falls out of the split: being outgunned on an approach raises the defence need there
   (point defence, missile defence, shields) and the economy need, and lowers the push need
   until the ratio recovers.
 - Exit: against a scripted early rush `hard` survives to 15 min in an agreed share; no
   strength loss against `pre258:`.
+
+**Measured first.** `ai-tune respond` gained a scripted early rush (`rush:1..3`: land spam
+that sends its whole army along one road in fixed waves of 10 / 20 / 30 units, growing by 10,
+never retreating, raiding or weighing the defence it meets) and a `defence` table per
+opponent: point defence / static anti-air / shield / missile-defence mass as % of the army
+mass at 10 / 20 / 30 min, the need model's defence share at 5 / 10 / 20 min, games survived to
+15 min, the minute of the losses and where the commander was last seen, extractor and engineer
+mass lost, and per point defence the distance to the nearest place an enemy ground unit hit
+a structure (not a defence) or an engineer from. Rules 48 (= `pre258:`), seeds 1–4 (land maps
+SCMP_016 + SCMP_004, 32 games per opponent) unless noted:
+
+| | hard | normal |
+| --- | --- | --- |
+| point defence % of army mass at 10 / 30 min, `land:3` | 4.0 / 2.2 | 5.6 / 3.7 |
+| … `turtle:0` (a regular opponent) | 2.5 / 2.9 | 3.9 / 3.2 |
+| … `air:3` (static anti-air 10 / 30 min) | 1.9 / 1.7 (5.8 / 5.1) | 1.7 / 1.0 (2.5 / 2.1) |
+| shields, missile defence | 0.0 everywhere | 0.0 everywhere |
+| survived 15 min against `rush:1..3` on these maps | 94 of 96 | 85 of 96 |
+| … on SCMP_013 (5 km), seeds 1–8 | 74 of 96 (`rush:1` 22/32) | 58 of 96 |
+| losses against `rush:1`, SCMP_013 | minute 14.7, commander 30 m from its start | |
+| lost per game to `land:3`: extractors / engineers (mass) | 356 / 1 810 | 717 / 1 705 |
+
+On the 20 km maps hard does not die to the rush; on SCMP_013 it does, and every loss is the
+commander dying at home (assassination) to a later, bigger wave, while retreating, chasing an
+overcharge target or building point defence in the fight. The point defence stood a median 5 m
+from where the enemy hit (SCMP_013) but only 28–30 m on the 20 km maps (45 % within 25 m).
+
+**Done** (need-on profiles only; `pre258:LEVEL` plays rules 48, bit-identical):
+- *Approaches* (`needs.rs`, fronts): a place where enemy units met the base (within the defend
+  radius) or an own extractor is remembered with the enemy ground and air mass met there
+  (faded like mobile units seen; fog-honest, contacts only) and the own ground army, defence
+  and anti-air mass standing there. Outgunned = enemy mass against own mass and a prior
+  (`front_prior`). The worst approach drives the rest; when the threat fades the front is
+  forgotten and every term falls to nothing.
+- *Push*: the push waits for `push_hold` ‰ more strength per fully outgunned approach (ships
+  at 0, see below).
+- *Needs*: anti-air (`aa_front`) by the aircraft met at an approach, economy (`eco_front`) by
+  the outgunned ratio, static defence (`def_front`) by the enemy mass that keeps coming through
+  an approach (each unit once, faded like structures, counted in full up to the tier of the
+  point defence the army builds and by the square of the tier ratio above) past the static
+  defence standing there. All three ship at 0 (see the numbers): the mechanism is data, the
+  Fortress gets it through its own set (its rings already take the defence share).
+- *Commander*: it no longer charges an intruder the enemy outweighs there on the threat map
+  (its own power added), and a hurt commander (below 45 %) the enemy outweighs falls back,
+  also inside the base and out of an overcharge, to the nearby place where the own side is
+  strongest (army centre, rally, start, a point defence, or straight away from the intruder).
+- `pre258:LEVEL` contestant; `ai-tune respond` prints the killed-per-mass of the defence arm.
+- Fixed values: the one assigned row (point defence against land spam) moved onto the
+  approaches (`def_front`, at 0). The pre-change `forward(22 m)` site stays as the fallback.
+- Tried and dropped: (0) *siting by approach*: point defence between the worst approach and
+  what it threatens (half-way, at most 25 m; pulled back while the enemy stood at the site),
+  static anti-air where aircraft came in. It raised the defence arm's kill return against the
+  rush (`rush:1` 0.18 → 0.24–0.31) but did not move survival, scored lowest in a SCMP_013 trial
+  (80 games: with it 45.0 %, without 53.8 % against `pre258:hard`), and the hard mirror duels of
+  `phase103_exit_supremacy` / `_annihilation` no longer ended in 72 000 ticks (and
+  `phase155_hard_plays_varga…` failed); without it all three pass. Point defence keeps the
+  rules-48 site. (0b) *push hold 500*: neither survival nor strength moved beyond the noise
+  (rush 75 against 74 of 96; 51.2 % against `pre258:hard`, Fortress 53.4 %), and it changed
+  the game paths of `phase103_exit_supremacy` / `_annihilation`, `phase155_hard_plays_varga…`
+  and `hard_fights_in_the_air_on_a_land_map…` (an interceptor before enemy air: since Phase
+  250 an enemy air factory seen counts as air) so that they failed; at 0 all four pass.
+  (1) defence need from the outgunned ratio (`def_front` 150 / 400 / 1000:
+  rush survival 68 / 68 / 61 of 96, wins fall); (2) the siege arm giving way while outgunned
+  (`siege_front`: no change); (3) traffic without tier weighting (same as with it).
+
+**Numbers** (rules 49 `hard` unless noted; the final build: approaches in, every approach
+weight 0, the commander rules on; it plays almost exactly as rules 48):
+
+| exit | before (`pre258:`) | after | |
+| --- | --- | --- | --- |
+| rush: hard survives 15 min (SCMP_013, `rush:1..3`, seeds 1–8, 96 games) clearly more | 74 (22 / 25 / 27); wins 46 | 74 (22 / 25 / 27); wins 46 | not met |
+| … normal | 58 (17 / 18 / 23) | 58 (17 / 18 / 23) | reported |
+| `respond --check` (seeds 1–4): defence passes with a real margin, nothing that passes fails | defence failed (2.2 vs 2.9) | 6 of 7 pass (navy 18.1 > 15.8); defence fails, 2.3 vs 2.8 | not met (nothing else broke) |
+| hard vs `pre258:hard` ≥ 50 %, no pool map < 40 % (seeds 401–440, 400 games) | | 52.6 % (009 52.5, 013 50.0, 023 55.0, 004 51.9, 016 53.8) | met |
+| Fortress vs `pre258:fortress` ≥ 50 % (seeds 401–420, 160 games) | | 49.7 % (50.0 / 50.0 / 50.0 / 48.8) | not met by 0.3 (noise) |
+| Nemesis vs `pre251:nemesis` ≥ 50 % (seeds 401–440, 320 games) | 42.2 % (Phase 251, 160 games) | 44.1 % (009 50.0, 013 42.5, 023 47.5, 004 36.2) | not met; cause written down |
+| hard vs normal ≥ 60 % per pool map (seeds 401–440, 400 games) | 74.1 / 62.5 / 61.2 / 81.9 / 65.9 | 72.5 / 66.2 / 58.8 / 81.9 / 66.2; SCMP_023 with seeds 441–480 added (160 games): 62.2 % | met |
+| turtle: defence stays low | point defence 1.4 / 1.3 % (`turtle:2` / `:3`) | 1.5 / 1.3 % | met |
+| two seeds differ | | `land:2` land / air % by seed 57.6 / 14.7, 63.4 / 11.3, 57.2 / 16.8, 49.6 / 22.5 | met |
+| think time (`ai-tune power`, SCMP_009, 8 armies) | 41.8–63.6 µs/tick per army (5.2 s) | 44.4–65.7 (5.4 s, +4 %); paired reruns under a load average of 30–37 drifted (5.98 → 7.53 s, 7.50 → 8.81 s) | within noise; not cleanly measured |
+
+Builds measured on the way (same settings):
+
+| build | hard vs `pre258:hard` | Fortress vs `pre258:` | Nemesis vs `pre251:` | rush survival hard | defence test |
+| --- | --- | --- | --- | --- | --- |
+| siting + push hold 500 | 48.6 % | 53.4 % | 48.1 % | 75 | pass 2.4 > 2.1 |
+| push hold 500 | 51.2 % | 53.4 % | 47.3 % | 75 (wins 53) | fail 2.6 vs 3.3 |
+| final (all 0) | 52.6 % | 49.7 % | 44.1 % | 74 | fail 2.3 vs 2.8 |
+
+- Static defence does not buy survival or strength in this engine, as Phase 250 found: every
+  positive defence weight measured worse on both, monotone in the weight. On SCMP_013 the
+  rush is decided by the army at home when the big wave comes, not by towers.
+- The defence response test passed with siting only because hard then built less point
+  defence against `turtle:0`; no defence model tried built more against land spam than
+  against `turtle:0`, which outguns the base more.
+- 80-game map halves swing about ±10 points between seed blocks (with siting, SCMP_013:
+  35.0 % on 401–420, 55.0 % on 421–440); the Nemesis rows above differ by builds that play
+  Nemesis almost alike.
+
+**The Nemesis finding.** Against `pre251:nemesis` the three rules-49 builds scored 48.1, 47.3
+and 44.1 % over 320 games each (Phase 251: 42.2 % over 160). The loss is real and a few
+points, with a wide spread. Each Phase 251 rule was switched off in turn for the rules-48
+Nemesis (`pre258:nemesis`; a temporary switch, not committed; 80 games, SCMP_013 + SCMP_004,
+seeds 401–420): none 51.2 %, land giving way off 52.5 %, air tiers by need off 48.8 %,
+**strike buying by return off 58.8 %**, air lead off 53.8 %. Only the strike gate stands out.
+Nemesis flies about half the bomber runs of `pre251:nemesis` (4 444 against 8 280 over 320
+games; gunship raids 697 against 1 228). Its plans (strategy templates over hard, several
+air-first) count on bombers that the gate (shared by every need-on level, a gain for hard)
+holds back until a class has paid back. The cause is in the shared gate, not in how Nemesis
+reads the need model, and no fix inside the design rule was found. Turning the gate off for
+Nemesis would be a decision, so it was not taken (sign-off `p258-nemesis`).
+
+**Versions.** Rules 48 → 49 (`RULES_VERSION` and its doc comment, `LEGACY_BUILDS` entry for
+rules 48 = `ef9442e4`, `base_rules` 49 in the sample season and patch, golden rules line,
+`tests/ai-matrix/rules-49.txt`). Golden: rules line only, no pin changed. Matrix (SCMP_016,
+seeds 1–3, 96 games per pair): hard against normal 63.5 % (62.5 at rules 48), Fortress 84.4 %
+(85.4), Nemesis 47.9 % (49.0); Nemesis against normal 65.6 % (63.5). Protocol unchanged (the
+weights join the AI digest).
+
+**Not verified.** No live match; no stills; the content factions are in the evaluations
+(mirrored) but not in the response or rush tests; `tests/ai-bands.txt` not re-pinned.
+
+Open points (sign-off rows `p258-*`): the approach weights (all 0: a defensive leaning
+costs strength); the defence response test still fails; the rush exit (hard does not die to
+the rush on 20 km maps, and towers do not change SCMP_013); siting by approach (dropped:
+mirror duels stalled); Fortress 49.7 % against its pre-258 self (noise); Nemesis 44.1 %
+against `pre251:nemesis`, with the strike gate as the likely cause. In short: the mechanism
+the brief asked for exists as data, but no setting of it measured better than none, so the
+AI plays as rules 48 apart from the commander rules.
 
 Folded into planned phases: **231** takes the land mix by returns (artillery share from the
 point defence seen, skirmishers while they pay back); **226 / 232** take engineer drops onto

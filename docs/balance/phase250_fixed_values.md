@@ -28,12 +28,12 @@ contestant. They are benchmarks and are bit-identical on purpose.
 | — moved onto the need model in Phase 250 | 40 |
 | — moved by Phase 255 (stall layer, payback) | 6 |
 | — moved by Phase 251 (air tiers by the air budget) | 1 |
+| — moved by Phase 258 (defence by approach) | 1 |
 | — left from Phase 251's list (in-flight bomber targeting, scouts, drops) | 5 |
 | — left, for Phase 252 (army groups) | 14 |
 | — left, for Phase 253 (commander) | 2 |
 | — left from Phase 255's list (economy under stall, payback) | 10 |
 | — left, for Phase 256 / 257 (fortress, siege) | 7 |
-| — left, for Phase 258 (defence for every level) | 1 |
 | — left, no phase yet (strategic weapons and tech gates) | 6 |
 | not a decision (kept fixed on purpose) | about 120 (listed by kind below) |
 
@@ -169,7 +169,7 @@ field test; measured, it did not block power there, and it stays a faction rule 
 | `fortress.push_power` 2 200, `push_ratio` 150, `push_cooldown` 1 200 | Fortress | Fortress pushes | 256 |
 | `fortress.crew_tick` 2 400, `crew_per_income` 12, `crew_max` 10 | Fortress | repair crew | 256 |
 | Fortress T3 AA at 15 min, TMD at 12 min | `fortress.rs` | minute gates | 256 |
-| point defence against land spam | — | (the split does not raise defence for a land rush; see below) | 258 |
+| point defence against land spam | — | (the split does not raise defence for a land rush; see below) | moved by 258: the defence need follows the enemy mass that keeps coming through an approach past the static defence there (`def_front`, shipped at 0, see below) |
 | `exp_income` 100, `exp_max` 3, `EXP_MAX_COST` | profile, `strategic.rs` | experimentals | no phase yet |
 | `nuke_income` 200, `NUKE_*`, `SILO_FULL` | profile, `strategic.rs` | nukes | no phase yet |
 | `smd_tick` 21 000 (Fortress 15 000), `SMD_PERIOD` | profile, `strategic.rs` | anti-nuke minute gate | no phase yet |
@@ -190,6 +190,26 @@ rush. Every weight that did so cost 15–20 points against `pre250:hard`:
 The reason is that static defence loses mass against a land army in this engine. The hard set
 therefore builds point defence only where its base was hit lately (`def_hit`). PLAN Phase 258
 ("being outgunned on an approach raises the defence need there") is where this belongs.
+
+**Phase 258.** The approaches (fronts) are in: places where enemy units met the base or an
+extractor, with the enemy mass met there against the own mass standing there. The defence
+need per approach is the weight `def_front` on the enemy mass that keeps coming through it
+(each unit once, faded like structures, counted by how well the point defence matches its
+tier) past the static defence standing there. It measured the same as Phase 250's weights:
+every positive value cost strength, so it ships at 0 for every set and the owner decides
+(sign-off `p258-defence-weight`):
+
+| weights (hard) | against `pre258:hard`, pool | rush survival to 15 min, SCMP_013, 96 games |
+| --- | --- | --- |
+| shipped (every approach weight 0) | 52.6 % (seeds 401–440, 400 games) | 74 (`pre258:hard` 74) |
+| `push_hold` 500 | 51.2 % (400 games) | 75 |
+| `def_front` 150 (traffic form, as shipped; with siting) | 41.2 % (seeds 401–420, 200 games) | not measured |
+| `def_front` 150 / 400 / 1000 (an earlier outgunned form) | — | 68 / 68 / 61 |
+
+Siting the point defence at the approaches raised its kill return against the rush (enemy
+mass killed per mass, 0.18 → 0.31) without moving survival; it was dropped because hard
+mirror duels under supremacy and annihilation then stalled for two hours (Phase 103 tests)
+and it scored lowest in a SCMP_013 trial.
 
 ## Not a decision (kept fixed on purpose)
 

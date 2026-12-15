@@ -8,7 +8,29 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v48 — current (protocol v35, replay header v11, save v3, settings schema 20)
+### rules v49 — current (protocol v35, replay header v11, save v3, settings schema 20)
+
+- **Phase 258: defence for every level** (rules bump; AI only; replays of rules 48 play in
+  the archived build `ef9442e`).
+  - Normal, hard, Nemesis and the Fortress remember the approaches attacks came through:
+    places where enemy units met the base or an extractor, with the enemy mass met there
+    against their own mass standing there. The commander no longer charges an intruder that
+    outweighs it, and when hurt it falls back to where its side is stronger, also inside the
+    base.
+  - The defence, anti-air, economy and push-hold weights per approach ship at 0: every
+    positive defence weight cost strength and early-rush survival, and the push hold
+    measured no gain. Siting point defence at the approaches was tried and dropped (mirror
+    duels stalled). Apart from the commander, the AI plays as under rules 48.
+  - Strength against the pre-change selves: hard 52.6 %, Fortress 49.7 %. Nemesis against
+    its pre-251 self is 44.1 % (Phase 251 reported 42.2 %). Hard against normal is 59–82 %
+    per pool map (SCMP_023 62.2 % over 160 games).
+  - The defence response test still fails (2.3 vs 2.8); the other six pass. Against a
+    scripted early rush on a 5 km map, hard survives to 15 min in 74 of 96 games, as before.
+  - `ai-tune respond` gained the `rush:1..3` opponent and a defence table (defence by kind,
+    survival, raids, where point defence stands against where attacks hit); `pre258:LEVEL`
+    contestant.
+
+### rules v48 (protocol v35, replay header v11, save v3, settings schema 20)
 
 - **Phase 251: air and land that follow the game** (rules bump; AI only; replays of rules 47
   play in the archived build `0e84bb8`).

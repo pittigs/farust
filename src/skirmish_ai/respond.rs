@@ -60,6 +60,36 @@ pub struct Game {
     /// per arm) at the end.
     pub end_tick: u64,
     pub ledger: Option<needs::Ledger>,
+    /// Phase 258: mass built by each sample in point defence, static anti-air, shield
+    /// structures and missile defence ([`DEF_KINDS`]).
+    pub def_kinds: [[i64; 4]; 3],
+    /// Phase 258: the tick the subject lost (`None`: it did not), and how far (m) from its
+    /// start its commander was last seen alive.
+    pub lost_tick: Option<u64>,
+    pub acu_dist: Option<i64>,
+    /// Phase 258: mass of extractors and engineers the subject lost by the end.
+    pub raid_lost: (i64, i64),
+    /// Phase 258: per point defence the subject built, the distance (m) to the nearest place
+    /// an enemy ground unit hit one of the subject's structures (not its defences, which draw
+    /// fire by standing there) or engineers from (`None`: no such hit).
+    pub pd_dist: Vec<Option<i64>>,
+    /// Phase 258: the subject's need model's defence share at its first think after minute
+    /// 5, 10 and 20 (permille of income).
+    pub def_share: [Option<i64>; 3],
+}
+
+/// Phase 258: the kinds of static defence the defence table splits.
+pub const DEF_KINDS: [&str; 4] = ["pd", "static_aa", "shield", "tmd"];
+
+/// Phase 258: the defence kind of a structure (index into [`DEF_KINDS`]).
+fn def_kind(role: Role) -> Option<usize> {
+    match role {
+        Role::PointDefense => Some(0),
+        Role::AntiAir => Some(1),
+        Role::Shield => Some(2),
+        Role::MissileDefense => Some(3),
+        _ => None,
+    }
 }
 
 /// The arm the opponent's plan threatens with, and the subject's arm that answers it.
@@ -68,7 +98,7 @@ fn threat_answer(sc: Script, level: u8) -> Option<(usize, usize)> {
         Script::Air => Some((AIR, AA)),
         Script::Aa if level > 0 => Some((AA, AIR)),
         Script::Turtle if level > 0 => Some((DEF, SIEGE)),
-        Script::Land => Some((LAND, DEF)),
+        Script::Land | Script::Rush => Some((LAND, DEF)),
         Script::Navy if level > 0 => Some((NAVY, NAVY)),
         Script::Arty => Some((SIEGE, LAND)),
         _ => None,
@@ -109,6 +139,17 @@ fn play(
     let mut first_opp = [0u64; ARMS];
     let mut k = 0;
     let samples: Vec<u64> = SAMPLE_MIN.iter().map(|m| m * 60 * TICK_HZ).collect();
+    // Phase 258: defence by kind, raids, and where the enemy arrived against where the
+    // point defence stands.
+    let mut kinds = [0i64; 4];
+    let mut watched: BTreeMap<UnitId, (Role, i64)> = BTreeMap::new();
+    let mut raid_lost = (0i64, 0i64);
+    let mut hps: BTreeMap<UnitId, i64> = BTreeMap::new();
+    let mut acu_at = starts[me];
+    let mut arrivals: Vec<(i64, i64)> = Vec::new();
+    let mut pds: Vec<(i64, i64)> = Vec::new();
+    let share_at: [u64; 3] = [5, 10, 20].map(|m| m * 60 * TICK_HZ);
+    let mut ks = 0;
     while w.tick() < max_ticks && w.result().is_none() {
         for ai in &mut ais {
             ai.think(&mut w);
@@ -131,6 +172,14 @@ fn play(
                     continue;
                 }
                 let before = old.and_then(|o| cat.get(&o).map(|o| o.cost_mass)).unwrap_or(0);
+                if u.army as usize == me && u.role.is_structure() {
+                    if let Some(d) = def_kind(u.role) {
+                        kinds[d] += (t.cost_mass - before).max(0) / SCALE;
+                    }
+                    if u.role == Role::PointDefense && before == 0 {
+                        pds.push((u.pos.x, u.pos.y));
+                    }
+                }
                 if u.army as usize == me {
                     built[arm] += (t.cost_mass - before).max(0) / SCALE;
                     if first_mine[arm] == 0 {
@@ -147,14 +196,78 @@ fn play(
                 }
             }
         }
+        if tick % 10 == 0 {
+            let cat = w.catalog();
+            let mut now: BTreeMap<UnitId, (Role, i64)> = BTreeMap::new();
+            for u in w.units().filter(|u| u.army as usize == me && u.alive) {
+                if matches!(u.role, Role::Extractor | Role::Engineer) {
+                    let m = cat.get(&u.type_id).map_or(0, |t| t.cost_mass / SCALE);
+                    now.insert(u.id, (u.role, m));
+                }
+            }
+            for (id, (role, m)) in &watched {
+                if !now.contains_key(id) {
+                    if *role == Role::Extractor {
+                        raid_lost.0 += m;
+                    } else {
+                        raid_lost.1 += m;
+                    }
+                }
+            }
+            watched = now;
+            if let Some(c) = w.units().find(|u| u.army as usize == me && u.alive && u.role == Role::Commander) {
+                acu_at = (c.pos.x, c.pos.y);
+            }
+            // An arrival: an own structure or engineer lost hit points to an enemy ground
+            // unit; the place is the attacker's (the target's when the attacker is gone).
+            for u in w.units().filter(|u| u.army as usize == me && u.alive) {
+                if !(u.role.is_structure() || u.role == Role::Engineer) || def_kind(u.role).is_some() {
+                    continue;
+                }
+                let before = hps.insert(u.id, u.hp);
+                if before.is_none_or(|h| u.hp >= h) {
+                    continue;
+                }
+                let by = u.last_hit_by_unit().and_then(|h| w.unit(h));
+                if by.is_some_and(|b| b.army as usize == me || b.domain == crate::flowfield::NavDomain::Air) {
+                    continue;
+                }
+                let p = by.map_or((u.pos.x, u.pos.y), |b| (b.pos.x, b.pos.y));
+                if arrivals.iter().all(|a: &(i64, i64)| {
+                    let (dx, dy) = ((a.0 - p.0) as i128, (a.1 - p.1) as i128);
+                    dx * dx + dy * dy > (5 * SCALE as i128) * (5 * SCALE as i128)
+                }) {
+                    arrivals.push(p);
+                }
+            }
+        }
+        while ks < share_at.len() && tick >= share_at[ks] {
+            g.def_share[ks] = ais[me].need_report().map(|r| r.share[DEF]);
+            ks += 1;
+        }
         while k < samples.len() && tick >= samples[k] {
+            g.def_kinds[k] = kinds;
             g.built[k] = built;
             g.bombers[k] = bombers;
             g.air_dmg[k] = logs[me].dealt();
             k += 1;
         }
     }
+    g.raid_lost = raid_lost;
+    g.pd_dist = pds
+        .iter()
+        .map(|p| {
+            arrivals
+                .iter()
+                .map(|a| {
+                    let (dx, dy) = ((p.0 - a.0) as f64, (p.1 - a.1) as f64);
+                    ((dx * dx + dy * dy).sqrt() / SCALE as f64) as i64
+                })
+                .min()
+        })
+        .collect();
     for s in k..samples.len() {
+        g.def_kinds[s] = kinds;
         g.built[s] = built;
         g.bombers[s] = bombers;
         g.air_dmg[s] = logs[me].dealt();
@@ -181,6 +294,11 @@ fn play(
         Some(crate::skirmish::GameResult::Victory(a)) => Some(a as usize == me),
         _ => None,
     };
+    if g.won == Some(false) {
+        g.lost_tick = Some(w.tick());
+        let (dx, dy) = ((acu_at.0 - starts[me].0) as f64, (acu_at.1 - starts[me].1) as f64);
+        g.acu_dist = Some(((dx * dx + dy * dy).sqrt() / SCALE as f64) as i64);
+    }
     Ok(g)
 }
 
@@ -385,7 +503,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     }
     // Phase 251: what the subject's aircraft did, per opponent (all seeds pooled).
     println!(
-        "\nair\topponent\tgames\tair_dmg_ground hp 10/20/30\tair_dmg_air hp 10/20/30\tclass: built/lost/mass_built/mass_killed per game (killed per mass)\tland_reach\tend_min\tkilled per mass land/air/aa"
+        "\nair\topponent\tgames\tair_dmg_ground hp 10/20/30\tair_dmg_air hp 10/20/30\tclass: built/lost/mass_built/mass_killed per game (killed per mass)\tland_reach\tend_min\tkilled per mass land/air/aa/def"
     );
     let mut by_opp: BTreeMap<usize, Vec<&Game>> = BTreeMap::new();
     for ((_, o), gs) in &pooled {
@@ -417,7 +535,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             if sp > 0 { k as f64 / sp as f64 } else { 0.0 }
         };
         println!(
-            "air\t{}:{}\t{}\t{:.0}/{:.0}/{:.0}\t{:.0}/{:.0}/{:.0}\t{}; {}; {}\tno land route {reach}/{}\t{end:.1}\t{:.2}/{:.2}/{:.2}",
+            "air\t{}:{}\t{}\t{:.0}/{:.0}/{:.0}\t{:.0}/{:.0}/{:.0}\t{}; {}; {}\tno land route {reach}/{}\t{end:.1}\t{:.2}/{:.2}/{:.2}/{:.2}",
             opps[*o].0.name(),
             opps[*o].1,
             gs.len(),
@@ -433,7 +551,74 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             gs.len(),
             ret(LAND),
             ret(AIR),
-            ret(AA)
+            ret(AA),
+            ret(DEF)
+        );
+    }
+    // Phase 258: static defence by kind, survival, raids and where the point defence stands.
+    println!(
+        "\ndefence\topponent\tgames\t{} % of army mass 10 min | 20 | 30\tdef split % at 5/10/20 min\tsurvived 15 min\tmean min of losses (commander's last place from the start)\tlost per game: extractor / engineer mass\tpoint defence: built per game, median m to nearest arrival, share within 25 m",
+        DEF_KINDS.join("/")
+    );
+    for (o, gs) in &by_opp {
+        let n = gs.len().max(1) as f64;
+        let kinds = |k: usize| {
+            let mut sum = [0f64; 4];
+            for g in gs {
+                let t: i64 = ARMY.iter().map(|&a| g.built[k][a]).sum();
+                for (d, x) in sum.iter_mut().enumerate() {
+                    *x += pct(g.def_kinds[k][d], t);
+                }
+            }
+            sum.iter().map(|x| format!("{:.1}", x / n)).collect::<Vec<_>>().join("/")
+        };
+        let split = (0..3)
+            .map(|i| {
+                let v: Vec<i64> = gs.iter().filter_map(|g| g.def_share[i]).collect();
+                if v.is_empty() {
+                    "-".to_string()
+                } else {
+                    format!("{:.1}", v.iter().sum::<i64>() as f64 / v.len() as f64 / 10.0)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let cut = 15 * 60 * TICK_HZ;
+        let survived = gs.iter().filter(|g| g.lost_tick.is_none_or(|t| t >= cut)).count();
+        let losses: Vec<f64> =
+            gs.iter().filter_map(|g| g.lost_tick).map(|t| t as f64 / (60 * TICK_HZ) as f64).collect();
+        let loss_min = if losses.is_empty() {
+            "-".to_string()
+        } else {
+            let d: Vec<i64> = gs.iter().filter_map(|g| g.acu_dist).collect();
+            format!(
+                "{:.1} (commander at {} m)",
+                losses.iter().sum::<f64>() / losses.len() as f64,
+                d.iter().sum::<i64>() / d.len().max(1) as i64
+            )
+        };
+        let mex = gs.iter().map(|g| g.raid_lost.0).sum::<i64>() as f64 / n;
+        let eng = gs.iter().map(|g| g.raid_lost.1).sum::<i64>() as f64 / n;
+        let mut dists: Vec<i64> = gs.iter().flat_map(|g| g.pd_dist.iter().flatten().copied()).collect();
+        dists.sort_unstable();
+        let pd_n = gs.iter().map(|g| g.pd_dist.len()).sum::<usize>() as f64 / n;
+        let (med, within) = if dists.is_empty() {
+            ("-".to_string(), "-".to_string())
+        } else {
+            (
+                dists[dists.len() / 2].to_string(),
+                format!("{:.0} %", dists.iter().filter(|&&d| d <= 25).count() as f64 * 100.0 / dists.len() as f64),
+            )
+        };
+        println!(
+            "defence\t{}:{}\t{}\t{} | {} | {}\t{split}\t{survived}/{}\t{loss_min}\t{mex:.0} / {eng:.0}\t{pd_n:.1}, {med}, {within}",
+            opps[*o].0.name(),
+            opps[*o].1,
+            gs.len(),
+            kinds(0),
+            kinds(1),
+            kinds(2),
+            gs.len(),
         );
     }
     let failed = response_checks(&at30);
