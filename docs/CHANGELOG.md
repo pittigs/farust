@@ -10,6 +10,13 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v48 — current (protocol v35, replay header v11, save v3, settings schema 20)
 
+- **Phase 266: team panel II** (UI only; no rules change). An ally strip is now always
+  visible under the top bar in team games: per ally the colour, name, a mass and an energy
+  bar, a stall mark and an ask badge. Clicking an ally opens a popover with gift chips sized
+  from what the ally lacks and what you can spare, give-selected-units, the standing share,
+  and "More…" into the full share panel. A gift to a stalling ally takes two clicks.
+  Observers and replays see the strip read-only.
+
 - **Phase 251: air and land that follow the game** (rules bump; AI only; replays of rules 47
   play in the archived build `0e84bb8`).
   - Normal, hard, Nemesis and Fortress track what bombers, gunships and fighters kill for the

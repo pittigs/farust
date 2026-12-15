@@ -1063,6 +1063,10 @@ enum HudScenario {
     TeamShareObserver,
     /// Phase 195: panel closed, the cursor on the economy bar's share badge (OUT / IN tooltip).
     TeamShareBadge,
+    /// Phase 266: the always-visible ally strip (panel closed, an ally stalls and asks).
+    AllyStrip,
+    /// Phase 266: the ally popover opened from the strip (gift chips, units, standing share).
+    AllyPopover,
     /// Phase 197: a ranked economy building selected (rank pips + progress line).
     EcoRank,
     /// Phase 248: the owner's sign-off panel (a decision row of `farust signoff play`).
@@ -1074,7 +1078,7 @@ enum HudScenario {
 }
 
 impl HudScenario {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 20] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -1091,6 +1095,8 @@ impl HudScenario {
         Self::TeamShare,
         Self::TeamShareObserver,
         Self::TeamShareBadge,
+        Self::AllyStrip,
+        Self::AllyPopover,
         Self::EcoRank,
         Self::Signoff,
     ];
@@ -1118,6 +1124,8 @@ impl HudScenario {
             Self::TeamShare => "TeamShare",
             Self::TeamShareObserver => "TeamShareObserver",
             Self::TeamShareBadge => "TeamShareBadge",
+            Self::AllyStrip => "AllyStrip",
+            Self::AllyPopover => "AllyPopover",
             Self::EcoRank => "EcoRank",
             Self::Signoff => "Signoff",
         }
@@ -1303,6 +1311,23 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
         }
         HudScenario::PadOverlay => {
             s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        HudScenario::AllyStrip | HudScenario::AllyPopover => {
+            // Phase 266: Beta is an ally who stalls on mass and asks for it; the strip
+            // shows both marks, the popover opens on Beta.
+            s.world.set_alliance(0, 1, crate::skirmish::ALLIANCE_ALLY);
+            for a in s.world.armies_mut() {
+                a.mass = a.mass_cap / 2;
+                a.energy = a.energy_cap / 2;
+            }
+            s.world.issue(1, Command::Ask { resource: 0, amount: 1_200_000 });
+            for _ in 0..3 {
+                s.step_sim();
+            }
+            s.world.armies_mut()[1].eff_mass_ppm = 620_000;
+            if matches!(scenario, HudScenario::AllyPopover) {
+                s.ally_popover = Some(1);
+            }
         }
         HudScenario::TeamShare | HudScenario::TeamShareObserver | HudScenario::TeamShareBadge => {
             // The fixture is 1v1: make Beta an ally (as a map script can), share both ways.
@@ -2022,7 +2047,7 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "noto");
-        assert_eq!(rep1.states.len(), 36, "18 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 40, "20 scenarios x 2 themes: {:?}", rep1.states);
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Upgrades"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
@@ -2039,7 +2064,7 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShareBadge"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Signoff"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Signoff"));
-        assert_eq!(rep1.drawn, 36 * 2 * 4, "36 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.drawn, 40 * 2 * 4, "40 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);

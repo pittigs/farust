@@ -107,6 +107,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_TAB` | snapshot hook: command card tech tab |
 | `FARUST_SNAPSHOT_HOVER` | snapshot hook: hover the first card entry |
 | `FARUST_SNAPSHOT_WHEEL` | snapshot hook: open the ping wheel and place a marker |
+| `FARUST_SNAPSHOT_ALLY` | snapshot hook: make army 1 a stalling, asking ally (`pop` opens its popover) |
 | `FARUST_SNAPSHOT_HELP` | snapshot hook: `overlay` (F1 hotkeys) or `hint:<id>` (first-time hint card) |
 | `FARUST_SNAPSHOT_PAD` | snapshot hook: the pad as the last input — menu `hints`, `gamepad` (Keys > Gamepad), `osk` (on-screen keyboard); match `radial`, `orders`, `overlay`; add `,shapes` for shape glyphs |
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |

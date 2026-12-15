@@ -2400,3 +2400,15 @@ how = "Options -> Interface -> UI Scale; play one match per scale/resolution; sw
 source = "Phase 264: token text sizes 15/13/11 px; farust ui-audit at 0 clipped / overlapping / contrast in 11 languages."
 state = "open"
 note = ""
+
+[[item]]
+id = "p266-team-strip"
+phase = 266
+faction = "all"
+area = "hud"
+kind = "look"
+look = "Play a team match: the ally strip under the top bar is always visible with colour, name, mass and energy bars, a stall mark and an ask badge; clicking an ally opens the popover and a gift to a stalling ally takes two clicks."
+how = "Start a 2v2 skirmish; wait for an ally to stall or ask; click its strip cell, then one gift chip; open More for the full share panel; watch a replay and check the strip is read-only. Compare with docs/phase266/ stills."
+source = "Phase 266: ally strip in src/ally_strip.rs drawn by src/hud.rs; gifts use the existing lockstep Gift/GiveUnits/SetShare commands."
+state = "open"
+note = ""

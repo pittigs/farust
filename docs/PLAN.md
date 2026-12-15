@@ -20768,7 +20768,7 @@ Phase 266: this phase leaves the layout room and builds no strip.
 - Exit: token audit at 0 for `menu/`; every screen reachable by keyboard and pad; the owner's
   menu check.
 
-#### Phase 266 — Team panel II (planned; UI, no rules change expected)
+#### Phase 266 — Team panel II (implemented 2026-12-15; owner play check open)
 - An ally strip that is always visible in team games: per ally colour, name, a mass and an
   energy bar, a mark when they stall and a badge when they ask.
 - Click an ally: a small popover with give mass / give energy (amounts as chips sized from
@@ -20781,6 +20781,28 @@ Phase 266: this phase leaves the layout room and builds no strip.
 - Exit: a gift to a stalling ally takes at most two clicks from the main view (today: open
   panel, find row, click); usability stills; lockstep tests for every path; observers and
   replays show the strip read-only.
+
+**Phase 266 as delivered.** The strip (`src/ally_strip.rs`, drawn by `src/hud.rs`) sits in
+the band Phase 264 left under the top bar and is always visible in team games (owner
+decision); the alert feed starts below it. Per ally it shows the colour chip, the name, a
+mass and an energy storage bar, a "Stalling" mark and an "Asks" badge (text, never colour
+alone). It is not shown when the viewer has no allies; observers and replays see the same
+strip read-only and never get a popover. Clicking an ally opens a small popover: gift chips
+(the derived gift of `ShareView` — what the ally lacks, capped by what the viewer stores
+and the ally's room — at full, half and quarter size, so no fixed amount exists), give
+selected units, the standing share as one −/+ control per resource, and "More…" into the
+Phase 195 slider panel. Every action issues the existing lockstep commands (`Gift`,
+`GiveUnits`, `SetShare`), so there is no rules or protocol change: `RULES_VERSION` stays 48
+and `farust sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`. The exit criterion is a
+test: `gift_to_stalling_ally_takes_two_clicks` clicks the strip cell and one chip through
+the real layout hit tests and checks the gift lands; a second test replays the popover's
+commands and checks the state hash is deterministic, and a third pins the hidden-strip and
+read-only-observer cases. New `share.strip_*` / `share.pop_*` strings are sentence case in
+all eleven languages; the token audit stays at 0 for `src/hud.rs` and the new HUD file.
+Stills of the strip and the popover at 1280×720 and 1920×1080 are in `docs/phase266/`.
+*Open and out of scope here:* the notifications queue (Phase 267), a map ping on asks, a
+sound on an AI ask, and the defeated-ally unit default stay open owner decisions; the
+owner's play check (signoff row `p266-team-strip`).
 
 #### Phase 267 — One notification system (planned; UI)
 - Asks, gifts received, ally under attack, commander in danger, build done and network

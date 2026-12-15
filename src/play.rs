@@ -795,6 +795,8 @@ pub struct PlaySession {
     /// Phase 248: the owner's sign-off panel (`farust signoff play` only; `None` in every
     /// normal match, so nothing here changes match UI or input).
     pub signoff: Option<crate::signoff::Overlay>,
+    /// Phase 266: the ally whose strip popover is open (`None` in replays / for observers).
+    pub ally_popover: Option<ArmyId>,
 }
 
 impl PlaySession {
@@ -834,6 +836,7 @@ impl PlaySession {
             toast_seen: 0,
             playtest: Default::default(),
             signoff: None,
+            ally_popover: None,
             top_bar: Default::default(),
             alerts,
             world,
@@ -893,6 +896,7 @@ impl PlaySession {
             toast_seen: 0,
             playtest: Default::default(),
             signoff: None,
+            ally_popover: None,
             top_bar: Default::default(),
             alerts: Default::default(),
             world,
@@ -1478,6 +1482,7 @@ impl PlaySession {
 
     /// Phase 195: opens the team-share panel (closes it when open).
     pub fn toggle_share_panel(&mut self) {
+        self.ally_popover = None;
         let open = matches!(self.menu, hud::MatchMenu::TeamShare(_));
         self.menu = if open { hud::MatchMenu::None } else { hud::MatchMenu::TeamShare(Default::default()) };
         self.ui_sound(if open { crate::ui_parity::UiSound::MenuClose } else { crate::ui_parity::UiSound::MenuOpen });
@@ -1581,6 +1586,32 @@ impl PlaySession {
                 self.persist_hints();
             }
             HudAction::TeamShare => self.toggle_share_panel(),
+            // Phase 266: the ally strip and its popover (players only; observers read-only).
+            HudAction::AllyStrip(army) => {
+                if hud::share_viewer(self).is_some() {
+                    self.ally_popover = if self.ally_popover == Some(army) { None } else { Some(army) };
+                }
+            }
+            HudAction::AllyGift { to, resource, amount } => {
+                if let Some(Command::Gift { mass, energy, .. }) =
+                    (crate::ally_strip::PopAction::Gift { to, resource, amount }).command()
+                {
+                    self.share_gift(to, [mass, energy]);
+                }
+                self.ally_popover = None;
+            }
+            HudAction::AllyUnits { to } => {
+                self.share_units(to);
+                self.ally_popover = None;
+            }
+            HudAction::AllyShare { to, resource, pct } => self.set_share(to, resource, pct),
+            HudAction::AllyMore => {
+                self.ally_popover = None;
+                if !matches!(self.menu, hud::MatchMenu::TeamShare(_)) {
+                    self.toggle_share_panel();
+                }
+            }
+            HudAction::AllyClose => self.ally_popover = None,
             HudAction::IdleEngineer => {
                 self.cycle_idle_engineer();
             }
@@ -3604,6 +3635,27 @@ pub fn render_skirmish_snapshot_fixed(
         }
         padded = s;
         &padded
+    } else {
+        session
+    };
+    // Phase 266: `FARUST_SNAPSHOT_ALLY=1` makes army 1 an ally who stalls and asks, so
+    // stills show the ally strip; `=pop` also opens its popover.
+    let allied;
+    let session = if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_ALLY") {
+        let mut s = session.clone();
+        if s.world.armies().len() > 1 {
+            s.world.set_alliance(0, 1, crate::skirmish::ALLIANCE_ALLY);
+            s.world.issue(1, crate::skirmish::Command::Ask { resource: 0, amount: 1_200_000 });
+            for _ in 0..3 {
+                s.step_sim();
+            }
+            s.world.armies_mut()[1].eff_mass_ppm = 620_000;
+            if spec.trim() == "pop" {
+                s.ally_popover = Some(1);
+            }
+        }
+        allied = s;
+        &allied
     } else {
         session
     };
