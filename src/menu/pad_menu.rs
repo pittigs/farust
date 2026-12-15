@@ -209,6 +209,12 @@ impl MenuState {
     pub(super) fn pad_move(&mut self, w: f32, h: f32, mv: FocusMove) {
         let ws = self.widgets(w, h);
         let Some((_, act)) = self.kb_focus.get(&ws) else {
+            // Phase 265: the focused map row is below the view (it has no
+            // widget yet): the focus keys scroll the list to it.
+            if matches!(self.kb_focus.current, Some(Action::Skirmish(LobbyAction::SelectMap(_)))) {
+                self.focus_key(w, h, focus_audit::FocusKey::Move(mv));
+                return;
+            }
             self.kb_focus.current = focus_step(&ws, None, FocusMove::Next);
             self.cue = Some(crate::ui_parity::menu_cues::ROLLOVER);
             return;
@@ -363,6 +369,7 @@ impl MenuState {
             FocusField::WatchCode => &self.watch.code,
             FocusField::KeySearch => &self.keys_search,
             FocusField::ServerAddr => &self.servers.addr,
+            FocusField::OptSearch => &self.options.search,
             FocusField::None => return String::new(),
         };
         t.clone()
@@ -599,8 +606,12 @@ impl MenuState {
             c.list_row(row, false, hover);
             let gw = c.pad_glyph(Glyph::Button(b), row.x + 8.0, row.y + (row.h - 20.0) * 0.5, 20.0);
             let lab_w = row.w - r.w - gw - 26.0;
-            let (sty, label) =
-                c.fonts.fit_shrink(body(14.0), &crate::pad_input::button_label_lang(b, &lang), lab_w, 10.0);
+            let (sty, label) = c.fonts.fit_shrink(
+                body(crate::clean_tokens::PX_BODY),
+                &crate::pad_input::button_label_lang(b, &lang),
+                lab_w,
+                10.0,
+            );
             c.text_in(Rect::new(row.x + gw + 16.0, row.y, lab_w, row.h), sty, &label, theme::TEXT, Align::Left);
             let (items, cur) = self.pad_row_source(i).unwrap_or_default();
             let v = items.get(cur).cloned().unwrap_or_default();

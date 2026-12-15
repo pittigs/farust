@@ -409,7 +409,7 @@ impl MenuState {
         c.text(
             lin.x + 12.0,
             lin.y + 4.0,
-            body(15.0),
+            body(crate::clean_tokens::PX_TITLE),
             &crate::loc::tr("ui.steam.signed_in", "Signed in as {n}").replace("{n}", &user.name),
             theme::TEXT,
         );
@@ -418,18 +418,18 @@ impl MenuState {
         } else {
             crate::loc::tr("ui.steam.own_app", "Own App ID")
         };
-        c.text(lin.x + 12.0, lin.y + 30.0, body(13.0), &note, theme::DIM);
+        c.text(lin.x + 12.0, lin.y + 30.0, body(crate::clean_tokens::PX_BODY), &note, theme::DIM);
         c.text(
             lin.x + 12.0,
             lin.y + 54.0,
-            body(13.0),
+            body(crate::clean_tokens::PX_BODY),
             &crate::loc::tr("ui.steam.friends_need", "Friends need farust running with Steam."),
             theme::DIM,
         );
         c.text(
             l.public.x - 178.0,
             l.public.y + 5.0,
-            bold(13.0),
+            bold(crate::clean_tokens::PX_BODY),
             &crate::loc::tr("ui.steam.public", "PUBLIC LOBBY"),
             theme::DIM,
         );
@@ -442,7 +442,7 @@ impl MenuState {
             c.text(
                 lin.x + 12.0,
                 l.invite_dialog.y - 26.0,
-                bold(13.0),
+                bold(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("ui.steam.in_lobby", "{w} a Steam lobby").replace("{w}", &who),
                 theme::ACCENT,
             );
@@ -451,14 +451,14 @@ impl MenuState {
         c.text(
             rin.x + 12.0,
             rin.y + 4.0,
-            body(13.0),
+            body(crate::clean_tokens::PX_BODY),
             &crate::loc::tr("ui.steam.friends_hint", "Friends' lobbies first, then public farust lobbies"),
             theme::DIM,
         );
         for (i, (r, row)) in l.rows.iter().zip(&rows).enumerate() {
             let sel = self.steam.selected == Some(i);
             if sel || c.is_hover(*r) {
-                c.rect(*r, if sel { [0.16, 0.24, 0.32, 0.9] } else { [0.10, 0.14, 0.18, 0.8] });
+                c.list_row(*r, sel, c.is_hover(*r)); // Phase 265: the shared list pattern
             }
             let (text, color) = match row {
                 SteamRow::Lobby { label, .. } => (label.clone(), theme::TEXT),
@@ -467,13 +467,13 @@ impl MenuState {
                     (format!("{} - {}", fr.name, fr.status), theme::DIM)
                 }
             };
-            c.text(r.x + 8.0, r.y + 6.0, body(14.0), &text, color);
+            c.text(r.x + 8.0, r.y + 6.0, body(crate::clean_tokens::PX_BODY), &text, color);
         }
         if rows.is_empty() {
             c.text(
                 rin.x + 12.0,
                 rin.y + 60.0,
-                body(14.0),
+                body(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("ui.steam.nothing", "Nothing yet - REFRESH asks Steam"),
                 theme::DIM,
             );

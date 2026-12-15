@@ -143,14 +143,14 @@ impl MenuState {
             c.text(
                 cnt.x + 16.0,
                 cnt.y + 92.0,
-                body(15.0),
+                body(crate::clean_tokens::PX_TITLE),
                 &crate::loc::tr("playtest.none", "No playtest reports yet."),
                 theme::DIM,
             );
             c.text(
                 cnt.x + 16.0,
                 cnt.y + 118.0,
-                body(13.0),
+                body(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("playtest.hint", "Press F9 in a match, type one line, press Enter."),
                 theme::FAINT,
             );
@@ -159,7 +159,14 @@ impl MenuState {
         let max_rows = ((cnt.h - 60.0) / row_h).floor().max(0.0) as usize;
         for (i, r) in self.playtest_reports.iter().take(max_rows).enumerate() {
             let rect = Rect::new(cnt.x + 8.0, cnt.y + 48.0 + i as f32 * row_h, list_w - 16.0, row_h - 6.0);
-            let st = WState { hover: c.is_hover(rect), primary: i == self.playtest_selected, ..Default::default() };
+            // Phase 265: in Clean the selected row is a list row, not a
+            // filled accent button (its text stays on the hover surface).
+            let clean = c.clean_look();
+            let st = WState {
+                hover: c.is_hover(rect),
+                primary: i == self.playtest_selected && !clean,
+                ..Default::default()
+            };
             let place = if r.has_replay() {
                 crate::loc::tr("playtest.row_match", "{map} tick {t}")
                     .replace("{map}", &r.map_id)
@@ -181,11 +188,14 @@ impl MenuState {
             // Phase 176: the row title sits above the note at a list size (the button's
             // own centred label was 22 px and clipped in es/pl/cz).
             c.button(rect, "", st);
-            let (ls, lt) = c.fonts.fit_shrink(bold(15.0), &label, rect.w - 20.0, 11.0);
+            if clean && i == self.playtest_selected {
+                c.list_row(rect, true, st.hover);
+            }
+            let (ls, lt) = c.fonts.fit_shrink(bold(crate::clean_tokens::PX_TITLE), &label, rect.w - 20.0, 11.0);
             c.text(rect.x + 10.0, rect.y + 5.0, ls, &lt, if st.primary { theme::GOLD } else { theme::TEXT });
             let note: String = r.note.chars().take(48).collect();
             // Phase 176: TEXT (DIM fell to 3.7 : 1 on the lit row).
-            c.text(rect.x + 10.0, rect.y + rect.h - 16.0, body(11.0), &note, theme::TEXT);
+            c.text(rect.x + 10.0, rect.y + rect.h - 16.0, body(crate::clean_tokens::PX_SMALL), &note, theme::TEXT);
         }
         // Detail panel: thumbnail (the saved shot), note and metadata.
         let rx = cnt.x + list_w + 14.0;
@@ -198,7 +208,7 @@ impl MenuState {
             c.rect(thumb_r, theme::FIELD);
             let key = format!("pthumb:{}", r.id);
             if !c.image(&key, thumb_r.inset(1.0), [1.0; 4]) {
-                c.text_in(thumb_r, body(12.0), &r.map_id, theme::DIM, Align::Center);
+                c.text_in(thumb_r, body(crate::clean_tokens::PX_BODY), &r.map_id, theme::DIM, Align::Center);
             }
             c.outline(thumb_r, 1.5, theme::BORDER);
             let mut my = thumb_r.bottom() + 14.0;
@@ -237,14 +247,20 @@ impl MenuState {
             // Phase 170 (U-22): the label column is as wide as its longest translated label.
             let label_w = rows
                 .iter()
-                .map(|(k, _)| c.measure(bold(13.0), k) + 12.0)
+                .map(|(k, _)| c.measure(bold(crate::clean_tokens::PX_BODY), k) + 12.0)
                 .fold(84.0_f32, f32::max)
                 .min((rw * 0.45).max(84.0));
             for (k, v) in rows {
-                let (ks, kf) = c.fonts.fit_shrink(bold(13.0), &k, label_w - 8.0, 10.0);
+                let (ks, kf) = c.fonts.fit_shrink(bold(crate::clean_tokens::PX_BODY), &k, label_w - 8.0, 10.0);
                 c.text(det.x, my, ks, &kf, theme::DIM);
                 let val_r = Rect::new(det.x + label_w, my - 1.0, (rw - label_w).max(60.0), 19.0);
-                c.text_in(val_r, body(13.0), &c.fonts.fit(body(13.0), &v, val_r.w), theme::TEXT, Align::Left);
+                c.text_in(
+                    val_r,
+                    body(crate::clean_tokens::PX_BODY),
+                    &c.fonts.fit(body(crate::clean_tokens::PX_BODY), &v, val_r.w),
+                    theme::TEXT,
+                    Align::Left,
+                );
                 my += 22.0;
             }
             let by = cnt.bottom() - 46.0;

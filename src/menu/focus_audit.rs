@@ -74,6 +74,23 @@ impl MenuState {
                 Some(MenuEvent::None)
             }
             FocusKey::Move(mv) => {
+                // Phase 265: the selected map row can sit below the view
+                // (the focus names it, but it has no widget yet): Up / Down
+                // still scroll the list, as the keyboard fallback did.
+                if !matches!(mv, FocusMove::Left | FocusMove::Right)
+                    && matches!(self.kb_focus.current, Some(Action::Skirmish(LobbyAction::SelectMap(_))))
+                    && self.kb_focus.get(&ws).is_none()
+                    && let Some(lob) = self.lobby.as_mut()
+                {
+                    let dir = if matches!(mv, FocusMove::Up) { -1 } else { 1 };
+                    lob.visible_rows = lobby::visible_rows(lob, w, h);
+                    lob.select_relative(i64::from(dir));
+                    lob.ensure_visible();
+                    let sel = lob.selected;
+                    self.ensure_lobby_preview_image();
+                    self.kb_focus.current = Some(Action::Skirmish(LobbyAction::SelectMap(sel)));
+                    return Some(MenuEvent::None);
+                }
                 let (rect, act) = self.kb_focus.get(&ws)?;
                 let horizontal = matches!(mv, FocusMove::Left | FocusMove::Right);
                 let dir = if matches!(mv, FocusMove::Left | FocusMove::Up) { -1 } else { 1 };
@@ -204,7 +221,7 @@ impl MenuState {
         let Some(note) = self.menu_report.note.as_ref() else {
             return;
         };
-        c.rect(Rect::new(0.0, 0.0, c.w, c.h), [0.0, 0.0, 0.0, 0.55]);
+        c.rect(Rect::new(0.0, 0.0, c.w, c.h), crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.55));
         let pw = (c.w - 80.0).min(720.0);
         let r = Rect::new((c.w - pw) * 0.5, c.h * 0.5 - 90.0, pw, 180.0);
         let inner = c.titled_panel(r, &crate::loc::tr("playtest.menu_title", "PLAYTEST REPORT"));
@@ -212,11 +229,17 @@ impl MenuState {
             "playtest.menu_hint",
             "Type what looks wrong. Enter saves it with a screenshot of this screen, Esc cancels.",
         );
-        c.text_in_2lines(Rect::new(inner.x, inner.y, inner.w, 38.0), body(14.0), &hint, theme::DIM, Align::Left);
+        c.text_in_2lines(
+            Rect::new(inner.x, inner.y, inner.w, 38.0),
+            body(crate::clean_tokens::PX_BODY),
+            &hint,
+            theme::DIM,
+            Align::Left,
+        );
         let field = Rect::new(inner.x, inner.y + 40.0, inner.w, 36.0);
         c.text_field(field, note, true, "", WState::default());
         let where_ = crate::loc::tr("playtest.menu_where", "Screen: {s}").replace("{s}", &self.screen_key());
-        c.text(inner.x, field.bottom() + 14.0, body(13.0), &where_, theme::FAINT);
+        c.text(inner.x, field.bottom() + 14.0, body(crate::clean_tokens::PX_BODY), &where_, theme::FAINT);
     }
 
     /// What a menu report records about the current state (`cursor` in logical px).
@@ -1213,6 +1236,75 @@ mod tests {
         // Phase 170 (U-20): every list scrolls with the keyboard.
         let hidden: Vec<&String> = walks.iter().flat_map(|(_, w, _)| &w.hidden).collect();
         assert!(hidden.is_empty(), "{hidden:?}");
+    }
+
+    /// Phase 265: the pad reaches every widget of the five Clean screens
+    /// (main menu, options, skirmish setup, lobby, network page) — the
+    /// D-pad plan of `PadDriver::focus` must find each distinct action.
+    #[test]
+    fn pad_reaches_every_widget_on_the_phase_265_screens() {
+        use crate::pad_input::PadNav;
+        let wanted = ["Main", "Options/Graphics", "Options/Network", "Skirmish", "MpLobby", "CommunityServers"];
+        let mut checked = 0usize;
+        for (id, setup) in audit_setups() {
+            if !wanted.contains(&id.as_str()) {
+                continue;
+            }
+            let mut st = menu();
+            setup(&mut st);
+            // The pad driver works at 1280x800.
+            let (pw, ph) = (1280.0f32, 800.0f32);
+            // On-canvas widgets only: list rows below the view are reached
+            // by scrolling the list (the pad pages it), as in `focus_walk`.
+            let on_canvas = |r: &Rect| r.x >= -0.5 && r.y >= -0.5 && r.right() <= pw + 0.5 && r.bottom() <= ph + 0.5;
+            let mut distinct: Vec<Action> = Vec::new();
+            for (r, a) in st.widgets(pw, ph) {
+                if on_canvas(&r) && !distinct.contains(&a) {
+                    distinct.push(a);
+                }
+            }
+            assert!(!distinct.is_empty(), "{id}: no widgets");
+            let mut pad = super::pad_menu::tests::PadDriver::new();
+            let mut ordered: Vec<Action> = distinct
+                .iter()
+                .filter(|a| !matches!(a, Action::Skirmish(LobbyAction::SelectMap(_))))
+                .copied()
+                .collect();
+            ordered.extend(distinct.iter().filter(|a| matches!(a, Action::Skirmish(LobbyAction::SelectMap(_)))));
+            for act in &ordered {
+                if let Action::Skirmish(LobbyAction::SelectMap(idx)) = act {
+                    // Map rows use Up / Down themselves: from the selected
+                    // row the pad scrolls the list and the focus follows.
+                    let sel = st.lobby.as_ref().unwrap().selected;
+                    st.lobby.as_mut().unwrap().ensure_visible();
+                    st.kb_focus.current = Some(Action::Skirmish(LobbyAction::SelectMap(sel)));
+                    for _ in 0..120 {
+                        if st.kb_focus.current == Some(*act) {
+                            break;
+                        }
+                        let vis = st.lobby.as_ref().unwrap().visible_maps();
+                        let down = match (
+                            vis.iter().position(|i| i == idx),
+                            vis.iter().position(|i| *i == st.lobby.as_ref().unwrap().selected),
+                        ) {
+                            (Some(t), Some(s)) => t > s,
+                            _ => true,
+                        };
+                        pad.tap(
+                            &mut st,
+                            if down { crate::gamepad::PadButton::DpadDown } else { crate::gamepad::PadButton::DpadUp },
+                        );
+                    }
+                    assert_eq!(st.kb_focus.current, Some(*act), "{id}: pad scrolling never focused {act:?}");
+                } else {
+                    pad.focus(&mut st, *act).unwrap_or_else(|e| panic!("{id}: pad cannot focus {act:?}: {e}"));
+                }
+                checked += 1;
+            }
+            // B leaves the screen again (back to where it came from).
+            let _ = st.pad_nav(pw, ph, PadNav::Back);
+        }
+        assert!(checked > 80, "only {checked} widgets pad-checked");
     }
 
     #[test]

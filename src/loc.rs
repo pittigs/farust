@@ -2662,8 +2662,8 @@ mod phase115_tests {
         assert!(out.contains("{n}"), "{out}");
         assert!(out.chars().count() as f32 >= src.chars().count() as f32 * 1.25, "{out}");
         assert!(out.contains('é') || out.contains('á') || out.contains('í'), "{out}");
-        assert_eq!(tr_lang("pseudo", "ui.camp.title", "CAMPAIGN"), pseudo_localize("CAMPAIGN"));
-        assert!(tr_lang("pseudo", "ui.camp.title", "CAMPAIGN").chars().count() > "CAMPAIGN".len());
+        assert_eq!(tr_lang("pseudo", "ui.camp.title", "Campaign"), pseudo_localize("Campaign"));
+        assert!(tr_lang("pseudo", "ui.camp.title", "Campaign").chars().count() > "Campaign".len());
     }
 
     #[test]
@@ -2703,9 +2703,9 @@ mod phase115_tests {
                 assert_ne!(v, farust_table("us").unwrap().entries[key], "{code} {key} still English: {v}");
             }
         }
-        assert_eq!(tr_lang("de", "ui.camp.title", ""), "KAMPAGNE");
-        assert_eq!(tr_lang("fr", "ui.camp.title", ""), "CAMPAGNE");
-        assert_eq!(tr_lang("es", "ui.camp.title", ""), "CAMPAÑA");
+        assert_eq!(tr_lang("de", "ui.camp.title", ""), "Kampagne");
+        assert_eq!(tr_lang("fr", "ui.camp.title", ""), "Campagne");
+        assert_eq!(tr_lang("es", "ui.camp.title", ""), "Campaña");
     }
 }
 
@@ -2790,14 +2790,14 @@ pub fn draw(c: &mut Canvas, r: Rect, st: WState) {
                 assert!(!v.is_empty() && v != en, "{code} {key}: {v}");
             }
         }
-        assert_eq!(tr_lang("de", "ui.lobby.start_game", ""), "SPIEL STARTEN");
+        assert_eq!(tr_lang("de", "ui.lobby.start_game", ""), "Spiel starten");
     }
 
     #[test]
     fn thread_language_overrides_only_this_thread() {
         set_thread_language(Some("de"));
         assert_eq!(active_language(), "de");
-        assert_eq!(tr("ui.lobby.select_map", "SELECT MAP"), "KARTE WÄHLEN");
+        assert_eq!(tr("ui.lobby.select_map", "Select map"), "Karte wählen");
         let other = std::thread::spawn(thread_language).join().unwrap();
         assert_eq!(other, None);
         set_thread_language(None);
@@ -2823,7 +2823,7 @@ pub fn draw(c: &mut Canvas, r: Rect, st: WState) {
             "ui.menu.",
             "ui.opt.",
         ];
-        const SAME_OK: &[&str] = &["STEAM", "FRONTIER RIFT", "{n} bp", "NOTO SANS"];
+        const SAME_OK: &[&str] = &["STEAM", "Frontier Rift", "{n} bp", "Noto Sans"];
         let us = &farust_table("us").unwrap().entries;
         let mut bad = Vec::new();
         for lang in ["ru", "cn", "tw", "kr"] {

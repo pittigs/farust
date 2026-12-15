@@ -565,6 +565,8 @@ pub(crate) enum FocusField {
     KeySearch,
     /// Phase 113: address typed on COMMUNITY SERVERS.
     ServerAddr,
+    /// Phase 265: search typed in the Options sidebar.
+    OptSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4444,6 +4446,7 @@ impl MenuState {
             FocusField::WatchCode => Some(&mut self.watch.code),
             FocusField::KeySearch => Some(&mut self.keys_search),
             FocusField::ServerAddr => Some(&mut self.servers.addr),
+            FocusField::OptSearch => Some(&mut self.options.search),
             FocusField::None => None,
         }
     }
@@ -5016,6 +5019,8 @@ impl ApplicationHandler for ShellApp {
         let profile_dirty = self.state.poll_profile();
         let tournaments_dirty = self.state.poll_tournaments();
         let servers_dirty = self.state.poll_servers();
+        // Phase 265: one server status probe for the Options network page.
+        let _net_status_dirty = self.state.poll_net_status();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
         // Phase 107: WATCH LIVE list / feed; a connected feed opens the match window.
         let watch_dirty = self.state.poll_watch();

@@ -194,16 +194,22 @@ impl MenuState {
             } else {
                 tr_lang(&lang, "ui.faction.badge_original", "ORIGINAL")
             };
-            let badge_w = c.fonts.measure(bold(11.0), &badge) + 14.0;
+            let badge_w = c.fonts.measure(bold(crate::clean_tokens::PX_SMALL), &badge) + 14.0;
             let name_max = (r.w - 26.0 - badge_w).max(60.0);
             let ts = if r.h >= 40.0 { 15.0 } else { 13.0 };
             let name = c.fonts.fit(bold(ts), &def.name, name_max);
             c.text(r.x + 18.0, r.y + (r.h - ts) * 0.5 - 2.0, bold(ts), &name, theme::TEXT);
             // Phase 176: the badge text in TEXT (DIM and the swatch colour fell to 3.7 : 1 on
             // the button); ORIGINAL keeps its colour as an underline.
-            c.text_in(Rect::new(r.x, r.y, r.w - 10.0, r.h), bold(11.0), &badge, theme::TEXT, Align::Right);
+            c.text_in(
+                Rect::new(r.x, r.y, r.w - 10.0, r.h),
+                bold(crate::clean_tokens::PX_SMALL),
+                &badge,
+                theme::TEXT,
+                Align::Right,
+            );
             if !def.is_builtin() {
-                let bw = c.fonts.measure(bold(11.0), &badge);
+                let bw = c.fonts.measure(bold(crate::clean_tokens::PX_SMALL), &badge);
                 c.rect(Rect::new(r.right() - 10.0 - bw, r.y + r.h * 0.5 + 8.0, bw, 2.0), sw);
             }
         }
@@ -234,23 +240,23 @@ impl MenuState {
             .replace("{o}", &origin_lbl)
             .replace("{v}", &voice_lbl);
         if y + 18.0 <= limit_y {
-            c.text(inner.x, y, bold(12.0), &meta, pal_accent);
+            c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &meta, pal_accent);
             y += 20.0;
         }
         if !def.tagline.is_empty() && y + 22.0 <= limit_y {
-            let tag = c.fonts.fit(bold(16.0), &def.tagline, inner.w);
-            c.text(inner.x, y, bold(16.0), &tag, theme::GOLD);
+            let tag = c.fonts.fit(bold(crate::clean_tokens::PX_TITLE), &def.tagline, inner.w);
+            c.text(inner.x, y, bold(crate::clean_tokens::PX_TITLE), &tag, theme::GOLD);
             y += 26.0;
         }
 
         let lore = def.lore_text();
         if !lore.is_empty() {
-            let lore_lines = wrap(c.fonts, body(14.0), lore, inner.w, 6);
+            let lore_lines = wrap(c.fonts, body(crate::clean_tokens::PX_BODY), lore, inner.w, 6);
             for line in lore_lines {
                 if y + 19.0 > limit_y {
                     break;
                 }
-                c.text(inner.x, y, body(14.0), &line, theme::TEXT);
+                c.text(inner.x, y, body(crate::clean_tokens::PX_BODY), &line, theme::TEXT);
                 y += 19.0;
             }
             y += 10.0;
@@ -260,7 +266,7 @@ impl MenuState {
             c.text(
                 inner.x,
                 y,
-                bold(13.0),
+                bold(crate::clean_tokens::PX_BODY),
                 &tr_lang(&lang, "ui.faction.playstyle", "CORE MECHANICS & PLAYSTYLE"),
                 pal_accent,
             );
@@ -268,7 +274,7 @@ impl MenuState {
             let mut ps_lines: Vec<String> = Vec::new();
             for item in &def.playstyle {
                 let bullet = format!("- {item}");
-                for line in wrap(c.fonts, body(14.0), &bullet, inner.w - 16.0, 2) {
+                for line in wrap(c.fonts, body(crate::clean_tokens::PX_BODY), &bullet, inner.w - 16.0, 2) {
                     if ps_lines.len() < 5 {
                         ps_lines.push(line);
                     }
@@ -280,7 +286,7 @@ impl MenuState {
                 let bg = def
                     .theme
                     .map(|t| [t.panel_bg[0], t.panel_bg[1], t.panel_bg[2], 0.65])
-                    .unwrap_or([0.06, 0.10, 0.16, 0.65]);
+                    .unwrap_or(crate::clean_tokens::with_alpha(crate::clean_tokens::FIELD, 0.65));
                 c.rect(box_r, bg);
                 c.outline(box_r, 1.0, swatch_color(def));
                 let mut py = y + 6.0;
@@ -288,7 +294,7 @@ impl MenuState {
                     if py + 17.0 > box_r.bottom() - 4.0 {
                         break;
                     }
-                    c.text(inner.x + 8.0, py, body(14.0), &line, theme::TEXT);
+                    c.text(inner.x + 8.0, py, body(crate::clean_tokens::PX_BODY), &line, theme::TEXT);
                     py += 19.0;
                 }
                 y += box_h + 10.0;
@@ -296,30 +302,42 @@ impl MenuState {
         }
 
         if y + 58.0 <= limit_y {
-            c.text(inner.x, y, bold(13.0), &tr_lang(&lang, "ui.faction.signature", "SIGNATURE UNITS"), theme::DIM);
+            c.text(
+                inner.x,
+                y,
+                bold(crate::clean_tokens::PX_BODY),
+                &tr_lang(&lang, "ui.faction.signature", "SIGNATURE UNITS"),
+                theme::DIM,
+            );
             y += 20.0;
             let cmd = signature_unit_label(&def.roster.commander);
             let exp = signature_unit_label(&def.roster.experimental);
             let cmd_line = c.fonts.fit(
-                body(13.0),
+                body(crate::clean_tokens::PX_BODY),
                 &tr_lang(&lang, "ui.faction.commander", "Commander: {u}").replace("{u}", &cmd),
                 inner.w,
             );
-            c.text(inner.x, y, body(13.0), &cmd_line, theme::TEXT);
+            c.text(inner.x, y, body(crate::clean_tokens::PX_BODY), &cmd_line, theme::TEXT);
             y += 18.0;
             if y + 18.0 <= limit_y {
                 let exp_line = c.fonts.fit(
-                    body(13.0),
+                    body(crate::clean_tokens::PX_BODY),
                     &tr_lang(&lang, "ui.faction.experimental", "Experimental: {u}").replace("{u}", &exp),
                     inner.w,
                 );
-                c.text(inner.x, y, body(13.0), &exp_line, theme::TEXT);
+                c.text(inner.x, y, body(crate::clean_tokens::PX_BODY), &exp_line, theme::TEXT);
                 y += 24.0;
             }
         }
 
         if y + 40.0 <= limit_y {
-            c.text(inner.x, y, bold(12.0), &tr_lang(&lang, "ui.faction.theme_palette", "UI PALETTE"), theme::DIM);
+            c.text(
+                inner.x,
+                y,
+                bold(crate::clean_tokens::PX_BODY),
+                &tr_lang(&lang, "ui.faction.theme_palette", "UI PALETTE"),
+                theme::DIM,
+            );
             y += 18.0;
             let swatches = palette_swatches(&lang, def);
             let gap = 8.0;
@@ -328,8 +346,8 @@ impl MenuState {
                 let sx = inner.x + idx as f32 * (sw_w + gap);
                 let chip = Rect::new(sx, y, 16.0, 16.0);
                 c.rect(chip, *col);
-                c.outline(chip, 1.0, [0.85, 0.90, 0.96, 0.7]);
-                c.text(sx + 22.0, y + 1.0, body(12.0), lbl, theme::DIM);
+                c.outline(chip, 1.0, crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT, 0.7));
+                c.text(sx + 22.0, y + 1.0, body(crate::clean_tokens::PX_BODY), lbl, theme::DIM);
             }
         }
 

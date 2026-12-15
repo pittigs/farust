@@ -1264,6 +1264,11 @@ impl<'a> Canvas<'a> {
 
     /// Phase 168: the keyboard focus indicator around `r` (drawn on top of the widget).
     pub fn focus_ring(&mut self, r: Rect) {
+        if self.clean_look() {
+            // Phase 265: the one accent marks keyboard and pad focus.
+            self.rounded_outline(r.inset(-3.0), crate::clean_tokens::RADIUS_CONTROL, 2.0, crate::clean_tokens::ACCENT);
+            return;
+        }
         let col = self.classic.map_or(theme::GOLD, |p| p.title_gold);
         self.outline(r.inset(-3.0), 2.0, col);
         self.outline(r.inset(-5.0), 1.0, [0.0, 0.0, 0.0, 0.8]);
@@ -1306,6 +1311,77 @@ impl<'a> Canvas<'a> {
     fn white_uv(&self) -> [f32; 4] {
         let [u, v] = self.fonts.white_uv;
         [u, v, u, v]
+    }
+
+    /// Phase 265: the Clean look (Modern theme + `clean` finish, the
+    /// default). Classic and the other finishes keep their own chrome.
+    pub(crate) fn clean_look(&self) -> bool {
+        self.classic.is_none()
+            && crate::settings::ui_theme() == crate::settings::UiTheme::Modern
+            && crate::settings::hud_finish() == crate::settings::HudFinish::Clean
+    }
+
+    /// Phase 265: a filled rect with rounded corners (3 segments per
+    /// corner, a fan like the HUD's `push_rounded_rect`).
+    pub fn rounded_rect(&mut self, r: Rect, radius: f32, color: [f32; 4]) {
+        self.log_fill(r, color);
+        let rad = radius.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
+        if rad <= 0.5 {
+            self.rect(r, color);
+            return;
+        }
+        let corners = [
+            (r.x + r.w - rad, r.y + rad, -90.0f32),
+            (r.x + r.w - rad, r.y + r.h - rad, 0.0),
+            (r.x + rad, r.y + r.h - rad, 90.0),
+            (r.x + rad, r.y + rad, 180.0),
+        ];
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(16);
+        for (cx, cy, start) in corners {
+            for k in 0..=3 {
+                let a = (start + k as f32 * 30.0).to_radians();
+                pts.push((cx + rad * a.cos(), cy + rad * a.sin()));
+            }
+        }
+        let uv = self.white_uv();
+        let pos: Vec<[f32; 2]> = pts.iter().map(|(px, py)| self.ndc(*px, *py)).collect();
+        let b = self.batch(Tex::Atlas);
+        let base = b.verts.len() as u32;
+        for p in pos {
+            b.verts.push(HudVertex { pos: p, uv: [uv[0], uv[1]], color });
+        }
+        for k in 1..pts.len() - 1 {
+            b.idx.extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
+        }
+    }
+
+    /// Phase 265: the hairline outline of a rounded rect.
+    pub fn rounded_outline(&mut self, r: Rect, radius: f32, t: f32, color: [f32; 4]) {
+        // The audit logs fills; note the outline's top edge like `outline`.
+        self.log_fill(Rect::new(r.x, r.y, r.w, t), color);
+        let rad = radius.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
+        if rad <= 0.5 {
+            self.outline(r, t, color);
+            return;
+        }
+        let corners = [
+            (r.x + r.w - rad, r.y + rad, -90.0f32),
+            (r.x + r.w - rad, r.y + r.h - rad, 0.0),
+            (r.x + rad, r.y + r.h - rad, 90.0),
+            (r.x + rad, r.y + rad, 180.0),
+        ];
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(16);
+        for (cx, cy, start) in corners {
+            for k in 0..=3 {
+                let a = (start + k as f32 * 30.0).to_radians();
+                pts.push((cx + rad * a.cos(), cy + rad * a.sin()));
+            }
+        }
+        for k in 0..pts.len() {
+            let a = pts[k];
+            let b = pts[(k + 1) % pts.len()];
+            self.line(a, b, t, color);
+        }
     }
 
     pub fn rect(&mut self, r: Rect, color: [f32; 4]) {
@@ -1584,6 +1660,18 @@ impl<'a> Canvas<'a> {
             self.brackets(r.inset(-2.0), 18.0, 2.5, pal.bracket);
             return;
         }
+        if self.clean_look() {
+            // Phase 265: Clean panel — translucent token panel, rounded,
+            // hairline border only (no brackets, no top highlight).
+            let ct = crate::clean_tokens::tokens();
+            self.rounded_rect(
+                r,
+                crate::clean_tokens::RADIUS_PANEL,
+                crate::clean_tokens::with_alpha(ct.panel, ct.panel_alpha),
+            );
+            self.rounded_outline(r, crate::clean_tokens::RADIUS_PANEL, 1.0, ct.border);
+            return;
+        }
         self.gradient_v(r, theme::PANEL_HI, theme::PANEL);
         self.outline(r, 1.0, theme::BORDER);
         self.rect(Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, 1.0), [0.45, 0.55, 0.62, 0.35]);
@@ -1606,6 +1694,17 @@ impl<'a> Canvas<'a> {
                 Align::Left,
             );
             return Rect::new(r.x + 12.0, chdr.bottom() + 10.0, r.w - 24.0, r.h - chdr.h - 22.0);
+        }
+        if self.clean_look() {
+            // Phase 265: no header strip in Clean; the title sits on the panel.
+            self.text_in(
+                Rect::new(r.x + 14.0, hdr.y, hdr.w - 20.0, hdr.h),
+                bold(crate::clean_tokens::PX_TITLE),
+                title_text,
+                crate::clean_tokens::TEXT,
+                Align::Left,
+            );
+            return Rect::new(r.x + 12.0, hdr.bottom() + 10.0, r.w - 24.0, r.h - hdr.h - 22.0);
         }
         self.gradient_h(hdr, [0.10, 0.17, 0.21, 0.95], [0.04, 0.06, 0.08, 0.0]);
         self.rect(Rect::new(r.x + 1.0, hdr.bottom(), r.w - 2.0, 1.0), [0.47, 0.86, 0.96, 0.35]);
@@ -1659,6 +1758,36 @@ impl<'a> Canvas<'a> {
             let px = (r.h * 0.48).clamp(12.0, 22.0);
             // Phase 170 (U-08): shrink the font before shortening the label.
             let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 12.0, 10.0);
+            self.pending_inactive = st.disabled;
+            self.text_in(r, sty, &label, color, Align::Center);
+            return;
+        }
+        if self.clean_look() {
+            // Phase 265: Clean button — raised surface, accent only for
+            // the primary action, rounded at the control radius.
+            let ct = crate::clean_tokens::tokens();
+            let bg = if st.disabled {
+                ct.field
+            } else if st.primary {
+                ct.accent
+            } else if st.hover || st.active {
+                ct.hover
+            } else {
+                ct.raised
+            };
+            self.rounded_rect(r, crate::clean_tokens::RADIUS_CONTROL, bg);
+            if !st.primary {
+                self.rounded_outline(r, crate::clean_tokens::RADIUS_CONTROL, 1.0, ct.border);
+            }
+            let color = if st.disabled {
+                ct.text_tertiary
+            } else if st.primary {
+                ct.on_accent
+            } else {
+                ct.text_primary
+            };
+            let px = (r.h * 0.48).clamp(12.0, 22.0);
+            let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 10.0, 10.0);
             self.pending_inactive = st.disabled;
             self.text_in(r, sty, &label, color, Align::Center);
             return;
@@ -1764,6 +1893,22 @@ impl<'a> Canvas<'a> {
                 self.rect(Rect::new(r.x, r.y, 3.0, r.h), pal.bracket);
             } else if hovered {
                 self.rect(r, pal.btn_hover);
+            }
+            return;
+        }
+        if self.clean_look() {
+            // Phase 265: selected and hovered rows share the hover surface;
+            // selection also carries the accent bar (not colour alone).
+            let ct = crate::clean_tokens::tokens();
+            if selected {
+                self.rounded_rect(r, crate::clean_tokens::RADIUS_CONTROL, ct.hover);
+                self.rect(Rect::new(r.x, r.y + 4.0, 2.0, (r.h - 8.0).max(0.0)), ct.accent);
+            } else if hovered {
+                self.rounded_rect(
+                    r,
+                    crate::clean_tokens::RADIUS_CONTROL,
+                    crate::clean_tokens::with_alpha(ct.hover, 0.6),
+                );
             }
             return;
         }
@@ -2086,6 +2231,18 @@ impl Canvas<'_> {
             return;
         }
         self.backdrop(0.42);
+        if self.clean_look() {
+            // Phase 265: flat token header and footer, hairline only.
+            let ct = crate::clean_tokens::tokens();
+            self.rect(f.header, crate::clean_tokens::with_alpha(ct.panel, 0.95));
+            self.rect(Rect::new(0.0, f.header.bottom() - 1.0, self.w, 1.0), ct.border);
+            let tx = f.content.x;
+            self.rect(Rect::new(tx, 18.0, 4.0, 30.0), ct.accent);
+            self.chrome_titles(f, title_text, subtitle, ct.text_primary, ct.text_secondary);
+            self.rect(f.footer, crate::clean_tokens::with_alpha(ct.panel, 0.95));
+            self.rect(Rect::new(0.0, f.footer.y, self.w, 1.0), ct.border);
+            return;
+        }
         self.gradient_v(f.header, [0.02, 0.03, 0.04, 0.96], [0.04, 0.06, 0.08, 0.92]);
         self.rect(Rect::new(0.0, f.header.bottom() - 2.0, self.w, 1.0), [0.47, 0.86, 0.96, 0.55]);
         self.gradient_v(

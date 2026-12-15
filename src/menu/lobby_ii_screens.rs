@@ -231,20 +231,21 @@ impl MenuState {
         let sync = self.map_sync_line();
         let split = if sync.is_empty() { left_w - 28.0 } else { (left_w - 28.0) * 0.5 };
         if !line.is_empty() {
-            let fit = c.fonts.fit(bold(12.5), &line, split);
-            c.text(l.ratings_at.0, l.ratings_at.1, bold(12.5), &fit, theme::ACCENT);
+            let fit = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &line, split);
+            c.text(l.ratings_at.0, l.ratings_at.1, bold(crate::clean_tokens::PX_BODY), &fit, theme::ACCENT);
         }
         if !sync.is_empty() {
             let x = if line.is_empty() { l.ratings_at.0 } else { l.ratings_at.0 + split + 10.0 };
-            let fit = c.fonts.fit(body(12.5), &sync, (l.ratings_at.0 + left_w - 28.0 - x).max(40.0));
+            let fit =
+                c.fonts.fit(body(crate::clean_tokens::PX_BODY), &sync, (l.ratings_at.0 + left_w - 28.0 - x).max(40.0));
             let color = if sync.contains("FAILED") || sync.contains("DIFFERS") { theme::bad() } else { theme::good() };
-            c.text(x, l.ratings_at.1, body(12.5), &fit, color);
+            c.text(x, l.ratings_at.1, body(crate::clean_tokens::PX_BODY), &fit, color);
         }
         if st.coop.is_none() {
             // Phase 176: the label wraps in the room left of the vote dropdown (ru/pl/cz).
             c.text_in_2lines(
                 Rect::new(l.ratings_at.0, l.map_vote.y, l.map_vote.x - l.ratings_at.0 - 6.0, l.map_vote.h),
-                bold(12.5),
+                bold(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("ui.lobby2.map_vote", "MAP VOTE"),
                 theme::DIM,
                 Align::Left,
@@ -257,8 +258,12 @@ impl MenuState {
                 None => crate::loc::tr("ui.lobby2.no_votes", "no votes yet"),
             };
             let tx = l.map_vote.right() + 10.0;
-            let fit = c.fonts.fit(body(12.5), &tally, (l.ratings_at.0 + left_w - 28.0 - tx).max(40.0));
-            c.text(tx, l.map_vote.y + 5.0, body(12.5), &fit, theme::TEXT);
+            let fit = c.fonts.fit(
+                body(crate::clean_tokens::PX_BODY),
+                &tally,
+                (l.ratings_at.0 + left_w - 28.0 - tx).max(40.0),
+            );
+            c.text(tx, l.map_vote.y + 5.0, body(crate::clean_tokens::PX_BODY), &fit, theme::TEXT);
         }
         let tally = st.mod_vote_tally();
         for (i, r) in l.mod_rows.iter().enumerate() {
@@ -275,14 +280,20 @@ impl MenuState {
                 if pass { crate::loc::tr("ui.lobby2.passes", ", passes") } else { String::new() },
                 if on { crate::loc::tr("ui.lobby2.enabled", "  [ENABLED]") } else { String::new() }
             );
-            let fit = c.fonts.fit(body(12.5), &text, left_w - 100.0);
-            c.text(r.right() + 10.0, r.y + 3.0, body(12.5), &fit, if on { theme::good() } else { theme::TEXT });
+            let fit = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &text, left_w - 100.0);
+            c.text(
+                r.right() + 10.0,
+                r.y + 3.0,
+                body(crate::clean_tokens::PX_BODY),
+                &fit,
+                if on { theme::good() } else { theme::TEXT },
+            );
         }
         if l.mods_hidden > 0 {
             let y = l.mod_rows.last().map_or(l.map_vote.bottom() + 6.0, |r| r.bottom() + 2.0);
             let more = crate::loc::tr("ui.lobby2.more_mods", "+{n} more offered mod(s)")
                 .replace("{n}", &l.mods_hidden.to_string());
-            c.text(l.ratings_at.0, y, body(12.0), &more, theme::DIM);
+            c.text(l.ratings_at.0, y, body(crate::clean_tokens::PX_BODY), &more, theme::DIM);
         }
     }
 
@@ -766,14 +777,15 @@ impl MenuState {
             }
             let next = COLS.get(k + 1).map_or(1.0, |c| c.0);
             let wcol = ((next - x) * cnt.w - 10.0).max(8.0);
-            let (sty, txt) = c.fonts.fit_shrink(bold(12.5), &crate::loc::tr(key, title), wcol, 9.0);
+            let (sty, txt) =
+                c.fonts.fit_shrink(bold(crate::clean_tokens::PX_BODY), &crate::loc::tr(key, title), wcol, 9.0);
             c.text(cnt.x + 8.0 + x * cnt.w, l.header_y, sty, &txt, theme::DIM);
         }
         for (i, r) in l.rows.iter().enumerate() {
             let it = &page.list[i];
             let sel = page.selected == Some(i);
             if sel || c.is_hover(*r) {
-                c.rect(*r, if sel { [0.16, 0.24, 0.32, 0.9] } else { [0.10, 0.14, 0.18, 0.8] });
+                c.list_row(*r, sel, c.is_hover(*r)); // Phase 265: the shared list pattern
             }
             let mods = if it.mods.is_empty() { crate::loc::tr("ui.lobby2.stock", "stock") } else { it.mods.join(", ") };
             let cells = [
@@ -792,14 +804,20 @@ impl MenuState {
             for (k, (x, _, _)) in COLS.iter().enumerate() {
                 let next = COLS.get(k + 1).map_or(1.0, |c| c.0);
                 let wcol = (next - x) * cnt.w - 10.0;
-                let fit = c.fonts.fit(body(13.0), &cells[k], wcol.max(8.0));
+                let fit = c.fonts.fit(body(crate::clean_tokens::PX_BODY), &cells[k], wcol.max(8.0));
                 let col = if it.free == 0 { theme::DIM } else { theme::TEXT };
-                c.text(cnt.x + 8.0 + x * cnt.w, r.y + 6.0, body(13.0), &fit, col);
+                c.text(cnt.x + 8.0 + x * cnt.w, r.y + 6.0, body(crate::clean_tokens::PX_BODY), &fit, col);
             }
         }
         if l.rows.is_empty() || !page.note.is_empty() {
             let y = l.rows.last().map_or(l.header_y + 40.0, |r| r.bottom() + 12.0);
-            c.text_in(Rect::new(cnt.x, y, cnt.w, 24.0), bold(14.0), &page.note, theme::ACCENT, Align::Center);
+            c.text_in(
+                Rect::new(cnt.x, y, cnt.w, 24.0),
+                bold(crate::clean_tokens::PX_BODY),
+                &page.note,
+                theme::ACCENT,
+                Align::Center,
+            );
         }
         for (r, act) in self.browser_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };

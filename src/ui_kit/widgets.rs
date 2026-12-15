@@ -962,6 +962,10 @@ impl TooltipState {
 
 impl Canvas<'_> {
     pub(super) fn accent(&self) -> [f32; 4] {
+        // Phase 265: in the Clean look the one accent is Signal blue.
+        if self.clean_look() {
+            return crate::clean_tokens::ACCENT;
+        }
         self.classic.map_or(theme::ACCENT, |p| p.accent)
     }
 
@@ -975,7 +979,10 @@ impl Canvas<'_> {
                 }
             }
             None => {
-                if hot {
+                if self.clean_look() {
+                    // Phase 265: hairline border; the accent only when hot.
+                    if hot { crate::clean_tokens::ACCENT } else { crate::clean_tokens::BORDER }
+                } else if hot {
                     theme::ACCENT
                 } else {
                     theme::BORDER
@@ -1078,6 +1085,27 @@ impl Canvas<'_> {
         let track = Rect::new(r.x, r.y + (r.h - 20.0) * 0.5, 38.0, 20.0);
         let acc = self.accent();
         let hot = st.hover && !st.disabled;
+        if self.clean_look() {
+            // Phase 265: one switch from the widget kit — a pill track in
+            // the accent when on, the field surface when off.
+            let ct = crate::clean_tokens::tokens();
+            self.rounded_rect(track, 10.0, if on { ct.accent } else { ct.field });
+            let knob = Rect::new(if on { track.right() - 17.0 } else { track.x + 3.0 }, track.y + 3.0, 14.0, 14.0);
+            self.rounded_rect(knob, 7.0, if on { ct.on_accent } else { ct.text_secondary });
+            let lw = (r.right() - track.right() - 10.0).max(0.0);
+            if lw >= 24.0 {
+                let label = if on { crate::loc::tr("ui.on", "On") } else { crate::loc::tr("ui.off", "Off") };
+                let (sty, v) = self.fonts.fit_shrink(body(crate::clean_tokens::PX_BODY), &label, lw, 10.0);
+                self.text_in(
+                    Rect::new(track.right() + 10.0, r.y, lw, r.h),
+                    sty,
+                    &v,
+                    if on { ct.text_primary } else { ct.text_secondary },
+                    Align::Left,
+                );
+            }
+            return;
+        }
         self.rect(track, if on { [acc[0] * 0.45, acc[1] * 0.45, acc[2] * 0.45, 1.0] } else { theme::FIELD });
         let bc = self.border_col(hot);
         self.outline(track, 1.0, bc);
@@ -1113,6 +1141,28 @@ impl Canvas<'_> {
                 (None, false, true) => theme::BTN_HOVER,
                 (None, false, false) => theme::BTN,
             };
+            if self.clean_look() {
+                // Phase 265: tabs are list rows — hover surface when on.
+                let ct = crate::clean_tokens::tokens();
+                self.rounded_rect(
+                    *tr,
+                    crate::clean_tokens::RADIUS_CONTROL,
+                    if on {
+                        ct.hover
+                    } else if hot {
+                        crate::clean_tokens::with_alpha(ct.hover, 0.6)
+                    } else {
+                        ct.raised
+                    },
+                );
+                if on {
+                    let acc = self.accent();
+                    self.rect(Rect::new(tr.x + 1.0, tr.bottom() - 3.0, tr.w - 2.0, 2.0), acc);
+                }
+                let (sty, v) = self.fonts.fit_shrink(bold(crate::clean_tokens::PX_BODY), label, tr.w - 10.0, 10.0);
+                self.text_in(*tr, sty, &v, if on { ct.text_primary } else { ct.text_secondary }, Align::Center);
+                continue;
+            }
             self.rect(*tr, bg);
             let bc = self.border_col(on || hot);
             self.outline(*tr, 1.0, bc);
@@ -1296,6 +1346,20 @@ impl Canvas<'_> {
     /// The track and knob of a slider filling `r`.
     pub fn slider_track(&mut self, r: Rect, frac: f32, st: WState) {
         let track = Rect::new(r.x, r.y + r.h * 0.5 - 3.0, r.w, 6.0);
+        if self.clean_look() {
+            // Phase 265: one slider from the widget kit — field track,
+            // accent fill, round knob in the primary text colour.
+            let ct = crate::clean_tokens::tokens();
+            self.rounded_rect(track, 3.0, ct.field);
+            let f = frac.clamp(0.0, 1.0);
+            if f > 0.0 {
+                self.rounded_rect(Rect::new(track.x, track.y, track.w * f, track.h), 3.0, ct.accent);
+            }
+            let kx = track.x + track.w * f;
+            let knob = Rect::new(kx - 6.0, r.y + r.h * 0.5 - 6.0, 12.0, 12.0);
+            self.rounded_rect(knob, 6.0, ct.text_primary);
+            return;
+        }
         self.rect(track, theme::FIELD);
         let (acc, brd, fill_lo) = match self.classic {
             Some(pal) => (pal.accent, pal.border_outer, pal.header_bg),

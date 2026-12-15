@@ -393,7 +393,7 @@ impl MenuState {
         for mode in [QueueMode::OneVsOne, QueueMode::TwoVsTwo] {
             let r = p.and_then(|p| p.rating_of(mode));
             let col = if mode == page.mode { theme::ACCENT } else { theme::DIM };
-            c.text(inner.x, y, bold(15.0), mode.label(), col);
+            c.text(inner.x, y, bold(crate::clean_tokens::PX_TITLE), mode.label(), col);
             let v = match r {
                 Some(e) => format!(
                     "{}  (mu {} / sigma {})  {}-{}-{}",
@@ -406,8 +406,8 @@ impl MenuState {
                 ),
                 None => crate::loc::tr("ui.prof.unrated", "unrated"),
             };
-            let v = self.fonts.fit(body(15.0), &v, inner.w - 50.0);
-            c.text(inner.x + 50.0, y, body(15.0), &v, theme::TEXT);
+            let v = self.fonts.fit(body(crate::clean_tokens::PX_TITLE), &v, inner.w - 50.0);
+            c.text(inner.x + 50.0, y, body(crate::clean_tokens::PX_TITLE), &v, theme::TEXT);
             y += 28.0;
         }
         let state_line = match &page.view {
@@ -427,36 +427,60 @@ impl MenuState {
             ProfileView::Empty(_) => String::new(),
         };
         let col = if matches!(page.view, ProfileView::Offline { .. }) { theme::bad() } else { theme::DIM };
-        let state_line = self.fonts.fit(body(13.0), &state_line, inner.w);
-        c.text(inner.x, inner.bottom() - 20.0, body(13.0), &state_line, col);
+        let state_line = self.fonts.fit(body(crate::clean_tokens::PX_BODY), &state_line, inner.w);
+        c.text(inner.x, inner.bottom() - 20.0, body(crate::clean_tokens::PX_BODY), &state_line, col);
 
         // Faction stats.
         let inner = c.titled_panel(
             l.factions,
             &crate::loc::tr("ui.prof.factions_mode", "FACTIONS ({m})").replace("{m}", page.mode.label()),
         );
-        c.text(inner.x, inner.y + 2.0, bold(13.0), &crate::loc::tr("ui.prof.faction", "FACTION"), theme::DIM);
-        c.text(inner.x + 120.0, inner.y + 2.0, bold(13.0), &crate::loc::tr("ui.prof.games", "GAMES"), theme::DIM);
-        c.text(inner.x + 190.0, inner.y + 2.0, bold(13.0), &crate::loc::tr("ui.prof.wld", "W-L-D"), theme::DIM);
+        c.text(
+            inner.x,
+            inner.y + 2.0,
+            bold(crate::clean_tokens::PX_BODY),
+            &crate::loc::tr("ui.prof.faction", "FACTION"),
+            theme::DIM,
+        );
+        c.text(
+            inner.x + 120.0,
+            inner.y + 2.0,
+            bold(crate::clean_tokens::PX_BODY),
+            &crate::loc::tr("ui.prof.games", "GAMES"),
+            theme::DIM,
+        );
+        c.text(
+            inner.x + 190.0,
+            inner.y + 2.0,
+            bold(crate::clean_tokens::PX_BODY),
+            &crate::loc::tr("ui.prof.wld", "W-L-D"),
+            theme::DIM,
+        );
         if let Some(p) = p {
             let stats = p.factions.iter().filter(|s| s.mode == page.mode);
             for (r, s) in l.faction_rows.iter().zip(stats) {
-                c.text_in(*r, body(15.0), &s.faction, theme::TEXT, Align::Left);
+                c.text_in(*r, body(crate::clean_tokens::PX_TITLE), &s.faction, theme::TEXT, Align::Left);
                 c.text_in(
                     Rect::new(r.x + 110.0, r.y, 60.0, r.h),
-                    body(15.0),
+                    body(crate::clean_tokens::PX_TITLE),
                     &s.games.to_string(),
                     theme::TEXT,
                     Align::Left,
                 );
                 let wl = format!("{}-{}-{}  {}%", s.wins, s.losses, s.draws, profiles::win_pct(s.wins, s.games));
-                c.text_in(Rect::new(r.x + 180.0, r.y, r.w - 180.0, r.h), body(15.0), &wl, theme::TEXT, Align::Left);
+                c.text_in(
+                    Rect::new(r.x + 180.0, r.y, r.w - 180.0, r.h),
+                    body(crate::clean_tokens::PX_TITLE),
+                    &wl,
+                    theme::TEXT,
+                    Align::Left,
+                );
             }
             if l.faction_rows.is_empty() {
                 c.text(
                     inner.x,
                     inner.y + 34.0,
-                    body(14.0),
+                    body(crate::clean_tokens::PX_BODY),
                     &crate::loc::tr("ui.prof.no_rated", "No rated games in this mode yet"),
                     theme::DIM,
                 );
@@ -477,21 +501,21 @@ impl MenuState {
                 ProfileView::Loading => crate::loc::tr("ui.prof.loading", "Loading..."),
                 _ => crate::loc::tr("ui.prof.no_rated", "No rated games in this mode yet"),
             };
-            let msg = self.fonts.fit(body(15.0), &msg, inner.w - 8.0);
-            c.text_in(inner, body(15.0), &msg, theme::DIM, Align::Center);
+            let msg = self.fonts.fit(body(crate::clean_tokens::PX_TITLE), &msg, inner.w - 8.0);
+            c.text_in(inner, body(crate::clean_tokens::PX_TITLE), &msg, theme::DIM, Align::Center);
         } else {
             let (x0, x1) = (l.points[0].0, l.points[l.points.len() - 1].0);
             let (ylo, yhi) = (l.graph.y + 50.0, l.graph.bottom() - 22.0);
             c.text_in(
                 Rect::new(inner.x, ylo - 9.0, 48.0, 18.0),
-                body(12.0),
+                body(crate::clean_tokens::PX_BODY),
                 &l.range.1.to_string(),
                 theme::DIM,
                 Align::Right,
             );
             c.text_in(
                 Rect::new(inner.x, yhi - 9.0, 48.0, 18.0),
-                body(12.0),
+                body(crate::clean_tokens::PX_BODY),
                 &l.range.0.to_string(),
                 theme::DIM,
                 Align::Right,
@@ -528,11 +552,11 @@ impl MenuState {
             (crate::loc::tr("ui.prof.opponents", "OPPONENTS"), 390.0),
         ];
         for (t, x) in cols {
-            c.text(inner.x + x, inner.y + 2.0, bold(13.0), &t, theme::DIM);
+            c.text(inner.x + x, inner.y + 2.0, bold(crate::clean_tokens::PX_BODY), &t, theme::DIM);
         }
         c.text_in(
             Rect::new(inner.x, inner.y, inner.w, 18.0),
-            bold(13.0),
+            bold(crate::clean_tokens::PX_BODY),
             &crate::loc::tr("ui.prof.rating", "RATING"),
             theme::DIM,
             Align::Right,
@@ -542,32 +566,36 @@ impl MenuState {
             let cell = |x: f32, w: f32| Rect::new(r.x + x, r.y, w, r.h);
             c.text_in(
                 cell(0.0, 145.0),
-                body(14.0),
+                body(crate::clean_tokens::PX_BODY),
                 &crate::vault::format_utc_datetime(h.time),
                 theme::TEXT,
                 Align::Left,
             );
             c.text_in(
                 cell(150.0, 40.0),
-                bold(14.0),
+                bold(crate::clean_tokens::PX_BODY),
                 &h.result.letter().to_string(),
                 result_color(h.result),
                 Align::Left,
             );
             c.text_in(
                 cell(196.0, 100.0),
-                body(14.0),
-                &self.fonts.fit(body(14.0), &h.map_id, 98.0),
+                body(crate::clean_tokens::PX_BODY),
+                &self.fonts.fit(body(crate::clean_tokens::PX_BODY), &h.map_id, 98.0),
                 theme::TEXT,
                 Align::Left,
             );
-            c.text_in(cell(300.0, 86.0), body(14.0), &h.faction, theme::TEXT, Align::Left);
+            c.text_in(cell(300.0, 86.0), body(crate::clean_tokens::PX_BODY), &h.faction, theme::TEXT, Align::Left);
             let (b, a) = (h.before.display(), h.after.display());
             let delta = format!("{b} -> {a} ({:+})", a - b);
-            let dw = self.fonts.measure(body(14.0), &delta) + 8.0;
-            let opp = self.fonts.fit(body(14.0), &h.opponents.join(", "), (r.w - 390.0 - dw).max(20.0));
-            c.text_in(cell(390.0, r.w - 390.0), body(14.0), &opp, theme::TEXT, Align::Left);
-            c.text_in(*r, body(14.0), &delta, result_color(h.result), Align::Right);
+            let dw = self.fonts.measure(body(crate::clean_tokens::PX_BODY), &delta) + 8.0;
+            let opp = self.fonts.fit(
+                body(crate::clean_tokens::PX_BODY),
+                &h.opponents.join(", "),
+                (r.w - 390.0 - dw).max(20.0),
+            );
+            c.text_in(cell(390.0, r.w - 390.0), body(crate::clean_tokens::PX_BODY), &opp, theme::TEXT, Align::Left);
+            c.text_in(*r, body(crate::clean_tokens::PX_BODY), &delta, result_color(h.result), Align::Right);
         }
 
         // Footer.

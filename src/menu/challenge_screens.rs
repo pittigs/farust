@@ -90,13 +90,13 @@ fn draw_tier(c: &mut Canvas, x: f32, y: f32, size: f32, t: MedalTier, earned: bo
         MedalTier::Gold => "1",
     };
     if earned {
-        c.rect(ribbon, [0.16, 0.26, 0.62, 1.0]);
+        c.rect(ribbon, crate::clean_tokens::rgba4(0.16, 0.26, 0.62, 1.0));
         c.rect(disc, [col[0] * 0.55, col[1] * 0.55, col[2] * 0.55, 1.0]);
         c.rect(disc.inset(2.0), col);
-        c.text_in(disc, bold(size * 0.42), badge, [0.08, 0.08, 0.10, 1.0], Align::Center);
+        c.text_in(disc, bold(size * 0.42), badge, crate::clean_tokens::ON_ACCENT, Align::Center);
     } else {
-        c.outline(ribbon, 1.0, [0.5, 0.55, 0.6, 0.35]);
-        c.outline(disc, 1.0, [0.5, 0.55, 0.6, 0.5]);
+        c.outline(ribbon, 1.0, crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_FAINT, 0.35));
+        c.outline(disc, 1.0, crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_FAINT, 0.5));
         // Phase 176: DIM (the half-transparent digit was 3 : 1).
         c.text_in(disc, bold(size * 0.42), badge, theme::DIM, Align::Center);
     }
@@ -175,7 +175,7 @@ impl MenuState {
                 None => c.outline(
                     Rect::new(r.x + 6.0, r.y + (r.h - size) * 0.5 + size * 0.3, size, size * 0.7),
                     1.0,
-                    [0.5, 0.55, 0.6, 0.45],
+                    crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_FAINT, 0.45),
                 ),
             }
             let tx = r.x + size + 14.0;
@@ -188,7 +188,13 @@ impl MenuState {
                 faction_name(ch.faction())
             );
             // Phase 170 (U-17): secondary text on a button row in TEXT (DIM is 3.4 : 1 there).
-            c.text_in(Rect::new(r.x, r.y, r.w - 8.0, r.h), body(12.0), &tag, theme::TEXT, Align::Right);
+            c.text_in(
+                Rect::new(r.x, r.y, r.w - 8.0, r.h),
+                body(crate::clean_tokens::PX_BODY),
+                &tag,
+                theme::TEXT,
+                Align::Right,
+            );
         }
         // Detail panel.
         let d = self.challenge_detail(cnt);
@@ -204,24 +210,30 @@ impl MenuState {
             ch.mission.map,
             metric_name(ch)
         );
-        c.text(inner.x, y, bold(13.0), &sub, theme::ACCENT);
+        c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &sub, theme::ACCENT);
         y += 24.0;
-        for line in wrap(c.fonts, body(15.0), &ch.summary(), inner.w, 5) {
-            c.text(inner.x, y, body(15.0), &line, theme::TEXT);
+        for line in wrap(c.fonts, body(crate::clean_tokens::PX_TITLE), &ch.summary(), inner.w, 5) {
+            c.text(inner.x, y, body(crate::clean_tokens::PX_TITLE), &line, theme::TEXT);
             y += 21.0;
         }
         y += 10.0;
-        c.text(inner.x, y, bold(14.0), &tr("chal.thresholds", "MEDALS"), theme::DIM);
+        c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &tr("chal.thresholds", "MEDALS"), theme::DIM);
         y += 24.0;
         let best = page.progress.best(ch.id()).cloned().unwrap_or_default();
         for t in MedalTier::ALL.into_iter().rev() {
             draw_tier(c, inner.x, y - 4.0, 28.0, t, best.medal >= Some(t));
-            c.text(inner.x + 40.0, y + 2.0, bold(15.0), &tier_name(t), challenge::medal_color(t));
-            c.text(inner.x + 140.0, y + 2.0, body(15.0), &ch.threshold_text(t), theme::TEXT);
+            c.text(
+                inner.x + 40.0,
+                y + 2.0,
+                bold(crate::clean_tokens::PX_TITLE),
+                &tier_name(t),
+                challenge::medal_color(t),
+            );
+            c.text(inner.x + 140.0, y + 2.0, body(crate::clean_tokens::PX_TITLE), &ch.threshold_text(t), theme::TEXT);
             y += 34.0;
         }
         y += 6.0;
-        c.text(inner.x, y, bold(14.0), &tr("chal.best", "BEST RESULT"), theme::DIM);
+        c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &tr("chal.best", "BEST RESULT"), theme::DIM);
         y += 22.0;
         let best_line = match best.score {
             Some(s) => format!(
@@ -238,7 +250,7 @@ impl MenuState {
             None => tr("chal.not_played", "Not played yet"),
         };
         if y + 20.0 < d.bottom() - 60.0 {
-            c.text(inner.x, y, body(15.0), &best_line, theme::TEXT);
+            c.text(inner.x, y, body(crate::clean_tokens::PX_TITLE), &best_line, theme::TEXT);
         }
         let (play, watch) = self.challenge_play_rects(cnt);
         c.button(
@@ -325,7 +337,7 @@ impl MenuState {
         let (Some(r), Some(ch)) = (res, ch) else {
             c.text_in(
                 cnt,
-                bold(18.0),
+                bold(crate::clean_tokens::PX_TITLE),
                 &tr("chal.none_played", "No challenge has been played yet"),
                 theme::DIM,
                 Align::Center,
@@ -338,9 +350,21 @@ impl MenuState {
             (true, false) => (tr("chal.defeat", "DEFEAT"), theme::bad()),
             (false, false) => (tr("chal.abandoned", "ABANDONED"), theme::GOLD),
         };
-        c.text_in(Rect::new(cnt.x, cnt.y, cnt.w, 50.0), title(40.0), &head, col, Align::Center);
+        c.text_in(
+            Rect::new(cnt.x, cnt.y, cnt.w, 50.0),
+            title(crate::clean_tokens::PX_TITLE),
+            &head,
+            col,
+            Align::Center,
+        );
         let score = format!("{}: {}", metric_name(ch), challenge::format_value(ch.metric(), r.score));
-        c.text_in(Rect::new(cnt.x, cnt.y + 52.0, cnt.w, 24.0), body(17.0), &score, theme::TEXT, Align::Center);
+        c.text_in(
+            Rect::new(cnt.x, cnt.y + 52.0, cnt.w, 24.0),
+            body(crate::clean_tokens::PX_TITLE),
+            &score,
+            theme::TEXT,
+            Align::Center,
+        );
         // The medal (or its absence) in the middle.
         let size = 96.0;
         let mx = cnt.x + (cnt.w - size) * 0.5;
@@ -351,7 +375,7 @@ impl MenuState {
                 let label = format!("{} {}", tier_name(t), tr("chal.medal_word", "MEDAL"));
                 c.text_in(
                     Rect::new(cnt.x, my + size + 6.0, cnt.w, 26.0),
-                    bold(20.0),
+                    bold(crate::clean_tokens::PX_TITLE),
                     &label,
                     challenge::medal_color(t),
                     Align::Center,
@@ -361,7 +385,7 @@ impl MenuState {
                 draw_tier(c, mx, my, size, MedalTier::Bronze, false);
                 c.text_in(
                     Rect::new(cnt.x, my + size + 6.0, cnt.w, 26.0),
-                    bold(18.0),
+                    bold(crate::clean_tokens::PX_TITLE),
                     &tr("chal.no_medal", "NO MEDAL"),
                     theme::DIM,
                     Align::Center,
@@ -372,7 +396,7 @@ impl MenuState {
         if r.improved {
             c.text_in(
                 Rect::new(cnt.x, y, cnt.w, 22.0),
-                bold(16.0),
+                bold(crate::clean_tokens::PX_TITLE),
                 &tr("chal.new_best", "NEW PERSONAL BEST"),
                 theme::GOLD,
                 Align::Center,
@@ -387,12 +411,12 @@ impl MenuState {
                 break;
             }
             let met = r.won && ch.metric().meets(r.score, ch.threshold(t));
-            c.text(tx, y, bold(15.0), &tier_name(t), challenge::medal_color(t));
-            c.text(tx + 110.0, y, body(15.0), &ch.threshold_text(t), theme::TEXT);
+            c.text(tx, y, bold(crate::clean_tokens::PX_TITLE), &tier_name(t), challenge::medal_color(t));
+            c.text(tx + 110.0, y, body(crate::clean_tokens::PX_TITLE), &ch.threshold_text(t), theme::TEXT);
             let mark = if met { tr("chal.met", "MET") } else { "-".into() };
             c.text_in(
                 Rect::new(tx, y, tw, 20.0),
-                bold(14.0),
+                bold(crate::clean_tokens::PX_BODY),
                 &mark,
                 if met { theme::good() } else { theme::DIM },
                 Align::Right,
@@ -409,13 +433,25 @@ impl MenuState {
             _ => format!("{}: -", tr("chal.previous", "Previous best")),
         };
         if y + 24.0 <= cnt.bottom() {
-            c.text_in(Rect::new(cnt.x, y + 4.0, cnt.w, 20.0), body(14.0), &prev, theme::DIM, Align::Center);
+            c.text_in(
+                Rect::new(cnt.x, y + 4.0, cnt.w, 20.0),
+                body(crate::clean_tokens::PX_BODY),
+                &prev,
+                theme::DIM,
+                Align::Center,
+            );
             y += 28.0;
         }
         if !page.unlocked.is_empty() && y + 24.0 <= cnt.bottom() {
             let line = format!("{}: {}", tr("ach.unlocked", "ACHIEVEMENT UNLOCKED"), page.unlocked.join(", "));
-            let line = c.fonts.fit(bold(14.0), &line, cnt.w);
-            c.text_in(Rect::new(cnt.x, y, cnt.w, 20.0), bold(14.0), &line, theme::GOLD, Align::Center);
+            let line = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &line, cnt.w);
+            c.text_in(
+                Rect::new(cnt.x, y, cnt.w, 20.0),
+                bold(crate::clean_tokens::PX_BODY),
+                &line,
+                theme::GOLD,
+                Align::Center,
+            );
         }
         if let Some(e) = &r.saved {
             c.footer_status(&f, &format!("Progress not saved: {e}"), theme::bad());
@@ -462,7 +498,14 @@ impl MenuState {
                 continue;
             }
             let on = p.unlocked();
-            c.rect(r, if on { [0.10, 0.16, 0.10, 0.80] } else { [0.05, 0.07, 0.10, 0.70] });
+            c.rect(
+                r,
+                if on {
+                    crate::clean_tokens::with_alpha(crate::clean_tokens::GOOD, 0.80)
+                } else {
+                    crate::clean_tokens::with_alpha(crate::clean_tokens::RAISED, 0.70)
+                },
+            );
             // Progress bar along the bottom edge.
             let bar = Rect::new(r.x, r.bottom() - 3.0, r.w * p.permille() as f32 / 1000.0, 3.0);
             c.rect(bar, if on { theme::good() } else { theme::ACCENT });
@@ -474,12 +517,12 @@ impl MenuState {
             } else {
                 format!("{}/{}", p.value.min(p.target), p.target)
             };
-            let vw = c.fonts.measure(bold(12.0), &value) + 10.0;
+            let vw = c.fonts.measure(bold(crate::clean_tokens::PX_BODY), &value) + 10.0;
             let name = c.fonts.fit(bold(ns), &achievements::name_of(d), (r.w * 0.45).max(80.0));
             c.text(r.x + 8.0, r.y + 2.0, bold(ns), &name, name_col);
             c.text_in(
                 Rect::new(r.x, r.y + 2.0, r.w - 6.0, 16.0),
-                bold(12.0),
+                bold(crate::clean_tokens::PX_BODY),
                 &value,
                 if on { theme::good() } else { theme::DIM },
                 Align::Right,
@@ -489,11 +532,11 @@ impl MenuState {
             // Phase 176: a long description wraps onto two lines beside the name.
             let desc = achievements::description_of(d);
             if two_lines {
-                let (ds, desc) = c.fonts.fit_shrink(body(12.0), &desc, desc_w.max(40.0), 9.0);
+                let (ds, desc) = c.fonts.fit_shrink(body(crate::clean_tokens::PX_BODY), &desc, desc_w.max(40.0), 9.0);
                 c.text(desc_x, r.y + 19.0, ds, &desc, theme::DIM);
             } else {
                 let dr = Rect::new(desc_x, r.y, desc_w.max(40.0), r.h - 3.0);
-                c.text_in_2lines(dr, body(12.0), &desc, theme::DIM, Align::Left);
+                c.text_in_2lines(dr, body(crate::clean_tokens::PX_BODY), &desc, theme::DIM, Align::Left);
             }
         }
         let b = f.footer_button(0, false, 160.0);

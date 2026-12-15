@@ -2400,3 +2400,15 @@ how = "Options -> Interface -> UI Scale; play one match per scale/resolution; sw
 source = "Phase 264: token text sizes 15/13/11 px; farust ui-audit at 0 clipped / overlapping / contrast in 11 languages."
 state = "open"
 note = ""
+
+[[item]]
+id = "p265-menus-clean"
+phase = 265
+faction = "all"
+area = "menus"
+kind = "look"
+look = "Walk every menu in the default Clean look: rounded dark panels, one Signal-blue accent, sentence case; Options as a sidebar with search; the network page shows the server state next to the fields."
+how = "Open the main menu, Options (search a setting, open the Network tab and read the server line), skirmish setup, a lobby and Community servers, by mouse, keyboard and pad. Compare with docs/phase265/ stills."
+source = "Phase 265: menus on the Phase 264 tokens (data/ui/clean.toml); token audit 0 for src/menu/ and src/hud.rs; one probe of the configured server on the network tab, none in tests."
+state = "open"
+note = ""

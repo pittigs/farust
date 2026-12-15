@@ -50,14 +50,17 @@ pub(super) fn draw_medal(c: &mut Canvas, x: f32, y: f32, size: f32, m: Medal, ea
     let ribbon = Rect::new(x + (size - rw) * 0.5, y, rw, size * 0.36);
     let disc = Rect::new(x, y + size * 0.3, size, size * 0.7);
     if earned {
-        c.rect(Rect::new(ribbon.x, ribbon.y, rw * 0.5, ribbon.h), [0.70, 0.16, 0.16, 1.0]);
-        c.rect(Rect::new(ribbon.x + rw * 0.5, ribbon.y, rw * 0.5, ribbon.h), [0.16, 0.26, 0.62, 1.0]);
+        c.rect(Rect::new(ribbon.x, ribbon.y, rw * 0.5, ribbon.h), crate::clean_tokens::rgba4(0.70, 0.16, 0.16, 1.0));
+        c.rect(
+            Rect::new(ribbon.x + rw * 0.5, ribbon.y, rw * 0.5, ribbon.h),
+            crate::clean_tokens::rgba4(0.16, 0.26, 0.62, 1.0),
+        );
         c.rect(disc, [col[0] * 0.55, col[1] * 0.55, col[2] * 0.55, 1.0]);
         c.rect(disc.inset(2.0), col);
-        c.text_in(disc, bold(size * 0.42), m.badge(), [0.08, 0.08, 0.10, 1.0], Align::Center);
+        c.text_in(disc, bold(size * 0.42), m.badge(), crate::clean_tokens::ON_ACCENT, Align::Center);
     } else {
-        c.outline(ribbon, 1.0, [0.5, 0.55, 0.6, 0.35]);
-        c.outline(disc, 1.0, [0.5, 0.55, 0.6, 0.5]);
+        c.outline(ribbon, 1.0, crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_FAINT, 0.35));
+        c.outline(disc, 1.0, crate::clean_tokens::with_alpha(crate::clean_tokens::TEXT_FAINT, 0.5));
         c.text_in(disc, bold(size * 0.42), m.badge(), theme::DIM, Align::Center);
     }
 }
@@ -314,7 +317,13 @@ impl MenuState {
             c.list_row(r, i == self.campaign.selected, c.is_hover(r));
             // Phase 170 (U-17): locked rows in DIM, readable at 4.5 : 1.
             let col = if unlocked { theme::TEXT } else { theme::DIM };
-            c.text(r.x + 12.0, r.y + 8.0, bold(16.0), &format!("{}. {}", slot + 1, op.title()), col);
+            c.text(
+                r.x + 12.0,
+                r.y + 8.0,
+                bold(crate::clean_tokens::PX_TITLE),
+                &format!("{}. {}", slot + 1, op.title()),
+                col,
+            );
             let (status, scol) = if !unlocked {
                 (crate::loc::tr("ui.camp.locked", "LOCKED - complete the previous operation"), theme::DIM)
             } else if let Some(d) = pr.completed {
@@ -341,7 +350,7 @@ impl MenuState {
                 }
                 None => op.id.clone(),
             };
-            c.text(r.x + 12.0, r.y + 32.0, body(13.0), &format!("{what} · {status}"), scol);
+            c.text(r.x + 12.0, r.y + 32.0, body(crate::clean_tokens::PX_BODY), &format!("{what} · {status}"), scol);
             // Phase 101: medal slots on the right of the row.
             if op.custom.is_none() && unlocked {
                 let ms = 18.0;
@@ -353,7 +362,13 @@ impl MenuState {
         let inner = c.titled_panel(d, &crate::loc::tr("ui.camp.operation", "OPERATION"));
         if let Some(op) = self.campaign.op() {
             let pr = self.campaign.op_progress(self.campaign.selected);
-            c.text(inner.x, inner.y + 4.0, title(28.0), &c.fonts.fit(title(28.0), op.title(), inner.w), theme::GOLD);
+            c.text(
+                inner.x,
+                inner.y + 4.0,
+                title(crate::clean_tokens::PX_TITLE),
+                &c.fonts.fit(title(crate::clean_tokens::PX_TITLE), op.title(), inner.w),
+                theme::GOLD,
+            );
             let fac_suffix = if op.track == campaign::CampaignTrack::Convergence {
                 format!(" · {}", faction_display_name(op.player_faction()))
             } else {
@@ -362,7 +377,7 @@ impl MenuState {
             c.text(
                 inner.x,
                 inner.y + 46.0,
-                body(14.0),
+                body(crate::clean_tokens::PX_BODY),
                 &format!(
                     "{}{fac_suffix}",
                     crate::loc::tr("ui.camp.map_info", "Map {m} · {p} phase(s) · {o} objective(s)")
@@ -375,8 +390,12 @@ impl MenuState {
             for (r, act) in self.campaign_widgets(c.w, c.h) {
                 if act == Action::CampaignDifficulty {
                     let lr = Rect::new(d.x + 14.0, r.y, (r.x - d.x - 20.0).clamp(60.0, 120.0), r.h);
-                    let (ls, lt) =
-                        c.fonts.fit_shrink(bold(13.0), &crate::loc::tr("ui.camp.difficulty", "DIFFICULTY"), lr.w, 10.0);
+                    let (ls, lt) = c.fonts.fit_shrink(
+                        bold(crate::clean_tokens::PX_BODY),
+                        &crate::loc::tr("ui.camp.difficulty", "DIFFICULTY"),
+                        lr.w,
+                        10.0,
+                    );
                     c.text_in(lr, ls, &lt, theme::DIM, Align::Left);
                     let st = WState { hover: c.is_hover(r), ..Default::default() };
                     c.cycler(r, &diff_label(self.campaign.difficulty()), 3, st);
@@ -400,27 +419,42 @@ impl MenuState {
                 ),
             ];
             // Phase 176: the value column starts after the longest label (ru ran into it).
-            let lw = rows.iter().map(|(k, _)| c.measure(bold(14.0), k) + 12.0).fold(140.0f32, f32::max);
+            let lw = rows
+                .iter()
+                .map(|(k, _)| c.measure(bold(crate::clean_tokens::PX_BODY), k) + 12.0)
+                .fold(140.0f32, f32::max);
             for (k, v) in rows {
-                c.text(inner.x, y, bold(14.0), &k, theme::DIM);
-                c.text(inner.x + lw, y, body(15.0), &v, theme::TEXT);
+                c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &k, theme::DIM);
+                c.text(inner.x + lw, y, body(crate::clean_tokens::PX_TITLE), &v, theme::TEXT);
                 y += 26.0;
             }
             // Phase 101: medals with what earns them.
-            c.text(inner.x, y + 4.0, bold(14.0), &crate::loc::tr("ui.camp.medals", "Medals"), theme::DIM);
+            c.text(
+                inner.x,
+                y + 4.0,
+                bold(crate::clean_tokens::PX_BODY),
+                &crate::loc::tr("ui.camp.medals", "Medals"),
+                theme::DIM,
+            );
             let earned = pr.medals();
             for slot in campaign::medal_slots(pr.completed.unwrap_or(pr.difficulty)) {
                 let have = earned.contains(&slot);
                 draw_medal(c, inner.x + 140.0, y, 22.0, slot, have);
                 let label = format!("{} — {}", slot.name(), slot.requirement(op.mission.par));
                 let col = if have { theme::TEXT } else { theme::FAINT };
-                c.text(inner.x + 170.0, y + 4.0, body(13.0), &c.fonts.fit(body(13.0), &label, inner.w - 170.0), col);
+                c.text(
+                    inner.x + 170.0,
+                    y + 4.0,
+                    body(crate::clean_tokens::PX_BODY),
+                    &c.fonts.fit(body(crate::clean_tokens::PX_BODY), &label, inner.w - 170.0),
+                    col,
+                );
                 y += 28.0;
             }
             y += 10.0;
             if let Some(b) = op.mission.briefing.first() {
-                for line in wrap(c.fonts, body(14.0), &b.text, inner.w, 6) {
-                    c.text(inner.x, y, body(14.0), &line, theme::TEXT);
+                for line in wrap(c.fonts, body(crate::clean_tokens::PX_BODY), &b.text, inner.w, 6) {
+                    c.text(inner.x, y, body(crate::clean_tokens::PX_BODY), &line, theme::TEXT);
                     y += 20.0;
                 }
             }
@@ -485,13 +519,13 @@ impl MenuState {
             Rect::new(map.x - 12.0, map.y - 40.0, map.w + 24.0, map.h + 52.0),
             &crate::loc::tr("ui.camp.area", "AREA OF OPERATIONS"),
         );
-        c.rect(map.inset(-2.0), [0.2, 0.28, 0.34, 1.0]);
+        c.rect(map.inset(-2.0), crate::clean_tokens::with_alpha(crate::clean_tokens::HOVER, 1.0));
         let key = lobby::preview_image_name(&op.mission.map);
         if !c.image(&key, map, [1.0; 4]) {
-            c.rect(map, [0.06, 0.08, 0.07, 1.0]);
+            c.rect(map, crate::clean_tokens::FIELD);
             c.text_in(
                 map,
-                bold(16.0),
+                bold(crate::clean_tokens::PX_TITLE),
                 &crate::loc::tr("ui.camp.no_preview", "NO MAP PREVIEW"),
                 theme::DIM,
                 Align::Center,
@@ -501,7 +535,7 @@ impl MenuState {
         if let Some([ax, ay, aw, ah]) = view.area {
             let (x0, y0) = to_px(ax, ay);
             let (x1, y1) = to_px(ax + aw, ay + ah);
-            let shade = [0.0, 0.0, 0.0, 0.55];
+            let shade = crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.55);
             c.rect(Rect::new(map.x, map.y, map.w, y0 - map.y), shade);
             c.rect(Rect::new(map.x, y1, map.w, map.bottom() - y1), shade);
             c.rect(Rect::new(map.x, y0, x0 - map.x, y1 - y0), shade);
@@ -512,28 +546,35 @@ impl MenuState {
         for &[rx, ry, rw, rh] in &view.bases {
             let (x0, y0) = to_px(rx, ry);
             let br = Rect::new(x0, y0, (rw * map.w).max(6.0), (rh * map.h).max(6.0));
-            c.rect(br, [0.85, 0.15, 0.12, 0.22]);
-            c.outline(br, 1.5, [1.0, 0.30, 0.25, 0.95]);
+            c.rect(br, crate::clean_tokens::with_alpha(crate::clean_tokens::BAD, 0.22));
+            c.outline(br, 1.5, crate::clean_tokens::with_alpha(crate::clean_tokens::BAD, 0.95));
             c.text(
                 br.x + 2.0,
                 br.y - 14.0,
-                bold(10.0),
-                &crate::loc::tr("ui.camp.enemy_base", "ENEMY BASE"),
-                [1.0, 0.45, 0.40, 1.0],
+                bold(crate::clean_tokens::PX_SMALL),
+                &crate::loc::tr("ui.camp.enemy_base", "Enemy base"),
+                // Phase 265: state colours lighten as text (Phase 264 rule).
+                crate::clean_tokens::as_text(crate::clean_tokens::BAD),
             );
         }
         if let Some((sx, sy)) = view.start {
             let (px, py) = to_px(sx, sy);
             let r = Rect::new(px - 7.0, py - 7.0, 14.0, 14.0);
-            c.rect(r, [0.0, 0.0, 0.0, 0.85]);
-            c.rect(r.inset(2.0), [0.35, 0.62, 1.0, 1.0]);
-            c.text(r.right() + 4.0, r.y, bold(10.0), "LZ", [0.55, 0.75, 1.0, 1.0]);
+            c.rect(r, crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.85));
+            c.rect(r.inset(2.0), crate::clean_tokens::rgba4(0.35, 0.62, 1.0, 1.0));
+            c.text(
+                r.right() + 4.0,
+                r.y,
+                bold(crate::clean_tokens::PX_SMALL),
+                "LZ",
+                crate::clean_tokens::rgba4(0.55, 0.75, 1.0, 1.0),
+            );
         }
         // Phase 169 (U-23): markers on (nearly) the same spot are fanned out side by side
         // instead of drawn on top of each other.
         let mut placed: Vec<Rect> = Vec::new();
         for m in &view.markers {
-            let col = if m.primary { theme::GOLD } else { [0.78, 0.82, 0.86, 1.0] };
+            let col = if m.primary { theme::GOLD } else { crate::clean_tokens::TEXT_DIM };
             if let Some([rx, ry, rw, rh]) = m.rect {
                 let (x0, y0) = to_px(rx, ry);
                 c.outline(Rect::new(x0, y0, rw * map.w, rh * map.h), 1.0, [col[0], col[1], col[2], 0.8]);
@@ -550,9 +591,15 @@ impl MenuState {
                 r = Rect::new(x, py - 10.0, 20.0, 20.0);
             }
             placed.push(r);
-            c.rect(r, [0.0, 0.0, 0.0, 0.85]);
+            c.rect(r, crate::clean_tokens::with_alpha(crate::clean_tokens::BLACK, 0.85));
             c.rect(r.inset(2.0), col);
-            c.text_in(r, bold(12.0), &m.number.to_string(), [0.0, 0.0, 0.0, 1.0], Align::Center);
+            c.text_in(
+                r,
+                bold(crate::clean_tokens::PX_BODY),
+                &m.number.to_string(),
+                crate::clean_tokens::BLACK,
+                Align::Center,
+            );
         }
 
         // Objectives known at the start.
@@ -561,7 +608,7 @@ impl MenuState {
         // The objective text starts after the longest type label (U-23: long in ru).
         let tag_w = [("ui.camp.primary", "PRIMARY"), ("ui.camp.secondary", "SECONDARY")]
             .iter()
-            .map(|(k, fb)| c.measure(bold(12.0), &crate::loc::tr(k, fb)))
+            .map(|(k, fb)| c.measure(bold(crate::clean_tokens::PX_BODY), &crate::loc::tr(k, fb)))
             .fold(0.0f32, f32::max);
         let text_x = (26.0 + tag_w + 10.0).max(112.0);
         for (n, text, primary, marked) in &view.objectives {
@@ -575,20 +622,32 @@ impl MenuState {
             };
             let col = if *primary { theme::GOLD } else { theme::TEXT };
             let num = if *marked { format!("{n}.") } else { "-".to_string() };
-            c.text(inner.x, y, bold(14.0), &num, col);
-            c.text(inner.x + 26.0, y, bold(12.0), &tag, theme::DIM);
+            c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &num, col);
+            c.text(inner.x + 26.0, y, bold(crate::clean_tokens::PX_BODY), &tag, theme::DIM);
             // Phase 176: a long objective wraps onto a second line.
-            let lines = c.fonts.wrap(body(14.0), text, inner.w - text_x);
+            let lines = c.fonts.wrap(body(crate::clean_tokens::PX_BODY), text, inner.w - text_x);
             let two = lines.len() > 1 && y + 42.0 <= inner.bottom();
             if two {
-                c.text(inner.x + text_x, y, body(14.0), &lines[0], col);
+                c.text(inner.x + text_x, y, body(crate::clean_tokens::PX_BODY), &lines[0], col);
                 let rest = text
                     .strip_prefix(lines[0].trim_end())
                     .map_or_else(|| lines[1..].join(" "), |r| r.trim_start().to_string());
-                c.text(inner.x + text_x, y + 18.0, body(14.0), &c.fonts.fit(body(14.0), &rest, inner.w - text_x), col);
+                c.text(
+                    inner.x + text_x,
+                    y + 18.0,
+                    body(crate::clean_tokens::PX_BODY),
+                    &c.fonts.fit(body(crate::clean_tokens::PX_BODY), &rest, inner.w - text_x),
+                    col,
+                );
                 y += 18.0;
             } else {
-                c.text(inner.x + text_x, y, body(14.0), &c.fonts.fit(body(14.0), text, inner.w - text_x), col);
+                c.text(
+                    inner.x + text_x,
+                    y,
+                    body(crate::clean_tokens::PX_BODY),
+                    &c.fonts.fit(body(crate::clean_tokens::PX_BODY), text, inner.w - text_x),
+                    col,
+                );
             }
             y += 24.0;
         }
@@ -597,8 +656,12 @@ impl MenuState {
                 c.text(
                     inner.x,
                     y,
-                    body(14.0),
-                    &c.fonts.fit(body(14.0), &crate::help::expand_key_placeholders(&o.text), inner.w),
+                    body(crate::clean_tokens::PX_BODY),
+                    &c.fonts.fit(
+                        body(crate::clean_tokens::PX_BODY),
+                        &crate::help::expand_key_placeholders(&o.text),
+                        inner.w,
+                    ),
                     theme::TEXT,
                 );
                 y += 24.0;
@@ -608,7 +671,7 @@ impl MenuState {
             c.text(
                 inner.x,
                 y + 4.0,
-                body(13.0),
+                body(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("ui.camp.classified", "+ {n} further objective(s) classified until later phases")
                     .replace("{n}", &view.classified.to_string()),
                 theme::FAINT,
@@ -631,8 +694,14 @@ impl MenuState {
                     ),
                     m => m.name().to_string(),
                 };
-                c.text(x + 28.0, y + 10.0, body(12.0), &label, if have { theme::TEXT } else { theme::DIM });
-                x += 28.0 + c.measure(body(12.0), &label) + 18.0;
+                c.text(
+                    x + 28.0,
+                    y + 10.0,
+                    body(crate::clean_tokens::PX_BODY),
+                    &label,
+                    if have { theme::TEXT } else { theme::DIM },
+                );
+                x += 28.0 + c.measure(body(crate::clean_tokens::PX_BODY), &label) + 18.0;
             }
         }
 
@@ -640,18 +709,18 @@ impl MenuState {
         let inner = c.titled_panel(tx, &crate::loc::tr("ui.camp.transmissions", "TRANSMISSIONS"));
         let mut y = inner.y + 2.0;
         'lines: for b in &op.mission.briefing {
-            for line in wrap(c.fonts, body(14.0), &b.text, inner.w, 4) {
+            for line in wrap(c.fonts, body(crate::clean_tokens::PX_BODY), &b.text, inner.w, 4) {
                 if y + 20.0 > inner.bottom() {
                     break 'lines;
                 }
-                c.text(inner.x, y, body(14.0), &line, theme::TEXT);
+                c.text(inner.x, y, body(crate::clean_tokens::PX_BODY), &line, theme::TEXT);
                 y += 19.0;
             }
             if let Some(v) = &b.voice {
                 c.text(
                     inner.x,
                     y,
-                    body(11.0),
+                    body(crate::clean_tokens::PX_SMALL),
                     &crate::loc::tr("ui.camp.voice", "voice {v}").replace("{v}", v),
                     theme::FAINT,
                 );
@@ -693,7 +762,7 @@ impl MenuState {
             c.chrome(&f, &crate::loc::tr("ui.camp.debrief", "DEBRIEF"), "");
             c.text_in(
                 cnt,
-                bold(18.0),
+                bold(crate::clean_tokens::PX_TITLE),
                 &crate::loc::tr("ui.camp.no_op", "No operation has been played yet"),
                 theme::DIM,
                 Align::Center,
@@ -714,22 +783,34 @@ impl MenuState {
             Outcome::Defeat => theme::bad(),
             Outcome::Aborted => theme::GOLD,
         };
-        c.text_in(Rect::new(cnt.x, cnt.y, cnt.w, 50.0), title(40.0), rep.outcome.title(), col, Align::Center);
+        c.text_in(
+            Rect::new(cnt.x, cnt.y, cnt.w, 50.0),
+            title(crate::clean_tokens::PX_TITLE),
+            rep.outcome.title(),
+            col,
+            Align::Center,
+        );
         let sub = crate::loc::tr("ui.camp.time_info", "Time {t} · Difficulty {d} · Phase reached: {p}")
             .replace("{t}", &rep.time_label())
             .replace("{d}", &diff_label(rep.difficulty))
             .replace("{p}", &rep.phase.clone().unwrap_or_else(|| "-".into()));
         c.text_in(
             Rect::new(cnt.x, cnt.y + 52.0, cnt.w, 24.0),
-            body(15.0),
+            body(crate::clean_tokens::PX_TITLE),
             &sub,
             difficulty_color(rep.difficulty),
             Align::Center,
         );
         let mut ty = cnt.y + 82.0;
         if let Some(t) = &rep.text {
-            for line in wrap(c.fonts, body(15.0), t, cnt.w * 0.8, 3) {
-                c.text_in(Rect::new(cnt.x, ty, cnt.w, 22.0), body(15.0), &line, theme::TEXT, Align::Center);
+            for line in wrap(c.fonts, body(crate::clean_tokens::PX_TITLE), t, cnt.w * 0.8, 3) {
+                c.text_in(
+                    Rect::new(cnt.x, ty, cnt.w, 22.0),
+                    body(crate::clean_tokens::PX_TITLE),
+                    &line,
+                    theme::TEXT,
+                    Align::Center,
+                );
                 ty += 21.0;
             }
         }
@@ -746,7 +827,7 @@ impl MenuState {
             c.text(
                 inner.x,
                 y,
-                bold(12.0),
+                bold(crate::clean_tokens::PX_BODY),
                 &if o.primary {
                     crate::loc::tr("ui.camp.primary", "PRIMARY")
                 } else {
@@ -757,11 +838,21 @@ impl MenuState {
             c.text(
                 inner.x + 88.0,
                 y,
-                body(14.0),
-                &c.fonts.fit(body(14.0), &crate::help::expand_key_placeholders(&o.text), inner.w - 190.0),
+                body(crate::clean_tokens::PX_BODY),
+                &c.fonts.fit(
+                    body(crate::clean_tokens::PX_BODY),
+                    &crate::help::expand_key_placeholders(&o.text),
+                    inner.w - 190.0,
+                ),
                 theme::TEXT,
             );
-            c.text_in(Rect::new(inner.right() - 100.0, y, 100.0, 18.0), bold(13.0), &lbl, scol, Align::Right);
+            c.text_in(
+                Rect::new(inner.right() - 100.0, y, 100.0, 18.0),
+                bold(crate::clean_tokens::PX_BODY),
+                &lbl,
+                scol,
+                Align::Right,
+            );
             y += 24.0;
         }
         let sp = Rect::new(op.right() + 16.0, top, (cnt.right() - op.right() - 16.0).max(200.0), op.h);
@@ -780,15 +871,21 @@ impl MenuState {
             if y + 22.0 > inner.bottom() {
                 break;
             }
-            c.text(inner.x, y, bold(14.0), &k, theme::DIM);
-            c.text_in(Rect::new(inner.x, y - 2.0, inner.w, 22.0), body(15.0), &v, theme::TEXT, Align::Right);
+            c.text(inner.x, y, bold(crate::clean_tokens::PX_BODY), &k, theme::DIM);
+            c.text_in(
+                Rect::new(inner.x, y - 2.0, inner.w, 22.0),
+                body(crate::clean_tokens::PX_TITLE),
+                &v,
+                theme::TEXT,
+                Align::Right,
+            );
             y += 26.0;
         }
         if d.first_completion && y + 40.0 < inner.bottom() {
             c.text(
                 inner.x,
                 y + 12.0,
-                bold(14.0),
+                bold(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("ui.camp.first_completion", "Operation completed for the first time"),
                 theme::good(),
             );
@@ -797,21 +894,33 @@ impl MenuState {
         // Phase 101: medals this attempt earned (NEW = first time on this operation).
         let medals = rep.medals();
         if y + 60.0 < inner.bottom() {
-            c.text(inner.x, y + 10.0, bold(14.0), &crate::loc::tr("ui.camp.medals_caps", "MEDALS"), theme::DIM);
+            c.text(
+                inner.x,
+                y + 10.0,
+                bold(crate::clean_tokens::PX_BODY),
+                &crate::loc::tr("ui.camp.medals_caps", "MEDALS"),
+                theme::DIM,
+            );
             y += 30.0;
             if medals.is_empty() {
-                c.text(inner.x, y, body(13.0), &crate::loc::tr("ui.camp.none", "None this time"), theme::FAINT);
+                c.text(
+                    inner.x,
+                    y,
+                    body(crate::clean_tokens::PX_BODY),
+                    &crate::loc::tr("ui.camp.none", "None this time"),
+                    theme::FAINT,
+                );
             }
             for m in medals {
                 if y + 30.0 > inner.bottom() {
                     break;
                 }
                 draw_medal(c, inner.x, y - 4.0, 24.0, m, true);
-                c.text(inner.x + 34.0, y, body(14.0), m.name(), theme::TEXT);
+                c.text(inner.x + 34.0, y, body(crate::clean_tokens::PX_BODY), m.name(), theme::TEXT);
                 if d.new_medals.contains(&m) {
                     c.text_in(
                         Rect::new(inner.x, y, inner.w, 18.0),
-                        bold(13.0),
+                        bold(crate::clean_tokens::PX_BODY),
                         &crate::loc::tr("ui.camp.new", "NEW"),
                         theme::GOLD,
                         Align::Right,

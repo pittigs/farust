@@ -217,8 +217,14 @@ fn rows_in(panel: Rect, n: usize) -> Vec<Rect> {
 /// Phase 176: the shown (translated) text of a row button; rows keep the English id.
 /// Phase 176: an empty-panel hint, wrapped to the panel width (at most three lines).
 fn hint_lines(c: &mut Canvas, inner: Rect, s: &str) {
-    for (i, line) in c.fonts.wrap(body(14.0), s, inner.w).iter().take(3).enumerate() {
-        c.text(inner.x, inner.y + 4.0 + i as f32 * 18.0, body(14.0), line.trim_end(), theme::DIM);
+    for (i, line) in c.fonts.wrap(body(crate::clean_tokens::PX_BODY), s, inner.w).iter().take(3).enumerate() {
+        c.text(
+            inner.x,
+            inner.y + 4.0 + i as f32 * 18.0,
+            body(crate::clean_tokens::PX_BODY),
+            line.trim_end(),
+            theme::DIM,
+        );
     }
 }
 
@@ -576,23 +582,29 @@ impl MenuState {
                 ),
                 (false, false) => crate::loc::tr("ui.friends.sign_in_hint", "Sign in to see your friends"),
             };
-            c.text(inner.x, inner.y + 4.0, body(14.0), &msg, theme::DIM);
+            c.text(inner.x, inner.y + 4.0, body(crate::clean_tokens::PX_BODY), &msg, theme::DIM);
         }
         let draw_rows = |c: &mut Canvas, rows: &[FriendRow], labels: &[(String, String, [f32; 4])]| {
             for (r, (name, note, col)) in rows.iter().zip(labels) {
                 c.list_row(r.rect, false, c.is_hover(r.rect));
                 let text_w = r.buttons.first().map_or(r.rect.w, |b| b.0.x - r.rect.x) - 10.0;
-                let name = self.fonts.fit(bold(14.0), name, (text_w * 0.55).max(40.0));
+                let name = self.fonts.fit(bold(crate::clean_tokens::PX_BODY), name, (text_w * 0.55).max(40.0));
                 c.text_in(
                     Rect::new(r.rect.x + 6.0, r.rect.y, text_w, r.rect.h),
-                    bold(14.0),
+                    bold(crate::clean_tokens::PX_BODY),
                     &name,
                     theme::TEXT,
                     Align::Left,
                 );
-                let nx = r.rect.x + 6.0 + self.fonts.measure(bold(14.0), &name) + 10.0;
-                let note = self.fonts.fit(body(13.0), note, (r.rect.x + text_w - nx).max(10.0));
-                c.text_in(Rect::new(nx, r.rect.y, text_w, r.rect.h), body(13.0), &note, *col, Align::Left);
+                let nx = r.rect.x + 6.0 + self.fonts.measure(bold(crate::clean_tokens::PX_BODY), &name) + 10.0;
+                let note = self.fonts.fit(body(crate::clean_tokens::PX_BODY), note, (r.rect.x + text_w - nx).max(10.0));
+                c.text_in(
+                    Rect::new(nx, r.rect.y, text_w, r.rect.h),
+                    body(crate::clean_tokens::PX_BODY),
+                    &note,
+                    *col,
+                    Align::Left,
+                );
                 for &(b, _, label) in &r.buttons {
                     let st = WState { hover: c.is_hover(b), ..Default::default() };
                     c.button(b, &button_label(label), st);
@@ -611,7 +623,7 @@ impl MenuState {
             c.text(
                 inner.x,
                 inner.y + 4.0,
-                body(14.0),
+                body(crate::clean_tokens::PX_BODY),
                 &crate::loc::tr("ui.friends.no_requests", "No open requests"),
                 theme::DIM,
             );
