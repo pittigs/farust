@@ -2175,6 +2175,7 @@ pub fn build_hud_profile_scene(selected_units: usize) -> Result<(MapContext, Pla
     session.alerts.push(AlertKind::BaseUnderAttack, tick, Some((base.0 + 10 * SCALE, base.1)), String::new());
     session.alerts.push(AlertKind::MassStall, tick, None, "68%".into());
     session.alerts.push(AlertKind::IdleEngineers, tick, Some(base), "5".into());
+    session.sync_notifications();
 
     let cx = base.0 as f32 / SCALE as f32;
     let cz = base.1 as f32 / SCALE as f32;

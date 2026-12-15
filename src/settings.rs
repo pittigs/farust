@@ -440,6 +440,13 @@ pub struct Settings {
     pub hints_seen: String,
     /// Phase 169: no menu transitions or backdrop camera drift (`FARUST_REDUCED_MOTION`).
     pub reduced_motion: bool,
+    /// Phase 267: per-kind notification sounds (Audio tab toggles).
+    pub notif_sound_ask: bool,
+    pub notif_sound_gift: bool,
+    pub notif_sound_attack: bool,
+    pub notif_sound_commander: bool,
+    pub notif_sound_build: bool,
+    pub notif_sound_network: bool,
     /// Phase 169: main-menu backdrop scene (`FARUST_MENU_BACKDROP`).
     pub menu_backdrop: MenuBackdrop,
     /// Phase 117: strictly opt-in anonymous perf/crash telemetry (default off,
@@ -621,6 +628,12 @@ impl Default for Settings {
             hints: true,
             hints_seen: String::new(),
             reduced_motion: false,
+            notif_sound_ask: true,
+            notif_sound_gift: true,
+            notif_sound_attack: true,
+            notif_sound_commander: true,
+            notif_sound_build: true,
+            notif_sound_network: true,
             menu_backdrop: MenuBackdrop::Horizon,
             telemetry: false,
             telemetry_url: String::new(),
@@ -705,7 +718,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 71] = [
+pub const KEYS: [&str; 77] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -777,6 +790,12 @@ pub const KEYS: [&str; 71] = [
     "menu_backdrop",
     "telemetry",
     "telemetry_url",
+    "notif_sound_ask",
+    "notif_sound_gift",
+    "notif_sound_attack",
+    "notif_sound_commander",
+    "notif_sound_build",
+    "notif_sound_network",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -1015,6 +1034,12 @@ impl Settings {
             "hints_seen" => self.hints_seen = crate::hints::normalize_seen(v),
             "telemetry" => self.telemetry = parse_bool(v)?,
             "telemetry_url" => self.telemetry_url = crate::telemetry::validate_telemetry_url(v)?,
+            "notif_sound_ask" => self.notif_sound_ask = parse_bool(v)?,
+            "notif_sound_gift" => self.notif_sound_gift = parse_bool(v)?,
+            "notif_sound_attack" => self.notif_sound_attack = parse_bool(v)?,
+            "notif_sound_commander" => self.notif_sound_commander = parse_bool(v)?,
+            "notif_sound_build" => self.notif_sound_build = parse_bool(v)?,
+            "notif_sound_network" => self.notif_sound_network = parse_bool(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -1103,6 +1128,12 @@ impl Settings {
             "menu_backdrop" => self.menu_backdrop.key().to_string(),
             "telemetry" => b(self.telemetry),
             "telemetry_url" => self.telemetry_url.clone(),
+            "notif_sound_ask" => b(self.notif_sound_ask),
+            "notif_sound_gift" => b(self.notif_sound_gift),
+            "notif_sound_attack" => b(self.notif_sound_attack),
+            "notif_sound_commander" => b(self.notif_sound_commander),
+            "notif_sound_build" => b(self.notif_sound_build),
+            "notif_sound_network" => b(self.notif_sound_network),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -2135,6 +2166,12 @@ mod tests {
             hints: false,
             hints_seen: "stall,shield".into(),
             reduced_motion: true,
+            notif_sound_ask: false,
+            notif_sound_gift: false,
+            notif_sound_attack: true,
+            notif_sound_commander: false,
+            notif_sound_build: true,
+            notif_sound_network: false,
             menu_backdrop: MenuBackdrop::Battle,
             telemetry: true,
             telemetry_url: "https://telemetry.example.org/v1/telemetry".into(),

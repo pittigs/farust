@@ -1175,6 +1175,7 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
             let tick = s.world.tick();
             s.alerts.push(AlertKind::BaseUnderAttack, tick, Some((120 * SCALE, 120 * SCALE)), String::new());
             s.alerts.push(AlertKind::IdleEngineers, tick, None, "1".to_string());
+            s.sync_notifications();
         }
         HudScenario::MultiSelect => {
             let base_pos = s.world.commander_of(0).map(|u| (u.pos.x, u.pos.y)).unwrap_or((50 * SCALE, 50 * SCALE));

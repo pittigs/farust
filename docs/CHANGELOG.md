@@ -8,7 +8,15 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v49 — current (protocol v35, replay header v11, save v3, settings schema 20)
+### rules v49 — current (protocol v35, replay header v11, save v3, settings schema 21)
+
+- **Phase 267: one notification system** (UI only; no rules change). Asks, gifts received,
+  ally under attack, commander in danger, build done and network state now arrive through
+  one queue with priorities, stacking repeats, a timed fade, and a history of the last 50
+  (Alt+N or the History button); the scattered status and network banners are gone. An ask
+  carries a map position (click moves the camera, marker on the minimap) and answers with
+  one click on Give; a gift answers with Thank. Each kind has its own sound setting on the
+  Audio tab. Replays and observers see the queue read-only.
 
 - **Phase 258: defence for every level** (rules bump; AI only; replays of rules 48 play in
   the archived build `ef9442e`).

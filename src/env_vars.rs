@@ -257,6 +257,7 @@ pub const ENV_VARS: &[EnvVar] = &[
         Class::Test,
         "snapshot hook: make army 1 a stalling, asking ally (`pop` opens its popover)",
     ),
+    env("FARUST_SNAPSHOT_NOTIF", Class::Test, "snapshot hook: three notifications (`history` opens the history)"),
     env("FARUST_SNAPSHOT_HELP", Class::Test, "snapshot hook: `overlay` (F1 hotkeys) or `hint:<id>` (first-time hint)"),
     env(
         "FARUST_SNAPSHOT_PAD",

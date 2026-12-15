@@ -2513,3 +2513,15 @@ how = "Open the main menu, Options (search a setting, open the Network tab and r
 source = "Phase 265: menus on the Phase 264 tokens (data/ui/clean.toml); token audit 0 for src/menu/ and src/hud.rs; one probe of the configured server on the network tab, none in tests."
 state = "open"
 note = ""
+
+[[item]]
+id = "p267-notifications"
+phase = 267
+faction = "all"
+area = "hud"
+kind = "look"
+look = "Play a team match: asks, gifts, ally attacks, commander danger, build done and network state arrive as one stacked queue with Give and Thank answers, a History button and Alt+N history of the last 50; no separate status or network banners remain."
+how = "Start a 2v2 skirmish; wait for an ally ask and answer it with the card's Give button; open the history with Alt+N and the History button; toggle each notification sound on Options -> Audio; watch a replay and check the queue is read-only. Compare with docs/phase267/ stills."
+source = "Phase 267: one queue in src/notifications.rs drawn by src/hud.rs; answers use the existing lockstep Gift command."
+state = "open"
+note = ""

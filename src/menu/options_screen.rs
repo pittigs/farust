@@ -93,7 +93,20 @@ impl OptTab {
                 R::BatteryCap,
                 R::PerfOverlay,
             ],
-            Self::Audio => &[R::Master, R::Music, R::Sfx, R::Voice, R::Ambient, R::UiSound],
+            Self::Audio => &[
+                R::Master,
+                R::Music,
+                R::Sfx,
+                R::Voice,
+                R::Ambient,
+                R::UiSound,
+                R::NotifAsk,
+                R::NotifGift,
+                R::NotifAttack,
+                R::NotifCommander,
+                R::NotifBuild,
+                R::NotifNetwork,
+            ],
             Self::Camera => &[R::ScrollSpeed, R::ZoomSpeed, R::EdgeScroll],
             Self::Controls => &[
                 R::KeyBindings,
@@ -178,6 +191,13 @@ pub enum OptRow {
     Voice,
     Ambient,
     UiSound,
+    /// Phase 267: per-kind notification sounds.
+    NotifAsk,
+    NotifGift,
+    NotifAttack,
+    NotifCommander,
+    NotifBuild,
+    NotifNetwork,
     ScrollSpeed,
     ZoomSpeed,
     EdgeScroll,
@@ -294,6 +314,12 @@ impl OptRow {
             R::Voice => "voice_volume",
             R::Ambient => "ambient_volume",
             R::UiSound => "ui_volume",
+            R::NotifAsk => "notif_sound_ask",
+            R::NotifGift => "notif_sound_gift",
+            R::NotifAttack => "notif_sound_attack",
+            R::NotifCommander => "notif_sound_commander",
+            R::NotifBuild => "notif_sound_build",
+            R::NotifNetwork => "notif_sound_network",
             R::ScrollSpeed => "scroll_speed",
             R::ZoomSpeed => "zoom_speed",
             R::EdgeScroll => "edge_scroll",
@@ -373,6 +399,12 @@ impl OptRow {
             | R::RecordReplays
             | R::CrashReports
             | R::Hints
+            | R::NotifAsk
+            | R::NotifGift
+            | R::NotifAttack
+            | R::NotifCommander
+            | R::NotifBuild
+            | R::NotifNetwork
             | R::UpdateCheck => RowKind::Toggle,
             R::Preset
             | R::Resolution
@@ -467,6 +499,12 @@ impl OptRow {
             R::Voice => ("ui.opt.voice_volume", "Voice Volume"),
             R::Ambient => ("ui.opt.ambient_volume", "Ambience Volume"),
             R::UiSound => ("ui.opt.ui_volume", "Interface Volume"),
+            R::NotifAsk => ("notif.opt.ask", "Ask sound"),
+            R::NotifGift => ("notif.opt.gift", "Gift sound"),
+            R::NotifAttack => ("notif.opt.attack", "Attack sound"),
+            R::NotifCommander => ("notif.opt.commander", "Commander sound"),
+            R::NotifBuild => ("notif.opt.build", "Build done sound"),
+            R::NotifNetwork => ("notif.opt.network", "Network sound"),
             R::ScrollSpeed => ("ui.opt.scroll_speed", "Scroll Speed"),
             R::ZoomSpeed => ("ui.opt.zoom_speed", "Zoom Speed"),
             R::EdgeScroll => ("ui.edge_scroll", "Edge Scroll"),
@@ -847,6 +885,12 @@ impl MenuState {
             OptRow::Subtitles => d.subtitles = !d.subtitles,
             OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
             OptRow::ReducedMotion => d.reduced_motion = !d.reduced_motion,
+            OptRow::NotifAsk => d.notif_sound_ask = !d.notif_sound_ask,
+            OptRow::NotifGift => d.notif_sound_gift = !d.notif_sound_gift,
+            OptRow::NotifAttack => d.notif_sound_attack = !d.notif_sound_attack,
+            OptRow::NotifCommander => d.notif_sound_commander = !d.notif_sound_commander,
+            OptRow::NotifBuild => d.notif_sound_build = !d.notif_sound_build,
+            OptRow::NotifNetwork => d.notif_sound_network = !d.notif_sound_network,
             OptRow::MenuBackdrop => {
                 let all = settings::MenuBackdrop::ALL;
                 let i = all.iter().position(|b| *b == d.menu_backdrop).unwrap_or(0);
@@ -1168,6 +1212,12 @@ impl MenuState {
             OptRow::CrashReports => d.crash_reports,
             OptRow::UpdateCheck => d.update_check,
             OptRow::Hints => d.hints,
+            OptRow::NotifAsk => d.notif_sound_ask,
+            OptRow::NotifGift => d.notif_sound_gift,
+            OptRow::NotifAttack => d.notif_sound_attack,
+            OptRow::NotifCommander => d.notif_sound_commander,
+            OptRow::NotifBuild => d.notif_sound_build,
+            OptRow::NotifNetwork => d.notif_sound_network,
             _ => false,
         };
         match row.kind() {
