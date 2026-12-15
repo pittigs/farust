@@ -23,6 +23,16 @@ of every phase are in `docs/PLAN.md`.
     the navy response test fails (hard answers a fleet with aircraft, and wins).
   - Matrix (SCMP_016): normal now beats hard 61.5 % (25 % before); an open point for the
     owner.
+  - Second pass (still rules 47): the level order holds again. Hard's power target no longer
+    counts the draw of generators being built (it fed on itself and kept every engineer on
+    power while mass points stood free), a power project is weighed with its own output, hard
+    holds expansion for factories only while it cannot spend its income, extractor upgrades
+    take mass that would overflow, and builders stuck on the way to a site drop the order so
+    another builder takes it (this brings the second Lattice Phase Gate back). Hard's
+    `fac_slack` / `fac_press` / `eco_payback_s` weights 1000 / 0 / 400 (normal and Fortress
+    keep theirs). Hard against normal 79 / 61 / 67 / 83 / 60 % on SCMP_009 / 013 / 023 / 004 /
+    016 (was 55 / 45 / 68 / 81 / 44), against its pre-change self 82 %, Cybran mirror against
+    normal 25 → 52 %.
   - `farust ai-tune power` prints stall time, mass lost at a full store and the stall drain
     by class; `--ai A,B` seats several contestants; `pre255:LEVEL` contestant.
 

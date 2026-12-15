@@ -2217,6 +2217,10 @@ struct View<'a> {
     inc_e: i64,
     dem_m: i64,
     dem_e: i64,
+    /// Phase 255b: the part of `dem_m` / `dem_e` that builds power (generators, hydrocarbon
+    /// plants): a one-off draw for more energy, not a consumer the power must follow.
+    pow_m: i64,
+    pow_e: i64,
     acu: Option<&'a Unit>,
     engineers: Vec<&'a Unit>,
     factories: Vec<&'a Unit>,
@@ -2880,6 +2884,8 @@ impl Smart {
             inc_e: a.income_energy,
             dem_m: 0,
             dem_e: 0,
+            pow_m: 0,
+            pow_e: 0,
             acu: None,
             engineers: Vec::new(),
             factories: Vec::new(),
@@ -2930,6 +2936,10 @@ impl Smart {
                     let (m, e) = j.project.cost_per_step();
                     v.dem_m += m;
                     v.dem_e += e;
+                    if power_of(w, &j.unit_type).is_some() {
+                        v.pow_m += m;
+                        v.pow_e += e;
+                    }
                     if u.role.is_builder()
                         && let Some(r) = role_of(w, &j.unit_type)
                     {
@@ -4790,7 +4800,12 @@ impl Smart {
             && !self.field_faction(w)
             && v.count(Role::Factory) < v.want.land
             && v.count(Role::Extractor) >= 6
-            && !(v.p.stall_expand && v.mass_stall());
+            && !(v.p.stall_expand && v.mass_stall())
+            // Phase 255b: with the stall layer, only while what stands cannot spend the
+            // income (more factories on an army that already asks for more than it earns are
+            // paused; the extractor is not: hard held 13 extractors against normal's 16 on
+            // SCMP_016 at 5 min, six factories against three).
+            && (!self.stall_on() || v.dem_m < v.inc_m || v.mass_float());
         if !fac_short && let Some(job) = self.mex_job(v, bp, is_acu) {
             return Some(job);
         }
@@ -6002,12 +6017,14 @@ impl Smart {
                 self.mark(&flee, tick);
             }
         }
+        // Phase 255b: builders stuck on the way to a site they have not started drop it.
+        self.stall_unstick(v, out);
         let mut assist: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
         let mut reclaimed = false;
         // Phase 204: lone T1 generators to reclaim once T2 / T3 power carries the drain.
         let lone = if p.power_site { self.lone_pgens(v) } else { Vec::new() };
         for e in engs {
-            if self.lent.contains_key(&e.id) {
+            if self.lent.contains_key(&e.id) || self.stall_benched(e.id) {
                 continue;
             }
             // Phase 199: the fortress crew takes its orders from the fortress layer.

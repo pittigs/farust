@@ -19671,7 +19671,8 @@ removes the bias of which armies are still alive):
 5. *Level order on SCMP_016* (`p255-level-order`): in the rules-47 matrix normal beats hard
    61.5 % (25.0 % at rules 46), and Nemesis beats hard 60.4 % (40.1 %). The exit evals ran
    against each level's own pre-change self on four other maps, so this did not show there.
-   Hard against Fortress rose from 58.3 to 80.2 %.
+   Hard against Fortress rose from 58.3 to 80.2 %. *Second pass: fixed (hard 60–83 % against
+   normal on every map of the pool), see below.*
 6. *Field test* (`hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it`, new
    failure): the synthetic Lattice game (scripted 150 mass/s, invulnerable foe) reaches the
    1000-unit cap at tick ~9000 with one Phase Gate (needs 2). The upgrade bar holds
@@ -19680,7 +19681,8 @@ removes the bias of which armies are still alive):
    would overflow the store anyway. That brings the upgrades back, but then the Lattice
    army's own energy draws (drones, weapons) outgrow the income. The field-faction
    generator guard (`field_wants`) blocks more power, so energy stays at 0 from tick ~8000.
-   Not shipped; the test is left failing as it is.
+   Not shipped; the test is left failing as it is. *Second pass: the cause was a walled-in
+   builder holding the gate order; fixed, the test passes unchanged, see below.*
 
 *Tests.* `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean.
 `cargo test --release --no-fail-fast`: 1712 passed, 3 failed, 26 ignored. Known failures:
@@ -19696,6 +19698,115 @@ PASS. Think time (SCMP_009 seed 1, 12 000 ticks, 8 armies, one thread): hard 0.5
 against `pre255:hard` 1.13; normal 0.14 against 0.21, inside the Phase 236 budget.
 Matrix: `tests/ai-matrix/rules-47.txt` (960 games, `--diff` against rules 46; see open
 point 5). `pre255:LEVEL` reproduces the rules-46 probe numbers bit for bit.
+
+#### Second pass: level order and the field test (2026-12-15, branch `t3/phase-255b-level-order` on `f60a638b`; still rules 47)
+
+Asked: fix open points 5 (level order) and 6 (field test), nothing else, by the design rule.
+
+**Measured first** (`ai-tune eval`, the pool SCMP_009 / 013 / 023 / 004 / 016, mirrors of
+all seven factions, seeds 401–440, 80 games per map; the Phase 255 build): hard against normal
+55.0 / 45.0 / 67.5 / 81.2 / 44.4 % (58.6 % overall), against easy 88.0 %, against
+`pre255:hard` 56.1 % (SCMP_013 37.5 %). Per faction the losses sat in the Cybran mirror (hard
+22 % on 009 / 023 / 004, 21 % on 013 / 016) and on 013 / 016 also Lattice (15 %) and Seraphim
+(17 %). `ai-tune power --ai hard,normal` and per-think traces of the two levels in the same
+games showed three causes, all in how hard spends under the stall rule:
+1. *The power target fed on itself.* The fading peak of the army's energy requests counted the
+   draw of generators being built. Hard, with more engineers, started more generators, which
+   raised the peak, which asked for more: on SCMP_016 its target climbed 168 → 449 energy/s
+   while its income was 44–180, every engineer built generators (17 by 6 min against normal's
+   10) and the free mass points stayed free (hard 9 extractors at 4:00, normal 15–17).
+2. *Power projects were weighed without their own output.* A generator or hydrocarbon plant
+   under construction is in `planned_e`, so the shortage it was weighed against no longer
+   counted it: it was worth nothing, paused first in an energy stall, and stood paused
+   (a hydro from 3:30 to 11:30) while the mass store sat at its cap with 5–8 projects paused.
+3. *Too much factory capacity for the stall layer.* Hard's `fac_slack` 1300 / `fac_press` 1000
+   (tuned in Phase 250, before the stall layer) and the Phase 155 rule that holds expansion
+   for factories made hard run nine land factories on 25 mass/s against normal's three, with
+   13 extractors against 16, and sit in a mass stall. The stall layer pauses what the income
+   cannot feed, so that capacity is mass sunk in idle factories.
+
+The field test (open point 6): the diagnosis above (upgrade bar, field generator guard) was
+not the cause. Traced: the second Phase Gate was ordered at tick 4 420; its engineer, walled in
+by its own Lattice Wells and nodes, never moved again, and the order sat in its queue, so the
+AI counted the gate as ordered and never ordered it again until the army reached the unit cap
+(tick ~6 800, where the sim refuses every Build). The generator guard (`field_wants`,
+`E_PER_M`) never blocked power in this game (energy 5 000–7 800/s against a guard of 25 ×
+mass); it stays as it is.
+
+**Changed** (stall-layer profiles only: normal, hard, Nemesis, Fortress; benchmarks and every
+`preNNN:` contestant untouched):
+- The power target leaves out the draw of power under construction (`View::pow_m` / `pow_e`;
+  it is what more power costs, not a use the power serves).
+- A generator or hydrocarbon plant being built is weighed with its own output added back to
+  the shortage.
+- Expansion waits for factories (`fac_short`) only while the army cannot spend its income
+  (its requests below the income, or the mass floating).
+- Extractor upgrades: when the mass the store cannot hold until the next think would be lost,
+  the bar is the payback horizon alone (no army arm can take that mass).
+- A builder whose unstarted Build order has come no closer to its site for the army's stuck
+  timer (`STALL_TICKS`, the same progress rule as a push) drops it and sits out one more such
+  period, so another builder takes the work (the stuck one was the nearest idle builder and got
+  the same job back).
+- Weights (`data/ai/needs.weights`, `[hard]`, so hard and Nemesis): `fac_slack` 1300 → 1000,
+  `fac_press` 1000 → 0, `eco_payback_s` 600 → 400. `[normal]` and `[fortress]` keep the old
+  values (pinned in their own sections). Tried, seeds 401–420 then 441–480: `fac_slack`
+  1000 alone 68 %, 700 66.5 %; with `fac_press` 500 74.5 %, 300 74.5 %, 0 74.0 % (SCMP_016 52 %
+  over 160 games); with `base_air` 100 60 %, `base_eco` 300 64 %, `base_eco` 100 70 %,
+  `fac_payback_s` 90 70.5 %; `eco_payback_s` 300 72–74 % and every map at 61 % or more, but the
+  Rustborn salvage test (`salvage_state_matches_on_1_and_n_threads_mid_game`) then saw no
+  filled hold within its 12 000 ticks; 400 keeps it and the targets.
+
+**After** (the build shipped):
+
+| hard against normal, score % | SCMP_009 | SCMP_013 | SCMP_023 | SCMP_004 | SCMP_016 | overall |
+| --- | --- | --- | --- | --- | --- | --- |
+| Phase 255 (seeds 401–440, 80 games per map) | 55.0 | 45.0 | 67.5 | 81.2 | 44.4 | 58.6 |
+| second pass (seeds 401–480, 160 games per map) | 79.4 | 61.2 | 66.9 | 82.5 | 60.3 | 70.1 |
+
+- Hard against `pre255:hard` (seeds 401–440, 400 games): 82.4 % (85.0 / 78.8 / 78.8 / 81.9 /
+  87.5; was 56.1 %, SCMP_013 37.5 %). Against easy (seeds 401–420): 93.2 % (was 88.0 %).
+- Cybran and Lattice mirrors against normal, all five maps, seeds 401–420: Cybran 25 → 52 %,
+  Lattice 40 → 54 %.
+- Nemesis against `pre255:nemesis` 77.8 %, Fortress against `pre255:fortress` 73.4 % (four maps,
+  seeds 401–420, 160 games each). Nemesis against hard 50.0 % (in `ai-tune eval` the two play
+  the same game; every map 50 %).
+- Stall probe (mirror games as in the first pass, SCMP_009 / 013 / 023 / 004, seeds 401–410,
+  80 armies): hard mass stall 21.6 %, energy 8.6 %, mass/s at 5 / 10 / 15 / 20 min 19.6 / 34.0 /
+  47.7 / 64.1, 7 lost at a full store per army (first pass 18.6 %, 6.8 %, 17.0 / 32.5 / 45.1 /
+  61.4); normal 4.6 %, 6.7 %, 19.0 / 35.0 / 49.0 / 68.3, 33 (5.9 %, 6.3 %, 17.8 / 31.8 / 42.2 /
+  62.2). Paired with `pre255:hard` (hard always army 0, 40 games, 34–5–1): hard 17.8 % / 7.3 %,
+  20.0 / 38.5 / 57.1 / 67.0; `pre255:hard` 72.9 % / 19.2 %, 15.9 / 40.5 / 68.4 / 80.2.
+- Matrix (`tests/ai-matrix/rules-47.txt` regenerated, SCMP_016, seeds 1–3, 96 games per pair):
+  hard against normal 56.2 % (normal had 61.5 %), Nemesis against hard 53.1 %, Nemesis against
+  normal 53.1 %, hard against Fortress 79.2 %, every level against easy 95.8–100 %. The matrix
+  seeds are 1–3 only; the pool above is the measure.
+- `ai-tune respond --seeds 1-4 --check`: 6 of 7 pass; navy still fails (15.2 against `navy:3`,
+  16.0 against `navy:0`), open point 2 as before.
+- Think time (SCMP_009 seed 1, 12 000 ticks, 8 armies, one thread, summed): hard 0.46 ms/tick
+  (`pre255:hard` 1.11), normal 0.12 (`pre255:normal` 0.19).
+
+**Exit for this pass.** Hard at least 60 % against normal on every map of the pool: **met**
+(SCMP_016 60.3 % and SCMP_013 61.2 % are close to the line). At least 50 % against
+`pre255:hard` overall with no map below 40 %: **met** (82.4 %, lowest 78.8 %). Nemesis against
+hard 50 %, Nemesis and Fortress against their pre-255 selves above 50 %: **met**. The field test
+passes unchanged. Stall shares stay far below the pre-255 74 % / 25 % (hard) and 40 % / 23 %
+(normal); mass income at 10 and 20 min is above the first pass's for both levels.
+
+**Still open.** Open points 1, 2 and 4 above as they were (income at 20 min is still below
+`pre255:hard` in paired games: 67 against 80 mass/s). The Cybran mirror is even now, not won.
+`fac_short`'s six-extractor floor and `STALL_TICKS` stay fixed (listed in
+`docs/balance/phase250_fixed_values.md`).
+
+*Tests (second pass).* `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean.
+`cargo test --release --no-fail-fast`: 1712 passed, 3 failed, 26 ignored before the re-pin; the
+failures were `phase134_exit_nemesis_climbs…` and `phase135_guard_keeps_the_phase134_climb`
+(known, owner decisions) and the golden pins, re-pinned at rules 47 (`ai.hard_vs_normal_4242`,
+`ai.hard52_vs_normal_4242`; hard52 moves because its opponent normal changed; history line in
+`tests/golden-hashes.txt`), after which the golden test passes and
+`scripts/golden-rebaseline.sh --check` is clean. The field test now passes (2 gates, 8 units
+through them, by tick 7 350). `farust sim-run --ticks 10000 --hash` 35db8f2bd7a6faf2
+(unchanged). Perf gate against `f60a638b`: +0.1 % ticks/s, PASS. `tests/ai-bands.txt` not
+re-pinned.
 
 ### Phase 256 — A fortress that pays for its walls (in progress as Phase 206, second pass)
 - Phase 199 promised "massive defence", a creeping artillery line and big timed pushes.

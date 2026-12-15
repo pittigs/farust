@@ -18,8 +18,8 @@ rules = 47
 sim.selftest_10k = 35db8f2bd7a6faf2
 # Test-catalog AI matches, seed 4242, 3000 ticks, vs `normal`: the frozen Phase 52 `hard52`
 # and the self-play tuned `hard` (data/ai/hard.profile).
-ai.hard52_vs_normal_4242 = 9528af7bee0267bc
-ai.hard_vs_normal_4242 = ee16affdde27df6a
+ai.hard52_vs_normal_4242 = fa842a497dbf766b
+ai.hard_vs_normal_4242 = b4758fb1c94397fa
 # Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
 shader.terrain_shadows_off = 891d5b040099d9d7
 shader.instanced_shadows_off = d932e5eb33e87773
@@ -37,3 +37,4 @@ shader.decal_shadows_off = fdb44c4968236615
 # rules 40 -> 41 (2026-12-14, Phase 204 AI power: generator siting, normal T1 cap, lone T1 reclaim, T1 mass pacing on a poor start; the pins first moved on 55e8396b): ai.hard52_vs_normal_4242 was 4d53f0831cc8987f, ai.hard_vs_normal_4242 was ed7bc288228c0d60
 # rules 45 -> 46 (2026-12-15, Phase 250 need model on f960c863: normal and hard split their mass by need; hard52 against normal plays its rules-45 game again once a test-catalog factory without a rateable unit no longer makes the want run away): ai.hard_vs_normal_4242 was 6db88a759ac44fda
 # rules 46 -> 47 (2026-12-15, Phase 255 economy under stall on c4764b88: normal and hard pause what returns least in a stall; hard52 moves because its opponent normal changed): ai.hard52_vs_normal_4242 was 76069a3891b89eb8, ai.hard_vs_normal_4242 was c0f722a37a1e5207
+# rules 47, second pass (2026-12-15, Phase 255b on f60a638b, rules unchanged because Phase 255 is not merged: power under construction left out of the power target, power projects weighed with their own output, expansion held for factories only while the army cannot spend its income, upgrades at the horizon when mass would overflow, stuck builders drop their order; hard's fac_slack / fac_press / eco_payback_s; hard52 moves because its opponent normal changed): ai.hard52_vs_normal_4242 was 9528af7bee0267bc, ai.hard_vs_normal_4242 was ee16affdde27df6a

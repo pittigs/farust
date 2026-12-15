@@ -66,14 +66,19 @@ close = 150
 # one more factory once the budget above the standing factories fills this part of one
 fac_fill = 500
 # factory capacity kept above the budget (factories idle between orders)
-fac_slack = 1300
+# Phase 255b: 1300 -> 1000 and fac_press 1000 -> 0 for hard: the stall layer pauses what the
+# income cannot feed, so capacity above the budget is mass sunk in idle factories (hard ran
+# nine land factories on 25 mass/s against normal's three on SCMP_016 and lost 45 %)
+fac_slack = 1000
 # more factory capacity per outnumbered (the stall then gives the factories more of the mass)
-fac_press = 1000
+fac_press = 0
 # a new factory only once its arms' spare budget would pay its own mass back within this
 fac_payback_s = 60
 # Phase 255: the horizon an economy project (extractor, generator, an upgrade to one) is
 # weighed against: paying back within it ranks with an arm at its share of the split
-eco_payback_s = 600
+# Phase 255b: 600 -> 400 for hard (an army that holds the first fights; 600 kept hard behind
+# normal in the Cybran mirror and on SCMP_013 / SCMP_016)
+eco_payback_s = 400
 # growth room of the army when its arms compare their recent spending (seconds of income),
 # and how long spending is remembered (half-life)
 army_pad_s = 20
@@ -98,8 +103,14 @@ lean = 300
 # 1000 the need-model normal beat hard (73 % on SCMP_016) and its own pre-change self 66 %.
 fac_slack = 500
 fac_press = 300
+# Phase 255b: normal keeps the horizon hard had at Phase 255
+eco_payback_s = 600
 
 [fortress]
+# Phase 255b: the Fortress keeps the factory and economy weights hard had at Phase 255
+fac_slack = 1300
+fac_press = 1000
+eco_payback_s = 600
 # the value the Fortress was measured with
 air_first = 1
 base_land = 450

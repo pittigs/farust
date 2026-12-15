@@ -112,6 +112,21 @@ Phase 250's four tuning values: hard's two power margins (`energy_margin` 100, `
 6) no longer decide for hard and Nemesis (see above); normal's `fac_slack` 500 and `fac_press`
 300 stay (they set factory capacity, which the stall layer does not touch).
 
+### Phase 255, second pass (still rules 47)
+
+No new fixed value. Changed for the stall-layer profiles:
+
+| value | where | before | now |
+| --- | --- | --- | --- |
+| power target | `stall_note` | the fading peak of every request, generators being built included | the same without power under construction (its draw is what more power costs; counted, it kept raising the target that started it) |
+| `fac_short` (Phase 155: expansion waits for factories once 6 extractors stand) | `pick_job_any` | whenever factories stand below the want | only while the army cannot spend its income (requests below income, or mass floating); the floor of 6 extractors stays fixed |
+| extractor upgrade bar | `plan_mex_upgrades_by_payback` | the horizon or the army arm furthest below its share | the horizon alone while mass would overflow the store until the next think |
+| stuck builders | `stall_unstick` | a Build order never started stayed in the queue for good | dropped after `STALL_TICKS` without coming closer to the site (the army's existing stuck timer, reused; still listed for Phase 252) |
+| `fac_slack`, `fac_press`, `eco_payback_s` | `data/ai/needs.weights` `[hard]` (hard, Nemesis) | 1300, 1000, 600 | 1000, 0, 400 (weights, tuned by `ai-tune eval`; `[normal]` keeps 500, 300, 600 and `[fortress]` 1300, 1000, 600) |
+
+`E_PER_M` (the field-faction generator guard in `field_wants`) was suspected for the Lattice
+field test; measured, it did not block power there, and it stays a faction rule (listed below).
+
 ## Changed with the need model (values that stay fixed knobs for now)
 
 | value | where | before | now | why |

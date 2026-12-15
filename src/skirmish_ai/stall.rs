@@ -39,6 +39,12 @@ pub(super) struct StallState {
     /// they add, for those the mass could start but the energy could not (last think).
     pub ask_e: i64,
     last_tick: u64,
+    /// Phase 255b: builders walking to a site they have not started: the site, the closest
+    /// they came to it and since when (see [`Smart::stall_unstick`]).
+    walk: BTreeMap<UnitId, ((i64, i64), i128, u64)>,
+    /// Phase 255b: builders that dropped a stuck order, and until when other builders take
+    /// the work (the nearest idle builder was the stuck one, so it got the same job again).
+    benched: BTreeMap<UnitId, u64>,
 }
 
 /// One running or paused project.
@@ -106,7 +112,10 @@ impl Smart {
 
     /// Return (permille) of an economy project that turns `from` (if any) into `to`, with
     /// `left` of its work still to do (permille of the whole) at `rate` work per tick.
-    /// `None` when `to` adds nothing the army counts.
+    /// `None` when `to` adds nothing the army counts. `own_e` is the output of the project
+    /// itself already counted as power under way (a generator being built): it fills that
+    /// part of the shortage, so it is not weighed against a shortage it already took off.
+    #[allow(clippy::too_many_arguments)]
     fn eco_value(
         &self,
         v: &View,
@@ -115,6 +124,7 @@ impl Smart {
         from: Option<&UnitType>,
         left: i64,
         rate: i64,
+        own_e: i64,
     ) -> Option<i64> {
         let (mut gm, mut ge) = output(to);
         if let Some(f) = from {
@@ -125,7 +135,7 @@ impl Smart {
         // Energy above what the army is short of is worth nothing to it now; an upkeep is a
         // cost whatever the balance.
         if ge > 0 {
-            ge = ge.min(self.energy_short(v));
+            ge = ge.min(self.energy_short(v) + own_e);
         }
         if gm <= 0 && ge <= 0 {
             return None;
@@ -161,7 +171,12 @@ impl Smart {
         let left = 1_000 - j.progress_permille();
         let upgrade = !u.role.is_builder() && upgrading(u);
         let from = if upgrade { cat.get(&u.type_id) } else { None };
-        if let Some(val) = self.eco_value(v, purse, to, from, left, j.project.build_rate) {
+        // Phase 255b: a builder's generator or hydrocarbon plant is in `planned_e` (the
+        // shortage left after it); weighed without its own output it was worth nothing, the
+        // first thing paused in an energy stall, and stood paused for minutes (a hydro on
+        // SCMP_016 from 3:30 to 11:30) while the mass store sat at its cap.
+        let own_e = if u.role.is_builder() && power_of(v.w, &j.unit_type).is_some() { output(to).1.max(0) } else { 0 };
+        if let Some(val) = self.eco_value(v, purse, to, from, left, j.project.build_rate, own_e) {
             return self.eco_weighed(v, val);
         }
         if to.role == Role::Engineer {
@@ -171,7 +186,7 @@ impl Smart {
             let free = self.free_mex_count(v) as i64;
             let claim = if free > 0
                 && let Some(x) = cat.get(&v.f.extractor)
-                && let Some(val) = self.eco_value(v, purse, x, None, 1_000, to.build_rate)
+                && let Some(val) = self.eco_value(v, purse, x, None, 1_000, to.build_rate, 0)
             {
                 val * free / (free + v.engineers.len() as i64)
             } else {
@@ -280,11 +295,16 @@ impl Smart {
 
     /// Phase 255: records into that peak what the army's requests draw now; `other` is
     /// energy asked outside projects (strategic upkeep).
+    ///
+    /// Phase 255b: power under construction is left out. Its draw is what more power costs,
+    /// not a use the power serves; counted, every generator started raised the target that
+    /// started the next (hard, with more engineers, built 17 generators by 6 min on SCMP_016
+    /// while its income was 44 to 182 energy/s and its free mass points stood unclaimed).
     pub(super) fn stall_note(&mut self, v: &View, other: i64) {
         let think = v.p.think.max(1) as i64;
-        let fed_m = v.dem_m.min(v.inc_m.max(0) + v.mass.max(0) / think);
-        let fed_e =
-            if v.dem_m > 0 { (v.dem_e as i128 * fed_m.max(0) as i128 / v.dem_m as i128) as i64 } else { v.dem_e };
+        let (dem_m, dem_e) = ((v.dem_m - v.pow_m).max(0), (v.dem_e - v.pow_e).max(0));
+        let fed_m = dem_m.min(v.inc_m.max(0) + v.mass.max(0) / think);
+        let fed_e = if dem_m > 0 { (dem_e as i128 * fed_m.max(0) as i128 / dem_m as i128) as i64 } else { dem_e };
         let st = &mut self.stall;
         let dt = v.tick.saturating_sub(st.last_tick);
         st.last_tick = v.tick;
@@ -305,13 +325,23 @@ impl Smart {
         // The bar: the horizon, or the best other use of the mass, the army arm furthest
         // below its share, whichever is higher. (The share-weighted mean of the army arms
         // instead: more upgrades, but 39-24 against 44-15 in the same paired games.)
-        let bar = needs::ARMY
-            .iter()
-            .filter(|&&a| self.needs.can_serve(a))
-            .map(|&a| self.arm_value(v, a))
-            .max()
-            .unwrap_or(0)
-            .max(1_000);
+        //
+        // Phase 255b: mass the store cannot hold until the next think has no other use (the
+        // army's requests are paid in full and the rest is lost), so then the bar is the
+        // horizon alone.
+        let think = v.p.think.max(1) as i64;
+        let overflow = v.mass_cap > 0 && v.mass + (v.inc_m - v.dem_m).max(0) * think >= v.mass_cap;
+        let bar = if overflow {
+            1_000
+        } else {
+            needs::ARMY
+                .iter()
+                .filter(|&&a| self.needs.can_serve(a))
+                .map(|&a| self.arm_value(v, a))
+                .max()
+                .unwrap_or(0)
+                .max(1_000)
+        };
         let mut cands: Vec<Candidate> = Vec::new();
         for m in &v.mexes {
             if !is_idle(m) || tm.surface_threat(pos(m), U) > 0 {
@@ -320,7 +350,7 @@ impl Smart {
             let Some(ty) = upgrade_target(v.w, m) else { continue };
             let (Some(to), Some(from)) = (cat.get(&ty), cat.get(&m.type_id)) else { continue };
             let rate = from.build_rate.max(15);
-            let Some(val) = self.eco_value(v, &purse, to, Some(from), 1_000, rate) else { continue };
+            let Some(val) = self.eco_value(v, &purse, to, Some(from), 1_000, rate, 0) else { continue };
             let val = self.eco_weighed(v, val);
             if val < bar {
                 continue;
@@ -414,6 +444,58 @@ impl Smart {
             }
         }
         best.filter(|b| b.0 > 0).map(|b| b.2)
+    }
+
+    /// Phase 255b: builders that hold a `Build` order they have not started and have come no
+    /// closer to its site for the army's stuck timer (`STALL_TICKS`, the same progress rule as
+    /// a push) drop it, so they are tasked again and the structure is ordered anew. (A Lattice
+    /// engineer walled in by its own Wells and nodes held the order of the second Phase Gate for
+    /// the rest of the game, and the gate counted as ordered.)
+    pub(super) fn stall_unstick(&mut self, v: &View, out: &mut Out) {
+        if !self.stall_on() {
+            return;
+        }
+        let tick = v.tick;
+        let mut keep: BTreeMap<UnitId, ((i64, i64), i128, u64)> = BTreeMap::new();
+        let mut stop: Vec<UnitId> = Vec::new();
+        for e in &v.engineers {
+            let Some(UnitOrder::Build { x, y, .. }) = e.orders.front() else { continue };
+            if e.build.is_some() {
+                continue;
+            }
+            let site = (*x, *y);
+            let d = d2(pos(e), site);
+            match self.stall.walk.get(&e.id) {
+                Some(&(s0, best, t0)) if s0 == site && d + sq(2 * U) >= best => {
+                    if tick >= t0 + STALL_TICKS {
+                        stop.push(e.id);
+                    } else {
+                        keep.insert(e.id, (s0, best.min(d), t0));
+                    }
+                }
+                _ => {
+                    keep.insert(e.id, (site, d, tick));
+                }
+            }
+        }
+        self.stall.benched.retain(|_, until| tick < *until);
+        if !stop.is_empty() {
+            if out.push(Command::Stop { units: stop.clone() }) {
+                for id in stop {
+                    self.stall.benched.insert(id, tick + STALL_TICKS);
+                }
+            } else {
+                for id in stop {
+                    keep.insert(id, self.stall.walk[&id]);
+                }
+            }
+        }
+        self.stall.walk = keep;
+    }
+
+    /// Phase 255b: whether builder `id` sits out after dropping a stuck order.
+    pub(super) fn stall_benched(&self, id: UnitId) -> bool {
+        self.stall.benched.contains_key(&id)
     }
 
     /// Phase 255: whether `e` assists a project this AI paused (it moves at once).

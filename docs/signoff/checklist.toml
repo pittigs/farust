@@ -2108,7 +2108,7 @@ scene = ""
 options = ["accept", "tune towards income"]
 source = "Phase 255, exit criterion 'mass income at 10 and 20 min not lower' not met."
 state = "open"
-note = ""
+note = "Second pass (branch t3/phase-255b-level-order): mass income in the mirror probe is higher than the first pass (hard 34.0 / 64.1 mass/s at 10 / 20 min, was 32.5 / 61.4; normal 35.0 / 68.3, was 31.8 / 62.2), but in paired games still below pre255:hard at 20 min (67 against 80). Still the owner's call."
 
 [[item]]
 id = "p255-navy-response"
@@ -2122,7 +2122,7 @@ scene = ""
 options = ["keep the test and fix the navy", "count air against ships"]
 source = "Phase 255, Phase 250 response tests."
 state = "open"
-note = ""
+note = "Second pass: unchanged, still fails (navy 15.2 % against navy:3, 16.0 % against navy:0; ai-tune respond --seeds 1-4 --check, 6 of 7 pass)."
 
 [[item]]
 id = "p255-scmp013"
@@ -2136,7 +2136,7 @@ scene = "map SCMP_013; armies uef cybran; skirmish; ai hard"
 tool = "farust ai-tune eval"
 source = "Phase 255, strength against pre255:hard per map."
 state = "open"
-note = ""
+note = "Second pass: hard now wins 78.8 % against pre255:hard on SCMP_013 (80 games, seeds 401-440; 82.4 % over the pool) and 61.2 % against normal there (160 games). The early deficit was too many factories and too little expansion; left open for the owner's play check."
 
 [[item]]
 id = "p255-level-order"
@@ -2149,8 +2149,8 @@ how = "Play SCMP_016 against normal, then hard, or `farust ai-tune matrix --maps
 scene = "map SCMP_016; armies uef cybran; skirmish; ai hard"
 tool = "farust ai-tune matrix"
 source = "Phase 255, tests/ai-matrix/rules-47.txt against rules-46.txt."
-state = "open"
-note = ""
+state = "pass"
+note = "Second pass (branch t3/phase-255b-level-order, rules 47): target met. Hard against normal 79.4 / 61.2 / 66.9 / 82.5 / 60.3 % on SCMP_009 / 013 / 023 / 004 / 016 (160 games per map, seeds 401-480; was 55.0 / 45.0 / 67.5 / 81.2 / 44.4), against pre255:hard 82.4 % (lowest map 78.8 %), Nemesis against hard 50.0 %. Regenerated matrix (SCMP_016, seeds 1-3): hard against normal 56.2 %, Nemesis against hard 53.1 %. Cause and fix: docs/PLAN.md, Phase 255, second pass."
 
 # ---------------------------------------------------------------- exemptions
 
