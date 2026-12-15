@@ -66,7 +66,7 @@ fn mobile_aa(t: &UnitType) -> bool {
 
 /// One army's observations (cumulative counters; sampled at [`AIR_SAMPLE_MIN`]).
 #[derive(Debug, Clone, Default)]
-struct Log {
+pub(super) struct Log {
     first_air_fac: Option<u64>,
     first_aircraft: Option<u64>,
     first_enemy_air_seen: Option<u64>,
@@ -74,7 +74,7 @@ struct Log {
     /// Phase 205 AIs: the tick their air war opened.
     air_open: Option<u64>,
     first_interceptor: Option<u64>,
-    built: [u32; 7],
+    pub built: [u32; 7],
     sorties: u32,
     /// Hit points dealt by own aircraft to enemy surface / air targets.
     dealt_surface: i64,
@@ -87,7 +87,20 @@ struct Log {
     air_lost: u32,
     aa_mobile_built: u32,
     aa_static_built: u32,
+    /// Phase 251: per aircraft class ([`CLASSES`]), hit points dealt to surface targets,
+    /// enemy mass killed (last hit), aircraft lost and mass built.
+    pub class_dealt: [i64; 7],
+    pub class_killed: [i64; 7],
+    pub class_lost: [u32; 7],
+    pub class_mass: [i64; 7],
     rows: Vec<Sample>,
+}
+
+impl Log {
+    /// Phase 251: hit points own aircraft dealt to enemy surface / air targets.
+    pub fn dealt(&self) -> (i64, i64) {
+        (self.dealt_surface, self.dealt_air)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -116,6 +129,8 @@ struct Sample {
 struct Seen {
     army: u8,
     hp: i64,
+    /// Whole mass (Phase 251: mass killed per aircraft class).
+    mass: i64,
     air: bool,
     last_by: Option<UnitId>,
     pos: (i64, i64),
@@ -126,10 +141,12 @@ struct Seen {
 /// A splash shell in flight: army, firing unit, aim point, splash radius.
 type Shell = (u8, UnitId, (i64, i64), i64);
 
-struct Observer {
+pub(super) struct Observer {
     seen: BTreeMap<UnitId, Seen>,
     /// Every unit ever seen: army and whether it is an aircraft (attackers that died).
     owner: BTreeMap<UnitId, (u8, bool)>,
+    /// Phase 251: the aircraft class of every own aircraft ever seen.
+    class: BTreeMap<UnitId, usize>,
     counted: BTreeSet<UnitId>,
     /// Splash shells in flight at the last tick. The sim applies a splash shell's damage
     /// without naming the firing unit (bombs, artillery), so a hit without an attacker is
@@ -138,19 +155,30 @@ struct Observer {
 }
 
 impl Observer {
-    fn new() -> Self {
-        Self { seen: BTreeMap::new(), owner: BTreeMap::new(), counted: BTreeSet::new(), shells: BTreeMap::new() }
+    pub fn new() -> Self {
+        Self {
+            seen: BTreeMap::new(),
+            owner: BTreeMap::new(),
+            class: BTreeMap::new(),
+            counted: BTreeSet::new(),
+            shells: BTreeMap::new(),
+        }
     }
 
+    /// Credits `dmg` (and, when `kill`, the victim's mass) to its attacker; returns the
+    /// attacker found.
+    #[allow(clippy::too_many_arguments)]
     fn credit(
         logs: &mut [Log],
         owner: &BTreeMap<UnitId, (u8, bool)>,
+        class: &BTreeMap<UnitId, usize>,
         impacts: &[Shell],
         victim: &Seen,
         by: Option<UnitId>,
         dmg: i64,
+        kill: bool,
     ) {
-        if dmg <= 0 {
+        if dmg <= 0 && !kill {
             return;
         }
         let n = logs.len();
@@ -173,6 +201,14 @@ impl Observer {
             return;
         }
         let l = &mut logs[a as usize];
+        if let Some(&c) = by.and_then(|b| class.get(&b)) {
+            if !victim.air {
+                l.class_dealt[c] += dmg.max(0);
+            }
+            if kill {
+                l.class_killed[c] += victim.mass;
+            }
+        }
         match (air, victim.air) {
             (true, true) => l.dealt_air += dmg,
             (true, false) => l.dealt_surface += dmg,
@@ -181,7 +217,7 @@ impl Observer {
         }
     }
 
-    fn step(&mut self, w: &Skirmish, logs: &mut [Log], starts: &[(i64, i64)], tick: u64) {
+    pub fn step(&mut self, w: &Skirmish, logs: &mut [Log], starts: &[(i64, i64)], tick: u64) {
         let cat = w.catalog();
         let n = logs.len();
         let shells: BTreeMap<u32, Shell> = w
@@ -205,6 +241,8 @@ impl Observer {
             let log = &mut logs[u.army as usize];
             if self.counted.insert(u.id) {
                 if let Some(c) = class {
+                    self.class.insert(u.id, c);
+                    log.class_mass[c] += t.map_or(0, |t| t.cost_mass / SCALE);
                     log.built[c] += 1;
                     log.first_aircraft.get_or_insert(tick);
                     if c == 1 {
@@ -238,11 +276,13 @@ impl Observer {
                     out = false;
                 }
             }
-            let cur = Seen { army: u.army, hp: u.hp, air, last_by: u.last_hit_by_unit(), pos: (u.pos.x, u.pos.y), out };
+            let mass = t.map_or(0, |t| t.cost_mass / SCALE);
+            let cur =
+                Seen { army: u.army, hp: u.hp, mass, air, last_by: u.last_hit_by_unit(), pos: (u.pos.x, u.pos.y), out };
             if let Some(p) = prev
                 && p.hp > u.hp
             {
-                Self::credit(logs, &self.owner, &impacts, &cur, cur.last_by, p.hp - u.hp);
+                Self::credit(logs, &self.owner, &self.class, &impacts, &cur, cur.last_by, p.hp - u.hp, false);
             }
             now.insert(u.id, cur);
         }
@@ -250,7 +290,10 @@ impl Observer {
             if now.contains_key(id) {
                 continue;
             }
-            Self::credit(logs, &self.owner, &impacts, p, p.last_by, p.hp);
+            Self::credit(logs, &self.owner, &self.class, &impacts, p, p.last_by, p.hp, true);
+            if let Some(&c) = self.class.get(id) {
+                logs[p.army as usize].class_lost[c] += 1;
+            }
             if p.air {
                 logs[p.army as usize].air_lost += 1;
                 if let Some((a, _)) = p.last_by.and_then(|b| self.owner.get(&b)).copied()

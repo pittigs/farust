@@ -15925,24 +15925,472 @@ The stills were picked by stepping through frames; no still shows a whole wing c
 4. `normal` Aeon and Seraphim have air in only 50 % of the armies at 10 min. Their
    pre-change figure was the same; Cybran's opening has an air factory, the others do not.
 
-### Phase 206 — Fortress AI, second pass (planned; AI only; needs the owner's notes)
+### Phase 206 — Fortress AI, second pass (done 2026-12-14, branch `t3/phase-206-fortress-ai`; rules 42 → 43, merged after Phases 260 and 259 and renumbered to rules 44 → 45 (the tables below say "rules 43" for the build they were measured on); AI only; awaits the owner's play check and decisions; one band test fails, see *Tests*)
 
 **Report (owner, 2026-12-13).** "the fortress ai is really bad in my opinion".
+**Report (owner, 2026-12-14).** "in my opinion it needs much more scouts and so on, so please
+improve the ai or have a look how it is built in FA or FAF". This answers the open question
+below in part (scouting). The scouting-and-reacting part of Phase 231 is folded in here.
 
 **Known weak points** (Phase 199's own numbers): Fortress loses to `normal` more often than
 `hard` does (79 % vs 92 %); it is the weaker 2v2 partner (67 % vs 83 %); firebases are
 often lost or given up before their guns stand (0.1–2.3 kills per game for most factions,
 3 % siege wins); generator spacing is open; air plays as for `hard`.
 
-**Open question for the owner.** What looked bad: no defence where the attack came, too
-slow, no pushes, a weak economy, or how the base is laid out? A replay or F9 notes from one
-match would settle it.
+**Open question for the owner** (still open, row `p206-fortress-notes`). What looked bad: no
+defence where the attack came, too slow, no pushes, a weak economy, or how the base is laid
+out? A replay or F9 notes from one match would settle it.
 
-**Work (after the answer).** Fix what the owner saw first, then the list above; Phases 203
-to 205 change its ground (tiered builders, power, air), so re-measure after them.
+**Reference study** (FA's `lua/ai/` files read from the owner's install: `AIBuilders/AIIntelBuilders.lua`,
+`aibrain.lua`, `platoon.lua`, the turtle base templates; FAF's `lua/aibrains` listing and
+parts of its turtle / base AI on GitHub). Ideas only; no Lua or data tables were copied and no
+FAF unit numbers were used. Not readable: the M27 devlog (HTTP 403) and the RNGAI README
+(404); for M27 only search snippets were seen.
 
-**Exit.** The owner plays one match against it and calls it a fortress; it holds its
-Phase 199 result against `hard` and does not lose to `normal` more often than `hard` does.
+| topic | FA / FAF | farust Fortress before (rules 42) | farust after (rules 43) |
+|---|---|---|---|
+| land scouts | T1 land scouts early (up to 4 at a high priority), then about a tenth of the land army | none; a line unit scouted once in the opening | real scout units: hard up to 2, Fortress up to 3 (one fewer when an enemy start is within 300 m), replaced after 30 / 15 s; Seraphim keeps rules 42 (its scout Selen is also its line unit) |
+| air scouts | T1 air scouts up to 8, 2 kept; T2 / T3 spy planes up to 2 | Phase 205's single air-scout route | the first air scout keeps that route; more (budget 2 / 3) fly the interest list |
+| what to scout | three interest lists (enemy starts, low priority, must-scout); a thread every 5 s promotes structure clusters; oldest first | enemy starts once | an interest list of up to 56 places (enemy starts, seen structures, death sites, expansions), rescouted after 60 s; idle scouts go to the stalest reachable cell |
+| radar | radar early (5 mass/s or 150 energy/s), T2 and omni by upgrade | T1 radar only | T2 radar from 50 (hard) / 20 (Fortress) mass/s income; omni from 150 / 60, upkeep at most a fifth (third for Fortress) of energy income; sonar on water |
+| reacting | AA when enemy air passes a count; TMD on artillery or missile threat; T2 artillery against structures; base distress calls | Phase 199 defences by ring; AA as for hard | wants from what was seen: AA while enemy air was seen in the last 5 min, TMD once an enemy TML was seen, a T2 radar once income allows |
+| firebases | layered PD / AA / artillery / TMD with shields | crew walked out alone; guns rarely stood | guns before the firebase is attacked (its own build lane, one slot at a time outside the cap), the crew walks out only once own power there is ≥ 200 and twice the enemy's remembered there |
+| shields | shield upgrades by income (Cybran chain gated at 50 mass/s and 1 500–4 000 energy/s) | T2 shield only | Fortress steps the chain by the next shield's mass cost (Cybran 4202 → 4204 → 4205 → 4206 → 4207 at 26 / 36 / 44 / 68 mass/s; UEF T3 at 80, Seraphim T3 by its own cost); Aeon has no upgrade |
+| strategic | anti-nuke, T3 artillery, nukes in the turtle plan | Phase 81 strategic builds | unchanged (not reworked, see *Open points*) |
+
+**Omniscience audit** (the AIs' sources of knowledge, read in the code):
+- Fog-honest: the threat map (`ai_threat.rs`) holds only what the army saw or saw on radar,
+  with decay; the interest list and the cell age come from it. Fortress firebases target only
+  structures it has seen.
+- Public knowledge: enemy start positions and whether an army is defeated (FA gives the same).
+- Cheats left in place: the campaign's `objective_targets` reads non-allied units inside
+  objective areas (campaign only); the adaptive controller samples both sides' strength.
+  Neither is used by the menu levels' skirmish play.
+
+**Measured first** (`farust ai-tune intel`, new, see *Tools*). Land maps SCMP_004 / 013 / 016
+/ 023, water maps SCMP_008 / 035, seeds 1–2, four FA factions, each level against itself,
+36 000-tick cap; 64 armies per level on land, 32 on water; content factions (Bloom, Lattice,
+Rustborn) on SCMP_004 / 016 seed 1 as a probe (12 armies). Cells are the mean per army at 5 /
+10 / 20 / 30 min. "land" / "air" = scouts built (category SCOUT; the rules-42 AIs scouted with
+line units, which this does not count), "seen" = share of the map ever seen, "structs" = share
+of standing enemy structures seen, "age" = seconds since the enemy base was last seen,
+"sorties" = scout trips. Before = `pre206:LEVEL` on the same build.
+
+Land maps:
+
+| level | before: land · air · seen % · structs % · age s | after |
+|---|---|---|
+| normal | 0 / 0 / 0 / 0 · 0.1 / 0.6 / 1.9 / 3.0 · 15 / 42 / 59 / 61 · 10 / 49 / 42 / 31 · 272 / 297 / 378 / 469 | 1.3 / 2.4 / 4.2 / 4.8 · 0.1 / 0.7 / 2.4 / 3.8 · 21 / 44 / 60 / 62 · 18 / 49 / 44 / 31 · 261 / 323 / 452 / 561 |
+| hard | 0 · 0.1 / 0.8 / 2.0 / 3.1 · 15 / 50 / 66 / 68 · 4 / 64 / 49 / 39 · 291 / 205 / 319 / 376 | 1.8 / 3.6 / 6.1 / 7.1 · 0.1 / 0.9 / 3.3 / 4.7 · 21 / 53 / 68 / 70 · 14 / 69 / 51 / 39 · 272 / 166 / 378 / 481 |
+| Fortress | 0 · 0.1 / 0.8 / 3.2 / 5.6 · 16 / 37 / 55 / 60 · 5 / 23 / 27 / 25 · 281 / 466 / 835 / 1115 | 1.8 / 4.0 / 7.5 / 9.4 · 0.1 / 1.4 / 5.9 / 8.9 · 24 / 43 / 61 / 64 · 18 / 32 / 34 / 30 · 265 / 444 / 784 / 1032 |
+
+Scout sorties at 5 / 10 / 20 / 30 min: normal 0.1 / 1.2 / 3.5 / 4.2 → 1.2 / 3.6 / 7.4 / 9.2;
+hard 0.1 / 1.8 / 3.3 / 4.0 → 1.4 / 4.8 / 9.3 / 11.0; Fortress 0.1 / 0.9 / 2.5 / 4.3 → 1.7 /
+5.2 / 12.0 / 15.3.
+
+Water maps (map seen %): normal 7 / 27 / 36 / 41 → 9 / 27 / 39 / 45; hard 8 / 36 / 45 / 47 →
+10 / 37 / 47 / 50; Fortress 6 / 30 / 41 / 43 → 8 / 41 / 50 / 52. Sonar: Fortress 0.1 → 0.5 at
+30 min. Content factions (map seen %): hard 19 / 50 / 65 / 66 → 38 / 57 / 70 / 71, Fortress
+18 / 44 / 56 / 59 → 39 / 56 / 69 / 71.
+
+Time to the first counter (pooled games where the threat was built; "after built" / "after
+first seen"):
+
+| threat | level | before | after |
+|---|---|---|---|
+| enemy air (land maps) | normal | 80 s / 26 s | 74 s / 38 s |
+| | hard | 73 s / 28 s | 71 s / 34 s |
+| | Fortress | 0 s / 0 s (built before) | 0 s / 0 s |
+| artillery, TML, nuke (Fortress) | Fortress | 0 s (TMD / shields / anti-nuke stand before) | 0 s |
+| navy (water maps) | hard | 263 s / 175 s | 252 s / 175 s |
+| | Fortress | 189 s / 66 s | 307 s / 122 s |
+
+The "after seen" delays grew for normal and hard because they see enemy air earlier now (hard:
+50 → 14 s after it was built); counted from the build, the counter comes 2–6 s sooner. The
+Fortress' navy counter got slower (see *Open points*). Omni stays at 0 in every probe: no
+army reached the income gate.
+
+**Phase 199's weak points, re-measured** (`farust fortress-report`, 1v1 SCMP_023 / 007 / 013,
+seeds 1–3, four FA factions, 36 games per row; 2v2 `--team` SCMP_007 / 017, 24 games per row).
+"Before" is `--pre206` on the same build (rules-42 behaviour for both sides); "after" pits the
+new levels against each other.
+
+| row | Phase 199 (rules 36) | before (rules 42) | after (rules 43) |
+|---|---|---|---|
+| Fortress vs hard (1v1) | 58 % | 39 % | 33 % |
+| hard vs hard (control) | 67 % | 75 % | 69 % |
+| Fortress vs normal (1v1) | 79 % | 78 % | 58 % |
+| hard vs normal (control) | 92 % | 86 % | 72 % |
+| Fortress + hard vs hard + hard (2v2) | 67 % | 54 % | 58 % |
+| hard + hard vs hard + hard (2v2) | 83 % | 42 % | 58 % |
+| Fortress + hard vs normal ×2 | – | 88 % | 83 % |
+| hard + hard vs normal ×2 | – | 83 % | 75 % |
+| firebases vs hard: planned / first gun stood / given up before a gun | 36 started | 26 / 6 / 2 | 29 / 10 / 1 |
+| firebases vs normal | – | 32 / 3 / 0 | 35 / 12 / 0 |
+| siege wins vs hard (≥ 10 % of the kill value by artillery / missiles) | 3 % | 3 % | 0 % |
+
+- "Weaker 2v2 partner": already not the case before this phase (54 % vs 42 %), ~~fixed~~
+  **struck with evidence**; after: 58 % vs 58 %.
+- Fortress against hard, relative to the hard control: −36 points before (39 vs 75) and −36
+  after (33 vs 69). The new `hard` is a stronger opponent for both.
+- Fortress against `normal`: the gap to the hard control widened from −8 (78 vs 86) to −14
+  (58 vs 72) on fixed sides. Both sides swapped (SCMP_007 / 023 / 013, seeds 1–8, FA mirrors,
+  48 games): Fortress vs normal 64.6 % (before 67.7 %), hard vs normal 75.0 % (before 77.1 %).
+  The exit "does not lose to normal more often than hard does" was not met before and is not
+  met now.
+- Generator spacing: done by Phase 204. Air "as for hard": Phase 205.
+
+**Timeline of one Fortress game** (`fortress-report --base-report`, SCMP_023 seed 1, UEF
+Fortress vs hard, WIN 43:39): first push 8:05 with 21 units; enemy air first seen 10:57, flak
+standing by 15:10; T2 radar upgrade 23:41; firebase started 27:19 (its T2 point defence stood
+at 41:41; the artillery was still building at the end); attack learned at 32:12 and a new
+outer / inner ring there; shield UEB4202 → UEB4301 at 40:23. Scouts lost 44, places visited
+74. 35 defences built, 7 lost, 6 rebuilt.
+
+**Proposed exit numbers** (decision row `p206-exit-numbers`) and where they stand:
+1. Scouts and map knowledge above "before" at every time mark, per level, land maps: **met**
+   (table above). Water maps: met except `normal` at 10 min (27 % = 27 %).
+2. Time to the first counter, from the threat's build: air ≤ 90 s for normal / hard, 0 s
+   (pre-built) for Fortress — **met**; artillery / TML / nuke for Fortress 0 s — **met**; navy
+   ≤ 300 s — **not met** for Fortress (307 s).
+3. Fortress no worse than its Phase 199 result against hard: **not met** (58 % on rules 36,
+   39 % before this phase, 33 % after; the gap to the hard control is unchanged).
+4. Fortress not losing to normal more often than hard does: **not met** (see above).
+5. ≥ 50 % against `pre206:fortress` overall, no map below 45 %: **met**, 52.5 %, worst map
+   SCMP_013 45.8 %.
+
+**Done.**
+- *Scouting* (`src/skirmish_ai/intel.rs`, new): an interest list of places (enemy starts,
+  structures seen, places where own units died, expansions), each with the tick it was last
+  seen; scouts go to the most overdue place, idle ones to the stalest reachable cell. Real
+  scout units by level (easy 0, normal 1, hard 2, Fortress up to 3; one fewer on small maps),
+  replaced after 90 / 30 / 15 s; an air-scout budget by level, the first air scout on
+  Phase 205's route. A faction whose land scout is also its line unit (Seraphim Selen) keeps
+  the rules-42 scouting: line Selens were drafted as scouts one after the other. The
+  synthetic test catalog has no scout unit, so the AIs there scout the rules-42 way.
+- *Map knowledge*: a per-cell "last seen" grid from the threat map's vision layer.
+- *Reacting*: wants from what was seen (AA while enemy air was seen in the last 5 min, TMD
+  once an enemy TML was seen, T2 radar once income allows); radar / omni upgrades by level
+  and income; sonar on water.
+- *Fortress*: firebase guns first, in their own build lane outside the defence cap; the crew
+  waits for an escort; react slots for what was seen; shield upgrade chains by the next
+  shield's cost (Fortress only); T2 point defence / shield / artillery priorities on
+  firebases. A picket scout parked in front of the base was tried and dropped: it cost the
+  Fortress on SCMP_013 (37.5 % → 52.5 % without it).
+- *Rejected commands*: no production orders while the army is at the unit cap. The probe's
+  water maps had counted 1 242 rejected commands for hard (1 188 in one game) and 2 268 for
+  normal. Afterwards 133 and 431 are left; normal's pre-existed (2 942 before).
+- *Tools*: `farust ai-tune intel` (the probe above, `--rows` for per-army rows and threat
+  timelines); `fortress-report --pre206` (both sides on rules-42 behaviour) and firebase
+  gun columns; contestants `pre206:LEVEL`.
+- *Rules*: 42 → 43; legacy entry for rules 42 = `3f45cb12`; new stored matrix
+  `tests/ai-matrix/rules-45.txt`. The benchmark AIs (`hard52`, `hard19`, stand-ins, adaptive
+  floor) keep `intel = 0`.
+
+**Evaluation against the pre-change selves** (`ai-tune eval LEVEL pre206:LEVEL`, SCMP_009 /
+013 / 023 / 004, seeds 401–430, all seven factions as mirrors, both sides, 240 games each):
+
+| level | score | W–L–D | by map (009 / 013 / 023 / 004) | weakest faction mirrors |
+|---|---|---|---|---|
+| normal | 48.1 % | 108–117–15 | 42.5 / 46.7 / 52.5 / 50.8 | Cybran 40.0 |
+| hard | 53.8 % | 126–108–6 | 54.2 / 48.3 / 61.7 / 50.8 | Cybran 30.0, Rustborn 43.8 |
+| Fortress | **52.5 %** | 121–109–10 | 54.2 / **45.8** / 58.3 / 51.7 | Seraphim 35.9, Bloom 39.1 |
+| Nemesis | 51.9 % | 124–115–1 | 50.0 / 48.3 / 56.7 / 52.5 | Cybran 32.5, Seraphim 35.9 |
+
+**Level matrix** (`ai-tune matrix --diff`, SCMP_016, seeds 1–3, 960 games; row's score vs column):
+
+| pair | rules 42 | rules 43 | move |
+|---|---|---|---|
+| easy vs normal / hard / fortress / nemesis | 1.0 / 7.3 / 11.5 / 10.4 | 6.2 / 3.1 / 12.5 / 10.4 | +5.2 / −4.2 / +1.0 / 0 |
+| normal vs hard | 28.1 | 22.9 | −5.2 (gap wider) |
+| normal vs fortress | 23.4 | 26.0 | +2.6 |
+| normal vs nemesis | 31.2 | 35.4 | +4.2 |
+| hard vs fortress | 41.7 | 47.9 | **+6.2 (largest)** |
+| hard vs nemesis | 52.1 | 53.1 | +1.0 |
+| fortress vs nemesis | 54.7 | 49.5 | −5.2 |
+
+Build orders refused 0.0 and rejected commands 0.0 per game in every pool. 88 of 160 faction
+pairings changed (6 games each, ±20 points noise); the largest pairing move is 50 points.
+normal vs hard did not narrow (it widened by 5.2 points); Fortress fell 6.2 points against
+hard and 2.6 against normal on this map. The evaluations and the matrix ran on the build
+before the unit-cap guard; the guard acts only in games at the unit cap (none in the matrix).
+
+**Tests.**
+- `cargo fmt --check`, `cargo clippy --release -- -D warnings`, `cargo build --release`: clean.
+- `cargo test --release --no-fail-fast`: 1 684 passed, **1 failed**, 26 ignored. The failure
+  is the band `phase124.bloom_cocoon_samples_fa` (cocoon samples 0, band [1, –]) in
+  `phase124_ai_plays_bloom_on_fa_data`. Investigated, **not re-pinned** (see *Open points*):
+  the band's single cocoon came from one Thornback in the Bloom vs Seraphim game. Seraphim
+  `hard` now keeps its rules-42 scouting and wins that game earlier (9 592 instead of 11 133
+  ticks). On 12 games (these four seeds plus 8 more) the AI started 29 cocoon samples
+  against 30 on the commit before that change, so the mutation rate did not drop. The
+  three other games are tick-identical.
+- Band tests changed during the work and investigated: `phase155` Winter Duel (side 0 now
+  wins before 20 min under both rules 42 and 43, so the test judges a beaten side by its
+  expansion only) and the Fortress small-map test (accepts 2 defences when the Fortress won
+  at ~10 min; the rules-42 Fortress does the same). Every `tests/ai-bands.txt` band other
+  than the one above holds without a re-pin.
+- `cargo test --release -- --ignored phase129_fc_001 phase129_fc_002 phase129_fc_003`: 3 passed.
+- `farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `scripts/golden-rebaseline.sh --check`: 0 of 6 pins changed, rules line 43.
+- `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: the same single
+  gate fails as since rules 41 (uef vs cybran 50.0 → 66.7 %, "no pairing moves more than 15
+  points further from 50 %"); the sample is not edited.
+- Perf gate (`taskset -c 0 … perf-budget --check tests/perf-budget-baseline.json`, alternating
+  trunk = rules-42 build / branch, two pairs): all four pass; `sim_battle` 1.103 / 1.101 ms
+  trunk, 1.105 / 1.104 ms branch (baseline 1.140).
+- AI cost, 8 armies (`ai-tune power --maps SCMP_009 --seeds 1 --max-ticks 12000 --threads 1`,
+  one core, all seven factions, think time summed over the game): hard 11.56 s
+  (`pre206:hard`) → 11.61 s, Fortress 4.83 s (`pre206:fortress`) → 9.22 s. Per tick for all
+  eight armies: hard 0.97 ms (unchanged), Fortress 0.40 → 0.77 ms. That is under 1 % of the
+  100 ms tick. Fortress still costs less than hard; Phase 236 owns the budget. Whole game
+  on one core: hard 56.7 / 56.8 s trunk, 56.4 / 55.9 s branch; Fortress 42.7 / 42.7 s →
+  54.3 / 54.3 s (a different game; sim time grew with it).
+- 1v1 AI update cost (`fortress-report` `aiUs`, busy machine): Fortress 116 / 107 µs before,
+  115 / 115 µs after.
+
+**Stills** (FA art, not committed, under `/tmp/p206-stills`):
+- `cybran-fortress-base-20m.png`: SCMP_007, Cybran Fortress vs normal, its base at 20 min
+  (won at 17:50).
+- `uef-fortress-vs-hard-base-25m.png`: SCMP_023, the shield dome over the core.
+- `cybran-fortress-vs-hard-base-12m.png`: Cybran Fortress vs hard at 12 min, its base; it
+  leads 4 481 to 2 417 in army value, and the minimap shows its units spread over the map.
+No still of a firebase: `play --snapshot` has no camera target for it.
+
+**Not verified.**
+- No live match against a human. All judgements come from the probe, the reports, the
+  evaluations and three stills.
+- Omni radar was never reached in any probe game. The upgrade path is covered by unit tests
+  only.
+- T2 / T3 artillery and strategic weapons were not reworked. Their timing is Phase 81 / 199's.
+- `hard` and Nemesis Cybran mirrors score 30.0 / 32.5 % against their pre-change selves.
+  The cause was not found. Land scout production, air scouts, wants and upgrades were each
+  switched off alone without restoring it; with all four off the mirror scores 42.5 %.
+- The FAF sources M27 and RNGAI could not be read (403 / 404).
+- Rejected commands on land: Fortress 23 in 32 games (before 8), not traced.
+
+**Open points for the owner.**
+1. The exit numbers above are proposals (`p206-exit-numbers`).
+2. Fortress against `normal` and `hard` (`p206-fortress-vs-normal`): it scouts, reacts and
+   builds firebase guns, and it beats its pre-change self (52.5 %). But it loses to `normal`
+   more often than `hard` does, and it is 6 points weaker against `hard` in the matrix. Keep
+   it as is, or tune it to attack more?
+3. `hard` / Nemesis Cybran mirrors around 30 % against their pre-change selves
+   (`p206-hard-cybran`).
+4. Band `phase124.bloom_cocoon_samples_fa` (`p206-bloom-cocoon-band`): re-pin 1 → 0 for rules
+   43 (as Phase 228 did for completed mutations), or widen the test to more seeds? Not
+   re-pinned here.
+5. Fortress' navy counter on water maps is slower (307 s after the first enemy ship was
+   built, before 189 s).
+6. The Fortress' knowledge of the enemy base is still old (about 17 min at 30 min, against
+   8 for `hard`), probably because its scouts skip cells with enemy defences.
+
+#### Phase 206b — turtle and adaptation (2026-12-14, branch `t3/phase-206b-fortress-turtle`; AI only; rules stay 43; awaits the owner)
+
+**Report (owner, 2026-12-14, after the first pass).** "your changes look quite nice now, but
+still I don't see any fortress or turtle tactic there. Furthermore they don't play really
+adaptive; right now I see artillery all the time and that's it."
+
+**Measured first** (`fortress-report --mix`, new; SCMP_023 / 007 / 013, seeds 1–4, four FA
+factions, 48 games per row unless stated; the first-pass Fortress is `pre206b:fortress`).
+
+*Why "artillery all the time".*
+- The shared land mix (`land_choice`, every level) weights the top-tier line unit 45, older
+  lines 20, **T1 artillery 16 and +30 once more than 250 mass of enemy defences was seen**,
+  fast units 8. On these maps the bonus is active from the first scout trip on, so T1
+  artillery is 15–33 % of land production all game, for `hard` and Fortress alike.
+- On top of that the first-pass Fortress had a 15 % artillery support share, firebases led by
+  two T2 artillery pieces, and heavy artillery from 180 mass/s (`arty = 1`).
+- Mobile artillery also wins the games. The sim credits no unit for splash damage, so the
+  report now matches shell impacts to deaths (3 ticks, splash + 2 m). Measured that way,
+  mobile artillery makes **42 % of the first-pass Fortress's kills** (`hard`: 60 %) while it is
+  5–8 % of the mass built. Every AI converges on it because it works against AIs.
+
+*Why "not a turtle"* (first pass vs `hard`):
+- 3 / 13 / 26 defences standing in the base at 10 / 20 / 30 min (hard: 2 / 5 / 8);
+- shield cover of key structures 1 % at 20 min, 9 % at 30;
+- defence mass 7.6 % of all mass built by 10 min;
+- outposts went to lone extractors;
+- the army still streamed out on the brain's timer.
+- The core shield never stood: the defence cap (1 during factory upgrades) and the budget
+  starved it, and its site search failed next to the packed factories.
+
+*Why "not adaptive".* Against scripted opponents (`script:…`, new) the first pass built
+almost the same mix whatever it faced:
+- mobile anti-air 4.6 % of mass against an air player, 3.3 % against land spam;
+- mobile shields 1.3 % against artillery, 1.4 % against air;
+- defence 9–11 % in every case.
+
+**Reference** (FA's `lua/ai` turtle files, read only; nothing copied):
+- the turtle builder lists base defences by tier and response builders (air → anti-air,
+  artillery → TMD / shields, structures → T2 artillery);
+- T2 shields near energy, an early anti-nuke near the factories, firebases;
+- its endgame is T3 / experimental artillery, nukes and satellites;
+- it does not expand;
+- its commander builds base defences.
+
+**Changes** (Fortress only, `intel > 0`; `pre206b:fortress` plays the first pass):
+- *Turtle template and order*:
+  - extra core T1 PD ×2, AA, TMD, T2 AA, T2 PD and a T3 shield step;
+  - more inner PD, T2 PD and three wall sections;
+  - outer T2 PD, outpost T2 AA, firebase T2 AA and PD;
+  - perimeter first (outer and inner T1 PD / AA), then core shields, T2 PD, TMD, walls and
+    firebase guns; attacked slots move up.
+- *Answers scaled to what it saw*, every minute:
+  - AA by enemy air seen (1 per 300 mass, up to 8; core / main by turns, tier by engineer
+    tier);
+  - torpedo defence and T2 PD at the shore by fleet power (1 per 500);
+  - PD on the approach that was hit (1 per 400 peak damage, up to 6);
+  - T2 shields by enemy artillery fire (1 per 60 dps, up to 3).
+- *Core TMD* from 8 min or on a seen launcher. *Defence cap* 2 + income / 10 (before
+  1 + income / 15).
+- *Saving*: cheaper slots wait up to 3 min for an unaffordable higher-priority one.
+- *Outposts* only on clusters of two or more extractors in the near fifth of the way to the
+  enemy. *Firebases* from 24 mass/s (before 40).
+- *Army mix*:
+  - no +30 artillery bonus;
+  - weight 4 for line units two tiers below the top (T1 tanks once T3 stands);
+  - fast units 2 from T2 on;
+  - support shares follow scouting: AA 10 % + enemy air / 60 (≤ 30 %; 4 % if none seen),
+    shields +8 % against artillery, artillery 25 / 15 / 6 / 0 % by enemy defences seen.
+- *Endgame finisher*, picked once T3 stands, from weighted scouting (re-checked every 3 min
+  if blocked):
+  - experimentals;
+  - nukes (more weight against shields and static defence, none once an enemy anti-nuke is
+    seen);
+  - heavy artillery (only with a site in range);
+  - T3 land (more weight against little static defence or much AA).
+- *Tools*:
+  - `fortress-report --mix`: defences by kind and tier at 10 / 20 / 30 min, shield cover,
+    mass split, kills by killer class with splash attribution, first answer per threat
+    and its mass, game-ending tools per game;
+  - contestants `pre206b:LEVEL` (also in `ai-tune`) and
+    `script:air|navy|land|arty|tml|turtle` (`hard` committed to one plan).
+
+**Tried and dropped** (48-game ablations against `pre206b:fortress`, ±14 points noise; full
+turtle 6 % → control 38 %):
+
+| feature | what it cost |
+|---|---|
+| core shield / TMD lane outside the cap | the largest single cost (+ lane removal alone 8 → 50 % with the rest off) |
+| early anti-nuke from 60 mass/s once T3 is seen | part of a 15 → 27 % step with hold and launch |
+| factory hold while defences wait (before 15 min) | same step |
+| no timer launch (army leaves only on power or Fortress triggers) | first big wave 16–19 min instead of 9–10; same step |
+| larger crew (+1, one per 8 mass/s, from 4 min) | 15 → 33 %; opening income 19 instead of 31 mass/s at 10 min |
+| commander helping the crew at home | SCMP_016: 50 → 62 % vs hard, 54 → 67 % vs normal |
+| turtle T1 artillery weight 2 | Seraphim Fortress lost 6 of 6 to `easy` on SCMP_016 (it kills with Zthuee) |
+| allowance + early budget share 22 % | small; dropped with the crew |
+
+**After** (final build, same games; first pass in brackets; `hard` as subject for reference).
+
+Defences standing in the base, mean per game, vs `hard`:
+
+| min | all | T1 PD | T2 PD | T1 AA | T2 AA | T3 AA | shield | TMD | walls | outposts | shield cover |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 10 | **4** (3; hard 2) | 2.9 (2.1) | – | 1.2 (1.0) | – | – | – | – | – | – | 0 (0) |
+| 20 | **18** (13; hard 5) | 5.6 (3.6) | 0.8 (0.7) | 3.9 (2.9) | 1.1 (1.6) | 0.4 (0.3) | 0.2 (0.1) | – | 3.4 (1.8) | 2.0 (1.6) | 4 % (1 %) |
+| 30 | **35** (26; hard 8) | 6.5 (4.5) | 4.0 (2.2) | 4.7 (4.2) | 4.5 (3.5) | 1.5 (1.7) | 1.3 (1.7) | 0.4 (0.5) | 7.4 (4.0) | 4.1 (3.8) | 13 % (9 %) |
+
+Mass built by class, vs `hard`:
+
+| | defence | siege | land | mobile arty | mobile AA | exp |
+|---|---|---|---|---|---|---|
+| by 10 min | 10.1 % (7.6; hard 4.1) | 0 | 14.0 (12.4) | 4.5 (5.3; hard 6.7) | 0.9 (1.6) | 0 |
+| by 20 min | 12.5 (10.3; hard 3.0) | 0 | 13.8 (11.5) | 5.2 (7.6; hard 8.8) | 4.4 (4.4) | 0 |
+| whole game | 13.7 (10.3; hard 2.9) | 1.0 (8.4) | 11.6 (9.5) | 4.6 (5.5; hard 7.9) | 6.1 (4.9) | 0.6 (4.2) |
+
+Kills by killer class, vs `hard`, % of enemy mass killed:
+- point defence 21.7 (12.0);
+- mobile artillery 25.0 (42.3; hard 59.6);
+- line and fast land 32.3 (17.1);
+- air 13.7 (13.3);
+- experimentals 0.1 (7.4).
+
+Adaptation per scripted opponent (48 games each; water maps SCMP_008 / 035 seeds 1–2,
+16 games):
+
+| opponent | Fortress win % (first pass; hard) | what changes in the build | first answer after the threat (first pass; hard) |
+|---|---|---|---|
+| air | 90 (96; 83) | AA 30.5 % of counter mass (18.0 against land spam) | 17 s (16; 113) |
+| artillery | 12 (17; 44) | shields 8.3 % of counter mass (4.1 against air), defence 14.1 % of mass | 169 s (166; 168) |
+| land spam | 42 (35; 56) | AA lowest (18 %), line 35 % | – |
+| TML | 21 (35; 65) | core TMD from 8 min; launcher answered in 6 of 13 games that saw one, 113 s mean | – (the first-pass report had no launcher column) |
+| turtle | 50 (69; 77) | finisher picks nukes / experimentals against static defence | – |
+| navy (water) | 38 W / 38 L (44 / 38; 50 / 38) | anti-navy 13.6 % of counter mass (10.2 against hard on the same maps) | 203 s (173; 116) |
+
+Game-ending tools fielded (vs hard, normal and the first pass, 144 games):
+
+| | experimentals | nukes | heavy artillery | T3 land | TML |
+|---|---|---|---|---|---|
+| final | 6 | 12 | 0 | 39 | 13 |
+| first pass (vs hard and normal, 96 games) | 6 | 4 | 6 | 22 | 14 |
+
+Most games end at 25–30 min, so the endgame is reached in about a third of the games. No
+measured game picked heavy artillery as its finisher.
+
+**Win rates.**
+
+| | first pass | final |
+|---|---|---|
+| vs hard, three land maps (48) | 29 % | 19 % (33 % on the build before the commander change) |
+| vs normal, three land maps (48) | 58 % | 60 % |
+| vs first pass, three land maps (48) | control 38 % | 33 % |
+| vs hard, water maps (16) | 12 % W, 44 % L | 0 % W, 44 % L (56 % time limit) |
+
+Level matrix (`ai-tune matrix --diff`, SCMP_016, 960 games; Fortress row; stored as the new
+`tests/ai-matrix/rules-45.txt`):
+
+| Fortress vs | easy | normal | hard | Nemesis |
+|---|---|---|---|---|
+| before | 87.5 | 74.0 | 52.1 | 49.5 |
+| after | 81.2 | 63.0 | 44.8 | 42.2 |
+
+No other level pair moved (all non-Fortress pools +0.0), so `easy`, `normal`, `hard` and
+Nemesis behave as before. 47 of 160 faction pairings changed, all with Fortress.
+
+**What a player sees.**
+- *By 10 min*: about three T1 point defences and an AA gun at the edge of the base, built
+  before the core (hard: one or two). It is not yet a fortress.
+- *By 15–20 min*: 18 defences (first pass 13), half again as many T1 PD, T2 PD and AA,
+  three or four wall sections, and outposts only at extractor clusters near home. AA appears
+  within 20–30 s of the first enemy aircraft (hard: about 1.5–2 min). Its land army has less T1
+  artillery and no T1 tanks once T3 stands.
+- *By 30 min*: 35 defences, T2 / T3 AA rings, about 13 % of the key structures under
+  shields, then a finisher chosen from what it scouted.
+- What is not there: a full shield dome early (that variant lost 80–95 % of its games), and
+  heavy artillery (no game picked it).
+
+**Tests and checks.**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: 1 689 passed, 1 failed, 26 ignored. The failure is
+  the known band `phase124.bloom_cocoon_samples_fa` (reads 0, needs ≥ 1), as on the first
+  pass; it is not re-pinned (`p206-bloom-cocoon-band`).
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `farust signoff check`: 133 rows, every waiting phase covered.
+- Perf gate (`taskset -c 0`, two runs): PASS. `sim_battle` frame 1.133 / 1.137 ms (baseline
+  1.140). Every scene reports "hash changed", and so does the first-pass build.
+- Tracker cost: `--mix` samples every tick and is off by default.
+
+**Not verified.**
+- No live match; no stills of the new base.
+- The content factions (Bloom, Lattice, Rustborn) are covered only by the existing Fortress
+  tests, not by `--mix` reports.
+- The scripted TML player built launchers in only 13 of 48 games, so the TMD answer has few
+  samples.
+- The first-pass "first answer" for launchers was not measured (the report's launcher
+  detection was fixed afterwards).
+
+**Open points for the owner.**
+1. *Turtle look against strength* (`p206-turtle-strength`). Every step towards a visible
+   fortress cost win rate against these AIs, because their mobile artillery outranges T1
+   point defence. The light turtle shipped here is 7–11 points weaker in the matrix than the
+   first pass. Keep it, go back to the first pass, or play the strong turtle (6 / 17 / 33
+   defences, shields over 12–32 % of key structures by 20 min, 4–21 % wins)?
+2. *Artillery in the shared land mix* (`p206-shared-artillery`). The +30 artillery bonus
+   is in the mix every level uses; Fortress no longer takes it. Dropping it for `hard` and
+   the others would change every level (not done here).
+3. Fortress against scripted artillery players wins 12 % (hard 44 %). Its shields come too
+   late (T2 engineers) to answer T1 artillery; a counter-artillery army was not built.
 
 ### Phase 207 — Nuke that looks like one (done in code; owner look check open; presentation only)
 
@@ -18565,6 +19013,8 @@ was followed.
   against a turtle); retreat and regroup instead of feeding units one by one.
 - Exit: scenario games where the enemy opens air, navy, rush or turtle: the AI's first
   counter appears within an agreed time of the first sighting.
+- 2026-12-14: scouting and reacting done in Phase 206 (rules 43, `farust ai-tune intel`);
+  retreat and regroup and the scenario games are still open.
 
 ### Phase 232 — AI navy and amphibious play (planned; AI only; after 222)
 - On water maps: naval factories at sensible shores, fleet composition by tier, shore
@@ -18851,7 +19301,9 @@ All AI phases keep this project's pattern: measure first, a profile switch that 
 the benchmarks and stand-ins, a `preNNN:` contestant, `tests/ai-bands.txt` not re-pinned.
 One AI phase holds the rules slot at a time.
 
-### Phase 250 — The need model (planned; AI only; first of the arc)
+### Phase 250 — The need model (done 2026-12-14, branch `t3/phase-250-need-model`; rules 45 → 46; AI only; awaits the owner's play check and decisions)
+
+Planned as:
 - `src/skirmish_ai/needs.rs`: per arm, a need from the four inputs above; a returns ledger
   (mass spent, mass killed, mass lost per arm and unit class, credited through the shooter as
   Phase 205's probe does); the mass split; a seeded leaning per army.
@@ -18866,7 +19318,211 @@ One AI phase holds the rules slot at a time.
   pairing give visibly different mixes; `hard` scores at least 50 % against `pre250:hard`;
   think time inside the Phase 236 budget.
 
-### Phase 251 — Air and land that follow the game (planned; AI only; after 250)
+The work was done in two runs: the first was stopped when the owner needed the machine
+(its uncommitted state was saved as `2f377ce9`), the second finished it.
+
+**Done.**
+- *The model* (`src/skirmish_ai/needs.rs`, profile knob `need`: 0 off, 1 / 2 / 3 = the
+  `hard` / `normal` / `fortress` weight set). At every think each arm (land, air, anti-air,
+  static defence, siege, navy, economy, tech) gets a need from: the enemy units the army has
+  seen, with their mass, fading (mobile half-life 120 s, structures 600 s; nothing is read out
+  of sight); the returns ledger (mass spent, lost and killed per arm; a kill is credited to
+  the own unit that hit last, or to the own splash shell that landed where the victim died;
+  the need is multiplied by the softened return); the map (land reach, sea lane, distance,
+  contested mass points); the income. The income is split in proportion to need.
+- *What follows the split* for normal, hard, Nemesis and Fortress: land, air and naval factory
+  counts (a factory is added once its arms' budget fills part of one and the factory would
+  repay its mass within `fac_payback_s`; a float adds one for the group furthest below its
+  share); the land factory's arm (line, artillery, mobile anti-air) and the air factory's
+  (fighters or strike aircraft), whichever is furthest below its share, close calls by
+  weighted chance; ships while the navy arm is short; point defence, static anti-air and
+  shields while their arm is short; the Fortress's defence budget and army support. Factory
+  kinds go up in order of how far each is below its want (the fixed land → air → naval order
+  kept the naval yard from ever coming).
+- *Gone for those profiles*: `air_war`'s share, `AIR_FAC_MAX`, `STRIKE_MAX`, the 12-striker
+  cap, `AIR_OPEN_TICK` and the attack-strength gate of the air war, `max_land_fac`,
+  `fac_per_income`, the naval income gates and counts, `FLEET_CAP`, the 16-ship cap, the
+  point-defence, anti-air and shield income gates and caps, the +30 artillery and +40 anti-air
+  composition bonuses, the Fortress's `share_*` / `support_*` shares and their minute gates.
+  40 of the 92 values that decide behaviour moved; 52 are listed for Phases 251–258 or have
+  no phase yet. The table is `docs/balance/phase250_fixed_values.md`.
+- *Weights are data* (`data/ai/needs.weights`, embedded, part of the net handshake's AI
+  digest). `ai-tune eval needs:FILE:LEVEL` plays another weight file.
+- *Variation*: each army draws a leaning per arm (1000 ± `lean` ‰, hard 250, normal 300) at
+  its first think from its own generator seeded by the match seed and the army; close calls
+  are drawn by weighted chance. Lockstep, replays and saves stay exact; the AI's main
+  generator is untouched, so profiles with `need` 0 play bit-identically.
+- *Tools*: `farust ai-tune respond` (scripted opponents `aa:0..3` (0 = no anti-air at all),
+  `air:1..3`, `land:1..3`, `turtle:0..3`, `arty:1..3`, `navy:0..3` on water maps (0 = no
+  ships), `tml`; army mass built per arm at 10 / 20 / 30 min, bombers, time to the first
+  answer, the model's own split, `--by-seed`, `--rows`, `--check`); contestants `pre250:X`
+  and `needs:FILE:X`; `ai-tune power` prints think time per army.
+- *Kept frozen*: easy, `hard52`, `hard19`, both stand-ins, the adaptive floor, Legacy and
+  every `preNNN:` contestant play with `need` 0. The WIP had let `standin-weak` and the
+  adaptive floor inherit normal's need model through `base = normal`, and every older
+  `preNNN:` contestant kept it; fixed. Checked against a build of the rules-45 trunk
+  (`f960c863`): `hard` vs `fortress`, `normal` vs `standin-weak`, `hard52` vs `easy` give the
+  same games as `pre250:hard` vs `pre250:fortress`, `pre250:normal` vs `standin-weak` and
+  `hard52` vs `easy` here. The adaptive AI changes (it blends towards normal and hard); its
+  lerp now switches the weight set half way instead of passing through another set.
+- *Tuning after the first measurements* (data only):
+  - normal's set: `fac_slack` 500, `fac_press` 300 (were hard's 1300 / 1000). Without the
+    profile caps the need-model normal beat hard 73 % on SCMP_016 and its own pre-change
+    self 66 %; now hard leads it again and normal is about even with its old self.
+  - hard's profile: `energy_margin` 110 → 100, `energy_ratio` 5 → 6 (hard, Nemesis; the
+    Fortress keeps 110 / 5). Under the split the old power margins held the army back: hard
+    with normal's margins went from 28 to 40 % against normal (192 games). `pre250:` plays
+    the old values.
+  - `air_first` 0 for hard (the first air factory no longer jumps ahead of expansion): 81 →
+    87 % against easy on SCMP_016, 59 → 62 % against `pre250:hard`, 67 → 70 % against normal.
+- *Fixes found by the tests*: a factory type whose roster names none of the faction's units
+  had an output rate of 0, read as 1, and its want ran into the hundreds (the test catalog's
+  naval yard: 137–313 wanted, 13 built); the rate now falls back to the faction's unit list.
+  A floating stock no longer adds a factory while power is in an emergency (it would stall
+  too). They change a few FA games (the response tests and 40 checked response games are
+  identical; one game in the hard eval, two in normal's, the Fortress against easy in the
+  matrix); every number below was measured again with them.
+
+**Response tests** (`farust ai-tune respond --seeds 1-4 --by-seed --check`, SCMP_016 and
+SCMP_004, four FA factions mirrored, 32 games per opponent, navy on SCMP_008 16; army mass
+built by 30 min, % per arm land / air / anti-air / defence / siege / navy; `pre250:hard` on
+seeds 1–2, 16 games, navy 8):
+
+| opponent | hard | bombers | `pre250:hard` | bombers |
+| --- | --- | --- | --- | --- |
+| `aa:0` (no anti-air) | 56 / **18** / 13 / 5 / 8 / 0 | 13 | 52 / 4 / 14 / 5 / 24 / 0 | 9 |
+| `aa:3` (heavy anti-air) | 67 / **8** / 9 / 5 / 11 / 0 | 25 | 66 / 5 / 9 / 5 / 15 / 0 | 19 |
+| `air:1` | 57 / 9 / **15** / 3 / 16 / 0 | 25 | 51 / 4 / 17 / 5 / 23 / 0 | 8 |
+| `air:3` | 49 / 7 / **27** / 3 / 14 / 0 | 14 | 50 / 2 / 17 / 7 / 24 / 0 | 3 |
+| `turtle:0` (no point defence) | 68 / 12 / 9 / 6 / **4** / 0 | 35 | 61 / 4 / 15 / 5 / 14 / 0 | 16 |
+| `turtle:3` | 46 / 12 / 6 / 4 / **32** / 0 | 45 | 57 / 6 / 10 / 5 / 23 / 0 | 23 |
+| `land:3` (land spam) | 66 / 16 / 2 / **7** / 9 / 0 | 40 | 56 / 8 / 4 / 8 / 24 / 0 | 21 |
+| `arty:3` | **58** / 13 / 8 / 5 / 16 / 0 | 41 | 54 / 5 / 13 / 7 / 21 / 0 | 17 |
+| `navy:0` (no ships) | 17 / 40 / 22 / 0 / 7 / **14** | 211 | 61 / 5 / 10 / 1 / 14 / 8 | 27 |
+| `navy:3` | 17 / 38 / 15 / 0 / 8 / **20** | 223 | 68 / 7 / 7 / 1 / 11 / 7 | 45 |
+
+The seven tests (`RESPONSES` in `src/skirmish_ai/respond.rs`): air falls with the enemy's
+anti-air (18.1 → 8.1 %), anti-air rises with its aircraft (9.1 → 27.3 %; 15.0 at `air:1`),
+siege with its point defence (4.0 → 31.7 %), defence against a land rush over a plain
+opponent (6.5 → 7.5 %), land against artillery (46.2 → 57.8 % against the turtle), navy
+against a fleet (14.2 → 20.4 %). All pass for `hard`. `pre250:hard` fails three (air 4.5 /
+4.9, land 54.1 / 56.7, navy 8.3 / 6.8). The defence test is the weakest: with the weights
+before the last tuning it failed (4.5 against 5.3 %, 64 games), because the hard set raises
+static defence only where the base was hit lately (`def_hit`), not for a land army seen (see
+*Open points*). Against land spam both builds lose most games (hard 26 W / 52 L / 18 T over
+`land:1..3`, `pre250:hard` 8 / 27 / 13 on half the games).
+
+**Two seeds, same pairing** (`--by-seed`, hard against `land:2`, 8 games each; land / air /
+defence / siege %): seed 1 73 / 16 / 2 / 8, seed 2 60 / 16 / 11 / 11, seed 3 54 / 24 / 8 /
+13, seed 4 61 / 20 / 8 / 10. Against `turtle:0`: defence 4 / 6 / 9 / 7 %, air 10 / 12 / 15 /
+11 %. The split itself differs too (land 52 / 49 / 45 / 46 % of the income).
+
+**Against the pre-change selves** (`ai-tune eval LEVEL pre250:LEVEL --maps SCMP_009,SCMP_013,
+SCMP_023,SCMP_004 --factions mirrors`, all seven factions mirrored):
+
+| level | games | score | SCMP_009 | SCMP_013 | SCMP_023 | SCMP_004 |
+| --- | --- | --- | --- | --- | --- | --- |
+| hard (seeds 401–440) | 320 | **62.0 %** | 63.8 | 56.2 | 51.9 | 76.2 |
+| Nemesis (401–420) | 160 | 54.7 % | 62.5 | 42.5 | 37.5 | 76.2 |
+| normal (401–420) | 160 | 47.5 % | 50.0 | 47.5 | 42.5 | 50.0 |
+| Fortress (401–410) | 80 | 71.2 % | 70.0 | 65.0 | 70.0 | 80.0 |
+
+On SCMP_016 (192 games, the 16 FA pairings) hard scores 52 % against `pre250:hard` (before
+the `air_first` change). Hard against normal: 70 % on SCMP_016, 63 % on the four maps above
+(before `air_first`; pre-change hard against pre-change normal there: 54 %).
+
+**Level matrix** (`ai-tune matrix --diff tests/ai-matrix/rules-45.txt`, SCMP_016, seeds 1–3,
+960 games; stored as `tests/ai-matrix/rules-46.txt`; row's score against the column, rules
+45 → 46):
+
+| | easy | normal | hard | Fortress | Nemesis |
+| --- | --- | --- | --- | --- | --- |
+| easy | | 6.2 → 15.6 | 3.1 → 22.9 | 18.8 → 31.2 | 10.4 → 29.2 |
+| normal | | | 22.9 → 25.0 | 37.0 → 44.8 | 35.4 → 28.1 |
+| hard | | | | 55.2 → 58.3 | 53.1 → 59.9 |
+| Fortress | | | | | 42.2 → 39.6 |
+
+The order easy < normal < hard holds. Easy takes more games off every need level on this
+small map (hard 3 → 23 %); on a 96-game eval of the same map hard beats easy 87 % (pre-change
+hard 87 %), so part of it is the matrix's seeds; it is an open point.
+
+**Bombers after Phase 259** (asked of this phase: why did the AI's air damage to ground fall
+from 18 879 to 11 050?). Damage per bomb and the hit rate barely changed (84 → 79 per bomb;
+68 → 62 % of bombs land on an enemy surface unit); the bombs released fell 43 % at the same
+number of sorties. Since Phase 259 a bomber releases one string per pass, only over its
+target, and comes round for the next; before it lobbed homing shells from 40–90 m twice per
+pass. That is the sim rule, not an AI decision. The AI-side part is small: engineers (target
+value × 3) draw 23 % of the bombs, 92 % of them on the move, and 47 % hit (extractors 68 %);
+worth about 5 % of bomb damage. Left for Phase 251 (target by returns, flak at the target).
+The need model's returns ledger keeps air where it pays: need-model hard builds about twice
+the bombers and is back at 18 942 ground damage. Table and method:
+`docs/balance/phase250_fixed_values.md`, *Bomber note*.
+
+**Think time** (`ai-tune power --maps SCMP_009 --seeds 1 --max-ticks 12000 --threads 1`, 8
+armies, one core per run, think time summed over the game). Before the last tuning, on a
+quiet machine: `pre250:hard` 14.8 s → hard 18.0 s; `pre250:normal` 2.4 s → normal 6.8 s;
+Fortress 11.4 → 11.1 s; per game tick for all eight armies hard 1.24 → 1.50 ms, normal 0.20
+→ 0.57 ms. Final build, on a loaded machine (absolute times about 2.5 × higher, the ratio is
+what counts): hard 40.5 s against `pre250:hard` 43.2 s (3.4 against 3.6 ms per tick), normal
+12.4 against 8.7 s (1.0 against 0.7 ms). Under 4 % of the 100 ms tick in every case (the
+Phase 236 budget is the Phase 154 tick and frame budgets). The model itself (`need_update` +
+`need_wants`) is 0.88 s of hard's 18 s and 0.38 s of normal's 6.8 s; the rest of the rise is
+the AI fielding more units and aircraft. Factory output rates are computed once per type.
+
+**Tests** (FA install present). `cargo test --release --no-fail-fast`: 1 703 passed, 3
+failed, 26 ignored. `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean;
+`farust sim-run --ticks 10000 --hash` 35db8f2bd7a6faf2 (unchanged); `golden-rebaseline.sh
+--check` clean after the re-pin (`ai.hard_vs_normal_4242` moved; `ai.hard52_vs_normal_4242`
+is back at its rules-45 value); `farust signoff check` 145 rows; perf gate −0.7 % ticks/s
+(limit −10 %; `ai.decide` 0.011 → 0.014 ms of a 0.76 ms tick); perf budget gate passes
+(frame −1.5 … +0.9 %, heap +1.3 % at most).
+The three failures, not hidden and not re-pinned:
+- `phase134_exit_nemesis_climbs_and_every_game_replays`: band `phase134.hard_wins_of_15`,
+  plain hard against the Phase 134 stand-in 3 of 15 (band 4–11). Earlier runs on this branch
+  failed `phase134.nemesis_early` instead (Nemesis 10 / 18 in games 1–3, bar ≤ 50 %).
+- `phase135_guard_keeps_the_phase134_climb`: band `phase135.guard_late`, guarded Nemesis
+  games 13–15 11 / 18 (bar ≥ 80 %); earlier `phase135.guard_early` 10 / 18.
+- `fortress_plays_the_content_factions` (content smoke, no FA data): the Rustborn Fortress
+  against hard on the three-faction arena builds no defence in 15 minutes. Its crew orders
+  the tripods on the outer ring, on the approach path, and hard's army kills each builder
+  there before one finishes (four engineers lost on the same slot). Bloom and Lattice
+  build.
+These play the hand-made test catalog, where the need levels behave differently from FA
+data. Fixed on the way (tests that pinned old values): the WIP's `standin-weak` and adaptive
+floor (need model through `base = normal`), older `preNNN:` contestants, the adaptive
+profile test, `pre206b_contestant_parses` (the Fortress before the need model), the lone-T1
+reclaim test (hard's margin), the navy fleet test (need model off, see above), the air probe
+(`pre205:hard`), the audio cue test (the Titan first fires at tick 9 084: 10 500 ticks). The
+Phase 135 baiting band passes again since the factory-rate fix.
+
+**Versions.** Rules 45 → 46 (`RULES_VERSION` and its doc comment, `LEGACY_BUILDS` entry for
+rules 45 = `f960c863`, `base_rules` 46 in the sample season and patch, golden rules line;
+the pins `ai.hard52_vs_normal_4242` and `ai.hard_vs_normal_4242` moved because normal and
+hard play the need model, history line in `tests/golden-hashes.txt`). Protocol unchanged
+(the weights join the AI digest of the handshake).
+
+**Not verified.**
+- No live match against the new levels; no stills.
+- The content factions are in the evaluations (mirrored) but not in the response tests.
+- The response tests use 16–32 games per opponent; the defence test's margin is inside the
+  noise.
+- Think time of the final build was measured on a loaded machine (ratios only).
+- `tests/ai-bands.txt` not re-pinned (see *Tests*).
+
+**Open points for the owner.**
+1. *Play check* (`p250-need-play`): does hard's mix follow what you do?
+2. *Defence against land spam* (`p250-defence-response`): left to Phase 258, or a weaker
+   hard now?
+3. *Nemesis bands* (`p250-nemesis-bands`): re-pin under rules 46 or change the stand-in?
+4. *Easy against the need levels* (`p250-easy-wins`).
+5. *Fortress on Rustborn* (`fortress_plays_the_content_factions`): it builds its first ring
+   where the enemy army stands. Phase 252 / 258 (siting by danger), or move the outer ring
+   back now?
+6. Normal is about even with its pre-change self (47.5 %) and Fortress against hard went
+   44.8 → 41.7 % in the matrix.
+
+### Phase 251 — Air and land that follow the game (done 2026-12-15, branch `t3/phase-251-air-land` on Phase 255b's `0e84bb8e`; rules 47 → 48; AI only; targets partly met, awaits the owner's decisions)
+Planned as:
 - Air need from enemy anti-air and air seen, bomber and gunship returns, and whether the
   enemy can be reached by land; air becomes the main arm when that pays (M27's air
   dominance), with no band around the share.
@@ -18874,6 +19530,96 @@ One AI phase holds the rules slot at a time.
   mass stall. Air factory tiers follow the need for the units they unlock.
 - Exit: against an enemy with no anti-air the air damage at 20 min at least doubles against
   `pre251:`; against heavy anti-air the bomber count falls; no strength loss.
+
+**Measured first.** `ai-tune respond` now also prints, per scripted opponent, the air damage
+to ground and to air at 10 / 20 / 30 min, bombers / gunships / fighters built, lost, their
+mass and the enemy mass they killed, how many games had no land route to the enemy, the mean
+game length and the killed-per-mass of the land / air / anti-air arms (the Phase 250 air
+probe now credits damage and kills per aircraft class). Rules 47 `hard` (= `pre251:hard`,
+bit-identical), seeds 1–4, SCMP_016 + SCMP_004 (32 games), navy on SCMP_008 (16 games):
+
+| opponent | air share | bombers built | killed per bomber mass | air dmg to ground 10 / 20 min |
+| --- | --- | --- | --- | --- |
+| `aa:0` | 17.8 % | 14.9 | 12.4 | 8 912 / 41 283 |
+| `aa:3` | 8.6 % | 15.6 | 0.84 (13.1 lost) | |
+| `navy:3` | 51.3 % | 77.9 | | |
+
+Against no anti-air hard wins every game in about 13 min, so "damage at 20 min" is the damage
+of the whole game. Against heavy anti-air it still throws ~16 bombers into flak, losing 13 of
+them. A land route existed in every land-map game (0/32); on SCMP_008 never (16/16), where
+hard answers the fleet with aircraft (Phase 255 note) and wins 15 of 16.
+
+**Done** (need-on profiles only; `pre251:LEVEL` plays rules 47):
+- Strike returns per class (bomber, gunship, fighter): enemy mass killed against own mass lost,
+  decayed like the other flows, with a prior (`strike_prior`). A kill of a producing unit
+  counts its output for `strike_deny_s` seconds as well.
+- Air need: above break-even the air need grows by the land need times the margin
+  (`air_lead`), with no band or cap, so air can become the main arm; below break-even it
+  shrinks with the return.
+- Strike aircraft are bought only while a wing of the class would find a target whose
+  expected return beats its expected loss: target value (cost + output denied, the commander
+  only if the pass kills it), damage share per pass, chance to hit a moving target
+  (`strike_hit_moving`, from Phase 250's 47 % vs 68 % hit rates), flak at the target and on
+  two route points, fighters seen, and the enemy army around the target (Lanchester square
+  share). Where land reaches the enemy, a class must also have paid back; bombers or gunships
+  are picked by their own returns. Otherwise fighters if the anti-air arm is short, else no
+  aircraft.
+- Land factories give way (build nothing) while air or navy leads the split and is short, or
+  while an experimental is being built; a mass stall already pauses them through Phase 255's
+  stall layer (no second mechanism).
+- Air factory tiers (T1 → T2 → T3) follow the air budget: upgrade while the air share of the
+  income exceeds what the other air factories can spend plus the upgraded factory's rate.
+- Weights in `data/ai/needs.weights` `[hard]` (normal and Fortress inherit): `air_lead` 1000,
+  `strike_deny_s` 60, `strike_hit_moving` 690, `strike_prior` 1500.
+- Tried and dropped: (1) in-flight targeting by return (replacing `RUN_TICKS`, the target
+  values and the AA screen) cost strength: SCMP_004 28.8 % against `pre251:hard` vs 49.4 % with
+  the old in-flight targeting, and none of seven variants (fighter term, origin, stickiness,
+  deny 0 / 300 s, no army units, engineer build value, hidden-flak proxy) brought it back; the
+  return model now decides only whether to build strike aircraft. (2) Comparing air with land
+  returns: land's ledger reads 0.1–0.3 even in won games. (3) Base structures as anti-air
+  evidence: more bombers into flak. (4) Land giving way to any short arm: SCMP_009 38.4 %.
+
+**Numbers** (rules 48 `hard`; same settings as above):
+
+| exit | before | after | |
+| --- | --- | --- | --- |
+| air dmg to ground at 20 min vs `aa:0` doubles | 41 283 | 34 895 (10 min: 8 912 → 9 657) | not met |
+| bombers vs `aa:3` fall | 15.6 | 16.1 (`aa:1` 27.4 → 16.6, `aa:2` 21.9 → 12.9) | not met at `aa:3` |
+| hard vs `pre251:hard` ≥ 50 %, no pool map < 40 % | | 52.0 % (SCMP_009 43.8, 013 61.2, 023 58.8, 004 40.0, 016 56.2; 400 games, seeds 401–440) | met (004 on the floor) |
+| Nemesis vs `pre251:nemesis` ≥ 50 % | | 42.2 % (009 51.2, 013 35.0, 023 50.0, 004 32.5; 160 games) | not met |
+| Fortress vs `pre251:fortress` ≥ 50 % | | 51.9 % (50.0 / 55.0 / 55.0 / 47.5) | met |
+| hard vs normal ≥ 60 % per pool map | 79.4 / 61.2 / 66.9 / 82.5 / 60.3 | 74.1 / 62.5 / 61.2 / 81.9 / 65.9 (800 games) | met |
+| `respond --check`: nothing that passed fails | navy failed | navy passes (18.1 > 15.8); defence now fails (2.2 vs 2.9; was 2.6 > 2.1) | not met |
+| two seeds differ | | `land:2` land / air % by seed 57.5 / 14.7, 62.4 / 11.4, 57.2 / 16.8, 49.6 / 22.5 | met |
+| think time (`ai-tune power`, SCMP_009) | 47.8–62.2 µs/tick per army | 37.8–56.1 | met |
+
+- Against no anti-air the air share rose 17.8 → 26.5 % and hard builds 22.9 bombers (was 14.9),
+  which kill 9.6× their mass and lose 1. The game still ends at ~12.4 min, earlier than the
+  20-min mark, so the doubling exit cannot be read at 20 min: the enemy is dead.
+- Against heavy anti-air the classes that lose are not bought where land reaches the enemy
+  once their returns fall, but the first wings fly before any loss is known (the prior), and
+  `aa:3` builds only mobile flak that the target model sees too late. `aa:1` / `aa:2` show the
+  fall.
+- The defence test is a small share (2–3 % of army mass) and moved both ways; it is the one
+  test that passed before and fails now.
+- Against a fleet (SCMP_008, no land route): ships are not forced. Hard keeps answering with
+  aircraft: air 41.5 % (51.3 before), navy 18.1 % (15.2), 111 bombers, 17 gunships and 50
+  fighters per game on `navy:3`; bombers kill 1.2× their mass. Wins fell (`navy:3` 10-0-6, was
+  15-0-1; the other games time out at 30 min). For the owner to decide.
+- Fixed values: 1 of the 6 moved (`fac_t2_income` / `fac_t3_income` for air tiers). `RUN_TICKS`,
+  the bomber target values and the AA screen stay for in-flight targeting (see "tried");
+  `AIR_SCOUT_WAIT` never applies to need-on profiles (they replace scouts by
+  `intel::replace_wait`); `drops` / `drop_size` not attempted.
+- Matrix (`tests/ai-matrix/rules-48.txt`, SCMP_016, seeds 1–3, 96 games per pair): hard against
+  normal 62.5 % (56.2), Fortress 85.4 % (79.2), Nemesis 49.0 % (46.9); Nemesis against normal
+  63.5 % (53.1).
+- Golden: rules line 47 → 48; no pin changed (the pinned hard game does not diverge).
+  `tests/ai-bands.txt` not re-pinned.
+
+Open points (sign-off rows `p251-*`): the `aa:0` exit is unmeasurable as worded (games end
+before 20 min); bombers against `aa:3`; Nemesis 42.2 % against its pre-251 self; the defence
+response test; air instead of ships against a fleet with fewer wins; in-flight targeting by
+return still to do; transport drops.
 
 ### Phase 252 — Several army groups (planned; AI only; after 250)
 - The one main army (gather / attack / retreat / defend) becomes groups whose number and size
@@ -18895,12 +19641,263 @@ One AI phase holds the rules slot at a time.
   drops. M27's hover-bombing is an engine exploit and stays out.
 - Exit: the base set beats no micro in the micro arena; think time inside the 236 budget.
 
-### Phase 255 — Economy under stall (planned; AI only; early: the other phases need the mass)
+### Phase 255 — Economy under stall (done 2026-12-15, branch `t3/phase-255-stall` on Phase 250's `3f09cdb1`; rules 46 → 47; AI only; awaits the owner's decisions)
+Planned as:
 - Phase 205 records that `hard` stalls most of the time. In a stall, pause what returns least
   for its drain at that moment and resume in reverse; several extractor and factory upgrades
   at once when their payback allows.
 - Exit: the share of game time in a mass or energy stall falls; mass income at 10 and 20 min
   is not lower; no strength loss.
+
+**Measured first** (`farust ai-tune power`, which now also prints a `stall` line per army:
+seconds in a mass and an energy stall — the sim's efficiency below full, every consumer paid
+only part of its request — mass lost at a full store, and in mass-stall samples the drain by
+class and the projects running or paused at once; `--ai A,B` seats contestants in turn.
+Mirror games, SCMP_009 / 013 / 023 / 004, seeds 401–410, 2 armies, 30 min, 80 armies;
+incomes are means over the armies alive at that minute):
+
+| rules 46 | mass stall | energy stall | mass/s at 5 / 10 / 15 / 20 min | lost at full store |
+| --- | --- | --- | --- | --- |
+| hard | 74.1 % | 24.7 % | 15.8 / 43.4 / 77.7 / 120.2 | 2 per army |
+| normal | 40.4 % | 23.5 % | 15.4 / 36.3 / 52.6 / 74.9 | 27 per army |
+
+In a mass stall hard ran 2.4 upgrades, 3.7 engineer builds and 7.5 factory productions at
+once and asked for 96 mass/s (its income about 40–120). Its drain then: extractor upgrades
+37 %, factory upgrades 5 %, economy builds 10 %, factory builds 5 %, other structures 8 %,
+engineers 5 %, units 30 %. Normal: 1.2 / 2.6 / 2.4 at once, 44 mass/s asked; extractor
+upgrades 20 %, factory upgrades 18 %, economy builds 21 %, units 31 %.
+
+**Done** (`src/skirmish_ai/stall.rs`; on for profiles with the need model on, normal, hard,
+Nemesis, Fortress; off for `pre255:LEVEL` and every profile with `need` 0):
+- *Pausing by return.* Each think every own project (engineer build, factory production,
+  structure upgrade) gets a return for its drain: an economy project its payback (the
+  mass-equivalent cost still to pay over what it adds per second, upkeep off, plus the time
+  to finish) against the horizon `eco_payback_s` (600 s, a new weight); an army project how
+  far its arm's recent spending stands below its share of the need model's split; an
+  engineer the extractor it would claim for the part of the free mass points no engineer
+  stands for, or the build power the income feeds. Economy projects are weighed the same way
+  by the economy arm's spending against its share (`Needs::arm_ratio`, one rule for every
+  arm). Energy is priced at the ratio of the mass and energy incomes times how scarce each
+  is; energy above what the army is short of counts for nothing. When the running requests
+  exceed what income and store can pay until the next think, the project that loses least
+  per unit of the short resource freed is paused, then the next; paused ones resume in
+  reverse order (last paused first) once their drain fits. No list, order or count.
+- *Extractor upgrades by payback* (replaces `mex_upgrade_income`, `mex_parallel`,
+  `mex_t3_income`): an upgrade starts when its return beats both the horizon and the army arm
+  furthest below its share, and the income and store can pay it over its whole build after
+  displacing lower-return projects; several at once when several pass, none when none does.
+- *Power from the army's own requests* (replaces `energy_margin`, `energy_ratio`,
+  `max_pgen_batch` — Phase 250's two hard margins among them): the target is the fading peak
+  (half-life `flow_half_s`) of the energy the requests draw at the part the mass can feed,
+  plus what a paying upgrade waits on; no batch cap.
+- *Assists:* in a stall an engineer with nothing to start, or only something to assist, goes
+  to the project that brings the short resource forward most (gain × ticks saved); one
+  assisting a paused project moves at once.
+- *Factory upgrades:* a factory the stall layer paused may leave its unit for its upgrade
+  (its unit's paid part is lost, as with Stop). The income gates `fac_t2_income` /
+  `fac_t3_income` stay.
+- `pre255:LEVEL` contestant; 6 of the 16 values listed for this phase moved, 10 stay
+  (`docs/balance/phase250_fixed_values.md`; `STALL_TICKS` is the army's stuck-push timer and
+  was filed here by mistake, now listed for 252).
+
+What did not work (measured, not shipped): pricing energy at a generator's cost per output
+spread over the horizon (generators became cheap enough to be paused first: hard 13–57 against
+`pre255:hard` in paired games), no economy weighing (economy starved the army), `base_eco` 400
+or 700 (more early income, 50.0 % in the eval), the power target from every request at full
+speed (18–39), the old margins with the stall layer (33–32), extractor upgrades with only the
+store of one think as their purse (upgrades at 39 s on 1 mass/s: mass at 5 min 15.8 → 8.8).
+
+**After** (same probe and games; the build shipped):
+
+| rules 47 | mass stall | energy stall | mass/s at 5 / 10 / 15 / 20 min | lost at full store |
+| --- | --- | --- | --- | --- |
+| hard | 18.6 % | 6.8 % | 17.0 / 32.5 / 45.1 / 61.4 | 30 per army |
+| normal | 5.9 % | 6.3 % | 17.8 / 31.8 / 42.2 / 62.2 | 80 per army |
+
+Hard in a mass stall: 1.0 upgrades, 1.6 builds, 5.0 productions running, 6.7 paused, 45 mass/s
+asked; units 44 % of the drain, extractor upgrades 16 %, factory upgrades 11 %.
+
+Paired (the new level and its `pre255:` self in the same games, both seats, 80 games; this
+removes the bias of which armies are still alive):
+
+| | wins–losses–time | mass stall | energy stall | mass/s at 5 / 10 / 15 / 20 min |
+| --- | --- | --- | --- | --- |
+| hard | 44–15–21 | 17.2 % | 7.6 % | 17.1 / 34.7 / 47.1 / 54.2 |
+| `pre255:hard` | | 74.2 % | 21.0 % | 15.9 / 38.7 / 65.6 / 92.0 |
+| normal | 37–27–16 | 4.9 % | 7.1 % | 17.8 / 32.5 / 46.3 / 66.1 |
+| `pre255:normal` | | 42.4 % | 22.3 % | 15.3 / 34.9 / 43.8 / 72.7 |
+
+**Exit criteria.**
+- Stall share falls for hard (mass 74 → 17–19 %, energy 25 → 7–8 %) and does not rise for
+  normal (40 → 5–6 %, 23 → 6–7 %): **met**.
+- Mass income at 10 and 20 min not lower: **not met.** Higher at 5 min for both; hard is 10 %
+  lower at 10 min and about 40 % lower at 20 min; normal 7 % lower at 10 and 9 % at 20 (it is
+  higher at 15). Every variant that kept the old mid-game income lost games: the stall layer
+  wins by keeping the army in production where the old rationing spent 37 % of a stall on
+  extractor upgrades. The upgrade bar (the army arm furthest below its share) trades income
+  for strength: with the share-weighted mean instead, 39–24 and 67 against 89 mass/s at 20 min.
+- No strength loss (`ai-tune eval LEVEL pre255:LEVEL --maps SCMP_009,SCMP_013,SCMP_023,SCMP_004
+  --factions mirrors`): hard **57.8 %** (320 games, seeds 401–440; 184–134–2; SCMP_009 60.0,
+  SCMP_013 32.5, SCMP_023 74.4, SCMP_004 64.4), Nemesis **67.2 %** (160, seeds 401–420),
+  Fortress **54.7 %** (160, seeds 401–420): **met**. SCMP_013 is the weak map (32.5 % in
+  both halves).
+- Phase 250 response tests (`ai-tune respond --seeds 1-4 --check`): 6 of 7 pass; **navy
+  fails** (navy 14.5 % of the army against `navy:3`, 19.3 % against `navy:0`). Against a
+  fleet hard now answers with aircraft (53 % air) and wins: seeds 1–8, 32 games each, hard
+  beats `navy:3` 26–6, `pre255:hard` 10–22; `pre255:hard`'s navy share 13.1 → 19.2 passes.
+  Defence (land rush) passes again (2.9 against 2.5 %; it failed, 1.7 against 2.7, before
+  the upgrade bar).
+- Think time: see *Tests*.
+
+**Open points for the owner.**
+1. *Mid-game income* (`p255-income`): accept a lower mass income at 15–20 min for the
+   strength gain, or tune `eco_payback_s` / `base_eco` towards income?
+2. *Navy response* (`p255-navy-response`): hard answers a fleet with aircraft and wins; keep
+   the response test as it is (navy share must rise), or count air against ships as an
+   answer?
+3. *SCMP_013* (`p255-scmp013`): hard loses there to its pre-change self (32.5 %).
+4. Left fixed: `eng_base` / `eng_max` / `eng_parallel`, `fac_t2_income` / `fac_t3_income`,
+   `stall_expand`, the other `POWER_*`, `PACE_*`, `power_t1_cap`; normal's `fac_slack` /
+   `fac_press`.
+5. *Level order on SCMP_016* (`p255-level-order`): in the rules-47 matrix normal beats hard
+   61.5 % (25.0 % at rules 46), and Nemesis beats hard 60.4 % (40.1 %). The exit evals ran
+   against each level's own pre-change self on four other maps, so this did not show there.
+   Hard against Fortress rose from 58.3 to 80.2 %. *Second pass: fixed (hard 60–83 % against
+   normal on every map of the pool), see below.*
+6. *Field test* (`hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it`, new
+   failure): the synthetic Lattice game (scripted 150 mass/s, invulnerable foe) reaches the
+   1000-unit cap at tick ~9000 with one Phase Gate (needs 2). The upgrade bar holds
+   extractor upgrades back while the mass store is full, so fewer static nodes stand and
+   the second gate finds no forward anchor before the cap. Tried: no army bar when the mass
+   would overflow the store anyway. That brings the upgrades back, but then the Lattice
+   army's own energy draws (drones, weapons) outgrow the income. The field-faction
+   generator guard (`field_wants`) blocks more power, so energy stays at 0 from tick ~8000.
+   Not shipped; the test is left failing as it is. *Second pass: the cause was a walled-in
+   builder holding the gate order; fixed, the test passes unchanged, see below.*
+
+*Tests.* `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean.
+`cargo test --release --no-fail-fast`: 1712 passed, 3 failed, 26 ignored. Known failures:
+`phase134_exit_nemesis_climbs…` and `phase135_guard_keeps_the_phase134_climb` (as before);
+`fortress_plays_the_content_factions` now passes; new failure: the field test above. The
+Fortress intel test (`fortress_scouts_and_knows_more_than_before`) failed on 13 rejected
+Assist orders (stall assists sent to upgrading extractors). Fixed: stall assists go only
+to builders and upgrading factories (0 rejections). `farust sim-run --ticks 10000 --hash`
+35db8f2bd7a6faf2 (unchanged). Golden re-pin for rules 47: `ai.hard_vs_normal_4242` and
+`ai.hard52_vs_normal_4242` (hard52 moves because its opponent normal changed);
+`scripts/golden-rebaseline.sh --check` clean. Perf gate against `3f09cdb1`: +4.1 % ticks/s,
+PASS. Think time (SCMP_009 seed 1, 12 000 ticks, 8 armies, one thread): hard 0.50 ms/tick
+against `pre255:hard` 1.13; normal 0.14 against 0.21, inside the Phase 236 budget.
+Matrix: `tests/ai-matrix/rules-47.txt` (960 games, `--diff` against rules 46; see open
+point 5). `pre255:LEVEL` reproduces the rules-46 probe numbers bit for bit.
+
+#### Second pass: level order and the field test (2026-12-15, branch `t3/phase-255b-level-order` on `f60a638b`; still rules 47)
+
+Asked: fix open points 5 (level order) and 6 (field test), nothing else, by the design rule.
+
+**Measured first** (`ai-tune eval`, the pool SCMP_009 / 013 / 023 / 004 / 016, mirrors of
+all seven factions, seeds 401–440, 80 games per map; the Phase 255 build): hard against normal
+55.0 / 45.0 / 67.5 / 81.2 / 44.4 % (58.6 % overall), against easy 88.0 %, against
+`pre255:hard` 56.1 % (SCMP_013 37.5 %). Per faction the losses sat in the Cybran mirror (hard
+22 % on 009 / 023 / 004, 21 % on 013 / 016) and on 013 / 016 also Lattice (15 %) and Seraphim
+(17 %). `ai-tune power --ai hard,normal` and per-think traces of the two levels in the same
+games showed three causes, all in how hard spends under the stall rule:
+1. *The power target fed on itself.* The fading peak of the army's energy requests counted the
+   draw of generators being built. Hard, with more engineers, started more generators, which
+   raised the peak, which asked for more: on SCMP_016 its target climbed 168 → 449 energy/s
+   while its income was 44–180, every engineer built generators (17 by 6 min against normal's
+   10) and the free mass points stayed free (hard 9 extractors at 4:00, normal 15–17).
+2. *Power projects were weighed without their own output.* A generator or hydrocarbon plant
+   under construction is in `planned_e`, so the shortage it was weighed against no longer
+   counted it: it was worth nothing, paused first in an energy stall, and stood paused
+   (a hydro from 3:30 to 11:30) while the mass store sat at its cap with 5–8 projects paused.
+3. *Too much factory capacity for the stall layer.* Hard's `fac_slack` 1300 / `fac_press` 1000
+   (tuned in Phase 250, before the stall layer) and the Phase 155 rule that holds expansion
+   for factories made hard run nine land factories on 25 mass/s against normal's three, with
+   13 extractors against 16, and sit in a mass stall. The stall layer pauses what the income
+   cannot feed, so that capacity is mass sunk in idle factories.
+
+The field test (open point 6): the diagnosis above (upgrade bar, field generator guard) was
+not the cause. Traced: the second Phase Gate was ordered at tick 4 420; its engineer, walled in
+by its own Lattice Wells and nodes, never moved again, and the order sat in its queue, so the
+AI counted the gate as ordered and never ordered it again until the army reached the unit cap
+(tick ~6 800, where the sim refuses every Build). The generator guard (`field_wants`,
+`E_PER_M`) never blocked power in this game (energy 5 000–7 800/s against a guard of 25 ×
+mass); it stays as it is.
+
+**Changed** (stall-layer profiles only: normal, hard, Nemesis, Fortress; benchmarks and every
+`preNNN:` contestant untouched):
+- The power target leaves out the draw of power under construction (`View::pow_m` / `pow_e`;
+  it is what more power costs, not a use the power serves).
+- A generator or hydrocarbon plant being built is weighed with its own output added back to
+  the shortage.
+- Expansion waits for factories (`fac_short`) only while the army cannot spend its income
+  (its requests below the income, or the mass floating).
+- Extractor upgrades: when the mass the store cannot hold until the next think would be lost,
+  the bar is the payback horizon alone (no army arm can take that mass).
+- A builder whose unstarted Build order has come no closer to its site for the army's stuck
+  timer (`STALL_TICKS`, the same progress rule as a push) drops it and sits out one more such
+  period, so another builder takes the work (the stuck one was the nearest idle builder and got
+  the same job back).
+- Weights (`data/ai/needs.weights`, `[hard]`, so hard and Nemesis): `fac_slack` 1300 → 1000,
+  `fac_press` 1000 → 0, `eco_payback_s` 600 → 400. `[normal]` and `[fortress]` keep the old
+  values (pinned in their own sections). Tried, seeds 401–420 then 441–480: `fac_slack`
+  1000 alone 68 %, 700 66.5 %; with `fac_press` 500 74.5 %, 300 74.5 %, 0 74.0 % (SCMP_016 52 %
+  over 160 games); with `base_air` 100 60 %, `base_eco` 300 64 %, `base_eco` 100 70 %,
+  `fac_payback_s` 90 70.5 %; `eco_payback_s` 300 72–74 % and every map at 61 % or more, but the
+  Rustborn salvage test (`salvage_state_matches_on_1_and_n_threads_mid_game`) then saw no
+  filled hold within its 12 000 ticks; 400 keeps it and the targets.
+
+**After** (the build shipped):
+
+| hard against normal, score % | SCMP_009 | SCMP_013 | SCMP_023 | SCMP_004 | SCMP_016 | overall |
+| --- | --- | --- | --- | --- | --- | --- |
+| Phase 255 (seeds 401–440, 80 games per map) | 55.0 | 45.0 | 67.5 | 81.2 | 44.4 | 58.6 |
+| second pass (seeds 401–480, 160 games per map) | 79.4 | 61.2 | 66.9 | 82.5 | 60.3 | 70.1 |
+
+- Hard against `pre255:hard` (seeds 401–440, 400 games): 82.4 % (85.0 / 78.8 / 78.8 / 81.9 /
+  87.5; was 56.1 %, SCMP_013 37.5 %). Against easy (seeds 401–420): 93.2 % (was 88.0 %).
+- Cybran and Lattice mirrors against normal, all five maps, seeds 401–420: Cybran 25 → 52 %,
+  Lattice 40 → 54 %.
+- Nemesis against `pre255:nemesis` 77.8 %, Fortress against `pre255:fortress` 73.4 % (four maps,
+  seeds 401–420, 160 games each). Nemesis against hard 50.0 % (in `ai-tune eval` the two play
+  the same game; every map 50 %).
+- Stall probe (mirror games as in the first pass, SCMP_009 / 013 / 023 / 004, seeds 401–410,
+  80 armies): hard mass stall 21.6 %, energy 8.6 %, mass/s at 5 / 10 / 15 / 20 min 19.6 / 34.0 /
+  47.7 / 64.1, 7 lost at a full store per army (first pass 18.6 %, 6.8 %, 17.0 / 32.5 / 45.1 /
+  61.4); normal 4.6 %, 6.7 %, 19.0 / 35.0 / 49.0 / 68.3, 33 (5.9 %, 6.3 %, 17.8 / 31.8 / 42.2 /
+  62.2). Paired with `pre255:hard` (hard always army 0, 40 games, 34–5–1): hard 17.8 % / 7.3 %,
+  20.0 / 38.5 / 57.1 / 67.0; `pre255:hard` 72.9 % / 19.2 %, 15.9 / 40.5 / 68.4 / 80.2.
+- Matrix (`tests/ai-matrix/rules-47.txt` regenerated, SCMP_016, seeds 1–3, 96 games per pair):
+  hard against normal 56.2 % (normal had 61.5 %), Nemesis against hard 53.1 %, Nemesis against
+  normal 53.1 %, hard against Fortress 79.2 %, every level against easy 95.8–100 %. The matrix
+  seeds are 1–3 only; the pool above is the measure.
+- `ai-tune respond --seeds 1-4 --check`: 6 of 7 pass; navy still fails (15.2 against `navy:3`,
+  16.0 against `navy:0`), open point 2 as before.
+- Think time (SCMP_009 seed 1, 12 000 ticks, 8 armies, one thread, summed): hard 0.46 ms/tick
+  (`pre255:hard` 1.11), normal 0.12 (`pre255:normal` 0.19).
+
+**Exit for this pass.** Hard at least 60 % against normal on every map of the pool: **met**
+(SCMP_016 60.3 % and SCMP_013 61.2 % are close to the line). At least 50 % against
+`pre255:hard` overall with no map below 40 %: **met** (82.4 %, lowest 78.8 %). Nemesis against
+hard 50 %, Nemesis and Fortress against their pre-255 selves above 50 %: **met**. The field test
+passes unchanged. Stall shares stay far below the pre-255 74 % / 25 % (hard) and 40 % / 23 %
+(normal); mass income at 10 and 20 min is above the first pass's for both levels.
+
+**Still open.** Open points 1, 2 and 4 above as they were (income at 20 min is still below
+`pre255:hard` in paired games: 67 against 80 mass/s). The Cybran mirror is even now, not won.
+`fac_short`'s six-extractor floor and `STALL_TICKS` stay fixed (listed in
+`docs/balance/phase250_fixed_values.md`).
+
+*Tests (second pass).* `cargo fmt --check` and `cargo clippy --release -- -D warnings` clean.
+`cargo test --release --no-fail-fast`: 1712 passed, 3 failed, 26 ignored before the re-pin; the
+failures were `phase134_exit_nemesis_climbs…` and `phase135_guard_keeps_the_phase134_climb`
+(known, owner decisions) and the golden pins, re-pinned at rules 47 (`ai.hard_vs_normal_4242`,
+`ai.hard52_vs_normal_4242`; hard52 moves because its opponent normal changed; history line in
+`tests/golden-hashes.txt`), after which the golden test passes and
+`scripts/golden-rebaseline.sh --check` is clean. The field test now passes (2 gates, 8 units
+through them, by tick 7 350). `farust sim-run --ticks 10000 --hash` 35db8f2bd7a6faf2
+(unchanged). Perf gate against `f60a638b`: +0.1 % ticks/s, PASS. `tests/ai-bands.txt` not
+re-pinned.
 
 ### Phase 256 — A fortress that pays for its walls (in progress as Phase 206, second pass)
 - Phase 199 promised "massive defence", a creeping artillery line and big timed pushes.

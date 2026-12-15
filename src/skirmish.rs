@@ -1342,7 +1342,43 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      bombs fall one by one along the flight line; bomb weapons reach their drop distance;
 ///      bomber runs lead by the fall time and break off by reach plus a turn. Changes every
 ///      game in which a bomber drops a bomb.
-pub const RULES_VERSION: u32 = 44;
+/// 45 = Phase 206 scouting and reactions, Fortress second pass (AI only, no sim rule
+///      changed): from `normal` up (`intel` 1 / 2 / 3 for normal / hard and Nemesis / Fortress)
+///      the AI builds its faction's real land scouts and keeps land and air scouts out, with a
+///      production budget and replacement delays per level; land scouts and the extra air
+///      scouts work an interest list (enemy starts, seen enemy structures, stale radar blips,
+///      expansions) by staleness, weight and distance, avoid places scouts died at, known
+///      defences and flak, and explore the stalest cells when nothing is due; the first air
+///      scout keeps its rules-44 route; radar upgrades with income (and shields, Fortress only);
+///      anti-air answers seen enemy aircraft and TMD a seen launcher; the Fortress adds react
+///      slots (anti-air, shore torpedo defence and sonar, shields and artillery against
+///      artillery, TMD against launchers, point defence against experimentals) and gives a new
+///      firebase's guns their own build lane. Phase 206b turtles the Fortress (perimeter first,
+///      answers by scouted threat, no T1 artillery bonus once enemy defences are seen, endgame
+///      by scouting). Changes every game with one of those AIs.
+/// 46 = Phase 250 need model (AI only, no sim rule changed): normal, hard, Nemesis and the
+///      Fortress split their mass income across land, air, anti-air, static defence, siege,
+///      navy, economy and tech by need (enemy mass seen, fading; the returns of their own
+///      spending; the map; the income) instead of fixed shares, caps and income or minute
+///      gates; factory counts, unit choice and static wants follow the split; a seeded
+///      leaning per army; factories go up in order of how far each kind is below its want.
+///      Easy, the benchmarks, stand-ins, the adaptive floor and Legacy are unchanged.
+///      Changes every game with one of those AIs.
+/// 47 = Phase 255 economy under stall (AI only, no sim rule changed): normal, hard, Nemesis
+///      and the Fortress pause the projects that return least for their drain while the
+///      requests run short and resume them in reverse order; extractor upgrades start by
+///      payback (several at once when that pays), the power target follows the army's own
+///      requests, assisting engineers move to what brings the short resource forward.
+///      Changes every game with one of those AIs.
+/// 48 = Phase 251 air and land that follow the game (AI only, no sim rule changed): for
+///      normal, hard, Nemesis and the Fortress the air need grows while strike aircraft pay
+///      back (enemy mass killed per mass lost) and shrinks below break-even; strike aircraft
+///      are bought only while a wing would find a target that pays (expected return against
+///      the flak and fighters seen) and the class has paid back where land reaches the
+///      enemy; bombers or gunships by their own returns; land factories give way while air
+///      or navy leads or an experimental is built; air factory tiers follow the air budget.
+///      Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 48;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
