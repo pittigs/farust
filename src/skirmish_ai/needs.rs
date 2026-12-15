@@ -23,6 +23,13 @@
 //! `hard`, `normal`, `fortress`), not code; the profile knob `need` picks the set (0 = off,
 //! the rules-45 behaviour).
 //!
+//! Phase 258, approaches: the places where enemy units met the base or an extractor are
+//! remembered as fronts (fog-honest: contacts only; faded like mobile units seen), each with
+//! the enemy mass met there against the own mass standing there. Outgunned on an approach,
+//! the push waits for more strength, the anti-air and economy needs rise (weights), the
+//! defence need follows the enemy mass that keeps coming through it past the static defence
+//! standing there (weight), and an outweighed commander falls back instead of charging.
+//!
 //! Variation: each army draws a leaning per arm at its first think, and close choices are
 //! drawn by weighted chance, both from an RNG seeded by the match seed and the army (not the
 //! AI's main RNG, so the profiles with `need = 0` play bit-identically).
@@ -147,6 +154,11 @@ need_weights!(
     strike_deny_s = 0,
     strike_hit_moving = 1_000,
     strike_prior = 1,
+    def_front = 0,
+    aa_front = 0,
+    eco_front = 0,
+    push_hold = 0,
+    front_prior = 1,
 );
 
 impl Weights {
@@ -273,6 +285,54 @@ struct Seen {
     made: i64,
 }
 
+/// Phase 258: a place where enemy units met the army's base or one of its extractors (an
+/// approach that attacks actually came through), with the enemy mass met there (faded like
+/// mobile units seen) against the own mass standing there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Front {
+    /// Where the enemy stood (mass-weighted, latest sighting).
+    pub pos: (i64, i64),
+    /// What it threatened: the base start or the extractor.
+    pub guard: (i64, i64),
+    /// Enemy ground army and aircraft mass met there (faded), and the peak.
+    pub ground: i64,
+    pub air: i64,
+    pub peak: i64,
+    /// Own ground army and point defence mass, and own anti-air mass, standing there.
+    pub own: i64,
+    pub own_aa: i64,
+    pub last: u64,
+    /// Enemy ground mass that came through here over time (each unit once; faded like
+    /// structures seen), the own static defence standing here, and the units counted lately.
+    pub traffic: i64,
+    pub own_def: i64,
+    pub counted: Vec<UnitId>,
+}
+
+impl Front {
+    /// How far the enemy outguns the army here (permille), on the ground and in the air,
+    /// against `prior` mass of evidence.
+    pub fn outgunned(&self, prior: i64) -> (i64, i64) {
+        let p = prior.max(1);
+        (self.ground * 1_000 / (self.ground + self.own + p), self.air * 1_000 / (self.air + self.own_aa + p))
+    }
+
+    /// How far the enemy that keeps coming through here outweighs the static defence
+    /// standing here (permille), against `prior` mass of evidence.
+    pub fn traffic_press(&self, prior: i64) -> i64 {
+        self.traffic * 1_000 / (self.traffic + self.own_def + prior.max(1))
+    }
+}
+
+/// Phase 258: geometry of the fronts (not decisions): sightings this close merge into one
+/// front, an extractor this close is what a sighting threatens, own units this far past the
+/// line between the guard and the front stand there.
+const FRONT_MERGE: i64 = 30 * SCALE;
+/// Units remembered per front so each counts once toward its traffic (bookkeeping).
+const FRONT_COUNTED: usize = 256;
+const FRONT_MEX: i64 = 25 * SCALE;
+const FRONT_OWN: i64 = 20 * SCALE;
+
 /// Mass by arm (whole mass).
 pub type ArmMass = [i64; ARMS];
 
@@ -378,6 +438,15 @@ pub(super) struct Needs {
     /// Measured output of each factory type the army has or can build (`fac_rate`; the
     /// catalog is fixed, so it is computed once per type).
     rates: BTreeMap<String, i64>,
+    /// Phase 258: the approaches attacks came through.
+    pub fronts: Vec<Front>,
+    /// Phase 258: how far the enemy outguns the army on its worst approach (permille), on
+    /// the ground and in the air.
+    pub front_press: i64,
+    pub front_air: i64,
+    /// Phase 258: how far the enemy that keeps coming through an approach outweighs the
+    /// static defence there, on the worst approach (permille).
+    pub front_def: i64,
 }
 
 impl Needs {
@@ -735,6 +804,9 @@ impl Smart {
         let sea = self.naval_reach(v);
         let (far, contested) = self.map_terms(v);
 
+        // --- Phase 258: approaches ---
+        let (press, air_press) = if self.fronts_on() { self.front_update(v, dt) } else { (0, 0) };
+
         // --- needs ---
         let e_tot: i64 = ARMY.iter().map(|&a| seen[a]).sum::<i64>() + wt.prior_mass.max(1);
         let frac = |m: i64| m * 1_000 / e_tot;
@@ -786,6 +858,13 @@ impl Smart {
         // Navy: only with a sea lane.
         need[NAVY] = if sea { wt.base_navy + wt.navy_vs_navy * frac(seen[NAVY]) / 1_000 } else { 0 };
         need[ECO] = wt.base_eco + wt.eco_free * self.free_mex_frac(v) / 1_000;
+        // Phase 258: static defence where the enemy keeps coming through an approach past
+        // the defence standing there (it pays back over the attacks that repeat), anti-air
+        // against the aircraft met there, the economy while outgunned at home; nothing while
+        // no attack came.
+        need[DEF] += wt.def_front * self.needs.front_def / 1_000;
+        need[AA] += wt.aa_front * air_press / 1_000;
+        need[ECO] += wt.eco_front * press / 1_000;
         need[TECH] = wt.base_tech;
         for a in 0..ARMS {
             need[a] = need[a].max(0) * n_lean(&self.needs, a) / 1_000;
@@ -808,6 +887,8 @@ impl Smart {
         }
         let n = &mut self.needs;
         n.need = need;
+        n.front_press = press;
+        n.front_air = air_press;
         n.outnumbered = outnumbered;
         n.land_reach = land_reach;
         let tot: i64 = need.iter().sum::<i64>().max(1);
@@ -817,6 +898,190 @@ impl Smart {
         // Shields: the part of the defence arm that answers artillery and aircraft.
         n.shield_part =
             ((wt.shield_vs_siege * frac(seen[SIEGE]) + wt.shield_vs_air * frac(strike)) / 1_000).clamp(0, 1_000);
+    }
+
+    /// Phase 258: the approach model is on (need model on, not a pre-258 contestant).
+    pub(super) fn fronts_on(&self) -> bool {
+        self.needs.on && !self.pre251 && !self.pre255 && !self.pre258
+    }
+
+    /// Phase 258: updates the fronts from the enemy units in sight at the base (within
+    /// `DEFEND_RADIUS` of the start) or at an own extractor, fades them like mobile units
+    /// seen, measures the own mass standing at each, and returns how far the enemy outguns
+    /// the army on its worst approach (ground, air; permille). Fog-honest: only contacts.
+    fn front_update(&mut self, v: &View, dt: u64) -> (i64, i64) {
+        let w = v.w;
+        let cat = w.catalog();
+        let me = self.army;
+        let wt = self.needs.w;
+        let tick = v.tick;
+        let hl = wt.fade_mobile_s.max(1) as u64 * TICK_HZ;
+        let mexes: Vec<(i64, i64)> = w
+            .units()
+            .filter(|u| u.army == me && u.alive && u.role == Role::Extractor)
+            .map(|u| (u.pos.x, u.pos.y))
+            .collect();
+        let pd_tier = cat.get(&v.f.point_defense).map_or(1, |t| i64::from(t.tier));
+        let fronts = &mut self.needs.fronts;
+        let hl_s = wt.fade_struct_s.max(1) as u64 * TICK_HZ;
+        for f in fronts.iter_mut() {
+            f.ground = decay_i64(f.ground, dt, hl);
+            f.air = decay_i64(f.air, dt, hl);
+            f.traffic = decay_i64(f.traffic, dt, hl_s);
+        }
+        // This think's sightings per front: (ground, air, x * mass, y * mass).
+        let mut acc: Vec<(i64, i64, i128, i128)> = vec![(0, 0, 0, 0); fronts.len()];
+        for c in &v.contacts {
+            if c.structure || matches!(c.role, Role::Engineer) {
+                continue;
+            }
+            let armed = if c.air { c.power.surface > 0 } else { c.power.surface > 0 || c.role == Role::Commander };
+            if !armed {
+                continue;
+            }
+            let Some(t) = w.unit(c.id).and_then(|u| cat.get(&u.type_id)) else { continue };
+            let mass = t.cost_mass / SCALE;
+            let guard = if d2(c.pos, v.start) <= sq(DEFEND_RADIUS) {
+                v.start
+            } else if let Some(m) =
+                mexes.iter().copied().filter(|m| d2(c.pos, *m) <= sq(FRONT_MEX)).min_by_key(|m| d2(c.pos, *m))
+            {
+                m
+            } else {
+                continue;
+            };
+            let i = match fronts.iter().position(|f| f.guard == guard && d2(f.pos, c.pos) <= sq(FRONT_MERGE)) {
+                Some(i) => i,
+                None => {
+                    fronts.push(Front {
+                        pos: c.pos,
+                        guard,
+                        ground: 0,
+                        air: 0,
+                        peak: 0,
+                        own: 0,
+                        own_aa: 0,
+                        last: tick,
+                        traffic: 0,
+                        own_def: 0,
+                        counted: Vec::new(),
+                    });
+                    acc.push((0, 0, 0, 0));
+                    fronts.len() - 1
+                }
+            };
+            let a = &mut acc[i];
+            if c.air {
+                a.1 += mass;
+            } else {
+                a.0 += mass;
+                let f = &mut fronts[i];
+                if !f.counted.contains(&c.id) {
+                    // Counted by how well the point defence the army builds matches it: in
+                    // full up to its tier, by the square of the tier ratio above (a tier-1
+                    // tower does not stop tier-3 tanks; it does stop a tier-1 rush).
+                    let (pt, ut) = (pd_tier.max(1), i64::from(c.tier.max(1)));
+                    f.traffic += if ut <= pt { mass } else { mass * pt * pt / (ut * ut) };
+                    f.counted.push(c.id);
+                    if f.counted.len() > FRONT_COUNTED {
+                        f.counted.remove(0);
+                    }
+                }
+            }
+            a.2 += c.pos.0 as i128 * mass as i128;
+            a.3 += c.pos.1 as i128 * mass as i128;
+        }
+        for (f, a) in fronts.iter_mut().zip(&acc) {
+            let m = (a.0 + a.1) as i128;
+            if m > 0 {
+                f.pos = ((a.2 / m) as i64, (a.3 / m) as i64);
+                f.last = tick;
+            }
+            f.ground = f.ground.max(a.0);
+            f.air = f.air.max(a.1);
+            f.peak = f.peak.max(f.ground + f.air);
+        }
+        // Forgotten once faded to a twentieth of the most met there (and of the traffic).
+        fronts.retain(|f| f.peak > 0 && ((f.ground + f.air) * 20 >= f.peak || f.traffic * 20 >= f.peak));
+        // Own mass standing at each front: ground army and defences (ground), anti-air.
+        for f in fronts.iter_mut() {
+            f.own = 0;
+            f.own_aa = 0;
+            f.own_def = 0;
+        }
+        if !fronts.is_empty() {
+            for u in w.units().filter(|u| u.army == me && u.alive && u.drone_of.is_none()) {
+                if matches!(u.role, Role::Engineer | Role::Commander) {
+                    continue;
+                }
+                let Some(t) = cat.get(&u.type_id) else { continue };
+                if !army_unit(t) {
+                    continue;
+                }
+                let aa_only = fortress_mix::only_aa(t);
+                if u.domain == NavDomain::Air && !aa_only {
+                    continue;
+                }
+                let mass = t.cost_mass / SCALE;
+                let p = (u.pos.x, u.pos.y);
+                for f in fronts.iter_mut() {
+                    let mid = ((f.guard.0 + f.pos.0) / 2, (f.guard.1 + f.pos.1) / 2);
+                    let r = dist(f.guard, f.pos) / 2 + FRONT_OWN;
+                    if d2(p, mid) <= sq(r) {
+                        if aa_only {
+                            f.own_aa += mass;
+                        } else {
+                            f.own += mass;
+                            if u.role.is_structure() {
+                                f.own_def += mass;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let prior = wt.front_prior;
+        self.needs.front_def = fronts.iter().map(|f| f.traffic_press(prior)).max().unwrap_or(0);
+        fronts.iter().map(|f| f.outgunned(prior)).fold((0, 0), |a, o| (a.0.max(o.0), a.1.max(o.1)))
+    }
+
+    /// Phase 258: where an overmatched commander at `ap` falls back to from the intruder at
+    /// `ip`: of the army's centre (`army`), the rally point, the start, the own point
+    /// defences and the point straight away from the intruder, the one where the own
+    /// strength most outweighs the enemy's (the threat map), not on the intruder.
+    pub(super) fn acu_refuge(&self, v: &View, ap: (i64, i64), ip: (i64, i64), army: (i64, i64)) -> (i64, i64) {
+        let tm = self.tm();
+        let away = clamp_map(v.w, toward(ap, (2 * ap.0 - ip.0, 2 * ap.1 - ip.1), 40 * SCALE));
+        let mut cands = vec![army, v.gather, v.start, away];
+        cands.extend(
+            v.w.units()
+                .filter(|u| u.army == self.army && u.alive && u.role == Role::PointDefense)
+                .map(|u| (u.pos.x, u.pos.y)),
+        );
+        let r = FRONT_OWN;
+        cands
+            .into_iter()
+            .filter(|c| d2(*c, ip) > sq(FRONT_MERGE))
+            .map(|c| (tm.sum(&tm.ally, c, r) - tm.surface_threat(c, r), std::cmp::Reverse(d2(c, ap)), c))
+            .max()
+            .map_or(army, |x| x.2)
+    }
+
+    /// Phase 258: the enemy around the intruder at `ip` outweighs the own strength there
+    /// with the commander `acu` added (threat map; `FRONT_MERGE` around it).
+    pub(super) fn acu_outweighed(&self, ip: (i64, i64), acu: &Unit) -> bool {
+        let tm = self.tm();
+        let own = tm.sum(&tm.ally, ip, FRONT_MERGE) + i64::from(ai_threat::unit_power(acu).surface);
+        tm.surface_threat(ip, FRONT_MERGE) > own
+    }
+
+    /// Phase 258: the push's strength need against its target, times this (permille): more
+    /// while an approach at home is outgunned.
+    pub(super) fn push_hold(&self) -> i64 {
+        if !self.fronts_on() {
+            return 1_000;
+        }
+        1_000 + self.needs.w.push_hold * self.needs.front_press / 1_000
     }
 
     /// Phase 251: recent return of the strike aircraft (permille): enemy mass they killed
@@ -1079,6 +1344,37 @@ fn n_lean(n: &Needs, a: usize) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn front(ground: i64, own: i64, traffic: i64, own_def: i64) -> Front {
+        Front {
+            pos: (60 * SCALE, 0),
+            guard: (0, 0),
+            ground,
+            air: 0,
+            peak: ground,
+            own,
+            own_aa: 0,
+            last: 0,
+            traffic,
+            own_def,
+            counted: Vec::new(),
+        }
+    }
+
+    /// Phase 258: an approach is outgunned by the enemy mass met there against the own mass
+    /// standing there (with a prior), keeps asking for static defence while the enemy keeps
+    /// coming past the defence standing there.
+    #[test]
+    fn fronts_weigh_the_enemy_met_against_what_stands_there() {
+        let prior = 300;
+        assert_eq!(front(0, 500, 0, 0).outgunned(prior).0, 0, "nothing met: not outgunned");
+        let weak = front(1_000, 200, 0, 0).outgunned(prior).0;
+        let held = front(1_000, 2_000, 0, 0).outgunned(prior).0;
+        assert!(weak > 500 && held < 400, "{weak} {held}");
+        let open = front(0, 0, 2_000, 0).traffic_press(prior);
+        let walled = front(0, 0, 2_000, 4_000).traffic_press(prior);
+        assert!(open > 800 && walled < 400, "{open} {walled}");
+    }
 
     #[test]
     fn shipped_weights_parse_and_sets_differ() {

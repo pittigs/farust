@@ -106,6 +106,22 @@ strike_deny_s = 60
 strike_hit_moving = 690
 # evidence (mass) the strike aircraft's return starts from, at break-even
 strike_prior = 1500
+# --- Phase 258: defence where the attacks come from ---
+# An approach (front) is a place where enemy units met the base or an extractor. Outgunned
+# there (enemy mass met against the own mass standing there, against front_prior of
+# evidence) raises the anti-air need (aircraft met) and the economy need, and the push waits
+# for push_hold permille more strength per fully outgunned. The defence need follows the
+# enemy mass that keeps coming through an approach (each unit once, faded like structures
+# seen, counted by how well the point defence matches its tier) past the static defence
+# standing there. Every positive def_front measured cost strength against pre258:hard
+# (def_front 150: 41.2 %, 200 games) and rush survival; push_hold 500 moved nothing beyond
+# the noise and changed the game paths three regression tests pin. All ship at 0: the
+# mechanism is data, the owner decides (sign-off p258-defence-weight).
+def_front = 0
+aa_front = 0
+eco_front = 0
+push_hold = 0
+front_prior = 300
 
 [normal]
 base_air = 100
