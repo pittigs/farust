@@ -832,6 +832,12 @@ pub fn draw_ping_wheel(d: &mut Draw, session: &PlaySession) {
     d.text(cx - hw * 0.5, cy + r1 + 10.0, 9.5, false, &hint, hw + 2.0, [0.8, 0.84, 0.9, 0.95]);
 }
 
+/// SEB-57: a map marker's text label — the placing player's name, resolved live from
+/// the world (markers travel as name-less `#PING K` lines, so there is nothing to store).
+pub fn marker_label(world: &crate::skirmish::Skirmish, p: &crate::chat::Ping) -> Option<String> {
+    p.from.map(|a| crate::net::army_label(world, a))
+}
+
 /// Map markers on the minimap (diamonds in the marker colour, owner-coloured core).
 pub fn draw_minimap_markers(d: &mut Draw, session: &PlaySession, mm: [f32; 4], map_wh: (f32, f32)) {
     let now = std::time::Instant::now();
@@ -846,5 +852,35 @@ pub fn draw_minimap_markers(d: &mut Draw, session: &PlaySession, mm: [f32; 4], m
         d.line((ux - 6.0, uy), (ux, uy - 6.0), 1.6, c);
         let own = p.from.map(|a| army_rgb(&session.world, a)).unwrap_or([1.0, 1.0, 1.0]);
         d.fg([ux - 2.0, uy - 2.0, 4.0, 4.0], [own[0], own[1], own[2], 1.0]);
+        // SEB-57: the placing player's name right of the diamond (left of it when the
+        // minimap ends there), so every marker says who placed it.
+        if let Some(label) = marker_label(&session.world, p) {
+            let lw = d.measure(&label, 9.0, false);
+            let tx = if ux + 8.0 + lw > mm[0] + mm[2] - 2.0 { ux - 8.0 - lw } else { ux + 8.0 };
+            d.text(tx, uy - 5.0, 9.0, false, &label, lw + 2.0, [1.0, 1.0, 1.0, 0.95]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SEB-57: the marker label is the placing player's army name (live lookup, so no
+    /// wire change); nameless markers draw no label.
+    #[test]
+    fn marker_label_shows_the_placing_player() {
+        let w = crate::skirmish::tests::test_world(3);
+        let ping = |from| crate::chat::Ping {
+            from,
+            kind: crate::chat::PingKind::Marker,
+            x: 0,
+            z: 0,
+            at: std::time::Instant::now(),
+        };
+        assert_eq!(marker_label(&w, &ping(Some(0))), Some("A".to_string()));
+        assert_eq!(marker_label(&w, &ping(Some(1))), Some("B".to_string()));
+        assert_eq!(marker_label(&w, &ping(Some(9))), Some("ARMY 9".to_string()));
+        assert_eq!(marker_label(&w, &ping(None)), None);
     }
 }

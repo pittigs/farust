@@ -3372,7 +3372,7 @@ impl fmt::Debug for NetHandle {
     }
 }
 
-fn army_label(world: &Skirmish, army: ArmyId) -> String {
+pub(crate) fn army_label(world: &Skirmish, army: ArmyId) -> String {
     world.army(army).map(|a| a.name.clone()).unwrap_or_else(|| format!("ARMY {army}"))
 }
 
