@@ -1384,7 +1384,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      there (the defence, anti-air, economy and push-hold weights on them ship at 0); a
 ///      commander the enemy outweighs no longer charges an intruder, and a hurt one falls
 ///      back to where its own side is stronger. Changes every game with one of those AIs.
-pub const RULES_VERSION: u32 = 49;
+/// 50 = SEB-3 flak bursts are air-only: the blast of a splash shell fired at an air target
+///      (T2 flak and every other area weapon while it shoots at aircraft; nukes excepted)
+///      damages only air units, never surface units or structures under the burst. Changes
+///      every game in which such a shell bursts within reach of an enemy surface unit.
+pub const RULES_VERSION: u32 = 50;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -6114,6 +6118,28 @@ impl Skirmish {
         if let Some(p) = self.projectiles.get_mut(&id) {
             p.outer = (500 * SCALE, 40 * SCALE);
         }
+        id
+    }
+
+    /// Tests: spawn a flak-style area shell bursting over `at` (`air` = burst
+    /// aimed at an air target, else a ground burst). Starts 10 m off so it
+    /// flies several ticks and trackers observe it in flight before it lands.
+    /// Never used by normal play.
+    #[cfg(test)]
+    pub(crate) fn test_spawn_shell(&mut self, army: ArmyId, at: (i64, i64), air: bool) -> u32 {
+        let id = self.next_projectile_id;
+        self.spawn_projectile_full(
+            army,
+            Vec2 { x: at.0 + 10 * SCALE, y: at.1 },
+            Vec2 { x: at.0, y: at.1 },
+            SCALE,
+            50 * SCALE,
+            3 * SCALE,
+            false,
+            false,
+            false,
+            air,
+        );
         id
     }
 
@@ -14340,11 +14366,11 @@ impl Skirmish {
                 });
                 cand.sort_unstable();
                 for &uid in &cand {
-                    let Some((t_army, tx, ty, tr, t_alt)) = self
+                    let Some((t_army, tx, ty, tr, t_alt, t_air)) = self
                         .units
                         .get(&uid)
                         .filter(|t| t.alive)
-                        .map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude))
+                        .map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude, t.domain == NavDomain::Air))
                     else {
                         continue;
                     };
@@ -14352,6 +14378,11 @@ impl Skirmish {
                         continue;
                     }
                     if t_alt > 4 * SCALE && !p.target_air && !p.is_nuke {
+                        continue;
+                    }
+                    // AA flak bursts are air-only: a shell aimed at an air target
+                    // never damages surface units in its blast (SEB-3).
+                    if p.target_air && !p.is_nuke && !t_air {
                         continue;
                     }
                     let reach = (r + tr) as i128;
@@ -15954,6 +15985,55 @@ pub(crate) mod tests {
             hits[i] = w.unit(runner).map_or(i64::MAX, |u| u.max_hp - u.hp);
         }
         assert!(hits[0] > hits[1], "leading lands more damage ({} vs {})", hits[0], hits[1]);
+    }
+
+    #[test]
+    fn aa_flak_bursts_hit_air_only_never_the_ground() {
+        // SEB-3: a T2-style flak shell (AA splash) bursts over its air target. The
+        // blast damages the air unit but never surface units underneath it.
+        let mut cat = test_catalog();
+        // Hovering (non-winged) target: winged fighters never hold still, even
+        // without orders, which would make burst coverage non-deterministic.
+        let bair = cat.types.get_mut("BAIR").unwrap();
+        bair.motion.winged = false;
+        bair.motion.min_speed_per_tick = 0;
+        let mut flak = ty("RAA", Role::AntiAir, 800, 0, 50, 48);
+        flak.weapons[0].beam = false;
+        flak.weapons[0].splash_radius = 3 * SCALE;
+        flak.weapons[0].muzzle_velocity = 5 * SCALE;
+        cat.types.insert("RAA".into(), flak);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+            ],
+            99,
+        )
+        .unwrap();
+        let gun = w.spawn_unit(0, "RAA", (60 * SCALE, 50 * SCALE)).unwrap();
+        let air = w.spawn_unit(1, "BAIR", (100 * SCALE, 50 * SCALE)).unwrap();
+        let tank = w.spawn_unit(1, "BT", (100 * SCALE, 50 * SCALE)).unwrap();
+        w.rebuild_spatial();
+        w.issue(0, Command::Attack { units: vec![gun], target: air, queue: false });
+        for _ in 0..300 {
+            w.step();
+            if w.unit(air).is_none_or(|u| u.hp < u.max_hp) {
+                break;
+            }
+        }
+        assert!(w.shots_fired() > 0, "flak fired at the air unit");
+        assert!(w.unit(air).is_none_or(|u| u.hp < u.max_hp), "air target takes flak damage");
+        // The burst covered the tank: the air target held overhead the whole time.
+        if let Some(a) = w.unit(air) {
+            let d2 = dist_sq((a.pos.x, a.pos.y), (100 * SCALE, 50 * SCALE));
+            assert!(d2 <= (4 * SCALE as i128) * (4 * SCALE as i128), "air held overhead (d2={d2})");
+        }
+        let t = w.unit(tank).unwrap();
+        assert_eq!(t.hp, t.max_hp, "ground unit under an AA burst is untouched");
     }
 
     #[test]

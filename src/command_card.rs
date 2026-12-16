@@ -1143,6 +1143,8 @@ pub fn fallback_icon(t: &crate::skirmish::UnitType) -> FallbackIcon {
         crate::strategic_icons::Glyph::Shield => ("SH", [0.50, 0.65, 1.0, 1.0]),
         crate::strategic_icons::Glyph::Transport => ("TR", [0.75, 0.75, 0.80, 1.0]),
         crate::strategic_icons::Glyph::Missile => ("MS", [0.95, 0.55, 0.30, 1.0]),
+        // SEB-2: anti-air reads "AA" (sky) instead of falling into "DF".
+        crate::strategic_icons::Glyph::AntiAir => ("AA", [0.55, 0.80, 1.00, 1.0]),
         _ => ("DF", [0.90, 0.60, 0.35, 1.0]),
     };
     FallbackIcon { monogram, tier: spec.tier, tint }
@@ -3823,5 +3825,22 @@ mod tests {
         let m2 = s.card_model();
         assert_eq!(ids(&m2.items), vec!["RRAD2"]);
         assert_eq!(m2.tab_counts[2], 0);
+    }
+
+    #[test]
+    fn aa_fallback_icon_reads_aa_with_tier_pips() {
+        // SEB-2: anti-air units (every T2 flak unit) get an "AA" tile instead of
+        // falling into "DF", and the tech tier flows through to the pips.
+        use crate::skirmish::Role;
+        use crate::skirmish::tests::ty;
+        let aa = ty("RAA", Role::AntiAir, 800, 0, 50, 48);
+        assert_eq!(fallback_icon(&aa).monogram, "AA");
+        assert_eq!(fallback_icon(&aa).tier, 1);
+        let mut aa2 = ty("RAA2", Role::AntiAir, 800, 0, 50, 48);
+        aa2.tier = 2;
+        let fb2 = fallback_icon(&aa2);
+        assert_eq!((fb2.monogram, fb2.tier), ("AA", 2), "T2 flak reads T2");
+        let pd = ty("RPD", Role::PointDefense, 600, 0, 50, 26);
+        assert_eq!(fallback_icon(&pd).monogram, "DF", "point defence unchanged");
     }
 }

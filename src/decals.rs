@@ -298,10 +298,11 @@ impl DecalTracker {
             changed = true;
         }
 
-        // Scorch where splash shells vanished.
+        // Scorch where splash shells vanished. AA flak bursts detonate in the
+        // air and never mark the ground (SEB-3).
         let now: BTreeMap<u32, (f32, f32, f32)> = w
             .projectiles()
-            .filter(|p| p.splash_radius > 0 && !(staged && p.is_nuke))
+            .filter(|p| p.splash_radius > 0 && !p.target_air && !(staged && p.is_nuke))
             .map(|p| (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.splash_radius as f32 / s)))
             .collect();
         let landed: Vec<(u32, (f32, f32, f32))> =
@@ -422,6 +423,29 @@ mod tests {
         }
         assert_eq!(t.marks[SCORCH].len(), BUDGET[SCORCH], "oldest marks are recycled");
         assert_eq!(t.marks[SCORCH][0].x, 50.0);
+    }
+
+    #[test]
+    fn aa_flak_bursts_leave_no_ground_scorch() {
+        // SEB-3: a flak burst detonates in the air and marks no ground; a ground
+        // burst at the same spot still scorches (positive control).
+        let mut w = crate::skirmish::tests::test_world(5);
+        let mut t = DecalTracker::default();
+        t.observe(&w);
+        let at = (100 * crate::sim::SCALE, 50 * crate::sim::SCALE);
+        w.test_spawn_shell(0, at, true);
+        for _ in 0..14 {
+            w.step();
+            t.observe(&w);
+        }
+        assert!(w.projectiles().next().is_none(), "AA shell landed");
+        assert!(t.marks[SCORCH].is_empty(), "airbursts scorch no ground");
+        w.test_spawn_shell(0, at, false);
+        for _ in 0..14 {
+            w.step();
+            t.observe(&w);
+        }
+        assert!(!t.marks[SCORCH].is_empty(), "ground bursts still scorch");
     }
 
     #[test]

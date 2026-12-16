@@ -21493,3 +21493,31 @@ Servers were started only on `127.0.0.1:15176` (new) and `127.0.0.1:15178`
 - Pointing `play.frontierrift.eu` at the public server and any redeploy are
   the owner's outward steps (Phase 278); the signoff rows are open.
 - IPv6 announcement (the other half of threat-model finding 13) is unchanged.
+
+## Fix SEB-3 / SEB-2 — flak bursts are air-only, anti-air reads as anti-air (done 2026-12-16; rules 50, no protocol change)
+
+**The bug (SEB-3).** T2 flak fires real splash shells at aircraft (T1 anti-air is hitscan
+with no damage radius). When such a shell burst, the sim damaged every enemy unit in the
+blast, surface units and structures under the aircraft included, and the decal tracker
+stamped a ground scorch for the airburst.
+
+**The rule (rules 50).** The blast of a splash shell fired at an air target damages only
+air units (`NavDomain::Air`); nukes are excepted. This mirrors the existing rule that a
+ground shell skips airborne units. It applies to every area weapon while it shoots at an
+aircraft, not only to flak. AA shells are also left out of ground-scorch tracking
+(`decals.rs`, render only).
+
+**The interface (SEB-2, UI only).** Anti-air units without their own icon show an `AA`
+fallback tile with tier pips instead of `DF`; the range ring of a unit that can only fire
+at air is sky blue (`controls::weapon_ring_color`), every other ring is unchanged.
+
+**Golden hashes.** No pin moved, rules line 49 -> 50: `sim.selftest_10k` 35db8f2bd7a6faf2,
+`ai.hard52_vs_normal_4242` fa842a497dbf766b, `ai.hard_vs_normal_4242` b4758fb1c94397fa.
+Legacy entry for rules 49: `923e4919`. Balance samples re-based to rules 50.
+
+**Tests.** `aa_flak_bursts_hit_air_only_never_the_ground` (fails before the fix: the tank
+takes 50 splash damage), `aa_flak_bursts_leave_no_ground_scorch`,
+`aa_fallback_icon_reads_aa_with_tier_pips`, `weapon_ring_color_marks_aa_only_coverage_blue`.
+
+**Open.** T2 units still share T1 meshes, clips and icons (signoff checklist); own T2 art
+needs an art batch and the owner's visual sign-off.

@@ -8,7 +8,18 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v49 — current (protocol v35, replay header v11, save v3, settings schema 21)
+### rules v50 — current (protocol v35, replay header v11, save v3, settings schema 21)
+
+- **Fix: flak no longer damages the ground** (SEB-3; rules bump; replays of rules 49 play in
+  the archived build `923e491`). The blast of an area shell fired at an aircraft (T2 flak,
+  and any other splash weapon while it shoots at air; nukes excepted) damages only air
+  units. Before, it also hit every enemy surface unit and structure under the burst and
+  left a scorch mark on the terrain. Airbursts leave no ground scorch now.
+- **Anti-air reads as anti-air** (SEB-2; UI only). Anti-air units without their own icon
+  show an `AA` tile with their tier pips instead of `DF`, and the range ring of a unit that
+  can only shoot at air is sky blue instead of the red of ground fire.
+
+### rules v49 (protocol v35, replay header v11, save v3, settings schema 21)
 
 - **Phase 267: one notification system** (UI only; no rules change). Asks, gifts received,
   ally under attack, commander in danger, build done and network state now arrive through

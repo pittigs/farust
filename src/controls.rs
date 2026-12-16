@@ -2234,6 +2234,13 @@ fn append_layer_overlays(
     }
 }
 
+/// SEB-2: weapon range ring colour. Anti-air-only coverage reads sky-blue so
+/// it is never mistaken for ground-fire coverage; every other unit keeps the
+/// established red. `alpha` stays with the caller (overlay vs selection).
+pub fn weapon_ring_color(can_aa: bool, can_surface: bool, alpha: f32) -> [f32; 4] {
+    if can_aa && !can_surface { [0.35, 0.75, 1.00, alpha] } else { [1.0, 0.30, 0.22, alpha] }
+}
+
 /// Appends all Phase 13 world overlays to the dynamic mesh.
 pub fn append_ui_overlays(
     session: &PlaySession,
@@ -2259,7 +2266,8 @@ pub fn append_ui_overlays(
         for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && u.army == session.human_army) {
             if u.max_range > 0 && !session.selected.contains(&u.id) {
                 let c = interp.unit_visual_xz(u);
-                terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w * 0.8, [1.0, 0.30, 0.22, 0.16]);
+                let col = weapon_ring_color(u.can_fire_aa, u.can_fire_surface, 0.16);
+                terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w * 0.8, col);
             }
         }
     }
@@ -2275,7 +2283,8 @@ pub fn append_ui_overlays(
         }
         let c = interp.unit_visual_xz(u);
         if u.max_range > 0 {
-            terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w, [1.0, 0.30, 0.22, 0.28]);
+            let col = weapon_ring_color(u.can_fire_aa, u.can_fire_surface, 0.28);
+            terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w, col);
         }
         if u.vision_radius > 0 {
             terrain_ring(verts, indices, scmap, c, u.vision_radius as f32 / scale, w * 0.8, [0.55, 0.75, 1.0, 0.22]);
@@ -3006,5 +3015,16 @@ mod tests {
         assert_eq!(ring_links.len(), 4);
         assert!(ring_sum.contains("+50%"), "ring preview over mex shows +50% M output: {ring_sum}");
         let _ = mex;
+    }
+
+    #[test]
+    fn weapon_ring_color_marks_aa_only_coverage_blue() {
+        // SEB-2: AA-only coverage (every T2 flak unit) reads sky-blue, never the
+        // ground-fire red; every other combination keeps the established red.
+        assert_eq!(weapon_ring_color(true, false, 0.28), [0.35, 0.75, 1.00, 0.28]);
+        assert_eq!(weapon_ring_color(true, false, 0.16), [0.35, 0.75, 1.00, 0.16]);
+        assert_eq!(weapon_ring_color(false, true, 0.28), [1.0, 0.30, 0.22, 0.28]);
+        assert_eq!(weapon_ring_color(true, true, 0.28), [1.0, 0.30, 0.22, 0.28]);
+        assert_eq!(weapon_ring_color(false, false, 0.28), [1.0, 0.30, 0.22, 0.28]);
     }
 }
