@@ -857,6 +857,10 @@ impl RelayNode {
                 }
                 match listener.accept() {
                     Ok((stream, peer)) => {
+                        // SEB-23: accepted sockets inherit the listener's non-blocking mode on
+                        // macOS and Windows (Linux resets it), which broke every blocking read
+                        // below with instant WouldBlock; the splice needs blocking sockets.
+                        let _ = stream.set_nonblocking(false);
                         if sh.stats.open_connections.load(Ordering::Relaxed) >= sh.max_connections() {
                             sh.stats.connections_refused.fetch_add(1, Ordering::Relaxed);
                             let _ = stream.shutdown(Shutdown::Both);

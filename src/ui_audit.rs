@@ -70,9 +70,15 @@ fn catalogue_values() -> &'static HashSet<String> {
 }
 
 /// Phase 176: challenge titles (content that may equal a UI word, like `Overcharge`).
+/// SEB-23: achievement names too (the `Online` achievement collided with `ui.hub.online`
+/// and was misreported as untranslated UI instead of untranslated content).
 fn content_titles() -> &'static HashSet<String> {
     static V: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
-    V.get_or_init(|| crate::challenge::builtin().iter().map(|c| c.title().to_string()).collect())
+    V.get_or_init(|| {
+        let mut v: HashSet<String> = crate::challenge::builtin().iter().map(|c| c.title().to_string()).collect();
+        v.extend(crate::achievements::definitions().iter().map(|d| d.name.clone()));
+        v
+    })
 }
 
 /// Smallest side of a clickable target, logical px.
@@ -310,7 +316,7 @@ fn is_data(s: &str, data: &[String]) -> bool {
 
 /// Names and abbreviations every language shows as they are: the experimental tier label
 /// (like T1–T3), actions per minute, and the interface font's name.
-const KEPT_EVERYWHERE: [&str; 3] = ["APM", "EXP", "NOTO SANS"];
+const KEPT_EVERYWHERE: [&str; 3] = ["APM", "EXP", "Noto Sans"];
 
 /// Latin-script languages whose translators may keep an English word on purpose.
 fn latin(lang: &str) -> bool {
@@ -318,6 +324,10 @@ fn latin(lang: &str) -> bool {
 }
 
 /// English strings a Latin language's table deliberately keeps (key present, same text).
+/// SEB-23: the upper- and lower-case forms are kept too. Some UI upper-cases a kept word
+/// when it draws it (the fr hotkey overlay header `INTERFACE` from the deliberately-kept
+/// `key.group_name.ui` = `Interface`), and the sentence-cased tables no longer carry the
+/// old capitals that used to excuse it.
 fn deliberate_same(lang: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     if !latin(lang) {
@@ -327,6 +337,8 @@ fn deliberate_same(lang: &str) -> HashSet<String> {
         for (k, v) in &us.entries {
             if crate::loc::tr_lang(lang, k, "\u{1}") == *v {
                 out.insert(v.clone());
+                out.insert(v.to_uppercase());
+                out.insert(v.to_lowercase());
             }
         }
     }
@@ -1958,6 +1970,18 @@ mod tests {
         assert!(kept_on_purpose("START, Team 2", &same) && !kept_on_purpose("START, Teams 3x", &same));
         assert!(glob_match("{a} of {b} left", "3 of 9 left") && !glob_match("{a} of {b} left", "3 or 9 left"));
         assert_eq!(content_letters("Ctrl+Shift+T1 km XXXX-XXXX"), 0);
+    }
+
+    #[test]
+    fn deliberate_keeps_cover_case_and_achievement_names_are_content() {
+        // SEB-23: fr deliberately keeps `key.group_name.ui` = `Interface`; the hotkey
+        // overlay draws it upper-cased, which must stay excused. The `Online`
+        // achievement collides with `ui.hub.online` and must count as content.
+        let same = deliberate_same("fr");
+        assert!(same.contains("Interface"));
+        assert!(kept_on_purpose("INTERFACE", &same));
+        assert!(content_titles().contains("Online"));
+        assert!(!deliberate_same("ru").contains("INTERFACE"), "non-Latin tables keep no excuse set");
     }
 
     #[test]

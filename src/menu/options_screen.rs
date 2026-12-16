@@ -1272,8 +1272,8 @@ impl MenuState {
                         settings::HudFinish::Clean => tr("ui.opt.finish_clean", "CLEAN"),
                     },
                     OptRow::UiFont => match d.ui_font {
-                        settings::UiFont::Noto => tr("ui.opt.font_noto", "NOTO SANS"),
-                        settings::UiFont::Fa => tr("ui.opt.font_fa", "FA FONTS"),
+                        settings::UiFont::Noto => tr("ui.opt.font_noto", "Noto Sans"),
+                        settings::UiFont::Fa => tr("ui.opt.font_fa", "Fa fonts"),
                     },
                     OptRow::MenuBackdrop => super::shell::backdrop_label(d.menu_backdrop, lang),
                     OptRow::Language => crate::loc::language_display_name(lang),

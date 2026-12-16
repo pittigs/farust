@@ -408,6 +408,9 @@ impl MetricsServer {
             while !sp.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((s, _)) => {
+                        // SEB-23: accepted sockets inherit non-blocking mode on macOS and
+                        // Windows; the HTTP handler below does blocking reads with timeouts.
+                        let _ = s.set_nonblocking(false);
                         if active.load(Ordering::Relaxed) >= HTTP_MAX_CONCURRENT {
                             let _ = s.shutdown(Shutdown::Both);
                             continue;

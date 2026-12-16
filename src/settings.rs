@@ -1997,9 +1997,50 @@ pub fn ui_font() -> UiFont {
     if s.ui_theme == UiTheme::Classic { UiFont::Fa } else { s.ui_font }
 }
 
+/// SEB-23: lock-free cached HUD finish + graphics preset, tagged with the
+/// [`generation`] they were read at (same scheme as [`hud_settings_flags`]).
+/// `hud_finish()` and `panel_blur_active()` run per HUD widget (every button,
+/// panel and order tile); resolving them through `effective()` re-reads the
+/// environment on every call, which cost the Modern command cluster ~0.14 ms
+/// a frame. Packing: bit 0 = known, bits 1..3 = finish, bits 4..7 = preset
+/// (`0` = custom, else the `ALL` index + 1).
+static HUD_FINISH_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn hud_finish_cached() -> (HudFinish, Option<crate::first_run::GraphicsPreset>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let cur_gen = generation();
+    let c = HUD_FINISH_CACHE.load(Relaxed);
+    if c & 1 != 0 && c >> 8 == cur_gen {
+        let finish = match (c >> 1) & 0x3 {
+            0 => HudFinish::Solid,
+            1 => HudFinish::LiquidGlass,
+            2 => HudFinish::FrostedIce,
+            _ => HudFinish::Clean,
+        };
+        let preset = match (c >> 4) & 0x7 {
+            0 => None,
+            i => crate::first_run::GraphicsPreset::ALL.get(i as usize - 1).copied(),
+        };
+        return (finish, preset);
+    }
+    let s = effective();
+    let finish = s.hud_finish;
+    let preset = crate::first_run::GraphicsPreset::matching(&s);
+    let f = match finish {
+        HudFinish::Solid => 0,
+        HudFinish::LiquidGlass => 1,
+        HudFinish::FrostedIce => 2,
+        HudFinish::Clean => 3,
+    };
+    let p =
+        preset.and_then(|g| crate::first_run::GraphicsPreset::ALL.iter().position(|a| *a == g)).map_or(0, |i| i + 1);
+    HUD_FINISH_CACHE.store(cur_gen << 8 | 1 | (f << 1) | ((p as u64) << 4), Relaxed);
+    (finish, preset)
+}
+
 /// Phase 261: active Modern HUD finish (`FARUST_HUD_FINISH`, default liquid glass).
 pub fn hud_finish() -> HudFinish {
-    effective().hud_finish
+    hud_finish_cached().0
 }
 
 /// Phase 263: set by the renderer once the adapter is known (whether the
@@ -2013,12 +2054,14 @@ pub fn set_panel_blur_supported(supported: bool) {
 
 /// Phase 263: whether panel backdrop blur runs this frame (Modern only;
 /// solid fallback at the LOW/MINIMUM preset or without adapter support).
+/// SEB-23: finish + preset come from the lock-free cache; adapter support is
+/// still read live (the renderer sets it without bumping [`generation`]).
 pub fn panel_blur_active(classic: bool) -> bool {
-    let s = effective();
+    let (finish, preset) = hud_finish_cached();
     crate::panel_blur::blur_active(
-        s.hud_finish,
+        finish,
         classic,
-        crate::first_run::GraphicsPreset::matching(&s),
+        preset,
         PANEL_BLUR_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed),
     )
 }
@@ -2092,6 +2135,29 @@ mod tests {
             let list = effective_rendezvous_list(Some(&s));
             assert_eq!(list, [crate::rendezvous::DEFAULT_ADDR], "{setting:?}");
             assert_eq!(effective_rendezvous(Some(&s)), crate::rendezvous::DEFAULT_ADDR);
+        }
+    }
+
+    /// SEB-23: the lock-free finish/preset cache agrees with the uncached
+    /// resolution (read-only: no global is touched, so parallel tests are safe).
+    #[test]
+    fn hud_finish_cache_matches_effective() {
+        let s = effective();
+        assert_eq!(hud_finish(), s.hud_finish);
+        let (finish, preset) = hud_finish_cached();
+        assert_eq!(finish, s.hud_finish);
+        assert_eq!(preset, crate::first_run::GraphicsPreset::matching(&s));
+        for classic in [false, true] {
+            assert_eq!(
+                panel_blur_active(classic),
+                crate::panel_blur::blur_active(
+                    s.hud_finish,
+                    classic,
+                    crate::first_run::GraphicsPreset::matching(&s),
+                    PANEL_BLUR_SUPPORTED.load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                "classic={classic}"
+            );
         }
     }
 
