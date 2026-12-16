@@ -13,7 +13,7 @@
 //!    forward seeks, checked against its hash checkpoints and the final hash.
 //!
 //! A sampler thread appends `elapsed_s,cycle,phase,rss_kb,fds,threads,crashes` to the CSV
-//! (RSS / threads from `/proc/self/status`, open files from `/proc/self/fd`). After the
+//! (RSS / threads / fds from [`crate::proc_stats`]). After the
 //! warm-up the RSS drift is `median(last window) / median(first window) - 1`; the run fails
 //! on more than `--max-drift` percent (default 5) or on any crash (a panic or a failed
 //! check in a workload).
@@ -40,21 +40,14 @@ pub struct Sample {
     pub threads: u64,
 }
 
-/// `(rss_kb, threads)` from `/proc/self/status` (`None` off Linux).
+/// `(rss_kb, threads)` of this process (see [`crate::proc_stats`]).
 pub fn proc_status() -> Option<(u64, u64)> {
-    let text = std::fs::read_to_string("/proc/self/status").ok()?;
-    let field = |name: &str| {
-        text.lines()
-            .find_map(|l| l.strip_prefix(name))
-            .and_then(|v| v.split_whitespace().next())
-            .and_then(|v| v.parse::<u64>().ok())
-    };
-    Some((field("VmRSS:")?, field("Threads:")?))
+    crate::proc_stats::proc_status()
 }
 
-/// Open file descriptors of this process (`0` off Linux).
+/// Open file descriptors of this process (see [`crate::proc_stats`]).
 pub fn open_fds() -> u64 {
-    std::fs::read_dir("/proc/self/fd").map(|d| d.count() as u64).unwrap_or(0)
+    crate::proc_stats::open_fds()
 }
 
 fn median(v: &mut [u64]) -> u64 {
@@ -708,14 +701,5 @@ mod tests {
         assert!(d.drift_pct > 15.0, "{d:?}");
         // Too short: no verdict.
         assert!(rss_drift(&v[..12], 600.0, 1800.0).is_none());
-    }
-
-    #[test]
-    fn proc_sampling_reads_this_process() {
-        if cfg!(target_os = "linux") {
-            let (rss, threads) = proc_status().unwrap();
-            assert!(rss > 0 && threads >= 1);
-            assert!(open_fds() >= 3);
-        }
     }
 }

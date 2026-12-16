@@ -1173,7 +1173,7 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
             }
             submit_ms = te.elapsed().as_secs_f64() * 1000.0;
             let cpu_ms = prep_ms + submit_ms;
-            let gpu_frame = resources.last_gpu_frame_ms().max(gpu_ms);
+            let gpu_frame = viewer::gpu_frame_ms(resources.last_gpu_frame_ms(), gpu_ms);
             resources.low_end_frame(device, cpu_ms, gpu_frame);
             gpu_ms = gpu_frame;
         }

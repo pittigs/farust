@@ -2272,8 +2272,9 @@ pub(crate) struct GpuTimer {
     last_ms: std::cell::Cell<Option<(f64, f64)>>,
     /// Phase 76: reflection pass GPU time of the last timed frame (part of `last_ms.1`).
     last_refl_ms: std::cell::Cell<f64>,
-    /// Phase 94: GPU time from the start of the frame's first pass (query 10, culling
-    /// included) to the end of the post / HUD pass (query 5).
+    /// Phase 94: whole-frame GPU time (see [`gpu_frame_span_ms`]): from the start of
+    /// the frame's first pass (query 10, culling included) to the end of the post / HUD
+    /// pass (query 5); on Metal (query 10 unwritten) from the earliest written pass begin.
     last_span_ms: std::cell::Cell<f64>,
 }
 
@@ -2317,6 +2318,132 @@ impl GpuTimer {
 
     fn idle(&self) -> bool {
         self.state.load(std::sync::atomic::Ordering::Acquire) == 0
+    }
+}
+
+/// Whole-frame GPU time (ms) from one resolved timestamp readback (SEB-119).
+///
+/// Query layout: 0/1 shadow, 2/3 scene, 4/5 post, 6/7 reflection, 8/9 particles, 10 frame
+/// start. The span runs from the earliest written begin sample to the latest written end
+/// sample. Scene (2/3) and post (4/5) always run on a timed frame; the other pairs only
+/// when their pass ran (their slots otherwise hold an older frame's samples). Query 10
+/// (the empty frame-start pass) is earliest where the backend writes it, so this equals
+/// `ts[5] − ts[10]` there; Metal never writes a timestamp for the empty pass (it resolves
+/// to 0), so a zero there means "no sample" and the earliest real pass begin is used —
+/// without this the span was the GPU timestamp counter uptime (~1e7 "ms" on macOS).
+/// Returns 0 when no begin sample was written.
+pub(crate) fn gpu_frame_span_ms(
+    ts: &[u64; 11],
+    shadow_written: bool,
+    refl_written: bool,
+    particles_written: bool,
+    period_ns: f32,
+) -> f64 {
+    let mut start = u64::MAX;
+    for b in [ts[10], ts[2], ts[4]]
+        .into_iter()
+        .chain(shadow_written.then_some(ts[0]))
+        .chain(refl_written.then_some(ts[6]))
+        .chain(particles_written.then_some(ts[8]))
+    {
+        if b != 0 {
+            start = start.min(b);
+        }
+    }
+    if start == u64::MAX {
+        return 0.0;
+    }
+    let mut end = 0u64;
+    for e in [ts[3], ts[5]]
+        .into_iter()
+        .chain(shadow_written.then_some(ts[1]))
+        .chain(refl_written.then_some(ts[7]))
+        .chain(particles_written.then_some(ts[9]))
+    {
+        end = end.max(e);
+    }
+    end.saturating_sub(start) as f64 * f64::from(period_ns) / 1e6
+}
+
+/// The GPU frame time to report and to drive dynamic resolution with (SEB-119): the
+/// whole-frame span when the timer produced one, else the shadow + main sum (a timer
+/// hiccup leaves the span at 0 while the per-pass sum still has data). Never `max`: on
+/// Metal the per-pass windows overlap (stage-boundary sampling), so their sum exceeds the
+/// true span.
+pub(crate) fn gpu_frame_ms(span_ms: f64, shadow_main_sum_ms: f64) -> f64 {
+    if span_ms > 0.0 { span_ms } else { shadow_main_sum_ms }
+}
+
+#[cfg(test)]
+mod gpu_timer_tests {
+    use super::{gpu_frame_ms, gpu_frame_span_ms};
+
+    /// Query 10 written and earliest (Vulkan): the span is `ts[5] − ts[10]`, as before.
+    #[test]
+    fn span_uses_frame_start_query_when_written() {
+        // shadow 1..3, scene 4..10, post 11..13, frame start 0.5 (ms in ticks, period 1).
+        let ts = [1_000_000, 3_000_000, 4_000_000, 10_000_000, 11_000_000, 13_000_000, 0, 0, 0, 0, 500_000];
+        assert!((gpu_frame_span_ms(&ts, true, false, false, 1.0) - 12.5).abs() < 1e-9);
+        // Intel period (83.333 ns) scales the same tick delta.
+        let intel = gpu_frame_span_ms(&ts, true, false, false, 83.333);
+        assert!((intel - 12.5 * f64::from(83.333f32)).abs() < 1e-6, "{intel}");
+    }
+
+    /// SEB-119 repro: Metal never writes query 10 (resolves to 0), so the span must run
+    /// from the earliest real pass begin — not from 0 (which reported the ~1e7 ms GPU
+    /// uptime). Captured on an M2: shadow 2.7, scene 38.6, post 38.5, refl 5.2 ms.
+    #[test]
+    fn span_ignores_unwritten_frame_start_query() {
+        let ts = [
+            10291562674458,
+            10291565391208,
+            10291564113625,
+            10291602669083,
+            10291564712666,
+            10291603236000,
+            10291564036291,
+            10291569281291,
+            10291563061875,
+            10291563857416,
+            0,
+        ];
+        let span = gpu_frame_span_ms(&ts, true, true, true, 1.0);
+        let expect = (10291603236000u64 - 10291562674458u64) as f64 / 1e6;
+        assert!((span - expect).abs() < 1e-9, "span={span} expect={expect}");
+        assert!(span > 40.0 && span < 41.0, "span={span}");
+    }
+
+    /// Passes that did not run this frame are skipped even when their slots hold stale
+    /// nonzero samples from an older frame.
+    #[test]
+    fn span_skips_unwritten_passes() {
+        let ts = [
+            9_000_000, // stale shadow begin (shadows off this frame)
+            9_500_000, // stale shadow end
+            4_000_000, 10_000_000, 11_000_000, 13_000_000, 0, 0, 0, 0, 0, // Metal: no frame-start sample
+        ];
+        assert!((gpu_frame_span_ms(&ts, false, false, false, 1.0) - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn span_without_samples_is_zero() {
+        assert_eq!(gpu_frame_span_ms(&[0; 11], true, true, true, 1.0), 0.0);
+        // Inverted (end before begin) saturates to 0 rather than wrapping.
+        let mut ts = [0u64; 11];
+        ts[2] = 10_000_000;
+        ts[3] = 9_000_000;
+        ts[4] = 11_000_000;
+        ts[5] = 9_500_000;
+        assert_eq!(gpu_frame_span_ms(&ts, false, false, false, 1.0), 0.0);
+    }
+
+    /// The span wins whenever the timer produced one (on Metal the per-pass sum
+    /// double-counts overlapping windows); the sum is only a hiccup fallback.
+    #[test]
+    fn frame_time_prefers_span_over_sum() {
+        assert_eq!(gpu_frame_ms(40.6, 85.0), 40.6);
+        assert_eq!(gpu_frame_ms(0.0, 9.5), 9.5);
+        assert_eq!(gpu_frame_ms(0.0, 0.0), 0.0);
     }
 }
 
@@ -5956,7 +6083,13 @@ impl GpuSceneResources {
             t.last_refl_ms.set(refl);
             let particles = if t.particles_written.get() { ms(ts[8], ts[9]) } else { 0.0 };
             t.last_particles_ms.set(particles);
-            t.last_span_ms.set(ms(ts[10], ts[5]));
+            t.last_span_ms.set(gpu_frame_span_ms(
+                &ts,
+                t.shadow_written.get(),
+                t.refl_written.get(),
+                t.particles_written.get(),
+                t.period_ns,
+            ));
             crate::profiler::record_ms("gpu.particles_compute", particles);
             crate::profiler::record_ms("gpu.reflection_pass", refl);
             crate::profiler::record_ms("gpu.shadow_pass", shadow);
@@ -5980,8 +6113,8 @@ impl GpuSceneResources {
         self.gpu_timer.as_ref().map_or(0.0, |t| t.last_particles_ms.get())
     }
 
-    /// Phase 94: whole-frame GPU time of the last timed frame (first pass start to the end of
-    /// the post / HUD pass; 0 without a timer).
+    /// Phase 94: whole-frame GPU time of the last timed frame (see
+    /// [`gpu_frame_span_ms`]; 0 without a timer).
     pub(crate) fn last_gpu_frame_ms(&self) -> f64 {
         self.gpu_timer.as_ref().map_or(0.0, |t| t.last_span_ms.get())
     }

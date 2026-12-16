@@ -193,11 +193,9 @@ pub fn spawn_team_battle(
     Ok(w)
 }
 
-/// Peak resident set size of this process in MiB (`VmHWM`, Linux only).
+/// Peak resident set size of this process in MiB (see [`crate::proc_stats`]).
 fn peak_rss_mib() -> Option<f64> {
-    let s = std::fs::read_to_string("/proc/self/status").ok()?;
-    let kb: f64 = s.lines().find(|l| l.starts_with("VmHWM:"))?.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb / 1024.0)
+    crate::proc_stats::peak_rss_mib()
 }
 
 /// Phase 77 (`bench-render --showcase ID,ID,..`): one row of each listed unit type for army 0
