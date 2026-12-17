@@ -834,7 +834,8 @@ impl PendingOrderTracker {
             Command::ToggleShield { units, .. }
             | Command::SetAutoRefuel { units, .. }
             | Command::SetFireState { units, .. }
-            | Command::SetBuildPaused { units, .. } => {
+            | Command::SetBuildPaused { units, .. }
+            | Command::ToggleProduction { units, .. } => {
                 let lead = pick_lead_unit(world, army, units);
                 self.push_ack(army, OrderFeedbackKind::Toggle, lead, None, false);
             }

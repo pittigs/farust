@@ -571,6 +571,10 @@ pub struct UnitTypeExt {
     pub maint_energy_per_tick: i64,
     /// Structure mass upkeep per tick (`Economy.MaintenanceConsumptionPerSecondMass`).
     pub maint_mass_per_tick: i64,
+    /// SEB-56 (Phase 100 leftover): `General.ToggleCaps.RULEUTC_ProductionToggle`
+    /// (FA mass extractors / fabricators / Hives; the Paragon sets it `false`).
+    /// Only these units accept `Command::ToggleProduction`.
+    pub production_toggle: bool,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -2741,6 +2745,12 @@ impl UnitTypeExt {
             let layer = |k: &str| caps.and_then(|c| c.get_bool(k)).unwrap_or(false);
             out.water_only = layer("LAYER_Water") && !layer("LAYER_Land");
         }
+        // SEB-56 (Phase 100 leftover): FA script-bit-4 production toggle cap.
+        out.production_toggle = root
+            .get("General")
+            .and_then(|g| g.get("ToggleCaps"))
+            .and_then(|t| t.get_bool("RULEUTC_ProductionToggle"))
+            .unwrap_or(false);
 
         let transport = root.get("Transport");
         let t_f = |k: &str| transport.and_then(|t| t.get_f64(k));
@@ -4148,6 +4158,16 @@ pub enum Command {
         units: Vec<UnitId>,
         enabled: bool,
     },
+    /// SEB-56 (Phase 100 leftover): FA `RULEUTC_ProductionToggle` (script bit 4).
+    /// Switches mass extractors / fabricators (/ Hives) off (`enabled = false`:
+    /// no production, no upkeep) or back on. Units without the blueprint cap
+    /// ignore it. Sim side only: nothing issues it yet (no UI, no AI), so the
+    /// wire tag is allocated but the protocol stays at v35 — wiring it up
+    /// (PROTOCOL_VERSION bump + UI toggle) is the owner's decision.
+    ToggleProduction {
+        units: Vec<UnitId>,
+        enabled: bool,
+    },
     /// Phase 18: `units` board air transport `transport`.
     Load {
         units: Vec<UnitId>,
@@ -4621,6 +4641,11 @@ pub struct Unit {
     pub fire_state: FireState,
     /// Phase 35: construction / production paused.
     pub build_paused: bool,
+    /// SEB-56 (Phase 100 leftover): FA script-bit-4 production toggle is off
+    /// (`Unit.lua` `OnProductionPaused`): the unit produces nothing and pays no
+    /// maintenance upkeep. Set only by `Command::ToggleProduction`, only on types
+    /// with `UnitTypeExt::production_toggle`.
+    pub production_off: bool,
     /// Phase 54: cached type economy `[mass/tick, energy/tick, mass storage, energy
     /// storage]` (refreshed on upgrade) so per-tick passes avoid catalog lookups.
     pub(crate) eco: [i64; 4],
@@ -8412,6 +8437,26 @@ impl Skirmish {
                 }
                 any
             }
+            Command::ToggleProduction { units, enabled } => {
+                // SEB-56 (Phase 100 leftover): FA script bit 4. Only own living
+                // units whose blueprint carries the toggle cap switch.
+                let mut any = false;
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                for id in ids {
+                    let toggles = self.unit(id).is_some_and(|u| {
+                        u.alive
+                            && u.army == army
+                            && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.production_toggle)
+                    });
+                    if toggles && let Some(u) = self.units.get_mut(&id) {
+                        u.production_off = !enabled;
+                        any = true;
+                    }
+                }
+                any
+            }
             Command::Load { units, transport, queue } => {
                 let ok_t = self.unit(transport).is_some_and(|t| {
                     t.army == army
@@ -8813,6 +8858,7 @@ impl Skirmish {
                 untargetable: t.ext.untargetable,
                 fire_state: FireState::FireAtWill,
                 build_paused: false,
+                production_off: false,
                 eco: [t.mass_per_tick, t.energy_per_tick, t.storage_mass, t.storage_energy],
                 cur_speed: 0,
                 heading_mrad: 0,
@@ -9284,11 +9330,13 @@ impl Skirmish {
             let has_maint = u.maint_eco[0] > 0 || u.maint_eco[1] > 0 || u.eco[0] < 0 || u.eco[1] < 0;
             let rank = if ranks_on { u.eco_rank } else { 0 };
             // Phase 197: a paused (switched-off) or stunned building earns no progress.
+            // SEB-56: a production-toggled-off building neither produces nor earns.
             let ranks_here = ranks_on
                 && !u.build_paused
+                && !u.production_off
                 && u.stunned == 0
                 && self.catalog.get(&u.type_id).is_some_and(|t| t.eco_rank_rate().is_some());
-            if u.eco[1] > 0 && !self.deploy_blocks_power(u) {
+            if u.eco[1] > 0 && !u.production_off && !self.deploy_blocks_power(u) {
                 let scaled = AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm);
                 let credited = eco_rank_scale(scaled, rank);
                 income[a].1 += credited;
@@ -9297,7 +9345,7 @@ impl Skirmish {
                     rank_progress.push((u.id, u.eco[1]));
                 }
             }
-            if u.eco[0] > 0 && !has_maint {
+            if u.eco[0] > 0 && !u.production_off && !has_maint {
                 let scaled = AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm);
                 let credited = eco_rank_scale(scaled, rank);
                 income[a].0 += credited;
@@ -9339,6 +9387,14 @@ impl Skirmish {
         // `Intel.ReactivateTime` while still drawing (`Unit.lua` `IntelWatchThread`).
         let check_intel = self.tick.is_multiple_of(5);
         for id in maint_units {
+            // SEB-56: a production-toggled-off unit pays no upkeep and makes
+            // nothing (FA `OnProductionPaused`); it is off, not stalled.
+            if self.units[&id].production_off {
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.maint_stalled = false;
+                }
+                continue;
+            }
             let (army, eco0, maint_m, maint_e, adj, intel, reactivate, rank, eligible) = {
                 let u = &self.units[&id];
                 let t = self.catalog.get(&u.type_id);
@@ -9354,9 +9410,12 @@ impl Skirmish {
                     });
                 let reactivate = t.map(|t| t.ext.intel.reactivate_ticks).unwrap_or(100);
                 // Phase 197: rank of a maintenance producer (0 with the option off);
-                // paused or stunned producers earn nothing.
-                let eligible =
-                    ranks_on && !u.build_paused && u.stunned == 0 && t.is_some_and(|t| t.eco_rank_rate().is_some());
+                // paused, production-toggled-off or stunned producers earn nothing.
+                let eligible = ranks_on
+                    && !u.build_paused
+                    && !u.production_off
+                    && u.stunned == 0
+                    && t.is_some_and(|t| t.eco_rank_rate().is_some());
                 let rank = if eligible { u.eco_rank } else { 0 };
                 (u.army, u.eco[0], u.maint_eco[0], u.maint_eco[1], u.adj, intel, reactivate, rank, eligible)
             };
@@ -15378,6 +15437,11 @@ impl Skirmish {
             m(&mut h, &u.pod_timer.to_le_bytes());
             m(&mut h, &u.stunned.to_le_bytes());
             m(&mut h, &[u.fire_state.code(), u8::from(u.build_paused)]);
+            // SEB-56: hashed only when set (cf. `progress_frac` below), so games
+            // that never touch the production toggle hash exactly as before.
+            if u.production_off {
+                m(&mut h, &[1]);
+            }
             m(&mut h, &(u.orders.len() as u32).to_le_bytes());
             m(&mut h, &(u.production.len() as u32).to_le_bytes());
             m(&mut h, &(u.path.len() as u32).to_le_bytes());
@@ -17439,6 +17503,147 @@ pub(crate) mod tests {
         w.issue(0, Command::SetBuildPaused { units: vec![fac], paused: false });
         w.run(20);
         assert!(w.unit(fac).unwrap().build.as_ref().is_none_or(|b| b.project.progress > p2), "resumes");
+    }
+
+    /// SEB-56 (Phase 100 leftover): the FA production toggle (script bit 4) switches
+    /// a fabricator-like producer off — no output, no upkeep — and back on. Generic
+    /// pause (script bit 6) is construction only and leaves production running.
+    #[test]
+    fn production_toggle_switches_fabricator_off_and_on() {
+        let mut w = test_world(7);
+        // A fabricator: mass output with an energy upkeep, carrying the toggle cap.
+        // (Commander: 100 mass + 2000 energy/tick; extractor: 200 mass/tick.)
+        let fab_ty = w.catalog.types.get_mut("RM").unwrap();
+        fab_ty.ext.production_toggle = true;
+        fab_ty.ext.maint_energy_per_tick = 50;
+        // The world starts with a commander and full storage; drain so deltas are exact.
+        w.armies[0].mass = 0;
+        w.armies[0].energy = 0;
+        let fab = w.spawn_unit(0, "RM", (60 * SCALE, 60 * SCALE)).unwrap();
+        let stores = |w: &Skirmish| (w.armies[0].mass, w.armies[0].energy);
+        let (m0, e0) = stores(&w);
+        w.run(50);
+        let (m1, e1) = stores(&w);
+        assert_eq!((m1 - m0, e1 - e0), (50 * 300, 50 * 1950), "on: fab + commander output, upkeep paid");
+        // Generic pause stops construction, not production.
+        w.issue(0, Command::SetBuildPaused { units: vec![fab], paused: true });
+        w.run(50);
+        let (m2, e2) = stores(&w);
+        assert_eq!((m2 - m1, e2 - e1), (50 * 300, 50 * 1950), "generic pause leaves production running");
+        w.issue(0, Command::SetBuildPaused { units: vec![fab], paused: false });
+        // Production toggle off: commander output only, no upkeep.
+        w.issue(0, Command::ToggleProduction { units: vec![fab], enabled: false });
+        w.run(50);
+        let (m3, e3) = stores(&w);
+        assert_eq!((m3 - m2, e3 - e2), (50 * 100, 50 * 2000), "off: no output, no upkeep");
+        let u = w.unit(fab).unwrap();
+        assert!(u.production_off);
+        assert!(!u.maint_stalled, "off is not stalled");
+        // Back on: full output again.
+        w.issue(0, Command::ToggleProduction { units: vec![fab], enabled: true });
+        w.run(50);
+        let (m4, e4) = stores(&w);
+        assert_eq!((m4 - m3, e4 - e3), (50 * 300, 50 * 1950), "re-enabled");
+        assert!(!w.unit(fab).unwrap().production_off);
+    }
+
+    /// SEB-56: the toggle only switches own living units whose blueprint carries the cap.
+    #[test]
+    fn production_toggle_ignores_units_without_the_cap() {
+        let mut w = test_world(7);
+        for id in ["RM", "BM"] {
+            w.catalog.types.get_mut(id).unwrap().ext.production_toggle = true;
+        }
+        let fab = w.spawn_unit(0, "RM", (60 * SCALE, 60 * SCALE)).unwrap();
+        let pgen = w.spawn_unit(0, "RP", (70 * SCALE, 70 * SCALE)).unwrap();
+        let enemy = w.spawn_unit(1, "BM", (200 * SCALE, 200 * SCALE)).unwrap();
+        // No cap (power plant), enemy unit, dead unit, unknown id: all rejected.
+        assert!(!w.apply_command_direct(0, Command::ToggleProduction { units: vec![pgen], enabled: false }));
+        assert!(!w.unit(pgen).unwrap().production_off);
+        assert!(!w.apply_command_direct(0, Command::ToggleProduction { units: vec![enemy], enabled: false }));
+        assert!(!w.unit(enemy).unwrap().production_off);
+        w.units.get_mut(&fab).unwrap().alive = false;
+        assert!(!w.apply_command_direct(0, Command::ToggleProduction { units: vec![fab], enabled: false }));
+        assert!(!w.apply_command_direct(0, Command::ToggleProduction { units: vec![9999], enabled: false }));
+        // Own living capped unit switches.
+        w.units.get_mut(&fab).unwrap().alive = true;
+        assert!(w.apply_command_direct(0, Command::ToggleProduction { units: vec![fab], enabled: false }));
+        assert!(w.unit(fab).unwrap().production_off);
+        assert!(w.apply_command_direct(1, Command::ToggleProduction { units: vec![enemy], enabled: false }));
+        assert!(w.unit(enemy).unwrap().production_off);
+    }
+
+    /// SEB-56: toggling mid-run is deterministic (same hash twice, 1 thread == 4 threads).
+    #[test]
+    fn production_toggle_is_deterministic_across_thread_counts() {
+        let run_with = |threads: usize| {
+            let mut w = test_world(11);
+            let fab_ty = w.catalog.types.get_mut("RM").unwrap();
+            fab_ty.ext.production_toggle = true;
+            fab_ty.ext.maint_energy_per_tick = 50;
+            let fab = w.spawn_unit(0, "RM", (60 * SCALE, 60 * SCALE)).unwrap();
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            w.run(30);
+            w.issue(0, Command::ToggleProduction { units: vec![fab], enabled: false });
+            w.run(30);
+            assert!(w.unit(fab).unwrap().production_off);
+            w.issue(0, Command::ToggleProduction { units: vec![fab], enabled: true });
+            w.run(40);
+            assert!(!w.unit(fab).unwrap().production_off);
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+    }
+
+    /// SEB-56: the toggle cap parses from `General.ToggleCaps` (true, explicit false,
+    /// and absent).
+    #[test]
+    fn production_toggle_cap_parsed_from_blueprint() {
+        let parse = |src: &str| {
+            let root = blueprint::parse_blueprint(src).unwrap();
+            UnitType::from_blueprint("T", Role::Extractor, &root)
+        };
+        let t = parse(
+            "UnitBlueprint { Categories = {'UEF','STRUCTURE','ECONOMIC'}, General = { ToggleCaps = { RULEUTC_ProductionToggle = true } } }",
+        );
+        assert!(t.ext.production_toggle);
+        // The Paragon explicitly opts out (`= false`).
+        let t = parse(
+            "UnitBlueprint { Categories = {'UEF','STRUCTURE','ECONOMIC'}, General = { ToggleCaps = { RULEUTC_ProductionToggle = false } } }",
+        );
+        assert!(!t.ext.production_toggle);
+        let t = parse("UnitBlueprint { Categories = {'UEF','STRUCTURE','ECONOMIC'} }");
+        assert!(!t.ext.production_toggle);
+    }
+
+    /// SEB-56 on FA data: exactly the extractors, fabricators and Hives carry
+    /// `RULEUTC_ProductionToggle` (23 blueprints; the Paragon sets it `false`).
+    #[test]
+    fn fa_production_toggle_caps_match_blueprint_data() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let mut got: Vec<String> =
+            cat.types.iter().filter(|(_, t)| t.ext.production_toggle).map(|(id, _)| id.clone()).collect();
+        got.sort();
+        let mut want = vec![
+            "UAB1103", "UAB1104", "UAB1202", "UAB1302", "UAB1303", "UEB1103", "UEB1104", "UEB1202", "UEB1302",
+            "UEB1303", "URB1103", "URB1104", "URB1202", "URB1302", "URB1303", "XRB0104", "XRB0204", "XRB0304",
+            "XSB1103", "XSB1104", "XSB1202", "XSB1302", "XSB1303",
+        ];
+        want.sort_unstable();
+        assert_eq!(got, want, "toggle-cap unit set");
+        if let Some(paragon) = cat.get("XAB1401") {
+            assert!(!paragon.ext.production_toggle, "Paragon opts out");
+        }
     }
 
     #[test]
