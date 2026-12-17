@@ -111,6 +111,36 @@ fn non_dps_weapons_are_excluded_and_target_layers_decide_buckets() {
 }
 
 #[test]
+fn arcs_gate_which_weapons_count_toward_reference_dps() {
+    let dps = "Damage = 100, RateOfFire = 1, MaxRadius = 20, MuzzleSalvoSize = 1";
+    // No arcs: bears everywhere.
+    let w = weapon(dps);
+    assert!(w.bears_on(0.0) && w.bears_on(180.0));
+    // Stern gun: silent dead ahead, fires abeam and astern.
+    let w = weapon(&format!("{dps}, HeadingArcCenter = 180, HeadingArcRange = 150"));
+    assert!(!w.bears_on(0.0) && w.bears_on(90.0) && w.bears_on(180.0) && !w.bears_on(-15.0));
+    // Blaze pattern: slave ±5° within turret ±10°.
+    let w = weapon(&format!(
+        "{dps}, Turreted = true, TurretBoneYaw = 'T', TurretYawRange = 10, SlavedToBody = true, SlavedToBodyArcRange = 5"
+    ));
+    assert!(w.bears_on(0.0) && !w.bears_on(10.0));
+    // Slaved without an arc: faces exactly (within tolerance).
+    let w = weapon(&format!("{dps}, SlavedToBody = true, FiringTolerance = 2"));
+    assert!(w.bears_on(0.0) && !w.bears_on(5.0));
+    // Turret-only narrow arc: reach is arc plus tolerance.
+    let w = weapon(&format!("{dps}, Turreted = true, TurretBoneYaw = 'T', TurretYawRange = 10, FiringTolerance = 2"));
+    assert!(w.bears_on(0.0) && w.bears_on(11.0) && !w.bears_on(13.0));
+    // Full circles are unrestricted.
+    let w = weapon(&format!(
+        "{dps}, Turreted = true, TurretBoneYaw = 'T', TurretYawRange = 180, HeadingArcCenter = 0, HeadingArcRange = 360"
+    ));
+    assert!(w.bears_on(0.0) && w.bears_on(180.0));
+    // Fixed weapons ignore turret keys.
+    let w = weapon(&format!("{dps}, Turreted = false, TurretYawRange = 20"));
+    assert!(w.bears_on(0.0) && w.bears_on(180.0));
+}
+
+#[test]
 fn engine_fire_cycle_matches_the_reference_formula() {
     for src in [
         "Damage = 24, RateOfFire = 1, MaxRadius = 18".to_string(),

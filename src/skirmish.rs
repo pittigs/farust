@@ -882,6 +882,22 @@ pub struct WeaponType {
     pub stun: Option<(u32, i64)>,
     /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
     pub forward_arc_mrad: i64,
+    /// SEB-5: turret arc centre (mrad, `TurretYaw`, bone-bind-relative) and half-range
+    /// (`TurretYawRange`; 0 = unrestricted: absent, 0, or >= 180 in the blueprint, or a
+    /// fixed weapon, which FA gives no aim controller). The sim reads the centre in the
+    /// body frame (bind faces forward for symmetric turrets); when the weapon also has a
+    /// heading arc, that centre is used instead.
+    pub turret_center_mrad: i64,
+    pub turret_range_mrad: i64,
+    /// SEB-5: `SlavedToBody` — the body must face the target to fire.
+    pub slave_to_body: bool,
+    /// SEB-5: `SlavedToBodyArcRange` half-angle (mrad); 0 = absent, i.e. the body must face
+    /// the target exactly (within `firing_tolerance`).
+    pub slave_arc_mrad: i64,
+    /// SEB-5: `HeadingArcCenter` / `HeadingArcRange` (mrad, body-relative): what the weapon
+    /// may target. `heading_range_mrad` 0 = unrestricted (absent, 0, or >= 180).
+    pub heading_center_mrad: i64,
+    pub heading_range_mrad: i64,
     /// Phase 89: blueprint `RateOfFire` (milli shots/s), for rate-of-fire buffs.
     pub rof_milli: i64,
     /// Phase 89: only fires at naval units (target layers without `Land` / `Air`, e.g. the
@@ -2061,6 +2077,24 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         0
     };
     let firing_tolerance = deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
+    // SEB-5: FA firing arcs. `TurretYaw ± TurretYawRange` clamp the aim manipulator
+    // (`lua/sim/weapon.lua` `GetTurretYawMinMax`, turreted weapons only — a fixed weapon
+    // gets no aim controller); `HeadingArcCenter ± HeadingArcRange` gate what the weapon
+    // may target relative to the body; `SlavedToBody` makes the body face the target
+    // (within `SlavedToBodyArcRange`, else exactly). Ranges are half-angles; 0/absent or
+    // >= 180 (a full circle) = unrestricted.
+    let arc_mrad = |key: &str| t.get_f64(key).filter(|&v| v > 0.0 && v < 180.0).map_or(0, deg_to_mrad);
+    let (turret_center_mrad, turret_range_mrad) = if turreted {
+        (deg_to_mrad(t.get_f64("TurretYaw").unwrap_or(0.0)), arc_mrad("TurretYawRange"))
+    } else {
+        (0, 0)
+    };
+    let slave_to_body = t.get_bool("SlavedToBody").unwrap_or(false);
+    let slave_arc_mrad =
+        if slave_to_body { t.get_f64("SlavedToBodyArcRange").filter(|&v| v > 0.0).map_or(0, deg_to_mrad) } else { 0 };
+    let heading_range_mrad = arc_mrad("HeadingArcRange");
+    let heading_center_mrad =
+        if heading_range_mrad > 0 { deg_to_mrad(t.get_f64("HeadingArcCenter").unwrap_or(0.0)) } else { 0 };
     let lead_target = t.get_bool("LeadTarget").unwrap_or(true);
     let emp = t.get_str("DamageType") == Some("EMP");
     let stun = weapon_stun(t);
@@ -2073,7 +2107,10 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
     });
     let beam = bomb.is_none()
         && (t.get("BeamLifetime").is_some() || t.get_bool("ContinuousBeam").unwrap_or(false) || muzzle_velocity <= 0);
-    let forward_arc_mrad = if is_winged_air {
+    // SEB-5: the data's own heading arc replaces the fallback cone when present.
+    let forward_arc_mrad = if heading_range_mrad > 0 {
+        0
+    } else if is_winged_air {
         let yaw_range = t.get_f64("TurretYawRange");
         if let Some(yr) = yaw_range.filter(|&r| (10.0..179.0).contains(&r)) {
             deg_to_mrad(yr)
@@ -2151,6 +2188,12 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         kamikaze,
         stun,
         forward_arc_mrad,
+        turret_center_mrad,
+        turret_range_mrad,
+        slave_to_body,
+        slave_arc_mrad,
+        heading_center_mrad,
+        heading_range_mrad,
         rof_milli: q(rof),
         naval_only: naval_only || sub_only,
         sub_only,
@@ -4255,6 +4298,13 @@ pub struct WeaponState {
     pub stun: Option<(u32, i64)>,
     /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
     pub forward_arc_mrad: i64,
+    /// SEB-5: copied from [`WeaponType`]: turret arc, body slave and heading arc.
+    pub turret_center_mrad: i64,
+    pub turret_range_mrad: i64,
+    pub slave_to_body: bool,
+    pub slave_arc_mrad: i64,
+    pub heading_center_mrad: i64,
+    pub heading_range_mrad: i64,
     /// Phase 89: fires at naval targets only.
     pub naval_only: bool,
     /// Phase 97: fires at submarines only.
@@ -4300,6 +4350,12 @@ impl WeaponState {
             kamikaze: w.kamikaze,
             stun: w.stun,
             forward_arc_mrad: w.forward_arc_mrad,
+            turret_center_mrad: w.turret_center_mrad,
+            turret_range_mrad: w.turret_range_mrad,
+            slave_to_body: w.slave_to_body,
+            slave_arc_mrad: w.slave_arc_mrad,
+            heading_center_mrad: w.heading_center_mrad,
+            heading_range_mrad: w.heading_range_mrad,
             naval_only: w.naval_only,
             sub_only: w.sub_only,
             burst: w.burst,
@@ -4315,6 +4371,42 @@ impl WeaponState {
             idle_unpacked: 0,
             bp_slot: w.bp_slot,
         }
+    }
+
+    /// SEB-5: whether this weapon has a body-relative gate (heading arc or slave).
+    pub fn has_body_arc(&self) -> bool {
+        self.heading_range_mrad > 0 || self.slave_to_body
+    }
+
+    /// SEB-5: body-relative gates (FA `HeadingArc` + `SlavedToBody`) for a target at
+    /// body-relative bearing `rel` (mrad, wrapped): does the weapon bear on it?
+    pub fn body_arc_allows(&self, rel: i64) -> bool {
+        if self.heading_range_mrad > 0
+            && combat::wrap_mrad(rel - self.heading_center_mrad).abs() > self.heading_range_mrad
+        {
+            return false;
+        }
+        self.slave_allows(rel)
+    }
+
+    /// SEB-5: the `SlavedToBody` gate alone (a failure turns the hull; see step_weapons).
+    pub fn slave_allows(&self, rel: i64) -> bool {
+        if !self.slave_to_body {
+            return true;
+        }
+        // No arc = face exactly (within firing tolerance); the slave arc is measured
+        // from the weapon's arc centre (the heading centre when present, else forward:
+        // no FA slaved weapon without a heading arc has a nonzero TurretYaw).
+        let tol = if self.slave_arc_mrad > 0 { self.slave_arc_mrad } else { self.firing_tolerance };
+        let center = if self.heading_range_mrad > 0 { self.heading_center_mrad } else { 0 };
+        combat::wrap_mrad(rel - center).abs() <= tol
+    }
+
+    /// SEB-5: turret arc centre in the body frame: the heading centre when the weapon
+    /// has a heading arc (body-true), else the bone-bind centre from `TurretYaw` (forward
+    /// for symmetric turrets).
+    pub fn turret_arc_center(&self) -> i64 {
+        if self.heading_range_mrad > 0 { self.heading_center_mrad } else { self.turret_center_mrad }
     }
 
     /// Phase 97: fires the next event of the cycle: `(projectiles, cooldown until the next
@@ -4373,6 +4465,10 @@ pub struct Unit {
     /// FA adjacency multipliers in PPM (`ADJ_PPM = 1_000_000` = neutral).
     pub adj: AdjState,
     pub turret_yaw_mrad: i64,
+    /// SEB-5 (bench): pinned by [`Skirmish::bench_hold`]; the idle winged-air orbit
+    /// skips a held unit so benches measure it exactly on its pinned heading. Never set
+    /// by normal play, never hashed.
+    pub bench_held: bool,
     pub moving: bool,
     pub orders: VecDeque<UnitOrder>,
     path: VecDeque<(i64, i64)>,
@@ -6071,6 +6167,7 @@ impl Skirmish {
         u.vel = (0, 0);
         u.cur_speed = 0;
         u.moving = false;
+        u.bench_held = true;
         u.orders.clear();
         u.path.clear();
         u.path_goal = None;
@@ -8564,6 +8661,7 @@ impl Skirmish {
                 maint_eco: [t.ext.maint_mass_per_tick, t.ext.maint_energy_per_tick],
                 maint_stalled: false,
                 turret_yaw_mrad: 0,
+                bench_held: false,
                 moving: false,
                 orders: VecDeque::new(),
                 path: VecDeque::new(),
@@ -12397,8 +12495,9 @@ impl Skirmish {
                 u.air_breakoff_ticks = 0;
                 continue;
             }
-            if u.domain == NavDomain::Air && u.motion.winged {
-                // Idle fixed-wing aircraft hold a gentle banking orbit instead of hovering.
+            if u.domain == NavDomain::Air && u.motion.winged && !u.bench_held {
+                // Idle fixed-wing aircraft hold a gentle banking orbit instead of hovering
+                // (bench-held ones stay pinned for exact measurement).
                 let max_v = u.speed;
                 let min_v = u.motion.min_speed_per_tick.min(max_v);
                 let target_v = min_v.max(max_v / 2).min(max_v).max(1);
@@ -13368,6 +13467,8 @@ impl Skirmish {
             };
             let bomber_plain_move_hold = self.map_script.is_some() && my_bomber && my_plain_move;
             let n = self.units[&id].weapons.len();
+            // SEB-5: a `SlavedToBody` gate blocked some weapon: the hull wants to face.
+            let mut face_blocked = false;
             for wi in 0..n {
                 // Phase 29: turrets slew toward the current target (also while reloading)
                 // and only fire once within `FiringTolerance`.
@@ -13381,10 +13482,34 @@ impl Skirmish {
                     if (t_air && ws.anti_air) || (!t_air && ws.anti_surface) {
                         tracking = true;
                         let desired = combat::atan2_mrad(tp.0 - pos.0, tp.1 - pos.1);
+                        // SEB-5: body-relative gates (heading arc, slave) need a known hull
+                        // heading; without one the weapon bears (as the Phase 59 arc does).
+                        // Only a slave failure turns the hull (FA: the slave flag is what
+                        // requires facing; every narrow FA land turret has it).
+                        if my_heading_init && ws.has_body_arc() {
+                            let rel = combat::wrap_mrad(desired - my_heading);
+                            if !ws.body_arc_allows(rel) {
+                                aimed = false;
+                            }
+                            if ws.slave_to_body && !ws.slave_allows(rel) {
+                                face_blocked = true;
+                            }
+                        }
                         if ws.turret_yaw_speed > 0 {
-                            let diff = combat::wrap_mrad(desired - ws.yaw);
+                            // SEB-5: the turret slews toward the target but never past its
+                            // arc (body frame: the heading centre when the weapon has one,
+                            // else the bone-bind centre); past the arc edge the aim error
+                            // keeps exceeding `FiringTolerance`, as in FA.
+                            let mut goal = desired;
+                            if my_heading_init && ws.turret_range_mrad > 0 {
+                                let pivot = combat::wrap_mrad(my_heading + ws.turret_arc_center());
+                                let raw = combat::wrap_mrad(desired - pivot);
+                                let off = raw.clamp(-ws.turret_range_mrad, ws.turret_range_mrad);
+                                goal = combat::wrap_mrad(pivot + off);
+                            }
+                            let diff = combat::wrap_mrad(goal - ws.yaw);
                             ws.yaw = combat::wrap_mrad(ws.yaw + diff.clamp(-ws.turret_yaw_speed, ws.turret_yaw_speed));
-                            aimed = combat::wrap_mrad(desired - ws.yaw).abs() <= ws.firing_tolerance;
+                            aimed = aimed && combat::wrap_mrad(desired - ws.yaw).abs() <= ws.firing_tolerance;
                         } else {
                             ws.yaw = desired;
                         }
@@ -13697,6 +13822,29 @@ impl Skirmish {
                     }
                 }
             }
+            // SEB-5: face the target while a slaved weapon cannot bear (FA: the unit
+            // "reorients its position before firing"). Only a stationary mobile turns in
+            // place — a moving unit's heading belongs to its orders (stern and side guns
+            // bear while passing or fleeing). The turn heads straight at the target, so a
+            // forward slaved weapon converges to bearing; an idle unit turns to fight even
+            // when a stern gun already bears.
+            if face_blocked
+                && my_heading_init
+                && let Some((_, tp, _, _, _, _, _)) = tinfo
+            {
+                let want = combat::atan2_mrad(tp.0 - pos.0, tp.1 - pos.1);
+                let turn = self
+                    .units
+                    .get(&id)
+                    .filter(|u| u.speed > 0 && !u.moving && u.cur_speed == 0)
+                    .map(|u| u.motion.turn_rate_mrad)
+                    .unwrap_or(0);
+                if turn > 0 {
+                    let me = self.units.get_mut(&id).unwrap();
+                    let diff = combat::wrap_mrad(want - me.heading_mrad);
+                    me.heading_mrad = combat::wrap_mrad(me.heading_mrad + diff.clamp(-turn, turn));
+                }
+            }
         }
     }
 
@@ -13708,6 +13856,12 @@ impl Skirmish {
             return;
         };
         let _ = shield_ids;
+        // SEB-5: ground fire respects firing arcs like target fire; the point's
+        // body-relative bearing gates the body arcs and the turret arc.
+        let (my_heading, my_heading_init) =
+            self.units.get(&id).map(|u| (u.heading_mrad, u.heading_init)).unwrap_or((0, false));
+        let rel = combat::wrap_mrad(combat::atan2_mrad(g.0 - pos.0, g.1 - pos.1) - my_heading);
+        let mut face_blocked = false;
         let n = self.units[&id].weapons.len();
         for wi in 0..n {
             // Phase 193 (rules 35): ground fire unpacks like target fire (FA
@@ -13753,6 +13907,17 @@ impl Skirmish {
                 }
                 None => None,
             };
+            // SEB-5: the turret covers its arc (within firing tolerance past the edge),
+            // like the clamped slew plus aim check of target fire.
+            let arc_blocked = my_heading_init
+                && ((w.has_body_arc() && !w.body_arc_allows(rel))
+                    || (w.turret_yaw_speed > 0
+                        && w.turret_range_mrad > 0
+                        && combat::wrap_mrad(rel - w.turret_arc_center()).abs()
+                            > w.turret_range_mrad + w.firing_tolerance));
+            if my_heading_init && w.slave_to_body && !w.slave_allows(rel) {
+                face_blocked = true;
+            }
             if w.energy_debt > 0
                 || !w.anti_surface
                 || w.kamikaze
@@ -13760,6 +13925,7 @@ impl Skirmish {
                 || (d2 > w.range_sq && bomb_drop.is_none())
                 || (min_sq > 0 && d2 < min_sq)
                 || (w.fire.unpacks && w.unpacked <= w.fire.unpack_ticks)
+                || arc_blocked
             {
                 continue;
             }
@@ -13818,6 +13984,22 @@ impl Skirmish {
                 if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                     p.weapon_slot = w.bp_slot;
                 }
+            }
+        }
+        // SEB-5: face the ground point while a slaved weapon cannot bear (as for
+        // target fire above).
+        if face_blocked && my_heading_init {
+            let want = combat::atan2_mrad(g.0 - pos.0, g.1 - pos.1);
+            let turn = self
+                .units
+                .get(&id)
+                .filter(|u| u.speed > 0 && !u.moving && u.cur_speed == 0)
+                .map(|u| u.motion.turn_rate_mrad)
+                .unwrap_or(0);
+            if turn > 0 {
+                let me = self.units.get_mut(&id).unwrap();
+                let diff = combat::wrap_mrad(want - me.heading_mrad);
+                me.heading_mrad = combat::wrap_mrad(me.heading_mrad + diff.clamp(-turn, turn));
             }
         }
     }
@@ -15291,6 +15473,12 @@ pub(crate) mod synthetic {
                     kamikaze: false,
                     stun: None,
                     forward_arc_mrad: 0,
+                    turret_center_mrad: 0,
+                    turret_range_mrad: 0,
+                    slave_to_body: false,
+                    slave_arc_mrad: 0,
+                    heading_center_mrad: 0,
+                    heading_range_mrad: 0,
                     rof_milli: 1000,
                     naval_only: false,
                     sub_only: false,
@@ -15958,6 +16146,299 @@ pub(crate) mod tests {
         assert!(w.shots_fired() > 0, "fires once aimed");
     }
 
+    /// SEB-5 fixture: mobile beam gun `GUN` (25 dmg, 26 m) at (100, 150) with its hull
+    /// facing `face`, and a hold-fire enemy tank as the target at (100, 130).
+    fn arc_world(speed: i64, face: (i64, i64), gun: impl Fn(&mut WeaponType)) -> (Skirmish, UnitId, UnitId) {
+        let mut w = wall_world();
+        let mut g = ty("GUN", Role::Mobile, 500, speed, 25, 26);
+        gun(&mut g.weapons[0]);
+        w.catalog.types.insert("GUN".into(), g);
+        let gpos = (100 * SCALE, 150 * SCALE);
+        let gun = w.spawn_unit(0, "GUN", gpos).unwrap();
+        let target = w.spawn_unit(1, "BT", (100 * SCALE, 130 * SCALE)).unwrap();
+        w.units.get_mut(&target).unwrap().fire_state = FireState::HoldFire;
+        w.bench_hold(gun, gpos, Some(face), false);
+        (w, gun, target)
+    }
+
+    #[test]
+    fn turret_arc_holds_fire_past_its_edge_and_turns_to_bear() {
+        let narrow = |wt: &mut WeaponType| {
+            wt.turret_yaw_speed = 157;
+            wt.turret_center_mrad = 0;
+            wt.turret_range_mrad = 175; // ±10°
+        };
+        // Facing the target: fires inside its arc.
+        let (mut w, _, _) = arc_world(3, (100 * SCALE, 130 * SCALE), narrow);
+        w.run(30);
+        assert!(w.shots_fired() > 0, "fires inside its arc");
+
+        // 90° off without a slave flag: holds fire and does not turn (FA turns the
+        // hull only for SlavedToBody; every narrow FA land turret carries the flag).
+        let (mut w, gun, _) = arc_world(3, (120 * SCALE, 150 * SCALE), narrow);
+        let pinned = w.unit(gun).unwrap().heading_mrad;
+        w.run(60);
+        assert_eq!(w.shots_fired(), 0, "holds fire outside its arc");
+        assert_eq!(w.unit(gun).unwrap().heading_mrad, pinned, "hull does not turn");
+
+        // The FA pattern for a narrow turret (Blaze: turret ±10°, slave ±5°): the hull
+        // faces the target, then the turret aims the last degrees.
+        let (mut w, gun, _) = arc_world(3, (120 * SCALE, 150 * SCALE), |wt| {
+            narrow(wt);
+            wt.slave_to_body = true;
+            wt.slave_arc_mrad = 87;
+        });
+        w.run(5);
+        assert_eq!(w.shots_fired(), 0, "holds fire while turning");
+        w.run(60);
+        assert!(w.shots_fired() > 0, "turns to bear, then fires");
+        let want = combat::atan2_mrad(0, -20 * SCALE);
+        let heading = w.unit(gun).unwrap().heading_mrad;
+        assert!(combat::wrap_mrad(heading - want).abs() <= 87, "faces into the slave arc");
+
+        // 90° off with no drive: never fires; the turret sits at the arc edge.
+        let (mut w, gun, _) = arc_world(0, (120 * SCALE, 150 * SCALE), narrow);
+        w.run(60);
+        assert_eq!(w.shots_fired(), 0, "immobile gun never bears");
+        let u = w.unit(gun).unwrap();
+        assert_eq!(u.weapons[0].yaw, combat::wrap_mrad(u.heading_mrad + 175), "turret clamped at the arc edge");
+    }
+
+    #[test]
+    fn slaved_fixed_weapon_needs_body_facing() {
+        // ±5° slave arc: fires facing the target, turns to bear from 90° off.
+        let slave5 = |wt: &mut WeaponType| {
+            wt.slave_to_body = true;
+            wt.slave_arc_mrad = 87;
+        };
+        let (mut w, _, _) = arc_world(3, (100 * SCALE, 130 * SCALE), slave5);
+        w.run(30);
+        assert!(w.shots_fired() > 0, "fires facing the target");
+        let (mut w, gun, _) = arc_world(3, (120 * SCALE, 150 * SCALE), slave5);
+        w.run(3);
+        assert_eq!(w.shots_fired(), 0, "holds fire across the hull");
+        w.run(60);
+        assert!(w.shots_fired() > 0, "turns to bear, then fires");
+        let want = combat::atan2_mrad(0, -20 * SCALE);
+        let heading = w.unit(gun).unwrap().heading_mrad;
+        assert!(combat::wrap_mrad(heading - want).abs() <= 87, "faces into the slave arc");
+
+        // No slave arc: the body must face exactly (within firing tolerance).
+        let (mut w, _, _) = arc_world(3, (100 * SCALE, 130 * SCALE), |wt| {
+            wt.slave_to_body = true;
+        });
+        w.run(10);
+        assert!(w.shots_fired() > 0, "fires facing exactly");
+        let (mut w, gun, _) = arc_world(3, (100 * SCALE, 130 * SCALE), |wt| {
+            wt.slave_to_body = true;
+        });
+        w.units.get_mut(&gun).unwrap().heading_mrad += 87; // 5° off
+        w.run(1);
+        assert_eq!(w.shots_fired(), 0, "5° off does not bear without an arc");
+        w.run(30);
+        assert!(w.shots_fired() > 0, "turns the last degrees, then fires");
+    }
+
+    #[test]
+    fn heading_arc_gates_rear_and_side_guns() {
+        // A stern gun (180° ± 150°) stays silent chasing, fires abeam.
+        let stern = |wt: &mut WeaponType| {
+            wt.heading_center_mrad = 3142;
+            wt.heading_range_mrad = 2618;
+        };
+        let (mut w, gun, _) = arc_world(3, (100 * SCALE, 130 * SCALE), stern);
+        w.units.get_mut(&gun).unwrap().heading_mrad += 262; // 15° off the target
+        let pinned = w.unit(gun).unwrap().heading_mrad;
+        w.run(60);
+        assert_eq!(w.shots_fired(), 0, "stern gun silent on a target dead ahead");
+        assert_eq!(w.unit(gun).unwrap().heading_mrad, pinned, "heading arcs do not turn the hull");
+        let (mut w, _, _) = arc_world(3, (120 * SCALE, 150 * SCALE), stern);
+        w.run(30);
+        assert!(w.shots_fired() > 0, "stern gun fires abeam");
+
+        // A bow gun (0° ± 150°) fires ahead and abeam, not astern.
+        let bow = |wt: &mut WeaponType| {
+            wt.heading_center_mrad = 0;
+            wt.heading_range_mrad = 2618;
+        };
+        let (mut w, _, _) = arc_world(3, (120 * SCALE, 150 * SCALE), bow);
+        w.run(30);
+        assert!(w.shots_fired() > 0, "bow gun fires abeam");
+    }
+
+    #[test]
+    fn unknown_heading_fires_freely_despite_arcs() {
+        // A fresh unit has no hull heading yet; its weapons bear (as the Phase 59 arc
+        // does) until movement pins one down.
+        let mut w = wall_world();
+        let mut g = ty("GUN", Role::Mobile, 500, 3, 25, 26);
+        g.weapons[0].turret_yaw_speed = 157;
+        g.weapons[0].turret_range_mrad = 175;
+        g.weapons[0].slave_to_body = true;
+        g.weapons[0].slave_arc_mrad = 87;
+        g.weapons[0].heading_range_mrad = 524;
+        w.catalog.types.insert("GUN".into(), g);
+        w.spawn_unit(0, "GUN", (100 * SCALE, 150 * SCALE)).unwrap();
+        let target = w.spawn_unit(1, "BT", (100 * SCALE, 130 * SCALE)).unwrap();
+        w.units.get_mut(&target).unwrap().fire_state = FireState::HoldFire;
+        w.run(30);
+        assert!(w.shots_fired() > 0, "fires with an unknown heading");
+    }
+
+    #[test]
+    fn arcs_parsed_from_blueprint() {
+        let parse = |src: &str| {
+            let root = blueprint::parse_blueprint(src).unwrap();
+            UnitType::from_blueprint("T", Role::Mobile, &root)
+        };
+        let land = |w: &str| {
+            format!(
+                "UnitBlueprint {{ Categories = {{'UEF','MOBILE','LAND'}}, Physics = {{ MaxSpeed = 3, MotionType = 'RULEUMT_Land' }}, Weapon = {{ {w} }} }}"
+            )
+        };
+        let t = parse(&land(
+            "{ Label = 'Gun', Damage = 10, MaxRadius = 20, RateOfFire = 1, Turreted = true, TurretBoneYaw = 'Turret', TurretYaw = 10, TurretYawRange = 30, TurretYawSpeed = 90, SlavedToBody = true, SlavedToBodyArcRange = 25, HeadingArcCenter = 10, HeadingArcRange = 40, FireTargetLayerCapsTable = { Land = 'Land' } }",
+        ));
+        let wt = &t.weapons[0];
+        assert_eq!((wt.turret_center_mrad, wt.turret_range_mrad), (175, 524));
+        assert!(wt.slave_to_body);
+        assert_eq!(wt.slave_arc_mrad, 436);
+        assert_eq!((wt.heading_center_mrad, wt.heading_range_mrad), (175, 698));
+
+        // A fixed weapon gets no turret arc (FA gives it no aim controller).
+        let t = parse(&land(
+            "{ Label = 'Rack', Damage = 10, MaxRadius = 20, RateOfFire = 1, Turreted = false, TurretYaw = 10, TurretYawRange = 20, FireTargetLayerCapsTable = { Land = 'Land' } }",
+        ));
+        assert_eq!((t.weapons[0].turret_center_mrad, t.weapons[0].turret_range_mrad), (0, 0));
+
+        // Full-circle ranges are unrestricted.
+        let t = parse(&land(
+            "{ Label = 'Gun', Damage = 10, MaxRadius = 20, RateOfFire = 1, Turreted = true, TurretBoneYaw = 'Turret', TurretYawRange = 180, HeadingArcCenter = 0, HeadingArcRange = 360, FireTargetLayerCapsTable = { Land = 'Land' } }",
+        ));
+        assert_eq!((t.weapons[0].turret_range_mrad, t.weapons[0].heading_range_mrad), (0, 0));
+
+        // A heading arc replaces the winged-air fallback cone.
+        let air = parse(
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 10, MinAirspeed = 10, TurnSpeed = 1, Winged = true }, Weapon = { { Label = 'Torpedo', Damage = 50, MaxRadius = 40, RateOfFire = 0.5, Turreted = false, HeadingArcCenter = 0, HeadingArcRange = 30, FireTargetLayerCapsTable = { Water = 'Water' } } } }",
+        );
+        assert_eq!(air.weapons[0].forward_arc_mrad, 0);
+        assert_eq!((air.weapons[0].heading_center_mrad, air.weapons[0].heading_range_mrad), (0, 524));
+    }
+
+    #[test]
+    fn arcs_are_deterministic_across_thread_counts() {
+        // The arc gates and hull turning run in the sequential weapon pass: 1 thread and
+        // N threads reach the same hash, and the same run twice reaches it again.
+        let run_with = |threads: usize| {
+            let (mut w, _, _) = arc_world(3, (120 * SCALE, 150 * SCALE), |wt| {
+                wt.turret_yaw_speed = 157;
+                wt.turret_center_mrad = 0;
+                wt.turret_range_mrad = 175;
+                wt.slave_to_body = true;
+                wt.slave_arc_mrad = 87;
+            });
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            w.run(100);
+            assert!(w.shots_fired() > 0, "turned and fired");
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+    }
+
+    /// SEB-5 on FA data: parsed arcs of a Blaze, an MML, a frigate and a torpedo bomber,
+    /// and a frigate's stern gun staying silent on a target dead ahead.
+    #[test]
+    fn fa_firing_arcs_match_blueprint_data() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let weapon = |id: &str, label: &str| {
+            cat.get(id)
+                .unwrap_or_else(|| panic!("{id} in catalog"))
+                .weapons
+                .iter()
+                .find(|x| x.label == label)
+                .unwrap_or_else(|| panic!("{id} {label}"))
+                .clone()
+        };
+        // Blaze: turret ±10° with a ±5° body slave.
+        let blaze = weapon("UAL0201", "MainGun");
+        assert!((blaze.turret_center_mrad, blaze.turret_range_mrad) == (0, 175));
+        assert!(blaze.slave_to_body && blaze.slave_arc_mrad == 87);
+        // MML: fixed, slaved with no arc (faces exactly).
+        let mml = weapon("UEL0111", "MissileWeapon");
+        assert!(mml.slave_to_body && mml.slave_arc_mrad == 0 && mml.turret_yaw_speed == 0);
+        // Aeon frigate stern gun: 180° ± 150° with a ±145° slave.
+        let stern = weapon("UAS0103", "MainGun2");
+        assert!((stern.heading_center_mrad, stern.heading_range_mrad) == (3142, 2618));
+        assert!(stern.slave_to_body && stern.slave_arc_mrad == 2531);
+        // Torpedo bomber: fixed torpedo on a ±30° heading arc, no fallback cone.
+        let torp = weapon("UAA0204", "Bomb");
+        assert!((torp.heading_center_mrad, torp.heading_range_mrad) == (0, 524));
+        assert_eq!(torp.forward_arc_mrad, 0);
+        let (bow_slot, stern_slot) = (weapon("UAS0103", "MainGun").bp_slot, stern.bp_slot);
+
+        // Live: the bow gun fires dead ahead while the stern gun holds fire.
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (236 * SCALE, 20 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 11).unwrap();
+        let a = (100 * SCALE, 150 * SCALE);
+        let b = (100 * SCALE, 120 * SCALE);
+        let frigate = w.spawn_unit(0, "UAS0103", a).unwrap();
+        let foe = w.spawn_unit(1, "UES0103", b).unwrap();
+        w.units.get_mut(&foe).unwrap().fire_state = FireState::HoldFire;
+        w.bench_hold(frigate, a, Some(b), false);
+        w.bench_hold(foe, b, Some(a), false);
+        // Pre-aimed turrets: the bearing gates decide the first tick, not the slew.
+        let bearing = combat::atan2_mrad(b.0 - a.0, b.1 - a.1);
+        for ws in &mut w.units.get_mut(&frigate).unwrap().weapons {
+            ws.yaw = bearing;
+        }
+        w.run(3);
+        let guns = &w.unit(frigate).unwrap().weapons;
+        let bow_idx = guns.iter().position(|x| x.bp_slot == bow_slot).unwrap();
+        let stern_idx = guns.iter().position(|x| x.bp_slot == stern_slot).unwrap();
+        assert!(guns[bow_idx].cooldown > 0, "bow gun fires dead ahead");
+        assert_eq!(guns[stern_idx].cooldown, 0, "stern gun holds fire dead ahead");
+    }
+
+    #[test]
+    fn bench_hold_pins_winged_aircraft_still_for_measurement() {
+        let root = blueprint::parse_blueprint(
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR','HIGHALTAIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, CombatTurnSpeed = 1.5, BankFactor = 2, BreakOffDistance = 5, BreakOffTrigger = 15, Winged = true }, Weapon = { { Label = 'Rail', Damage = 50, MaxRadius = 25, RateOfFire = 1, Turreted = true, TurretYawRange = 55, FireTargetLayerCapsTable = { Air = 'Air' } } } }",
+        )
+        .unwrap();
+        let t = UnitType::from_blueprint("JET", Role::Mobile, &root);
+        assert!(t.motion.winged);
+        let mut w = wall_world();
+        w.catalog.types.insert("JET".into(), t);
+        // Unheld: orbits (moves and turns).
+        let free = w.spawn_unit(0, "JET", (100 * SCALE, 150 * SCALE)).unwrap();
+        w.run(20);
+        let u = w.unit(free).unwrap();
+        assert!(u.moving && (u.pos.x != 100 * SCALE || u.pos.y != 150 * SCALE), "unheld winged air orbits");
+        // Held: stays pinned exactly (benches measure arcs on the pinned heading).
+        let pos = (200 * SCALE, 150 * SCALE);
+        let jet = w.spawn_unit(0, "JET", pos).unwrap();
+        w.bench_hold(jet, pos, Some((pos.0, pos.1 - 10 * SCALE)), false);
+        let pinned = w.unit(jet).unwrap().heading_mrad;
+        w.run(20);
+        let u = w.unit(jet).unwrap();
+        assert!(!u.moving && u.pos.x == pos.0 && u.pos.y == pos.1, "held winged air stays put");
+        assert_eq!(u.heading_mrad, pinned, "held heading stays pinned");
+    }
+
     #[test]
     fn shells_hit_the_first_enemy_on_their_path_and_lead_movers() {
         let mut w = ballistic_world(false, |_| {});
@@ -16616,6 +17097,40 @@ pub(crate) mod tests {
             matches!(w.unit(arty).unwrap().orders.front(), Some(UnitOrder::AttackGround { .. })),
             "ground fire persists"
         );
+    }
+
+    #[test]
+    fn ground_fire_respects_arcs_and_turns_slaved_hulls() {
+        // Slaved shell gun facing east, ground point north: turns, then fires.
+        let mut w = wall_world();
+        let mut g = ty("GUN", Role::Mobile, 500, 3, 25, 26);
+        g.weapons[0].beam = false;
+        g.weapons[0].muzzle_velocity = 3 * SCALE;
+        g.weapons[0].slave_to_body = true;
+        g.weapons[0].slave_arc_mrad = 87;
+        w.catalog.types.insert("GUN".into(), g);
+        let gpos = (100 * SCALE, 150 * SCALE);
+        let gun = w.spawn_unit(0, "GUN", gpos).unwrap();
+        w.bench_hold(gun, gpos, Some((120 * SCALE, 150 * SCALE)), false);
+        w.issue(0, Command::AttackGround { units: vec![gun], x: 100 * SCALE, y: 130 * SCALE, queue: false });
+        w.run(3);
+        assert_eq!(w.shots_fired(), 0, "holds ground fire across the hull");
+        w.run(60);
+        assert!(w.shots_fired() > 0, "turns, then fires at the point");
+
+        // Stern-arc gun ordered at a point dead ahead of its hull: never fires.
+        let mut w = wall_world();
+        let mut g = ty("GUN", Role::Mobile, 500, 3, 25, 26);
+        g.weapons[0].beam = false;
+        g.weapons[0].muzzle_velocity = 3 * SCALE;
+        g.weapons[0].heading_center_mrad = 3142;
+        g.weapons[0].heading_range_mrad = 2618;
+        w.catalog.types.insert("GUN".into(), g);
+        let gun = w.spawn_unit(0, "GUN", gpos).unwrap();
+        w.bench_hold(gun, gpos, Some((100 * SCALE, 130 * SCALE)), false);
+        w.issue(0, Command::AttackGround { units: vec![gun], x: 100 * SCALE, y: 130 * SCALE, queue: false });
+        w.run(60);
+        assert_eq!(w.shots_fired(), 0, "stern arc never bears dead ahead");
     }
 
     #[test]

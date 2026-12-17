@@ -143,6 +143,16 @@ pub struct RefWeapon {
     pub air: bool,
     /// Modelling notes (beam, DoT, energy-charged, multi-rack, ...).
     pub notes: Vec<&'static str>,
+    /// SEB-5: raw FA firing arcs (`SlavedToBody[/ArcRange]`, `HeadingArcCenter/Range`,
+    /// turret `TurretYaw[/Range]`, `FiringTolerance`): ranges 0 = unrestricted.
+    pub slave: bool,
+    pub slave_arc_deg: f64,
+    pub heading_center_deg: f64,
+    pub heading_range_deg: f64,
+    pub turreted: bool,
+    pub turret_center_deg: f64,
+    pub turret_range_deg: f64,
+    pub firing_tol_deg: f64,
 }
 
 impl RefWeapon {
@@ -160,6 +170,40 @@ impl RefWeapon {
             Bucket::Naval => self.naval,
             Bucket::Air => self.air,
         }
+    }
+
+    /// SEB-5: steady-state bearing check at body-relative `rel_deg` (the bench faces the
+    /// target, so 0): mirrors the sim's gates (heading + slave + turret-arc reach). The
+    /// turret centre reads around the heading centre when present, else forward (the sim
+    /// cannot know bone-bind poses; rear turrets without heading data read as forward in
+    /// both models — a documented approximation).
+    pub fn bears_on(&self, rel_deg: f64) -> bool {
+        let wrap = |mut a: f64| {
+            a %= 360.0;
+            if a > 180.0 {
+                a -= 360.0;
+            } else if a < -180.0 {
+                a += 360.0;
+            }
+            a
+        };
+        if self.heading_range_deg > 0.0 && wrap(rel_deg - self.heading_center_deg).abs() > self.heading_range_deg {
+            return false;
+        }
+        if self.slave {
+            let tol = if self.slave_arc_deg > 0.0 { self.slave_arc_deg } else { self.firing_tol_deg };
+            let center = if self.heading_range_deg > 0.0 { self.heading_center_deg } else { 0.0 };
+            if wrap(rel_deg - center).abs() > tol {
+                return false;
+            }
+        }
+        if self.turreted && self.turret_range_deg > 0.0 {
+            let center = if self.heading_range_deg > 0.0 { self.heading_center_deg } else { self.turret_center_deg };
+            if wrap(rel_deg - center).abs() > self.turret_range_deg + self.firing_tol_deg {
+                return false;
+            }
+        }
+        true
     }
 
     /// The reference weapon for one blueprint `Weapon` entry, `None` when FA shows no DPS
@@ -304,6 +348,13 @@ impl RefWeapon {
         if min_range > 0.0 {
             notes.push("min-range");
         }
+        // SEB-5: firing arcs (same rule as the sim's parse: half-angles, 0/absent or a
+        // full circle = unrestricted; turret arcs only for turreted weapons).
+        let arc = |key: &str| w.get_f64(key).filter(|&v| v > 0.0 && v < 180.0).unwrap_or(0.0);
+        let turreted = w.get_bool("Turreted").unwrap_or(w.get_str("TurretBoneYaw").is_some())
+            && w.get_str("TurretBoneYaw").is_some();
+        let slave = w.get_bool("SlavedToBody").unwrap_or(false);
+        let heading_range_deg = arc("HeadingArcRange");
         Some(Self {
             label,
             shot_damage,
@@ -317,6 +368,22 @@ impl RefWeapon {
             naval,
             air,
             notes,
+            slave,
+            slave_arc_deg: if slave {
+                w.get_f64("SlavedToBodyArcRange").filter(|&v| v > 0.0).unwrap_or(0.0)
+            } else {
+                0.0
+            },
+            heading_center_deg: if heading_range_deg > 0.0 {
+                w.get_f64("HeadingArcCenter").unwrap_or(0.0)
+            } else {
+                0.0
+            },
+            heading_range_deg,
+            turreted,
+            turret_center_deg: if turreted { w.get_f64("TurretYaw").unwrap_or(0.0) } else { 0.0 },
+            turret_range_deg: if turreted { arc("TurretYawRange") } else { 0.0 },
+            firing_tol_deg: w.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0),
         })
     }
 }
@@ -411,7 +478,7 @@ impl RefUnit {
     }
 
     pub fn dps(&self, b: Bucket) -> f64 {
-        self.weapons.iter().filter(|w| w.hits(b)).map(RefWeapon::dps).sum()
+        self.weapons.iter().filter(|w| w.hits(b) && w.bears_on(0.0)).map(RefWeapon::dps).sum()
     }
 
     /// The bucket this unit deals the most damage to (`None` when unarmed).
@@ -424,7 +491,7 @@ impl RefUnit {
 
     /// Bench distance for `b`: inside every bucket weapon's band when possible.
     pub fn bench_distance(&self, b: Bucket) -> f64 {
-        let ws: Vec<&RefWeapon> = self.weapons.iter().filter(|w| w.hits(b)).collect();
+        let ws: Vec<&RefWeapon> = self.weapons.iter().filter(|w| w.hits(b) && w.bears_on(0.0)).collect();
         let max_r = ws.iter().map(|w| w.max_range).fold(f64::INFINITY, f64::min);
         let min_r = ws.iter().map(|w| w.min_range).fold(0.0, f64::max);
         if !max_r.is_finite() {
@@ -435,7 +502,11 @@ impl RefUnit {
 
     /// DPS against `b` of the weapons that reach distance `d`.
     pub fn dps_at(&self, b: Bucket, d: f64) -> f64 {
-        self.weapons.iter().filter(|w| w.hits(b) && w.max_range >= d && w.min_range <= d).map(RefWeapon::dps).sum()
+        self.weapons
+            .iter()
+            .filter(|w| w.hits(b) && w.bears_on(0.0) && w.max_range >= d && w.min_range <= d)
+            .map(RefWeapon::dps)
+            .sum()
     }
 }
 
@@ -444,8 +515,11 @@ impl RefUnit {
 /// first cycle at t = 0 and each hit lands after the flight time `d / MuzzleVelocity`
 /// (rounded to ticks; beams are instant). `None` when the victim survives an hour.
 pub fn reference_ttk(shooter: &RefUnit, b: Bucket, d: f64, victim: &RefUnit) -> Option<f64> {
-    let ws: Vec<&RefWeapon> =
-        shooter.weapons.iter().filter(|w| w.hits(b) && w.max_range >= d && w.min_range <= d).collect();
+    let ws: Vec<&RefWeapon> = shooter
+        .weapons
+        .iter()
+        .filter(|w| w.hits(b) && w.bears_on(0.0) && w.max_range >= d && w.min_range <= d)
+        .collect();
     if ws.is_empty() {
         return None;
     }
