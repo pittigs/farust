@@ -154,6 +154,7 @@ mod platform_proof;
 mod play;
 mod playtest;
 mod presentation_audit;
+mod proc_stats;
 mod profiler;
 mod profiles;
 mod ranked;

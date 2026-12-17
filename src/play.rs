@@ -6647,7 +6647,7 @@ impl ApplicationHandler for PlayApp {
                 }
                 // Phase 94: dynamic resolution / effect budgets follow the frame time.
                 let cpu_ms = prep_ms + t_encode.elapsed().as_secs_f64() * 1000.0;
-                let gpu_frame_ms = st.resources.last_gpu_frame_ms().max(gpu_ms);
+                let gpu_frame_ms = crate::viewer::gpu_frame_ms(st.resources.last_gpu_frame_ms(), gpu_ms);
                 st.resources.low_end_frame(&st.device, cpu_ms, gpu_frame_ms);
                 {
                     let _p = crate::profiler::scope("render.present");

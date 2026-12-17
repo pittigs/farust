@@ -21,8 +21,8 @@
 //!
 //! Memory is measured with [`crate::fuzz::alloc_guard::HeapTracker`] (exact peak live heap bytes
 //! through the crate's global allocator): deterministic, CPU-speed-independent, cross-platform,
-//! and near-zero run-to-run variance. OS `VmHWM` (`peak_rss_kib`) is also recorded where Linux
-//! `/proc/self/status` is available.
+//! and near-zero run-to-run variance. OS peak RSS (`peak_rss_kib`, see
+//! [`crate::proc_stats`]) is also recorded where the OS reports it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -264,16 +264,9 @@ impl ThreadClock {
     }
 }
 
-/// Peak resident set size (`VmHWM`) of this process in KiB (Linux `/proc/self/status`, 0 elsewhere).
+/// Peak resident set size of this process in KiB (see [`crate::proc_stats`]; 0 where unknown).
 pub fn peak_rss_kib() -> u64 {
-    let Ok(s) = std::fs::read_to_string("/proc/self/status") else {
-        return 0;
-    };
-    s.lines()
-        .find(|l| l.starts_with("VmHWM:"))
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0)
+    crate::proc_stats::peak_rss_kib().unwrap_or(0)
 }
 
 fn fnv1a_step(mut h: u64, v: u64) -> u64 {
