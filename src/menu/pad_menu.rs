@@ -370,6 +370,9 @@ impl MenuState {
             FocusField::KeySearch => &self.keys_search,
             FocusField::ServerAddr => &self.servers.addr,
             FocusField::OptSearch => &self.options.search,
+            FocusField::TournCreateName => &self.tournaments.create_name,
+            FocusField::TournCreateMaps => &self.tournaments.create_maps,
+            FocusField::TournPlayerName => &self.tournaments.player_name,
             FocusField::None => return String::new(),
         };
         t.clone()

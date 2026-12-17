@@ -212,6 +212,10 @@ impl MenuState {
                 (0..lobby_ii_screens::RATING_PRESETS.len()).map(lobby_ii_screens::rating_label).collect(),
                 self.browser.rating_idx,
             ),
+            Action::Tournaments(tournament_screen::TournAct::CreateMax) => (
+                tournament_screen::MAXES.iter().map(|m| m.to_string()).collect(),
+                self.tournaments.create_max % tournament_screen::MAXES.len(),
+            ),
             Action::Opt(row) => return self.option_values(row),
             Action::KeysPreset => self.keys_preset_items(),
             Action::PadRow(i) => return self.pad_row_source(i),
@@ -461,6 +465,7 @@ impl MenuState {
                 (CharFilter::Path, 1024)
             }
             FocusField::OptTelemetryUrl => (CharFilter::Path, 256),
+            FocusField::TournCreateMaps => (CharFilter::Path, 160),
             FocusField::MpChat => (CharFilter::Text, 200),
             _ => (CharFilter::Text, 48),
         }

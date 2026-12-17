@@ -250,7 +250,40 @@ impl MenuState {
             | Action::DropItem(_)
             | Action::Watch(WatchAct::Row(_))
             | Action::Tournaments(TournAct::Select(_))
+            | Action::Tournaments(TournAct::SelectMatch(_))
             | Action::Servers(ServersAct::Row(_)) => plain(ROW),
+            // SEB-65: tournament actions (same requests as the CLI).
+            Action::Tournaments(TournAct::Join) => {
+                plain(("tt.tourn_join", "Enter the selected tournament with your ranked name"))
+            }
+            Action::Tournaments(TournAct::CheckIn) => {
+                plain(("tt.tourn_checkin", "Confirm you are here; unchecked entrants drop at start"))
+            }
+            Action::Tournaments(TournAct::OpenCheckIn) => {
+                plain(("tt.tourn_open", "Open check-in for the selected tournament (organizer)"))
+            }
+            Action::Tournaments(TournAct::Start) => {
+                plain(("tt.tourn_start", "Start the selected tournament (organizer)"))
+            }
+            Action::Tournaments(TournAct::ToggleForce) => {
+                plain(("tt.tourn_force", "Start drops unchecked entrants instead of refusing"))
+            }
+            Action::Tournaments(TournAct::Sweep) => {
+                plain(("tt.tourn_sweep", "Drop no-show entrants from the selected tournament (organizer)"))
+            }
+            Action::Tournaments(TournAct::ResetMatch) => {
+                plain(("tt.tourn_reset", "Reset the selected match so it can be replayed (organizer)"))
+            }
+            Action::Tournaments(TournAct::Forfeit) => {
+                plain(("tt.tourn_forfeit", "Forfeit the selected match for the named player (organizer)"))
+            }
+            Action::Tournaments(TournAct::AttachCaster) => {
+                plain(("tt.tourn_caster", "Attach the named caster to the selected match"))
+            }
+            Action::Tournaments(TournAct::Create) => {
+                plain(("tt.tourn_create", "Create a tournament with the form above (you organize it)"))
+            }
+            Action::Tournaments(TournAct::CreateFormat) | Action::Tournaments(TournAct::CreateMax) => plain(CYCLE),
 
             // Patch notes / replays / playtest / analysis
             Action::PatchNotesScroll(_)
