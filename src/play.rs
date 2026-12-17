@@ -804,6 +804,88 @@ pub struct PlaySession {
 }
 
 impl PlaySession {
+    /// SEB-50: open the in-match options panel; the draft starts from live settings.
+    pub fn open_options(&mut self) {
+        let live = crate::settings::effective();
+        self.menu = hud::MatchMenu::Options(Box::new(hud::MatchOptions {
+            tab: crate::options_rows::OptTab::Graphics,
+            draft: live.clone(),
+            snapshot: live,
+            dirty: false,
+        }));
+    }
+
+    /// SEB-50: publish an options draft live (the same globals the menu preview writes;
+    /// tests never touch process-wide state).
+    fn publish_options_draft(draft: &crate::settings::Settings) {
+        #[cfg(not(test))]
+        {
+            crate::settings::set_active(Some(draft.clone()));
+            crate::loc::set_language(&draft.language);
+        }
+        #[cfg(test)]
+        let _ = draft;
+    }
+
+    /// SEB-50: toggle / cycle a live row; every other row is disabled in a match.
+    pub fn options_activate(&mut self, row: crate::options_rows::OptRow) {
+        if let hud::MatchMenu::Options(o) = &mut self.menu
+            && crate::options_rows::in_match_enabled(row)
+            && crate::options_rows::activate(row, &mut o.draft)
+        {
+            o.dirty = true;
+            Self::publish_options_draft(&o.draft);
+        }
+    }
+
+    /// SEB-50: set a live slider row from the options track.
+    pub fn options_set_slider(&mut self, row: crate::options_rows::OptRow, v: u16) {
+        if let hud::MatchMenu::Options(o) = &mut self.menu
+            && crate::options_rows::in_match_enabled(row)
+        {
+            crate::options_rows::set_slider_value(row, &mut o.draft, v);
+            o.dirty = true;
+            Self::publish_options_draft(&o.draft);
+        }
+    }
+
+    /// SEB-50: SAVE & APPLY in a match: keep the draft on disk, stay on the live
+    /// values, back to the pause panel.
+    pub fn options_save(&mut self) {
+        let draft = match &self.menu {
+            hud::MatchMenu::Options(o) => o.draft.clone(),
+            _ => return,
+        };
+        #[cfg(not(test))]
+        {
+            if let Some(p) = crate::settings::settings_path()
+                && let Err(e) = draft.save_to(&p)
+            {
+                self.status_banner = e;
+                return;
+            }
+            // Same as the menu save: flush locally queued telemetry if opted in.
+            crate::telemetry::spawn_flush_if_enabled();
+        }
+        #[cfg(test)]
+        let _ = draft;
+        self.menu = hud::MatchMenu::Pause;
+        self.status_banner = crate::loc::tr("ui.toast.saved", "Settings saved and applied");
+    }
+
+    /// SEB-50: BACK / Esc out of the in-match options: unsaved draft edits are dropped
+    /// (live values revert to the snapshot), back to the pause panel.
+    pub fn options_cancel(&mut self) {
+        let (snapshot, dirty) = match &self.menu {
+            hud::MatchMenu::Options(o) => (o.snapshot.clone(), o.dirty),
+            _ => return,
+        };
+        if dirty {
+            Self::publish_options_draft(&snapshot);
+        }
+        self.menu = hud::MatchMenu::Pause;
+    }
+
     pub fn new(world: Skirmish, human_army: ArmyId, spectate: bool, speed: u32) -> Self {
         let ais: Vec<ScriptedAi> =
             world.armies().iter().filter(|a| spectate || a.id != human_army).map(|a| ScriptedAi::new(a.id)).collect();
@@ -4596,6 +4678,16 @@ impl PlayApp {
             hud::MatchMenuAction::OpenScore => {
                 self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
             }
+            hud::MatchMenuAction::OpenOptions => self.session.open_options(),
+            hud::MatchMenuAction::OptionsTab(t) => {
+                if let hud::MatchMenu::Options(o) = &mut self.session.menu {
+                    o.tab = t;
+                }
+            }
+            hud::MatchMenuAction::OptionsActivate(row) => self.session.options_activate(row),
+            hud::MatchMenuAction::OptionsSlider(row, v) => self.session.options_set_slider(row, v),
+            hud::MatchMenuAction::OptionsSave => self.session.options_save(),
+            hud::MatchMenuAction::OptionsBack => self.session.options_cancel(),
             hud::MatchMenuAction::SelectLoad(idx) => {
                 if let hud::MatchMenu::LoadList { selected, .. } = &mut self.session.menu {
                     *selected = idx;
@@ -4727,6 +4819,11 @@ impl PlayApp {
                     self.session.ui.area_drag = None;
                     self.session.ui.rmb_drag = Some(crate::controls::RmbDrag::Pan);
                     ui_changed = true;
+                } else if matches!(self.session.menu, hud::MatchMenu::Options(_)) {
+                    // SEB-50: Esc backs out of the options like BACK (unsaved edits dropped).
+                    self.session.options_cancel();
+                    self.session.ui_sound(crate::ui_parity::UiSound::MenuClose);
+                    ui_changed = true;
                 } else {
                     self.session.menu = match &self.session.menu {
                         hud::MatchMenu::None => hud::MatchMenu::Pause,
@@ -4741,6 +4838,8 @@ impl PlayApp {
                             hud::MatchMenu::TeamShare(hud::MatchMenu::share_without_typing(p))
                         }
                         hud::MatchMenu::TeamShare(_) => hud::MatchMenu::None,
+                        // SEB-50: handled by the branch above (needs `&mut`, not a value).
+                        hud::MatchMenu::Options(_) => unreachable!("options handled above"),
                     };
                     self.session.ui_sound(if self.session.menu.is_open() {
                         crate::ui_parity::UiSound::MenuOpen

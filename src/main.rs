@@ -139,6 +139,7 @@ mod net;
 mod net_lobby;
 mod notifications;
 mod nuke_fx;
+mod options_rows;
 mod pack_lint;
 mod pad_input;
 mod pad_match;

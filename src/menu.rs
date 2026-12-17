@@ -58,9 +58,7 @@ use crate::net_lobby::{ClientPoll, HOST_ID, HostPoll, NetLobbyClient, NetLobbyHo
 use crate::play::{PlayApp, PlayExit, PlaySession, UnitMeshCache};
 use crate::replay::Replay;
 use crate::savegame;
-use crate::settings::{
-    self, FACTION_KEYS, RESOLUTIONS, Settings, ShadowQuality, UiTheme, WaterQuality, validate_host_addr, validate_name,
-};
+use crate::settings::{self, FACTION_KEYS, Settings, UiTheme, validate_host_addr, validate_name};
 use crate::skirmish::{Catalog, GameOptions, MapContext};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
 use crate::ui_kit::{
@@ -398,7 +396,7 @@ pub fn parse_options_tab(s: &str) -> Result<options_screen::OptTab, String> {
 /// Phase 93: `settings.ini` keys some Options row edits.
 #[cfg(test)]
 pub fn options_rows_by_setting_key() -> Vec<&'static str> {
-    options_screen::rows_by_setting_key()
+    crate::options_rows::rows_by_setting_key()
 }
 
 pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
