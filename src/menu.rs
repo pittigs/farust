@@ -635,6 +635,8 @@ enum Action {
     MpHostKick(u8),
     MpClientToggleReady,
     MpClientCycleFaction,
+    /// SEB-64: a joining client broadcasts its match (same fixed settings as the host toggle).
+    ToggleMpClientBroadcast,
     MpSendChat,
     MpStartMatch,
     // Phase 85 lobby II (room)
@@ -838,6 +840,8 @@ struct MenuState {
     mp_broadcast: bool,
     /// Phase 107: index into [`BROADCAST_MIN_DELAYS`] (the hosted match's minimum delay).
     mp_broadcast_min: usize,
+    /// SEB-64: joining from the lobby broadcasts the match (listed, handoff on migration).
+    mp_client_broadcast: bool,
     /// Phase 108: tournaments listing (fetched from the rendezvous on a worker thread).
     tournaments: tournament_screen::TournamentsPage,
     /// Phase 113: community rendezvous servers and their probe results.
@@ -1025,6 +1029,7 @@ impl MenuState {
             watch: watch_live_screen::WatchLivePage::new(),
             mp_broadcast: false,
             mp_broadcast_min: 2,
+            mp_client_broadcast: false,
             tournaments: tournament_screen::TournamentsPage::new(),
             servers: servers_screen::ServersPage::new(),
             mp_password: String::new(),
@@ -2406,6 +2411,8 @@ impl MenuState {
             }
             MpSession::Client(client) => {
                 out.push((Rect::new(c.x + 12.0, c.bottom() - 48.0, 160.0, 32.0), Action::MpClientCycleFaction));
+                // SEB-64: broadcast the joined match (label drawn in `draw_mp_lobby`).
+                out.push((Rect::new(c.x + 292.0, c.bottom() - 48.0, 80.0, 32.0), Action::ToggleMpClientBroadcast));
                 let ready_rect = f.footer_button(0, true, 220.0);
                 out.push((ready_rect, Action::MpClientToggleReady));
                 let _ = client;
@@ -2458,6 +2465,11 @@ impl MenuState {
         let right_x = cnt.x + left_w + 18.0;
         let right_w = (cnt.right() - right_x).max(240.0);
         c.panel(Rect::new(cnt.x, cnt.y, left_w, cnt.h));
+        // SEB-64: a joining client can broadcast its match (checkbox widget below).
+        if matches!(self.mp_session, MpSession::Client(_)) {
+            let label = c.fonts.fit(bold(13.0), &crate::loc::tr("ui.mp.broadcast", "BROADCAST"), 100.0);
+            c.text(cnt.x + 184.0, cnt.bottom() - 40.0, bold(13.0), &label, theme::DIM);
+        }
 
         let (lobby_state, chat_log, is_host, my_id) = match &self.mp_session {
             MpSession::Host(h) => (Some(&h.state), &h.chat[..], true, Some(HOST_ID)),
@@ -2737,6 +2749,7 @@ impl MenuState {
                     };
                     c.dropdown(r, &faction_label(fidx as usize), self.dropdown_open(act), st);
                 }
+                Action::ToggleMpClientBroadcast => c.checkbox(r, self.mp_client_broadcast, st),
                 Action::MpClientToggleReady => {
                     let rdy = match &self.mp_session {
                         MpSession::Client(cl) => cl.ready,
@@ -3690,6 +3703,7 @@ impl MenuState {
             | Action::OskKey(_)
             | Action::PadRow(_) => {}
             Action::ToggleMpBroadcast => self.mp_broadcast = !self.mp_broadcast,
+            Action::ToggleMpClientBroadcast => self.mp_client_broadcast = !self.mp_client_broadcast,
             Action::CycleMpBroadcastMinDelay => {
                 self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
             }
@@ -4964,7 +4978,14 @@ impl ShellApp {
         if let Some((hs, transport, ai_levels)) = client_launch {
             self.state.mp_session = MpSession::None;
             let coop_op = crate::net::handshake_mission(&hs).ok().flatten().map(|m| m.map);
-            match start_net_client_match(&self.state.game_dir, hs, transport, &self.state.settings, &ai_levels) {
+            match start_net_client_match(
+                &self.state.game_dir,
+                hs,
+                transport,
+                &self.state.settings,
+                &ai_levels,
+                self.state.mp_client_broadcast,
+            ) {
                 Ok((sess, map, meshes)) => {
                     self.enter_match(event_loop, sess, map, meshes);
                     if let Some(op_id) = coop_op {
@@ -6103,12 +6124,19 @@ fn start_net_host_match(
     Ok((session, map, meshes))
 }
 
+/// SEB-64: a joining menu client broadcasts when it toggled broadcast and holds a
+/// player seat (observers join without turn-0 state, like the CLI's `--broadcast` rule).
+fn client_wants_broadcast(toggled: bool, assigned_army: u8) -> bool {
+    toggled && !crate::net::is_observer(assigned_army)
+}
+
 fn start_net_client_match(
     game_dir: &Path,
     hs: crate::net::Handshake,
     client: crate::net::RejoiningClient,
     settings: &Settings,
     ai_levels: &[(crate::skirmish::ArmyId, Difficulty)],
+    broadcast: bool,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = crate::net::load_handshake_catalog(game_dir, &hs)?;
     let map = MapContext::load_for_handshake(game_dir, &hs)?;
@@ -6123,7 +6151,24 @@ fn start_net_client_match(
         ..crate::net::MigrationConfig::default()
     };
     let client = crate::net::MigratingClient::new(client, &hs, cfg);
-    NetHandle::start_with_levels(&session.world, &hs, Box::new(client), ai_levels)?.attach(&mut session);
+    // SEB-64: broadcast the joined match through the same wrapper the CLI's
+    // `join --broadcast` uses (listed, default delay, handoff on migration).
+    let transport: Box<dyn crate::net::TurnTransport> = if client_wants_broadcast(broadcast, hs.assigned_army) {
+        let rv = settings::effective_rendezvous(Some(settings));
+        match crate::net::Broadcaster::start(&rv, &hs, crate::net::DEFAULT_BROADCAST_DELAY) {
+            Ok(up) => {
+                session.status_banner = format!("Broadcasting: code {} ({} s delay)", up.code(), up.delay().as_secs());
+                Box::new(crate::net::Broadcasting::new(client, up))
+            }
+            Err(e) => {
+                session.status_banner = format!("Broadcast failed: {e}");
+                Box::new(client)
+            }
+        }
+    } else {
+        Box::new(client)
+    };
+    NetHandle::start_with_levels(&session.world, &hs, transport, ai_levels)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -7429,5 +7474,56 @@ mod tests {
         let back = fws.iter().find(|(_, a)| *a == Action::FactionBack).unwrap().0;
         st.click(1280.0, 720.0, back.center().0, back.center().1);
         assert_eq!(st.screen, ScreenId::Skirmish);
+    }
+
+    /// SEB-64: a joining menu client broadcasts when it toggled broadcast and holds a
+    /// player seat; observers never do (they join without turn-0 state).
+    #[test]
+    fn client_broadcast_needs_the_toggle_and_a_player_seat() {
+        assert!(client_wants_broadcast(true, 0));
+        assert!(client_wants_broadcast(true, 7));
+        assert!(!client_wants_broadcast(false, 0));
+        assert!(!client_wants_broadcast(true, crate::net::OBSERVER_ARMY_BASE));
+        assert!(!client_wants_broadcast(true, crate::net::REJOIN_OBSERVER));
+        assert!(!client_wants_broadcast(false, crate::net::REJOIN_OBSERVER));
+    }
+
+    /// SEB-64: the lobby offers a joining client a BROADCAST toggle next to its faction
+    /// picker (the host view keeps only its hub toggle); clicking flips the flag that
+    /// `start_net_client_match` wraps in `Broadcasting`.
+    #[test]
+    fn joining_client_lobby_offers_a_broadcast_toggle() {
+        let mut host = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        host.settings.player_name = "Ash".into();
+        host.start_host_lobby("127.0.0.1:0").unwrap();
+        let addr = match &host.mp_session {
+            MpSession::Host(h) => h.local_addr.to_string(),
+            _ => panic!("host lobby"),
+        };
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.settings.player_name = "Birch".into();
+        st.mp_join_addr = addr;
+        st.start_join_lobby().unwrap();
+        assert_eq!(st.screen, ScreenId::MpLobby);
+        assert!(matches!(st.mp_session, MpSession::Client(_)));
+        assert!(!st.mp_client_broadcast, "broadcast is opt-in");
+        let ws = st.widgets(1280.0, 800.0);
+        let toggle = ws.iter().find(|(_, a)| *a == Action::ToggleMpClientBroadcast).expect("client broadcast toggle").0;
+        let faction = ws.iter().find(|(_, a)| *a == Action::MpClientCycleFaction).expect("faction picker").0;
+        assert!(toggle.x >= faction.right() + 8.0, "the toggle sits right of the faction picker");
+        st.click(1280.0, 800.0, toggle.center().0, toggle.center().1);
+        assert!(st.mp_client_broadcast);
+        st.click(1280.0, 800.0, toggle.center().0, toggle.center().1);
+        assert!(!st.mp_client_broadcast);
+        // The client lobby draws with the toggle on and off.
+        st.mp_client_broadcast = true;
+        for _ in 0..2 {
+            let mut c = Canvas::new_scaled(1280.0, 800.0, 1.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            st.mp_client_broadcast = !st.mp_client_broadcast;
+        }
+        // The host lobby has no client toggle (it broadcasts from the hub panel).
+        host.screen = ScreenId::MpLobby;
+        assert!(host.widgets(1280.0, 800.0).iter().all(|(_, a)| *a != Action::ToggleMpClientBroadcast));
     }
 }
