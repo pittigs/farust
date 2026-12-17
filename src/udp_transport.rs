@@ -1104,10 +1104,22 @@ pub struct UdpMux {
     wake_addr: SocketAddr,
     wake_sock: Option<UdpSocket>,
     cmd_tx: Sender<MuxCmd>,
-    accept_rx: Mutex<Receiver<UdpChannel>>,
+    accept_rx: Mutex<Receiver<PendingAccept>>,
     stop: Arc<AtomicBool>,
     netem_stats: Arc<Mutex<NetemStats>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// An accepted-but-unclaimed channel: everything [`UdpMux::accept`] needs to build the
+/// [`UdpChannel`] except the mux `Arc` itself. Queuing whole channels would close a
+/// reference cycle (mux → queue → channel → mux) and an undrained queue would then leak
+/// the mux thread + socket; the `Arc` is attached at `accept()` instead.
+struct PendingAccept {
+    remote: SocketAddr,
+    out_tx: Sender<OutCmd>,
+    in_rx: Receiver<Result<Vec<u8>, String>>,
+    stats: Arc<Mutex<ChannelStats>>,
+    idle_timeout: Arc<Mutex<Option<Duration>>>,
 }
 
 impl UdpMux {
@@ -1129,7 +1141,7 @@ impl UdpMux {
         let wake_sock = UdpSocket::bind(if wake_addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok();
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<MuxCmd>();
-        let (accept_tx, accept_rx) = mpsc::channel::<UdpChannel>();
+        let (accept_tx, accept_rx) = mpsc::channel::<PendingAccept>();
         let stop = Arc::new(AtomicBool::new(false));
         let netem_stats = Arc::new(Mutex::new(NetemStats::default()));
 
@@ -1143,10 +1155,9 @@ impl UdpMux {
             netem_stats: netem_stats.clone(),
             thread: Mutex::new(None),
         });
-        let mux_weak = Arc::downgrade(&mux);
         let ns_sock = NetemSocket::new(sock, netem, netem_stats);
         let handle = std::thread::spawn(move || {
-            mux_loop(ns_sock, cmd_rx, accept_tx, stop, mux_weak);
+            mux_loop(ns_sock, cmd_rx, accept_tx, stop);
         });
         if let Ok(mut g) = mux.thread.lock() {
             *g = Some(handle);
@@ -1175,12 +1186,15 @@ impl UdpMux {
     }
 
     /// Accepts the next incoming UDP channel (blocks up to `timeout`, or indefinitely if `None`).
-    pub fn accept(&self, timeout: Option<Duration>) -> Result<UdpChannel, String> {
+    /// Takes `&Arc<Self>` so the channel can keep its mux alive (the queue itself holds no
+    /// mux reference — see [`PendingAccept`]).
+    pub fn accept(self: &Arc<Self>, timeout: Option<Duration>) -> Result<UdpChannel, String> {
         let rx = self.accept_rx.lock().map_err(|_| "udp accept lock poisoned".to_string())?;
-        match timeout {
-            Some(t) => rx.recv_timeout(t).map_err(|e| format!("udp accept timed out: {e}")),
-            None => rx.recv().map_err(|_| "udp mux closed".to_string()),
-        }
+        let p = match timeout {
+            Some(t) => rx.recv_timeout(t).map_err(|e| format!("udp accept timed out: {e}"))?,
+            None => rx.recv().map_err(|_| "udp mux closed".to_string())?,
+        };
+        Ok(UdpChannel::new(self.clone(), p.remote, p.out_tx, p.in_rx, p.stats, p.idle_timeout))
     }
 
     /// Connects a new reliable-ordered [`UdpChannel`] to `remote` over this mux's socket.
@@ -1460,13 +1474,7 @@ impl UdpChannel {
 // Multiplexer event loop
 // ---------------------------------------------------------------------------
 
-fn mux_loop(
-    mut sock: NetemSocket,
-    cmd_rx: Receiver<MuxCmd>,
-    accept_tx: Sender<UdpChannel>,
-    stop: Arc<AtomicBool>,
-    mux_weak: std::sync::Weak<UdpMux>,
-) {
+fn mux_loop(mut sock: NetemSocket, cmd_rx: Receiver<MuxCmd>, accept_tx: Sender<PendingAccept>, stop: Arc<AtomicBool>) {
     let mut peers: HashMap<u32, PeerState> = HashMap::new();
     let mut accepting = false;
     let mut punches: Vec<ActivePunch> = Vec::new();
@@ -1584,10 +1592,7 @@ fn mux_loop(
                     if let Some((hdr, payload)) = decode_chan_header(pkt) {
                         if let Some(peer) = peers.get_mut(&hdr.conn_id) {
                             peer.on_packet(hdr, payload, src, &mut sock, now);
-                        } else if hdr.kind == PKT_SYN
-                            && accepting
-                            && let Some(mux_arc) = mux_weak.upgrade()
-                        {
+                        } else if hdr.kind == PKT_SYN && accepting {
                             let (out_tx, out_rx) = mpsc::channel();
                             let (in_tx, in_rx) = mpsc::channel();
                             let stats = Arc::new(Mutex::new(ChannelStats::default()));
@@ -1611,8 +1616,9 @@ fn mux_loop(
                             let _ = sock.send_to(&syn_ack, src);
                             peer.last_send = now;
                             peers.insert(hdr.conn_id, peer);
-                            let ch = UdpChannel::new(mux_arc, src, out_tx, in_rx, stats, idle_timeout);
-                            let _ = accept_tx.send(ch);
+                            // Queued without the mux Arc (see `PendingAccept`): the `Arc` is
+                            // attached when the app claims the channel in `accept()`.
+                            let _ = accept_tx.send(PendingAccept { remote: src, out_tx, in_rx, stats, idle_timeout });
                         }
                     }
                 }
@@ -1925,6 +1931,24 @@ mod tests {
             fast.observe(1.0);
         }
         assert!(fast.rto_ms() >= MIN_RTO_MS);
+    }
+
+    /// SEB-52 cycle fix: a queued-but-unclaimed accept holds no mux `Arc`, so dropping
+    /// the mux releases everything (thread joined in `Drop`) instead of leaking it.
+    /// The `strong_count` assertion is structural: with the old whole-channel queue it
+    /// would read 2 here (the sleep lets the listener's loop iteration queue the SYN).
+    #[test]
+    fn dropped_mux_with_a_queued_accept_releases_everything() {
+        let mux = UdpMux::bind("127.0.0.1:0", NetemConfig::default()).unwrap();
+        mux.set_accepting(true);
+        let weak = Arc::downgrade(&mux);
+        let peer = UdpMux::bind("127.0.0.1:0", NetemConfig::default()).unwrap();
+        let _peer_ch = peer.connect(mux.local_addr(), Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(Arc::strong_count(&mux), 1, "the queued accept pins no mux Arc");
+        drop(mux);
+        assert!(weak.upgrade().is_none(), "mux released with an undrained accept queue");
+        drop(peer);
     }
 
     #[test]
