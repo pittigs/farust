@@ -5520,6 +5520,8 @@ impl ApplicationHandler for ShellApp {
                 redraw = true;
             }
             WindowEvent::RedrawRequested => {
+                // SEB-51: battery frame cap, like the match window (no-op on mains / cap off).
+                crate::low_end::pace_frame();
                 let t_frame = Instant::now();
                 if self.state.sync_fonts() {
                     gpu.reload_fonts(&self.state.fonts);

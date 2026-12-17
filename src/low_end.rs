@@ -550,9 +550,9 @@ pub fn cap_wait(last: Option<Instant>, now: Instant, cap: u16) -> Duration {
     interval.saturating_sub(now.saturating_duration_since(last))
 }
 
-/// Battery frame cap for the match window: call once per frame before acquiring the
-/// swapchain image; sleeps so frames start at most `battery_fps_cap` times a second while on
-/// battery power. Returns the time slept.
+/// Battery frame cap for the match and menu windows: call once per frame before
+/// acquiring the swapchain image; sleeps so frames start at most `battery_fps_cap`
+/// times a second while on battery power. Returns the time slept.
 pub fn pace_frame() -> Duration {
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     let p = RenderProfile::current();

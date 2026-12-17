@@ -3424,14 +3424,19 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   Graphics rows, env inventory, loc catalogue. 691 tests pass with `FA_PATH=/nonexistent`.
 - Render-only: sim untouched (Phase 4 golden `35db8f2bd7a6faf2` via `sim-run --ticks 10000`),
   `RULES_VERSION` 17, `PROTOCOL_VERSION` 25 unchanged.
-- Leftovers: no measurement on a real iGPU laptop (the factors above are the whole claim). p95
+- Leftovers: no measurement on a real iGPU laptop (the factors above are the whole claim;
+  SEB-51 measured on an M2 Mac mini instead — MINIMUM 1080p mid zoom, exit command: game-loop
+  mean 134.9 / p50 152.7 / p95 84.1 fps, serial 104.8 / 117.9 / 65.0 fps, exit met; LOW beats
+  MINIMUM slightly on shadows-off, HIGH is 24.6 fps mean as expected on an iGPU). p95
   is dominated by the sim step on the render thread, so moving the sim off the render thread (or
-  spreading a tick over frames) would lift it more than further rendering cuts. The menu does not apply the battery cap
-  (only the match window does). Decal budgets only cover the Phase 41 dynamic marks, not the
+  spreading a tick over frames) would lift it more than further rendering cuts. The menu applies
+  the battery cap since SEB-51 (one `pace_frame` call, like the match window). Decal budgets only
+  cover the Phase 41 dynamic marks, not the
   map's static decals. Textures are box-filtered or picked from stored DDS mips, but there are
   still no GPU mip chains (a real mip bias would need them). Peak RSS is 3.3 GB because every unit type in the catalogue is loaded
   (UnitMeshCache), not just the ones in the match. Loading only the match's units would fit 8 GB
-  with more room. Power detection on macOS / Windows is untested here. The 5 new strings await
+  with more room. Power detection on macOS is verified on real hardware since SEB-51 (`pmset -g
+  batt` reports `AC Power` as Mains); Windows is still untested. The 5 new strings await
   native review.
 
 ### Phase 95 — Stability soak & hardening (done)
