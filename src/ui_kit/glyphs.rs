@@ -34,6 +34,12 @@ const ARABIC_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSansArabic-UI-s
 /// Side of the square glyph cache texture.
 pub const CACHE_SIZE: u32 = 1024;
 
+/// SEB-47: whether the bundled fallback fonts can draw `c` (language-roster and
+/// coverage gate: runtime text falls back to these fonts, not just the baked atlas).
+pub fn bundled_has_char(c: char) -> bool {
+    c.is_ascii() || bundled_fallbacks().iter().any(|f| f.glyph_index(c) != 0)
+}
+
 /// The bundled fallback fonts (Latin, CJK and Arabic subsets), parsed once.
 pub fn bundled_fallbacks() -> &'static [Font] {
     static FONTS: OnceLock<Vec<Font>> = OnceLock::new();

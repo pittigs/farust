@@ -1756,6 +1756,7 @@ impl LatencyProbe {
 
     /// Appends a compact top-right HUD overlay when `--latency-probe` is active in a window.
     #[allow(clippy::too_many_arguments)]
+    /// SEB-47: geometry follows the UI `scale` like the rest of the HUD.
     pub fn append_hud_overlay(
         &self,
         bg_v: &mut Vec<crate::viewer::HudVertex>,
@@ -1765,23 +1766,25 @@ impl LatencyProbe {
         selected: usize,
         w: f32,
         h: f32,
+        scale: f32,
     ) {
         use crate::hud::{draw_text, push_rect};
         if !self.enabled {
             return;
         }
-        let pw = 368.0;
-        let ph = 40.0;
-        let x0 = (w - pw - 12.0).max(8.0);
-        let y0 = 64.0;
-        if w < pw + 16.0 || h < y0 + ph {
+        let k = scale.max(0.5);
+        let pw = 368.0 * k;
+        let ph = 40.0 * k;
+        let x0 = (w - pw - 12.0 * k).max(8.0);
+        let y0 = 64.0 * k;
+        if w < pw + 16.0 * k || h < y0 + ph {
             return;
         }
         let s = self.summary();
         let ok = s.samples == 0 || s.passes_60fps_one_frame();
         let accent = if ok { [0.32, 0.94, 0.52, 1.0] } else { [0.98, 0.36, 0.24, 1.0] };
         push_rect(bg_v, bg_i, x0, y0, pw, ph, [0.02, 0.04, 0.07, 0.86], w, h);
-        push_rect(bg_v, bg_i, x0, y0, 3.0, ph, accent, w, h);
+        push_rect(bg_v, bg_i, x0, y0, 3.0 * k, ph, accent, w, h);
         let line1 = match self.last_sample() {
             Some(last) => format!(
                 "LATENCY PROBE  {} {:.2}MS ({}F)  SEL {}",
@@ -1800,8 +1803,8 @@ impl LatencyProbe {
         } else {
             "TARGET: <= 1 FRAME (16.67 MS @ 60 FPS)".to_string()
         };
-        draw_text(fg_v, fg_i, x0 + 8.0, y0 + 6.0, 1.45, &line1, accent, w, h);
-        draw_text(fg_v, fg_i, x0 + 8.0, y0 + 22.0, 1.30, &line2, [0.88, 0.94, 0.98, 1.0], w, h);
+        draw_text(fg_v, fg_i, x0 + 8.0 * k, y0 + 6.0 * k, 1.45 * k, &line1, accent, w, h);
+        draw_text(fg_v, fg_i, x0 + 8.0 * k, y0 + 22.0 * k, 1.30 * k, &line2, [0.88, 0.94, 0.98, 1.0], w, h);
     }
 }
 
@@ -1809,6 +1812,28 @@ impl LatencyProbe {
 mod tests {
     use super::*;
     use crate::skirmish::tests::test_world;
+
+    /// SEB-47: the latency overlay doubles with the UI scale.
+    #[test]
+    fn latency_overlay_geometry_follows_ui_scale() {
+        let mut probe = LatencyProbe::default();
+        probe.set_enabled(true);
+        let run = |scale: f32| {
+            let (mut bv, mut bi, mut fv, mut fi) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            probe.append_hud_overlay(&mut bv, &mut bi, &mut fv, &mut fi, 3, 1920.0, 1080.0, scale);
+            assert!(!bv.is_empty() && !fv.is_empty(), "overlay emits at scale {scale}");
+            assert!(bi.iter().all(|&ix| (ix as usize) < bv.len()));
+            let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+            for v in &bv {
+                x0 = x0.min(v.pos[0]);
+                x1 = x1.max(v.pos[0]);
+            }
+            x1 - x0
+        };
+        let w1 = run(1.0);
+        let w2 = run(2.0);
+        assert!((w2 / w1 - 2.0).abs() < 0.01, "widths {w1} vs {w2}");
+    }
 
     #[test]
     fn move_and_attack_orders_emit_immediate_markers_paths_and_acks_before_sim_tick() {
