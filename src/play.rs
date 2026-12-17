@@ -3448,6 +3448,9 @@ pub(crate) fn upload_hud_icons(
 ) {
     // Phase 23/37: grid atlas of every catalog unit icon, TrueType HUD font atlas, and FA localization tables.
     if let Some(dir) = game_dir {
+        // SEB-117: the adjacency link styles come from `effects.scd`; build the table now so
+        // the first frame that draws a link does not stall inside `render.ui_overlays`.
+        crate::adjacency_view::warm_link_style(dir);
         crate::loc::init(dir);
         let hud_fonts = std::sync::Arc::new(crate::ui_kit::Fonts::load(dir));
         if hud_fonts.has_faces() {

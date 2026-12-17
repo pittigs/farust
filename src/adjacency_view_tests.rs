@@ -432,3 +432,69 @@ fn fa_node_sizes_from_install() {
         assert!((t[i].node_half - f.fallback_node_half()).abs() < 1e-3, "{f:?}: {}", t[i].node_half);
     }
 }
+
+/// SEB-117: `load_link_style` against a synthetic `effects.scd` (no FA data needed): parsed
+/// beam hues/thickness win, entries match case-insensitively, and anything missing,
+/// unparsable or corrupt falls back without panicking.
+#[test]
+fn seb117_link_style_from_synthetic_effects_scd() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("farust-seb117-{}", std::process::id()));
+    let gamedata = dir.join("gamedata");
+    std::fs::create_dir_all(&gamedata).unwrap();
+    let scd_path = gamedata.join("effects.scd");
+    let idx = |f: LinkFaction| LinkFaction::ALL.iter().position(|x| *x == f).unwrap();
+    let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-5);
+    let assert_fallback = |t: &[LinkStyle; 5], f: LinkFaction| {
+        let s = &t[idx(f)];
+        assert!(close(s.rgb, f.fallback_rgb()), "{f:?}: {:?}", s.rgb);
+        assert!((s.thickness - f.fallback_thickness()).abs() < 1e-6, "{f:?}: {}", s.thickness);
+        assert!((s.node_half - f.fallback_node_half()).abs() < 1e-6, "{f:?}: {}", s.node_half);
+    };
+
+    // Missing archive: every faction falls back.
+    let t = load_link_style(&dir);
+    for f in LinkFaction::ALL {
+        assert_fallback(&t, f);
+    }
+
+    // Synthetic archive: a UEF beam (exact case, non-default values), a Cybran beam in
+    // shouting case (case-insensitive match), an unparsable UEF node mesh, and no Aeon
+    // beam at all.
+    let beam = |id: &str, thick: f32, r: f32, g: f32, b: f32| {
+        format!(
+            "BeamBlueprint {{\n    BlueprintId = '{id}',\n    Thickness = {thick},\n    StartColor = {{x={r}, y={g}, z={b}, w=0.4}},\n}}\n"
+        )
+    };
+    {
+        let f = std::fs::File::create(&scd_path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opt = zip::write::SimpleFileOptions::default();
+        z.start_file("effects/emitters/adjacency_uef_beam_01_emit.bp", opt).unwrap();
+        z.write_all(beam("uef", 0.123, 0.2, 0.4, 0.8).as_bytes()).unwrap();
+        z.start_file("EFFECTS/EMITTERS/ADJACENCY_CYBRAN_BEAM_01_EMIT.BP", opt).unwrap();
+        z.write_all(beam("cybran", 0.5, 1.0, 0.5, 0.25).as_bytes()).unwrap();
+        z.start_file("effects/Entities/UEFAdjacencyNode/UEFAdjacencyNode_lod0.scm", opt).unwrap();
+        z.write_all(b"not a mesh").unwrap();
+        z.finish().unwrap();
+    }
+    let t = load_link_style(&dir);
+    // Parsed hues are normalised to full brightness, like the FA-gated test above.
+    assert!(close(t[idx(LinkFaction::Uef)].rgb, [0.25, 0.5, 1.0]), "{:?}", t[idx(LinkFaction::Uef)].rgb);
+    assert!((t[idx(LinkFaction::Uef)].thickness - 0.123).abs() < 1e-6);
+    assert!(close(t[idx(LinkFaction::Cybran)].rgb, [1.0, 0.5, 0.25]), "{:?}", t[idx(LinkFaction::Cybran)].rgb);
+    assert!((t[idx(LinkFaction::Cybran)].thickness - 0.5).abs() < 1e-6);
+    // The broken UEF mesh keeps its fallback size; Aeon/Seraphim/Other are all fallbacks.
+    assert!((t[idx(LinkFaction::Uef)].node_half - LinkFaction::Uef.fallback_node_half()).abs() < 1e-6);
+    for f in [LinkFaction::Aeon, LinkFaction::Seraphim, LinkFaction::Other] {
+        assert_fallback(&t, f);
+    }
+
+    // Corrupt archive: every faction falls back, no panic.
+    std::fs::write(&scd_path, b"definitely not a zip").unwrap();
+    let t = load_link_style(&dir);
+    for f in LinkFaction::ALL {
+        assert_fallback(&t, f);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
