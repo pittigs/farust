@@ -31,12 +31,20 @@
 //! The result is bit-identical to an uninterrupted relay in which the lost host's player
 //! simply disconnected at the resume turn (tested against an in-memory relay that never
 //! fails). After a migration the session runs over TCP (direct or rendezvous relay), keeps
-//! the current input delay (no adaptive changes), and the new host does not accept Phase 45
-//! rejoins; game speed stays host-army-0-only, so it is fixed after army 0 is lost.
+//! the current input delay (no adaptive changes), and the new host accepts Phase 45 rejoins
+//! only while gathering (from peers that never received bundle 0); game speed stays
+//! host-army-0-only, so it is fixed after army 0 is lost.
 //!
-//! Limits: a peer that never received bundle 0 (host lost during the first turn) has no
-//! directory and ends; a Phase 45 rejoiner still re-simulating its history is not yet a
-//! member and is refused by the new host.
+//! A peer that never received bundle 0 (host lost during the first turn) has no
+//! directory, so it falls back to the handshake lineup (SEB-28): the lowest survivor
+//! hosts, and the rest fetch the missing history from it through the rejoin protocol on
+//! invite-code matches (the new host serves rejoins while gathering). A direct peer that
+//! is not the lowest survivor still ends — nobody knows its address and it knows nobody's
+//! (fixing that needs a wire change: the handshake would have to carry the migration
+//! addresses, or the new host would have to dial the missing peer) — as does every
+//! survivor of a direct match where nobody received bundle 0. A Phase 45 rejoiner still
+//! re-simulating its history is not yet a member and keeps today's error: serving it
+//! would need the relay to keep the full history plus a world rebuild on its side.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -47,13 +55,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{
-    Broadcaster, LinkStatus, LockstepClient, MAX_FRAME_BYTES, NET_TIMEOUT, NetControl, PROTOCOL_VERSION, PeerStream,
-    RejoiningClient, SYSTEM_SENDER, TurnBundle, TurnPacket, TurnTransport, canonicalize_bundle, decode_turn,
-    decode_turn_bundle, encode_turn, encode_turn_bundle, is_observer, read_frame, write_frame,
+    Broadcaster, Handshake, LinkStatus, LockstepClient, MAX_FRAME_BYTES, MSG_REJOIN, NET_TIMEOUT, NetControl,
+    OBSERVER_ARMY_BASE, PROTOCOL_VERSION, PeerStream, Reconnect, RejoiningClient, SYSTEM_SENDER, TurnBundle,
+    TurnPacket, TurnTransport, canonicalize_bundle, decode_rejoin, decode_turn, decode_turn_bundle, encode_turn,
+    encode_turn_bundle, is_observer, read_frame, send_rejoin_state_to, write_frame,
 };
 use crate::replay::{read_str, read_u8, read_u32, read_u64, write_str};
 use crate::skirmish::ArmyId;
-use crate::udp_transport::NetemStats;
+use crate::udp_transport::{NetemConfig, NetemStats};
 
 const MSG_MIGRATE_HELLO: u8 = 9;
 const MSG_MIGRATE_RESUME: u8 = 10;
@@ -95,11 +104,19 @@ pub struct MigrationConfig {
     /// match's orphaned broadcast upload (`None` = no handoff; players keep their newest
     /// [`HANDOFF_RING`] bundles for it).
     pub broadcast_handoff: Option<String>,
+    /// Test override for [`MigrationConfig::gather_timeout`] (a have-not host with nobody
+    /// arriving would otherwise wait out the whole loss-detection slack).
+    #[cfg(test)]
+    pub(crate) gather_override: Option<Duration>,
 }
 
 impl MigrationConfig {
     /// How long a new host gathers the other survivors.
     fn gather_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(g) = self.gather_override {
+            return g;
+        }
         NET_TIMEOUT + self.wait
     }
 
@@ -120,6 +137,8 @@ impl Default for MigrationConfig {
             wait: DEFAULT_MIGRATE_WAIT,
             rejoin_window: REJOIN_WINDOW_UNDER_MIGRATION,
             broadcast_handoff: None,
+            #[cfg(test)]
+            gather_override: None,
         }
     }
 }
@@ -299,6 +318,9 @@ struct MigrationListener {
     bound: SocketAddr,
     tx: Sender<HelloMsg>,
     rx: Receiver<HelloMsg>,
+    /// SEB-28: rejoin requests (`MSG_REJOIN`) from peers that never received bundle 0.
+    rejoin_tx: Sender<(PeerStream, ArmyId)>,
+    rejoin_rx: Receiver<(PeerStream, ArmyId)>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -317,12 +339,13 @@ impl MigrationListener {
         let bound = listener.local_addr().map_err(|e| format!("migration listener: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
         let (tx, rx) = mpsc::channel();
+        let (rejoin_tx, rejoin_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let (atx, astop) = (tx.clone(), stop.clone());
+        let (atx, artx, astop) = (tx.clone(), rejoin_tx.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             while !astop.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((s, _)) => spawn_hello_reader(s, atx.clone()),
+                    Ok((s, _)) => spawn_migrate_reader(s, atx.clone(), artx.clone()),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(20));
                     }
@@ -330,7 +353,16 @@ impl MigrationListener {
                 }
             }
         });
-        Ok(Self { addr: SocketAddr::new(ip, bound.port()), bound, tx, rx, stop, thread: Some(thread) })
+        Ok(Self {
+            addr: SocketAddr::new(ip, bound.port()),
+            bound,
+            tx,
+            rx,
+            rejoin_tx,
+            rejoin_rx,
+            stop,
+            thread: Some(thread),
+        })
     }
 }
 
@@ -343,12 +375,30 @@ impl Drop for MigrationListener {
     }
 }
 
-fn spawn_hello_reader(mut s: TcpStream, tx: Sender<HelloMsg>) {
+fn spawn_migrate_reader(mut s: TcpStream, tx: Sender<HelloMsg>, rejoin_tx: Sender<(PeerStream, ArmyId)>) {
     std::thread::spawn(move || {
         let _ = s.set_nonblocking(false);
         let _ = s.set_nodelay(true);
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-        match read_frame(&mut s).and_then(|raw| decode_hello(&raw)) {
+        let raw = match read_frame(&mut s) {
+            Ok(raw) => raw,
+            Err(e) => {
+                eprintln!("host migration: ignored connection ({e})");
+                return;
+            }
+        };
+        if raw.first() == Some(&MSG_REJOIN) {
+            // SEB-28: a peer that never received bundle 0 fetches the history through
+            // the rejoin protocol instead of offering a hello.
+            match decode_rejoin(&raw) {
+                Ok(army) => {
+                    let _ = rejoin_tx.send((PeerStream::Tcp(s), army));
+                }
+                Err(e) => eprintln!("host migration: ignored connection ({e})"),
+            }
+            return;
+        }
+        match decode_hello(&raw) {
             Ok(h) => {
                 let _ = tx.send((s, h));
             }
@@ -560,6 +610,9 @@ pub struct MigratingClient {
     held: Vec<HelloMsg>,
     cfg: MigrationConfig,
     map_id: String,
+    /// SEB-28: the match handshake (the lineup when no bundle was ever received, and the
+    /// handshake served to a peer that never received bundle 0).
+    handshake: Handshake,
     migrations: Vec<Migration>,
     /// Phase 107: newest encoded bundles (for a broadcast handoff), oldest first.
     ring: VecDeque<(u64, Vec<u8>)>,
@@ -620,6 +673,7 @@ impl MigratingClient {
             dir: BTreeMap::new(),
             cfg,
             map_id: hs.map_id.clone(),
+            handshake: hs.clone(),
             migrations: Vec::new(),
             ring: VecDeque::new(),
             resume_broadcast: false,
@@ -640,6 +694,33 @@ impl MigratingClient {
     #[allow(dead_code)]
     pub fn host_army(&self) -> ArmyId {
         self.host_army
+    }
+
+    /// This peer's migration-listener address (what it announces to become host).
+    #[cfg(test)]
+    pub(super) fn migration_addr(&self) -> Option<SocketAddr> {
+        self.listener.as_ref().map(|l| l.addr)
+    }
+
+    /// SEB-28: survivors from the handshake lineup (players then initial observers), for a
+    /// peer that never received bundle 0 and has no member list yet.
+    fn lineup_survivors(&self, old: ArmyId) -> Vec<ArmyId> {
+        let players = self.handshake.player_count;
+        let observers = self.handshake.observers;
+        (0..players)
+            .chain((OBSERVER_ARMY_BASE as usize)..(OBSERVER_ARMY_BASE as usize).saturating_add(observers))
+            .map(|a| a as ArmyId)
+            .filter(|&a| a != old)
+            .collect()
+    }
+
+    /// Next turn of the wrapped initial link (0 = this peer never exchanged a turn).
+    fn initial_next_turn(&self) -> Option<u64> {
+        match &self.link {
+            Link::Initial(InitialLink::Plain(c)) => Some(c.next_turn),
+            Link::Initial(InitialLink::Rejoining(r)) => Some(r.client().next_turn),
+            _ => None,
+        }
     }
 
     /// Netem counters of the initial UDP connection (until a migration replaces it).
@@ -736,7 +817,95 @@ impl MigratingClient {
                 Err(FollowError::Retry(e)) => eprintln!("host migration: army {c} unavailable ({e})"),
             }
         }
+        // SEB-28: no address for any survivor — this peer never received bundle 0 (the
+        // host died during the first broadcast). A fresh peer falls back to the handshake
+        // lineup: the lowest survivor hosts (its gather serves hellos and rejoin requests
+        // alike), the rest fetch the missing history from it through the rejoin protocol
+        // on invite-code matches. A peer already re-simulating a rejoin, and a direct
+        // peer that is not the lowest survivor, keep today's error (see the module docs).
+        if self.initial_next_turn() == Some(0) {
+            let lineup = self.lineup_survivors(old);
+            if lineup.iter().filter(|&&a| !is_observer(a)).min() == Some(&self.local_army) {
+                return self.become_host(old, pkt);
+            }
+            if self.cfg.rendezvous.is_some() {
+                return self.rejoin_new_host(old, pkt, &lineup, why);
+            }
+        }
         Err(format!("host disconnected ({why}) and no remaining player could take over"))
+    }
+
+    /// SEB-28: invite-code fallback for a peer that never received bundle 0 — round-robin
+    /// over the handshake lineup, fetching the missing history from whoever hosts through
+    /// the rejoin protocol. Listens for hellos meanwhile: a lower survivor may have died
+    /// unseen, in which case an elected peer hosts instead.
+    fn rejoin_new_host(
+        &mut self,
+        old: ArmyId,
+        pkt: TurnPacket,
+        lineup: &[ArmyId],
+        why: &str,
+    ) -> Result<TurnBundle, String> {
+        let Some((rv, code)) = self.cfg.rendezvous.clone() else {
+            return Err(format!("host disconnected ({why}) and no remaining player could take over"));
+        };
+        let players: Vec<ArmyId> =
+            lineup.iter().copied().filter(|&a| !is_observer(a) && a != self.local_army).collect();
+        if players.is_empty() {
+            return Err(format!("host disconnected ({why}) and no remaining player could take over"));
+        }
+        let deadline = Instant::now() + self.cfg.follow_timeout();
+        let mut last_err = String::from("no candidate answered");
+        loop {
+            if let Some(listener) = &self.listener {
+                let mut elected = false;
+                for (s, h) in listener.rx.try_iter() {
+                    if h.old_host == old && h.army != self.local_army {
+                        elected = true;
+                    }
+                    self.held.push((s, h));
+                }
+                if elected {
+                    return self.become_host(old, pkt);
+                }
+            }
+            for &c in &players {
+                let target = Reconnect::Code {
+                    rendezvous: rv.clone(),
+                    code: migration_code(&code, c),
+                    relay: self.cfg.force_relay,
+                    udp: false,
+                    netem: NetemConfig::default(),
+                };
+                match LockstepClient::connect_rejoin_via(&target, self.local_army) {
+                    Ok((mut client, hs)) => {
+                        // The history replays through a fresh link (this peer never stepped);
+                        // afterwards it is a plain follower of the new host.
+                        let b = client.exchange(pkt)?;
+                        self.observe(&b);
+                        self.link = Link::Initial(InitialLink::Plain(client));
+                        self.host_army = c;
+                        self.migrations.push(Migration {
+                            resume_turn: hs.join_turn,
+                            old_host: old,
+                            new_host: c,
+                            caught_up: hs.join_turn > 0,
+                        });
+                        return Ok(b);
+                    }
+                    Err(e) => {
+                        if e.contains("mismatch") || super::handshake_refused(&e) {
+                            return Err(e);
+                        }
+                        last_err = e;
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("host disconnected ({last_err}) and no remaining player could take over"));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Connects to the elected host `c` (direct or via the rendezvous) and sends the hello.
@@ -811,6 +980,7 @@ impl MigratingClient {
         let _reg = match &self.cfg.rendezvous {
             Some((rv, code)) => {
                 let tx = listener.tx.clone();
+                let rtx = listener.rejoin_tx.clone();
                 let reg = crate::rendezvous::HostRegistration::register_with_code(
                     rv,
                     listener.bound,
@@ -818,7 +988,7 @@ impl MigratingClient {
                     "Host",
                     &self.map_id,
                     Duration::from_secs(4),
-                    Box::new(move |s, _| spawn_hello_reader(s, tx.clone())),
+                    Box::new(move |s, _| spawn_migrate_reader(s, tx.clone(), rtx.clone())),
                 );
                 reg.map_err(|e| eprintln!("host migration: rendezvous registration failed ({e}); direct only")).ok()
             }
@@ -831,21 +1001,52 @@ impl MigratingClient {
         let survivors = |hashes: &mut dyn Iterator<Item = ArmyId>| -> BTreeSet<ArmyId> {
             hashes.filter(|&a| a != old && a != local).collect()
         };
-        let mut expected = survivors(&mut self.members.iter().copied());
+        // SEB-28: a new host that never received bundle 0 has no member list yet; wait
+        // for the handshake lineup instead (shrinks to the first bundle's survivors when
+        // a hello brings one).
+        let mut expected = if self.members.is_empty() {
+            self.lineup_survivors(old).into_iter().filter(|&a| a != local).collect()
+        } else {
+            survivors(&mut self.members.iter().copied())
+        };
         let mut arrived: BTreeMap<ArmyId, HelloMsg> = BTreeMap::new();
+        let mut rejoined: Vec<(PeerStream, ArmyId)> = Vec::new();
         let mut held = std::mem::take(&mut self.held);
         #[cfg(test)]
         if let Some(tx) = self.hooks.on_gather.take() {
             let _ = tx.send(());
         }
         let deadline = Instant::now() + self.cfg.gather_timeout();
-        while !expected.iter().all(|a| arrived.contains_key(a)) {
+        let all_here =
+            |expected: &BTreeSet<ArmyId>, arrived: &BTreeMap<ArmyId, HelloMsg>, rejoined: &[(PeerStream, ArmyId)]| {
+                expected.iter().all(|a| arrived.contains_key(a) || rejoined.iter().any(|(_, w)| *w == *a))
+            };
+        loop {
+            // SEB-28: drain rejoin requests (peers that never received bundle 0 fetch the
+            // history through the rejoin protocol); they carry no bundle, so `best` stands.
+            // Poll both queues: blocking on hellos alone would starve rejoins (and miss
+            // the gather entirely when only rejoins arrive).
+            for (s, want) in listener.rejoin_rx.try_iter() {
+                if want == local {
+                    continue;
+                }
+                rejoined.push((s, want));
+            }
+            if all_here(&expected, &arrived, &rejoined) {
+                break;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
             let next = match held.pop() {
                 Some(m) => Ok(m),
-                None => listener.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                None => listener.rx.recv_timeout(left.min(Duration::from_millis(100))),
             };
-            let Ok((s, h)) = next else {
-                break;
+            let (s, h) = match next {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             if h.old_host != old {
                 close(s, &format!("army {} lost host {}, but this migration replaces host {old}", h.army, h.old_host));
@@ -872,6 +1073,14 @@ impl MigratingClient {
             }
             arrived.insert(h.army, (s, h));
         }
+        // SEB-28: a new host that never received bundle 0 either, and that nobody
+        // followed, has no match state to preserve (a direct match where every survivor
+        // missed bundle 0): end instead of relaying alone with frozen armies.
+        if self.last_bundle.is_none() && arrived.is_empty() && rejoined.is_empty() {
+            return Err(
+                "host disconnected (no peer holds bundle 0) and no remaining player could take over".to_string()
+            );
+        }
         let resume = best_turn;
         if self.next_turn + 1 < resume {
             return Err(format!("host migration: this peer is at turn {}, survivors at {resume}", self.next_turn));
@@ -892,6 +1101,24 @@ impl MigratingClient {
             match write_frame(&mut s, &encode_resume(&go)) {
                 Ok(()) => clients.push((army, PeerStream::Tcp(s))),
                 Err(e) => eprintln!("host migration: army {army} lost during the migration ({e})"),
+            }
+        }
+        // SEB-28: serve the peers that never received bundle 0 through the rejoin
+        // protocol. They join at the resume turn with the newest bundle as their whole
+        // history (or an empty one at turn 0); they were never dropped, so no `Rejoined`
+        // control is announced. Only bundle 0 can be missing this way (a later loss
+        // leaves every survivor holding an earlier bundle), so anything past turn 1 is
+        // refused rather than served a partial history.
+        if resume <= 1 {
+            let history: &[Vec<u8>] = best.as_slice();
+            for (stream, want) in rejoined {
+                if !expected.contains(&want) || clients.iter().any(|(c, _)| *c == want) {
+                    continue;
+                }
+                match send_rejoin_state_to(stream, &self.handshake, history, want, resume) {
+                    Ok(stream) => clients.push((want, stream)),
+                    Err(e) => eprintln!("host migration: army {want} lost during the migration ({e})"),
+                }
             }
         }
         let mut carry = vec![(SYSTEM_SENDER, NetControl::Dropped(old))];
@@ -1170,11 +1397,27 @@ mod tests {
         hooks: BTreeMap<ArmyId, TestHooks>,
         /// Phase 64 + 65: clients are auto-rejoining (they retry the dead host first).
         rejoin: bool,
+        /// SEB-28: the ORIGINAL host dies mid-broadcast of this turn, delivering the
+        /// bundle only to these armies (`None` = it leaves cleanly at `kill_host_at`).
+        orig_die_at: Option<(u64, Vec<ArmyId>)>,
+        /// SEB-28: each client reports `(assigned army, migration-listener address)` here
+        /// once wrapped (lets a test talk to a new host's listener mid-run).
+        addrs: Option<Sender<(ArmyId, Option<SocketAddr>)>>,
+        /// Override for the gather timeout (a have-not host with nobody arriving would
+        /// otherwise wait out the whole loss-detection slack).
+        gather: Option<Duration>,
     }
 
     impl Default for Knobs {
         fn default() -> Self {
-            Self { wait: Duration::from_secs(30), hooks: BTreeMap::new(), rejoin: false }
+            Self {
+                wait: Duration::from_secs(30),
+                hooks: BTreeMap::new(),
+                rejoin: false,
+                orig_die_at: None,
+                addrs: None,
+                gather: None,
+            }
         }
     }
 
@@ -1188,6 +1431,9 @@ mod tests {
         let wait = knobs.wait;
         let rejoin = knobs.rejoin;
         let hooks = Arc::new(std::sync::Mutex::new(knobs.hooks));
+        let orig_die_at = knobs.orig_die_at;
+        let addrs = knobs.addrs;
+        let gather = knobs.gather;
         let rv = (start == Start::Code).then(|| RendezvousServer::bind("127.0.0.1:0").unwrap());
         let rv_addr = rv.as_ref().map(|r| r.local_addr().to_string());
         let (target_tx, target_rx) = mpsc::channel::<String>();
@@ -1227,6 +1473,7 @@ mod tests {
                     h
                 }
             };
+            t.die_at = orig_die_at;
             let mut w = hs_world(&hs_host);
             let mut core = LockstepCore::from_handshake(&w, &hs_host);
             let result =
@@ -1239,6 +1486,7 @@ mod tests {
             .map(|_| {
                 let (target, rv_addr, relay_kill) = (target.clone(), rv_addr.clone(), relay_kill.clone());
                 let hooks = hooks.clone();
+                let addrs = addrs.clone();
                 std::thread::spawn(move || {
                     let (c, hs) = match start {
                         Start::Tcp => LockstepClient::connect_retry(&target, Duration::from_secs(10)).unwrap(),
@@ -1271,11 +1519,15 @@ mod tests {
                         force_relay: rv_addr.is_some(),
                         rendezvous: rv_addr.map(|rv| (rv, target)),
                         rejoin_window: Duration::from_millis(600),
+                        gather_override: gather,
                         ..MigrationConfig::default()
                     };
                     let initial: InitialLink =
                         if rejoin { RejoiningClient::new(c, reconnect).into() } else { c.into() };
                     let mut t = MigratingClient::new(initial, &hs, cfg);
+                    if let Some(tx) = &addrs {
+                        let _ = tx.send((hs.assigned_army, t.migration_addr()));
+                    }
                     if let Some((army, turn, to)) = relay_kill
                         && army == hs.assigned_army
                     {
@@ -1740,6 +1992,169 @@ mod tests {
         assert_reference(&hs, &[(0, first.resume_turn), (1, second.resume_turn)], &[2, 3], hash);
     }
 
+    /// SEB-28 (establishing): the host dies mid-broadcast of bundle 0 without
+    /// delivering it to anyone in a direct match, so no peer holds a bundle, a member
+    /// list or the address directory. The lowest survivor hosts but nobody can follow,
+    /// so it aborts and every survivor ends with "no remaining player could take over".
+    /// (The direct case needs a wire change; the shortened gather only hurries the abort.)
+    #[test]
+    fn peers_without_bundle_zero_cannot_migrate_after_total_turn_zero_loss() {
+        let hs = handshake(3, 3, 2801, 300);
+        let knobs = Knobs {
+            wait: Duration::ZERO,
+            gather: Some(Duration::from_secs(2)),
+            orig_die_at: Some((0, vec![])),
+            ..Knobs::default()
+        };
+        let peers = run_migration(Start::Tcp, hs, 300, None, knobs);
+        assert!(peers[0].result.as_ref().unwrap_err().contains("killed by the test"), "{:?}", peers[0]);
+        assert_eq!(peers[0].tick, 0, "the host died during the first broadcast");
+        for p in &peers[1..] {
+            match &p.result {
+                Err(e) => assert!(e.contains("no remaining player could take over"), "army {}: {e}", p.army),
+                Ok(h) => panic!("army {} migrated without bundle 0: {h:016x}", p.army),
+            }
+            assert!(p.migrations.is_empty(), "army {}: {:?}", p.army, p.migrations);
+            assert_eq!(p.tick, 0, "army {} never executed a turn", p.army);
+        }
+    }
+
+    /// SEB-28 (establishing): the host dies mid-broadcast of bundle 0 after delivering it
+    /// to army 1 only. Army 1 migrates and finishes alone (armies 0 and 2 go to the AI);
+    /// army 2 never received bundle 0, has no directory, and ends with "no remaining
+    /// player could take over".
+    ///
+    /// (The test stands in for army 2 at army 1's migration listener — one hello, then it
+    /// hangs up — so army 1's gather completes at once instead of waiting out the 60 s
+    /// loss-detection slack for a peer that can never arrive. Army 2 itself is untouched:
+    /// it still fails exactly as without the stand-in.)
+    #[test]
+    fn peer_missing_bundle_zero_is_left_behind_after_partial_turn_zero_broadcast() {
+        let ticks = 600;
+        let hs = handshake(3, 3, 2802, ticks);
+        let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        let (addr_tx, addr_rx) = mpsc::channel();
+        let knobs =
+            Knobs { wait: Duration::ZERO, orig_die_at: Some((0, vec![1])), addrs: Some(addr_tx), ..Knobs::default() };
+        let hs_run = hs.clone();
+        let run = std::thread::spawn(move || run_migration(Start::Tcp, hs_run, ticks, None, knobs));
+        // Both clients report once wrapped; army 1 is the survivor that will host.
+        let mut host_addr = None;
+        for _ in 0..2 {
+            let (army, addr) = addr_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            if army == 1 {
+                host_addr = addr;
+            }
+        }
+        let host_addr = host_addr.unwrap();
+        // Stand in for army 2: announce it, read the resume, hang up. The new host then
+        // drops it on the first relay turn instead of waiting out the gather.
+        let mut s = TcpStream::connect_timeout(&host_addr, Duration::from_secs(10)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        write_frame(&mut s, &encode_hello(&Hello { army: 2, old_host: 0, next_turn: 0, last: None })).unwrap();
+        match decode_resume(&read_frame(&mut s).unwrap()).unwrap() {
+            Resume::Go { turn, bundle } => {
+                assert_eq!(turn, 1);
+                let b = decode_turn_bundle(bundle.as_deref().expect("catch-up bundle 0")).unwrap();
+                assert_eq!(b.turn, 0, "the stand-in is offered exactly the missing bundle 0");
+            }
+            r => panic!("unexpected resume for the stand-in: {r:?}"),
+        }
+        drop(s);
+        let peers = run.join().unwrap();
+        assert!(peers[0].result.as_ref().unwrap_err().contains("killed by the test"), "{:?}", peers[0]);
+        assert_eq!(peers[0].tick, 0);
+        let (p1, p2) = (&peers[1], &peers[2]);
+        assert_eq!((p1.army, p2.army), (1, 2));
+        // Army 1 migrates to itself at turn 1 and plays to the end alone.
+        let hash = *p1.result.as_ref().unwrap();
+        assert_eq!(p1.tick, limit);
+        assert_eq!(p1.migrations, vec![Migration { resume_turn: 1, old_host: 0, new_host: 1, caught_up: false }]);
+        assert_eq!(p1.takeovers.iter().map(|(_, a)| *a).collect::<Vec<_>>(), vec![0, 2]);
+        // Army 2 never received bundle 0 and cannot migrate.
+        match &p2.result {
+            Err(e) => assert!(e.contains("no remaining player could take over"), "army 2: {e}"),
+            Ok(h) => panic!("army 2 migrated without bundle 0: {h:016x}"),
+        }
+        assert!(p2.migrations.is_empty());
+        assert_eq!(p2.tick, 0);
+        assert_reference(&hs, &[(0, 1), (2, 1)], &[1], hash);
+    }
+
+    /// SEB-28: invite-code match, the host dies mid-broadcast of bundle 0 after delivering
+    /// it to army 1 only. Army 2 never received bundle 0; it derives the new host's code
+    /// from the handshake lineup, fetches the missing bundle through the rejoin protocol
+    /// and plays to the end (only the dead host goes to the AI).
+    #[test]
+    fn code_match_peer_without_bundle_zero_rejoins_the_new_host() {
+        let ticks = 600;
+        let hs = handshake(3, 3, 2805, ticks);
+        let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        let knobs = Knobs { wait: Duration::ZERO, orig_die_at: Some((0, vec![1])), ..Knobs::default() };
+        let peers = run_migration(Start::Code, hs.clone(), ticks, None, knobs);
+        assert!(peers[0].result.as_ref().unwrap_err().contains("killed by the test"), "{:?}", peers[0]);
+        let (p1, p2) = (&peers[1], &peers[2]);
+        assert_eq!((p1.army, p2.army), (1, 2));
+        let hash = *p1.result.as_ref().unwrap();
+        assert_eq!(*p2.result.as_ref().unwrap(), hash);
+        assert_eq!(p1.tick, limit);
+        assert_eq!(p2.tick, limit);
+        assert_eq!(p1.migrations, vec![Migration { resume_turn: 1, old_host: 0, new_host: 1, caught_up: false }]);
+        assert_eq!(p2.migrations, vec![Migration { resume_turn: 1, old_host: 0, new_host: 1, caught_up: true }]);
+        assert_eq!(p1.takeovers, vec![(3, 0)]);
+        assert_eq!(p2.takeovers, vec![(3, 0)]);
+        assert_reference(&hs, &[(0, 1)], &[1, 2], hash);
+    }
+
+    /// SEB-28: invite-code match, the host dies mid-broadcast of bundle 0 without delivering
+    /// it to anyone. Army 1 (lowest survivor) hosts from turn 0; army 2 rejoins it through
+    /// the rejoin protocol with an empty history. Both play to the end.
+    #[test]
+    fn code_match_without_bundle_zero_anywhere_hosts_from_turn_zero() {
+        let ticks = 600;
+        let hs = handshake(3, 3, 2806, ticks);
+        let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        let knobs = Knobs { wait: Duration::ZERO, orig_die_at: Some((0, vec![])), ..Knobs::default() };
+        let peers = run_migration(Start::Code, hs.clone(), ticks, None, knobs);
+        assert!(peers[0].result.as_ref().unwrap_err().contains("killed by the test"), "{:?}", peers[0]);
+        let (p1, p2) = (&peers[1], &peers[2]);
+        assert_eq!((p1.army, p2.army), (1, 2));
+        let hash = *p1.result.as_ref().unwrap();
+        assert_eq!(*p2.result.as_ref().unwrap(), hash);
+        assert_eq!(p1.tick, limit);
+        assert_eq!(p2.tick, limit);
+        assert_eq!(p1.migrations, vec![Migration { resume_turn: 0, old_host: 0, new_host: 1, caught_up: false }]);
+        assert_eq!(p2.migrations, vec![Migration { resume_turn: 0, old_host: 0, new_host: 1, caught_up: false }]);
+        assert_eq!(p1.takeovers, vec![(0, 0)]);
+        assert_eq!(p2.takeovers, vec![(0, 0)]);
+        assert_reference(&hs, &[(0, 0)], &[1, 2], hash);
+    }
+
+    /// SEB-28: direct match, the host dies mid-broadcast of bundle 0 after delivering it to
+    /// army 2 only. Army 1 (lowest survivor, no bundle) hosts; army 2 follows with its hello
+    /// carrying bundle 0, which army 1 adopts. Nobody is dropped except the dead host.
+    #[test]
+    fn direct_match_lowest_survivor_without_bundle_zero_hosts() {
+        let ticks = 600;
+        let hs = handshake(3, 3, 2807, ticks);
+        let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        let knobs = Knobs { wait: Duration::ZERO, orig_die_at: Some((0, vec![2])), ..Knobs::default() };
+        let peers = run_migration(Start::Tcp, hs.clone(), ticks, None, knobs);
+        assert!(peers[0].result.as_ref().unwrap_err().contains("killed by the test"), "{:?}", peers[0]);
+        let (p1, p2) = (&peers[1], &peers[2]);
+        assert_eq!((p1.army, p2.army), (1, 2));
+        let hash = *p1.result.as_ref().unwrap();
+        assert_eq!(*p2.result.as_ref().unwrap(), hash);
+        assert_eq!(p1.tick, limit);
+        assert_eq!(p2.tick, limit);
+        assert_eq!(p1.migrations, vec![Migration { resume_turn: 1, old_host: 0, new_host: 1, caught_up: true }]);
+        assert_eq!(p2.migrations, vec![Migration { resume_turn: 1, old_host: 0, new_host: 1, caught_up: false }]);
+        assert_eq!(p1.takeovers, vec![(3, 0)]);
+        assert_eq!(p2.takeovers, vec![(3, 0)]);
+        assert_reference(&hs, &[(0, 1)], &[1, 2], hash);
+    }
+
     /// Survivors noticing the loss far apart (a silent link only fails after `NET_TIMEOUT`)
     /// still end up in one match, with no slack (`wait = 0`): army 3's hello reaches the
     /// elected army 1 before army 1 notices the loss itself, and army 2 only notices after
@@ -1758,8 +2173,13 @@ mod tests {
         );
         hooks.insert(2, TestHooks { hold_before_migrate: Some(gather1_rx), ..TestHooks::default() });
         hooks.insert(3, TestHooks { on_hello_sent: Some(hello3_tx), ..TestHooks::default() });
-        let peers =
-            run_migration(Start::Tcp, hs.clone(), 450, None, Knobs { wait: Duration::ZERO, hooks, rejoin: false });
+        let peers = run_migration(
+            Start::Tcp,
+            hs.clone(),
+            450,
+            None,
+            Knobs { wait: Duration::ZERO, hooks, rejoin: false, ..Knobs::default() },
+        );
         let survivors: Vec<&Peer> = peers[1..].iter().collect();
         let hash = agreed_hash(&survivors, limit);
         let resume = survivors[0].migrations[0].resume_turn;
