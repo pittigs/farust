@@ -442,8 +442,48 @@ impl PlaySession {
         let next = self.ui.template_mode.map_or(0, |i| (i + 1) % len);
         self.ui.template_mode = Some(next);
         self.build_mode = None;
-        let t = &self.templates_mut()[next];
-        self.status_banner = format!("Place {} ({} structures): LMB, Esc cancels", t.name, t.items.len());
+        let (name, total, items): (String, usize, Vec<String>) = {
+            let t = &self.templates_mut()[next];
+            (t.name.clone(), t.items.len(), t.items.iter().map(|(ty, _, _)| ty.clone()).collect())
+        };
+        // SEB-12: say so when the layout maps onto the player's faction.
+        let mapped = items.iter().any(|ty| self.map_template_side(ty) != *ty);
+        self.status_banner = if mapped {
+            crate::loc::tr("tpl.place_mapped", "Place {n} ({c} structures, mapped to your faction): LMB, Esc cancels")
+                .replace("{n}", &name)
+                .replace("{c}", &total.to_string())
+        } else {
+            format!("Place {name} ({total} structures): LMB, Esc cancels")
+        };
+    }
+
+    /// SEB-12: `type_id` mapped onto the human faction when the other faction's
+    /// same-role blueprint exists in the catalog, else `type_id` unchanged.
+    pub fn map_template_side(&self, type_id: &str) -> String {
+        let unchanged = || type_id.to_string();
+        let Some(fi) = self.human_faction() else {
+            return unchanged();
+        };
+        let Some(cand) = crate::templates::map_side(type_id, fi) else {
+            return unchanged();
+        };
+        let cat = self.world.catalog();
+        let same_role = match (cat.get(type_id), cat.get(&cand)) {
+            (Some(a), Some(b)) => a.role == b.role,
+            // Unknown source id (a stale template): trust the catalog hit.
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if same_role { cand } else { unchanged() }
+    }
+
+    /// SEB-12: mapped `(type, site)` pairs of the active template with its anchor
+    /// at `at` — what a click there would queue, and what the ghost draws.
+    pub fn template_preview_sites(&self, at: (i64, i64)) -> Vec<(String, (i64, i64))> {
+        let Some(t) = self.ui.template_mode.and_then(|i| self.ui.templates.as_ref()?.get(i)) else {
+            return Vec::new();
+        };
+        t.sites(at).into_iter().map(|(ty, pos)| (self.map_template_side(&ty), pos)).collect()
     }
 
     /// Places the active template with its anchor at `at`: valid sites become queued builds
@@ -458,6 +498,8 @@ impl PlaySession {
         };
         let mut placed = 0;
         for (k, (ty, (x, y))) in t.sites(at).into_iter().enumerate() {
+            // SEB-12: cross-faction mapping before the site checks.
+            let ty = self.map_template_side(&ty);
             if !self.world.site_is_free(&ty, x, y) {
                 continue;
             }
@@ -2829,6 +2871,88 @@ mod tests {
             crate::skirmish::UnitOrder::Move { x: 80 * SCALE, y: 70 * SCALE }
         );
         assert!(!s.finish_waypoint_drag((10 * SCALE, 10 * SCALE), (0, 0), 2 * SCALE), "no waypoint there");
+    }
+
+    /// SEB-12: a UEF template placed by a Cybran player queues Cybran blueprints;
+    /// the same player placing it as UEF, or without the counterpart in the
+    /// catalog, gets the stored ids unchanged.
+    #[test]
+    fn template_place_and_preview_map_across_factions() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::tests::test_catalog;
+        use crate::skirmish::{ArmySetup, Skirmish};
+        let mut cat = test_catalog();
+        for id in ["UEB0101", "URB0101"] {
+            let mut t = cat.get("RF").unwrap().clone();
+            t.id = id.into();
+            t.name = id.into();
+            cat.types.insert(id.into(), t);
+        }
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            1212,
+        )
+        .unwrap();
+        w.spawn_unit(0, "RC", (20 * SCALE, 20 * SCALE)).unwrap();
+        let bc = w.spawn_unit(1, "BC", (230 * SCALE, 230 * SCALE)).unwrap();
+        w.run(2);
+        let template = || crate::templates::BuildTemplate {
+            name: "T".into(),
+            items: vec![("UEB0101".into(), 0, 0), ("RF".into(), 20 * SCALE, 0)],
+        };
+        // Cybran player: UEF factory maps, test-shape RF stays.
+        let mut s = PlaySession::new(w, 1, false, 1);
+        s.selected = vec![bc];
+        assert_eq!(s.map_template_side("UEB0101"), "URB0101");
+        assert_eq!(s.map_template_side("RF"), "RF");
+        assert_eq!(s.map_template_side("URB0101"), "URB0101");
+        s.ui.templates = Some(vec![template()]);
+        s.cycle_template();
+        assert!(s.status_banner.contains("mapped to your faction"), "{}", s.status_banner);
+        let preview = s.template_preview_sites((200 * SCALE, 200 * SCALE));
+        assert_eq!(preview[0].0, "URB0101");
+        assert_eq!(preview[1].0, "RF");
+        let _ = s.world.drain_pending();
+        assert!(s.place_template((200 * SCALE, 200 * SCALE), false));
+        let built: Vec<String> = s
+            .world
+            .drain_pending()
+            .iter()
+            .filter_map(|(_, c)| match c {
+                Command::Build { unit_type, .. } => Some(unit_type.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(built, vec!["URB0101".to_string(), "RF".to_string()]);
+        // UEF player: nothing maps, banner keeps the plain form. A fresh world keeps
+        // the queued Cybran builds out of the second session.
+        let mut w0 = Skirmish::new(
+            s.world.catalog().clone(),
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            1213,
+        )
+        .unwrap();
+        let rc0 = w0.spawn_unit(0, "RC", (20 * SCALE, 20 * SCALE)).unwrap();
+        w0.run(2);
+        let mut s0 = PlaySession::new(w0, 0, false, 1);
+        s0.selected = vec![rc0];
+        assert_eq!(s0.map_template_side("UEB0101"), "UEB0101");
+        s0.ui.templates = Some(vec![template()]);
+        s0.cycle_template();
+        assert!(!s0.status_banner.contains("mapped"), "{}", s0.status_banner);
     }
 
     #[test]

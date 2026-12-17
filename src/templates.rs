@@ -6,6 +6,32 @@ use std::path::PathBuf;
 
 use crate::skirmish::{Skirmish, UnitId};
 
+/// SEB-12: FA blueprint faction letters by wire id (UEF 0, Cybran 1, Aeon 2,
+/// Seraphim 3); the second letter of a blueprint id (`UEB0101` → UEF).
+pub const FACTION_LETTERS: [u8; 4] = *b"ERAS";
+
+/// SEB-12: cross-faction candidate for `type_id` when playing faction `to`.
+/// FA blueprint ids carry the faction in their second letter, so a UEF template
+/// placed by a Cybran player maps `UEB0101` → `URB0101`. Returns `None` when no
+/// mapping applies (same faction, non-FA id shape, mod faction wire id); the
+/// caller must check the candidate against the catalog before using it.
+pub fn map_side(type_id: &str, to: usize) -> Option<String> {
+    let want = *FACTION_LETTERS.get(to)?;
+    let b = type_id.as_bytes();
+    if b.len() < 4 || !b[0].is_ascii_uppercase() || !b[2].is_ascii_uppercase() {
+        return None;
+    }
+    if !b[3..].iter().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if !FACTION_LETTERS.contains(&b[1]) || b[1] == want {
+        return None;
+    }
+    let mut out = b.to_vec();
+    out[1] = want;
+    String::from_utf8(out).ok()
+}
+
 /// One saved layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildTemplate {
@@ -99,5 +125,19 @@ mod tests {
         assert_eq!(parse(&text), vec![t.clone()]);
         assert_eq!(t.sites((100, 200))[1], ("UEB1101".to_string(), (9_100, -4_300)));
         assert!(parse("bad line\nx\tUEB0101,1\nx\t../evil,0,0\n").is_empty());
+    }
+
+    /// SEB-12: cross-faction id mapping.
+    #[test]
+    fn map_side_swaps_the_faction_letter() {
+        assert_eq!(map_side("UEB0101", 1).as_deref(), Some("URB0101"));
+        assert_eq!(map_side("URB0101", 0).as_deref(), Some("UEB0101"));
+        assert_eq!(map_side("XSB0104", 2).as_deref(), Some("XAB0104"));
+        // Same faction, unknown shape, short id, mod wire id: no mapping.
+        assert_eq!(map_side("UEB0101", 0), None);
+        assert_eq!(map_side("RF", 1), None);
+        assert_eq!(map_side("ueb0101", 1), None);
+        assert_eq!(map_side("U1B0101", 1), None);
+        assert_eq!(map_side("UEB0101", 4), None);
     }
 }
