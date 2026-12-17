@@ -203,6 +203,7 @@ impl MenuState {
             Action::MpReportPeer(_) => plain(("tt.report", "Report this player")),
             Action::MpVoteMap | Action::MpVoteMod(_) => plain(("tt.vote", "Vote for this")),
             Action::MpBalance => plain(("tt.balance", "Balance the teams by rating")),
+            Action::MpAutoBalance => plain(("tt.auto_balance", "Re-balance the teams on every join and leave")),
             Action::MpApplyVotes => plain(("tt.apply_votes", "Apply the result of the votes")),
             Action::MpTogglePublic | Action::SteamTogglePublic => plain(PUBLIC),
             Action::ToggleMpBroadcast | Action::ToggleMpClientBroadcast => {
