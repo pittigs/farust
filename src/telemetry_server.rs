@@ -953,6 +953,9 @@ fn serve_loop(listener: TcpListener, shared: Arc<SharedState>, stop: Arc<AtomicB
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer)) => {
+                // SEB-23: accepted sockets inherit non-blocking mode on macOS and
+                // Windows; the connection handler below does blocking reads with timeouts.
+                let _ = stream.set_nonblocking(false);
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }

@@ -1438,12 +1438,14 @@ fn nan_results_are_canonical() {
     assert_eq!(pow(-2.0, 0.5).to_bits(), CANONICAL_NAN.to_bits());
 }
 
-/// A gross porting slip would show as a large error against the host library. Host libms
-/// are within about one ulp of the true value, as is this code, so two ulps apart is the most
-/// two correct implementations can differ by. (This checks accuracy, not determinism: the
-/// exact-bit tests above do that.)
+/// A gross porting slip would show as a large error against the host library.
+/// SEB-23: host libms are only *about* one ulp from the true value — glibc, musl, the
+/// Windows CRT and Apple's libm legitimately differ by a few last bits (see the module
+/// docs; Apple `tan` sits 3 ulps from this code on some inputs), so the bound is eight
+/// ulps, still far below any real porting slip. (This checks accuracy, not determinism:
+/// the exact-bit tests above do that.)
 #[test]
-fn results_stay_within_two_ulps_of_the_host_library() {
+fn results_stay_within_a_few_ulps_of_the_host_library() {
     fn ulps(a: f64, b: f64) -> u64 {
         let key = |x: f64| {
             let i = x.to_bits() as i64;
@@ -1469,7 +1471,7 @@ fn results_stay_within_two_ulps_of_the_host_library() {
             ("pow", pow(x.abs(), y), x.abs().powf(y)),
         ];
         for (name, a, b) in pairs {
-            if ulps(a, b) > 2 {
+            if ulps(a, b) > 8 {
                 worst.push(format!("{name} at x={x:e} y={y:e}: {a:e} vs host {b:e}"));
             }
         }
