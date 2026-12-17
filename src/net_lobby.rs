@@ -1348,6 +1348,7 @@ impl NetLobbyHost {
             password: None,
             bans: BanList::in_memory(),
             installs: HashMap::new(),
+            auto_balance: false,
             mod_sources: Vec::new(),
             chat_times: HashMap::new(),
             ratings_rv: None,

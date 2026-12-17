@@ -502,11 +502,8 @@ pub fn play_queued(
         fail_exchange_once_at: None,
     };
     let t0 = std::time::Instant::now();
-    let (report, hs) = if o.play {
-        play_match_window(o, q, &a, host_hs, &po, map)?
-    } else {
-        play_match(q, &a, host_hs, &build, &po)?
-    };
+    let (report, hs) =
+        if o.play { play_match_window(o, q, &a, host_hs, &po, map)? } else { play_match(q, &a, host_hs, &build, &po)? };
     let factions = match_factions(&hs, &catalog.factions);
     log(format!(
         "ranked match complete: army={} {} at tick {} hash={:016x} ({:.0}ms); reporting...",
