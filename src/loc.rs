@@ -1471,8 +1471,11 @@ pub fn farust_catalogue() -> Vec<&'static str> {
 
 /// Whether the UI fonts can draw every character of `s` (the glyph atlas holds ASCII,
 /// Latin-1, Latin Extended-A, Cyrillic and some punctuation, not CJK).
+/// SEB-47: a string is renderable when the baked atlas has every character, or the
+/// bundled fallback fonts do (runtime text falls back to them; the atlas alone kept
+/// cn / tw / kr unselectable).
 pub fn renderable(s: &str) -> bool {
-    s.chars().all(crate::ttf::atlas_has_char)
+    s.chars().all(|c| crate::ttf::atlas_has_char(c) || crate::ui_kit::glyphs::bundled_has_char(c))
 }
 
 fn builtin_unit_desc(lang: &str, unit_id_lower: &str) -> Option<&'static str> {
@@ -2130,11 +2133,16 @@ mod tests {
         for code in ["fr", "it", "es", "ru", "pl", "cz", "cn", "tw", "kr"] {
             assert_eq!(farust_table(code).unwrap().status, "machine-translated", "{code}");
         }
-        for code in ["us", "de", "fr", "it", "es", "ru", "pl", "cz"] {
+        // SEB-47: every language renders from the atlas plus the bundled fallbacks,
+        // so all eleven are selectable without an FA install.
+        for code in FA_LANGUAGES {
             let c = cov.iter().find(|c| c.code == code).unwrap();
-            assert_eq!(c.renderable, c.covered(), "{code}: glyphs missing from the atlas");
+            assert_eq!(c.renderable, c.covered(), "{code}: glyphs missing from the bundled fonts");
         }
-        assert_eq!(selectable_builtin_languages(), vec!["us", "de", "fr", "it", "es", "ru", "pl", "cz"]);
+        assert_eq!(
+            selectable_builtin_languages(),
+            vec!["us", "de", "fr", "it", "es", "ru", "pl", "cz", "cn", "tw", "kr"]
+        );
     }
 
     /// Every farust translation key exists in the US master with the same `{placeholders}`, and

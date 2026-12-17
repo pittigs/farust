@@ -3406,15 +3406,35 @@ pub(crate) fn upload_frame_resources(
 
     let _p = crate::profiler::scope("render.hud");
     let mut g = hud::build_hud_geometry_split(session, map, camera, width, height, crate::settings::ui_theme());
-    crate::profiler::append_overlay(&mut g.bg_v, &mut g.bg_i, &mut g.fg_v, &mut g.fg_i, width as f32, height as f32);
+    // SEB-47: debug overlays follow the UI scale like the rest of the HUD.
+    let ui_k = crate::settings::ui_scale_for(width, height);
+    crate::profiler::append_overlay(
+        &mut g.bg_v,
+        &mut g.bg_i,
+        &mut g.fg_v,
+        &mut g.fg_i,
+        width as f32,
+        height as f32,
+        ui_k,
+    );
     // Phase 82: adaptive AI level / measured lead above the F12 overlay.
     if crate::profiler::overlay_visible() {
-        let mut y = 50.0;
+        let mut y = 50.0 * ui_k;
         for (ai, st) in session.ais.iter().filter_map(|ai| ai.adaptive_status().map(|st| (ai, st))) {
             let line = format!("AI {} ADAPTIVE LEVEL {} / 1000  LEAD {:+}", ai.army, st.level, st.lead);
             let (fw, fh) = (width as f32, height as f32);
-            crate::hud::draw_text(&mut g.fg_v, &mut g.fg_i, 12.0, y, 1.4, &line, [0.95, 0.85, 0.5, 1.0], fw, fh);
-            y -= 12.0;
+            crate::hud::draw_text(
+                &mut g.fg_v,
+                &mut g.fg_i,
+                12.0 * ui_k,
+                y,
+                1.4 * ui_k,
+                &line,
+                [0.95, 0.85, 0.5, 1.0],
+                fw,
+                fh,
+            );
+            y -= 12.0 * ui_k;
         }
     }
     session.latency_probe.append_hud_overlay(
@@ -3425,6 +3445,7 @@ pub(crate) fn upload_frame_resources(
         session.selected.len(),
         width as f32,
         height as f32,
+        ui_k,
     );
     let _hu = crate::profiler::scope("render.hud_upload");
     resources.set_hud(device, &g.mm_v, &g.mm_i, &g.bg_v, &g.bg_i, &g.ic_v, &g.ic_i, &g.fg_v, &g.fg_i);

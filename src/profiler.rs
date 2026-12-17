@@ -352,6 +352,7 @@ pub fn percentile(samples: &[f64], p: f64) -> f64 {
 }
 
 /// Draws the F12 overlay: frame-time graph with 16.7/33.3 ms guides and the top spans.
+/// SEB-47: geometry follows the UI `scale` like the rest of the HUD.
 pub fn append_overlay(
     bg_v: &mut Vec<crate::viewer::HudVertex>,
     bg_i: &mut Vec<u32>,
@@ -359,28 +360,30 @@ pub fn append_overlay(
     fg_i: &mut Vec<u32>,
     w: f32,
     h: f32,
+    scale: f32,
 ) {
     use crate::hud::{draw_text, push_rect};
     if !overlay_visible() {
         return;
     }
+    let k = scale.max(0.5);
     let times = frame_times();
     let top = top_spans(60, 12);
-    let (x0, y0, pw) = (12.0, 64.0, 360.0);
-    let graph_h = 70.0;
-    let ph = graph_h + 34.0 + top.len() as f32 * 12.0 + 8.0;
+    let (x0, y0, pw) = (12.0 * k, 64.0 * k, 360.0 * k);
+    let graph_h = 70.0 * k;
+    let ph = graph_h + 34.0 * k + top.len() as f32 * 12.0 * k + 8.0 * k;
     if h < y0 + ph || w < x0 + pw {
         return;
     }
     push_rect(bg_v, bg_i, x0, y0, pw, ph, [0.02, 0.03, 0.05, 0.82], w, h);
-    let gx = x0 + 8.0;
-    let gy = y0 + 22.0;
-    let gw = pw - 16.0;
+    let gx = x0 + 8.0 * k;
+    let gy = y0 + 22.0 * k;
+    let gw = pw - 16.0 * k;
     push_rect(bg_v, bg_i, gx, gy, gw, graph_h, [0.07, 0.09, 0.12, 0.95], w, h);
     let scale_ms = 50.0f32;
     for (ms, col) in [(16.7f32, [0.3, 0.8, 0.4, 0.6]), (33.3, [0.9, 0.7, 0.2, 0.6])] {
         let y = gy + graph_h - (ms / scale_ms) * graph_h;
-        push_rect(bg_v, bg_i, gx, y, gw, 1.0, col, w, h);
+        push_rect(bg_v, bg_i, gx, y, gw, k.max(1.0), col, w, h);
     }
     let n = times.len().max(1);
     let bar_w = gw / RING_FRAMES as f32;
@@ -404,20 +407,44 @@ pub fn append_overlay(
         percentile(&samples, 95.0),
         if last > 0.0 { 1000.0 / last } else { 0.0 }
     );
-    draw_text(fg_v, fg_i, x0 + 8.0, y0 + 6.0, 1.6, &head, [0.85, 0.95, 1.0, 1.0], w, h);
-    let mut y = gy + graph_h + 8.0;
-    draw_text(fg_v, fg_i, gx, y, 1.4, "SPAN                     AVG MS   MAX MS", [0.6, 0.7, 0.8, 1.0], w, h);
-    y += 14.0;
+    draw_text(fg_v, fg_i, x0 + 8.0 * k, y0 + 6.0 * k, 1.6 * k, &head, [0.85, 0.95, 1.0, 1.0], w, h);
+    let mut y = gy + graph_h + 8.0 * k;
+    draw_text(fg_v, fg_i, gx, y, 1.4 * k, "SPAN                     AVG MS   MAX MS", [0.6, 0.7, 0.8, 1.0], w, h);
+    y += 14.0 * k;
     for (name, avg, mx) in top {
         let line = format!("{:<24} {:>7.2} {:>8.2}", name.to_ascii_uppercase(), avg, mx);
-        draw_text(fg_v, fg_i, gx, y, 1.4, &line, [0.92, 0.92, 0.88, 1.0], w, h);
-        y += 12.0;
+        draw_text(fg_v, fg_i, gx, y, 1.4 * k, &line, [0.92, 0.92, 0.88, 1.0], w, h);
+        y += 12.0 * k;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEB-47: the F12 overlay doubles with the UI scale.
+    #[test]
+    fn overlay_geometry_follows_ui_scale() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let was = overlay_visible();
+        OVERLAY.store(true, Ordering::Relaxed);
+        let run = |scale: f32| {
+            let (mut bv, mut bi, mut fv, mut fi) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            append_overlay(&mut bv, &mut bi, &mut fv, &mut fi, 1920.0, 1080.0, scale);
+            assert!(!bv.is_empty() && !fv.is_empty(), "overlay emits at scale {scale}");
+            assert!(bi.iter().all(|&ix| (ix as usize) < bv.len()));
+            let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+            for v in &bv {
+                x0 = x0.min(v.pos[0]);
+                x1 = x1.max(v.pos[0]);
+            }
+            x1 - x0
+        };
+        let w1 = run(1.0);
+        let w2 = run(2.0);
+        OVERLAY.store(was, Ordering::Relaxed);
+        assert!((w2 / w1 - 2.0).abs() < 0.01, "widths {w1} vs {w2}");
+    }
 
     #[test]
     fn spans_fold_into_frames_and_totals() {
