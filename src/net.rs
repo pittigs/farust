@@ -1450,6 +1450,30 @@ impl LockstepHost {
         }
     }
 
+    /// Serves one rejoin request for `army` at the held `turn`: sends the handshake +
+    /// history and reads its packet for `turn`. `None` means the request was unusable and
+    /// the host should wait for (or serve) the next one.
+    fn accept_rejoin(&mut self, stream: PeerStream, army: ArmyId, turn: u64) -> Option<(PeerStream, TurnPacket)> {
+        let Ok(mut ps) = self.send_rejoin_state(stream, army, turn) else {
+            return None;
+        };
+        match ps.read_frame().and_then(|raw| decode_turn(&raw)) {
+            Ok(p) if p.turn == turn => {
+                eprintln!("lockstep host: army {army} rejoined at turn {turn}; match resumes");
+                self.rejoin.rejoins.push((turn, army));
+                Some((ps, p))
+            }
+            Ok(p) => {
+                eprintln!("lockstep host: rejoining army {army} sent turn {} (want {turn})", p.turn);
+                None
+            }
+            Err(e) => {
+                eprintln!("lockstep host: rejoining army {army} failed: {e}");
+                None
+            }
+        }
+    }
+
     /// Phase 45: holds `turn` for up to the grace period while the lost player `army`
     /// reconnects; returns its new stream and its packet for `turn`.
     fn await_rejoin(&mut self, army: ArmyId, turn: u64) -> Option<(PeerStream, TurnPacket)> {
@@ -1463,6 +1487,16 @@ impl LockstepHost {
         );
         let deadline = Instant::now() + grace;
         loop {
+            // SEB-52: a request that arrived while the host was still reading the other
+            // armies' packets was already drained into `deferred` — serve it instead of
+            // waiting out the grace for a second request that never comes.
+            if let Some(i) = self.rejoin.deferred.iter().position(|(_, want)| *want == army) {
+                let (stream, _) = self.rejoin.deferred.remove(i);
+                if let Some(done) = self.accept_rejoin(stream, army, turn) {
+                    return Some(done);
+                }
+                continue;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return None;
@@ -1470,17 +1504,8 @@ impl LockstepHost {
             let req = self.rejoin.rx.as_ref()?.recv_timeout(left.min(Duration::from_millis(250)));
             match req {
                 Ok((stream, want)) if want == army => {
-                    let Ok(mut ps) = self.send_rejoin_state(stream, army, turn) else {
-                        continue;
-                    };
-                    match ps.read_frame().and_then(|raw| decode_turn(&raw)) {
-                        Ok(p) if p.turn == turn => {
-                            eprintln!("lockstep host: army {army} rejoined at turn {turn}; match resumes");
-                            self.rejoin.rejoins.push((turn, army));
-                            return Some((ps, p));
-                        }
-                        Ok(p) => eprintln!("lockstep host: rejoining army {army} sent turn {} (want {turn})", p.turn),
-                        Err(e) => eprintln!("lockstep host: rejoining army {army} failed: {e}"),
+                    if let Some(done) = self.accept_rejoin(stream, army, turn) {
+                        return Some(done);
                     }
                 }
                 Ok(other) => self.rejoin.deferred.push(other),
@@ -4728,6 +4753,91 @@ pub(crate) mod tests {
         assert!(handbacks.is_empty(), "the AI never took over");
     }
 
+    /// Client transport for [`early_rejoin_request_is_served_without_waiting_out_the_grace`]:
+    /// the first few exchanges after the leaver drops are delayed, so the host polls this
+    /// army while the leaver's rejoin request arrives (it lands in `deferred`).
+    struct DelayAfterDrop {
+        inner: LockstepClient,
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+        delay: Duration,
+        delayed: u32,
+    }
+
+    impl TurnTransport for DelayAfterDrop {
+        fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String> {
+            // The drop manifests within ~`input_delay` turns; six delayed turns cover it
+            // with margin while keeping the test fast.
+            if self.delayed < 6 && self.dropped.load(std::sync::atomic::Ordering::Relaxed) {
+                self.delayed += 1;
+                std::thread::sleep(self.delay);
+            }
+            self.inner.exchange(pkt)
+        }
+    }
+
+    /// SEB-52: with 3 players, army 2's rejoin request reaches the host while it is still
+    /// reading army 1's packet, so it is parked in `deferred`. The hold must serve it at
+    /// once (no takeover, uninterrupted hash) instead of waiting out the grace and handing
+    /// back from the AI. Found as ~27 s UDP soak cycles (full 25 s grace + hand-back).
+    #[test]
+    fn early_rejoin_request_is_served_without_waiting_out_the_grace() {
+        let ticks = 900;
+        let uninterrupted = run_loopback(3, 3, ticks);
+        let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        let hs = handshake(3, 3, 4242, ticks);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let spare = listener.try_clone().unwrap();
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            let mut host = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            host.enable_rejoin(Some(spare), &hs_host, Duration::from_secs(8)).unwrap();
+            let mut w = world(&hs_host.setups, hs_host.seed);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            let h = run_headless(&mut host, &mut core, &mut w, hs_host.tick_limit).unwrap();
+            (h, w.tick(), core.handbacks().to_vec(), host.rejoins().to_vec())
+        });
+        let mut clients = Vec::new();
+        for _ in 1..3 {
+            let addr = addr.clone();
+            let dropped = dropped.clone();
+            clients.push(std::thread::spawn(move || {
+                let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+                let mut w = world(&hs.setups, hs.seed);
+                let mut core = LockstepCore::from_handshake(&w, &hs);
+                if hs.assigned_army != 2 {
+                    let mut t = DelayAfterDrop { inner: c, dropped, delay: Duration::from_millis(800), delayed: 0 };
+                    let h = run_headless(&mut t, &mut core, &mut w, hs.tick_limit).unwrap();
+                    return (hs.assigned_army, h, w.tick());
+                }
+                run_headless_with(&mut c, &mut core, &mut w, hs.tick_limit, &mut |_, w| w.tick() < 240).unwrap();
+                dropped.store(true, std::sync::atomic::Ordering::Relaxed);
+                drop(c);
+                drop(core);
+                drop(w);
+                let (mut c, hs) = LockstepClient::connect_rejoin_retry(&addr, 2, Duration::from_secs(30)).unwrap();
+                let mut w = world(&hs.setups, hs.seed);
+                let mut core = LockstepCore::from_handshake(&w, &hs);
+                let h = run_headless(&mut c, &mut core, &mut w, hs.tick_limit).unwrap();
+                (hs.assigned_army, h, w.tick())
+            }));
+        }
+        let (h_host, tick_host, handbacks, rejoins) = host.join().unwrap();
+        assert_eq!(tick_host, limit);
+        let mut peers = vec![(0, h_host, tick_host)];
+        for c in clients {
+            peers.push(c.join().unwrap());
+        }
+        assert_eq!(peers.len(), 3, "{peers:?}");
+        for &(army, h, tick) in &peers {
+            assert_eq!(tick, limit, "army {army} played to the end");
+            assert_eq!(h, uninterrupted[0], "army {army}: {h:016x} vs uninterrupted {:016x}", uninterrupted[0]);
+        }
+        assert!(handbacks.is_empty(), "the AI never took over: {handbacks:?}");
+        assert_eq!(rejoins.len(), 1, "one resume within grace: {rejoins:?}");
+    }
+
     #[test]
     fn late_rejoin_takes_control_back_from_the_ai_and_a_late_observer_follows() {
         let ticks = 1200;
@@ -4940,6 +5050,43 @@ pub(crate) mod tests {
                 let dump = dump.clone();
                 std::thread::spawn(move || {
                     let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+                    let seed = seed_of(hs.assigned_army, hs.seed);
+                    // `c` is dropped when this returns: a hook that leaves early disconnects.
+                    run_peer(&mut c, &hs, seed, dump, make_hook)
+                })
+            })
+            .collect();
+        let mut out = vec![host.join().unwrap()];
+        out.extend(clients.into_iter().map(|c| c.join().unwrap()));
+        out.sort_by_key(|p| p.army);
+        out
+    }
+
+    /// SEB-52: [`run_session`] over reliable-ordered UDP with `netem` impairment (per-peer
+    /// seeds derived from `netem.seed`).
+    fn run_session_udp(
+        hs: Handshake,
+        seed_of: fn(ArmyId, u64) -> u64,
+        dump: Option<PathBuf>,
+        make_hook: fn(ArmyId) -> Hook,
+        netem: NetemConfig,
+    ) -> Vec<PeerOut> {
+        let mux = UdpMux::bind("127.0.0.1:0", netem.clone()).unwrap();
+        let addr = mux.local_addr().to_string();
+        let hs_host = hs.clone();
+        let dump_h = dump.clone();
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players_udp(mux, &hs_host, &mut |_, _| {}).unwrap();
+            run_peer(&mut t, &hs_host, seed_of(0, hs_host.seed), dump_h, make_hook)
+        });
+        let clients: Vec<_> = (1..hs.player_count)
+            .map(|idx| {
+                let addr = addr.clone();
+                let dump = dump.clone();
+                let mut cn = netem.clone();
+                cn.seed = cn.seed.wrapping_add((idx as u64) * 7919);
+                std::thread::spawn(move || {
+                    let (mut c, hs) = LockstepClient::connect_udp_retry(&addr, cn, Duration::from_secs(15)).unwrap();
                     let seed = seed_of(hs.assigned_army, hs.seed);
                     // `c` is dropped when this returns: a hook that leaves early disconnects.
                     run_peer(&mut c, &hs, seed, dump, make_hook)
@@ -5191,6 +5338,63 @@ pub(crate) mod tests {
         assert_eq!(rep.resim_divergence, None, "same commands re-simulate identically: {text}");
         assert!(rep.command_diff.is_none() && rep.header_diffs.is_empty(), "{text}");
         let id = world(&setups(2), 9191).commander_of(1).unwrap().id;
+        let paths: Vec<&str> = rep.fields().iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec![format!("units[{id}].hp")], "{text}");
+        let f = &rep.fields()[0];
+        let (live, resim): (i64, i64) =
+            (f.a.as_ref().unwrap().parse().unwrap(), f.b.as_ref().unwrap().parse().unwrap());
+        assert_eq!(live - resim, -5, "{text}");
+        assert!(rep.verdict.starts_with("NON-REPRODUCIBLE"), "{text}");
+        assert!(text.contains(&format!("FIRST DIVERGENT TICK: {AT}")), "{text}");
+    }
+
+    /// SEB-52: the same injected desync over lossy UDP pinpoints the same tick and field.
+    #[test]
+    fn desync_bisect_pinpoints_an_injected_desync_over_udp() {
+        const AT: u64 = 40;
+        let base = std::env::temp_dir().join(format!(
+            "farust-bisect-test-udp-{}-{}",
+            std::process::id(),
+            crate::savegame::utc_stamp()
+        ));
+        fn perturb_on_army0(army: ArmyId) -> Hook {
+            let mut armed = army == 0;
+            Box::new(move |core, w| {
+                if armed {
+                    armed = false;
+                    let unit = w.commander_of(1).expect("army 1 commander").id;
+                    core.debug_perturb = Some((AT, crate::skirmish::DebugPerturb::UnitHp { unit, delta: -5 }));
+                }
+                true
+            })
+        }
+        let netem =
+            NetemConfig { loss_pct: 5.0, dup_pct: 2.0, reorder_window: 3, delay_ms: 0, jitter_ms: 0, seed: 52_002 };
+        let peers = run_session_udp(handshake(2, 2, 9192, 600), same_seed, Some(base.clone()), perturb_on_army0, netem);
+        let dirs: Vec<PathBuf> = peers
+            .iter()
+            .map(|p| {
+                let err = p.result.as_ref().expect_err("the injected desync is detected");
+                assert!(err.contains("LOCKSTEP DESYNC"), "{err}");
+                err.split("desync dump: ").nth(1).map(PathBuf::from).expect("dump path")
+            })
+            .collect();
+        for d in &dirs {
+            assert!(d.join("hashes.txt").is_file() && d.join("state.txt").is_file(), "{}", d.display());
+        }
+        let a = crate::desync_bisect::DumpInput::load(&dirs[0]).unwrap();
+        let b = crate::desync_bisect::DumpInput::load(&dirs[1]).unwrap();
+        let rep = crate::desync_bisect::bisect(&a, &b, &mut |h| Ok(world(&h.setups, h.seed))).unwrap();
+        let text = crate::desync_bisect::format_text(&rep, 20);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(rep.first_divergent_tick, Some(AT), "{text}");
+        assert_eq!(rep.trail_divergence, Some(AT), "{text}");
+        assert_eq!(rep.live[0].first_bad_tick, Some(AT), "{text}");
+        assert_eq!(rep.live[0].last_good_tick, Some(AT - 1), "{text}");
+        assert_eq!(rep.live[1].first_bad_tick, None, "{text}");
+        assert_eq!(rep.resim_divergence, None, "same commands re-simulate identically: {text}");
+        assert!(rep.command_diff.is_none() && rep.header_diffs.is_empty(), "{text}");
+        let id = world(&setups(2), 9192).commander_of(1).unwrap().id;
         let paths: Vec<&str> = rep.fields().iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec![format!("units[{id}].hp")], "{text}");
         let f = &rep.fields()[0];
