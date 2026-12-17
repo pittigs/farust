@@ -761,16 +761,25 @@ fn fs_bubble(in: VsOut) -> @location(0) vec4<f32> {
 // `ShieldImpactVS( -0.003, -0.1, -0.085, -0.15, 0.25, 0, 0, 0.0, 2.0 )` + `ShieldImpactPS( 2.0, 0.2 )`;
 // `ShieldImpactVS( 0, 0, 0, 0, 1, -0.003, -0.06, -0.01, 1 )` + `CybranShieldImpactPS( 6.0, 0.15, 4.5 )`.
 // flags.x = ticks since the hit, flags.w = the entity's `material.x` seed.
-fn impact_uv(uv: vec2<f32>, m: f32, x0: f32, yb: f32, ye: f32, y0: f32, s1: f32, x1: f32, y1: f32, x2: f32, fade: f32) -> array<vec2<f32>, 3> {
-    var a = uv;
-    a.x = a.x + x0 * m;
-    a.y = a.y + y0 + mix(yb, ye, m / fade) * m;
-    var b = uv * s1;
-    b.x = b.x + x1 * m;
-    b.y = b.y + y1 * m;
-    var c = uv;
-    c.x = c.x + fract(x2 * m);
-    return array<vec2<f32>, 3>(a, b, c);
+// One scrolled UV set at a time (`which` 0 = albedo, 1 = normal, 2 = mask): returning
+// `array<vec2<f32>, 3>` miscompiles in naga's HLSL backend (FXC X3017 on DX12), so the
+// three sets are computed by separate calls instead.
+fn impact_uv(uv: vec2<f32>, m: f32, x0: f32, yb: f32, ye: f32, y0: f32, s1: f32, x1: f32, y1: f32, x2: f32, fade: f32, which: u32) -> vec2<f32> {
+    if (which == 0u) {
+        var a = uv;
+        a.x = a.x + x0 * m;
+        a.y = a.y + y0 + mix(yb, ye, m / fade) * m;
+        return a;
+    } else if (which == 1u) {
+        var b = uv * s1;
+        b.x = b.x + x1 * m;
+        b.y = b.y + y1 * m;
+        return b;
+    } else {
+        var c = uv;
+        c.x = c.x + fract(x2 * m);
+        return c;
+    }
 }
 
 @fragment
@@ -778,20 +787,24 @@ fn fs_impact(in: VsOut) -> @location(0) vec4<f32> {
     let m = in.flags.x;
     let cybran = in.flags.y > 0.5;
     if (!cybran) {
-        let tc = impact_uv(in.uv, m, -0.003, -0.1, -0.085, -0.15, 0.25, 0.0, 0.0, 0.0, 2.0);
+        let tc0 = impact_uv(in.uv, m, -0.003, -0.1, -0.085, -0.15, 0.25, 0.0, 0.0, 0.0, 2.0, 0u);
+        let tc1 = impact_uv(in.uv, m, -0.003, -0.1, -0.085, -0.15, 0.25, 0.0, 0.0, 0.0, 2.0, 1u);
+        let tc2 = impact_uv(in.uv, m, -0.003, -0.1, -0.085, -0.15, 0.25, 0.0, 0.0, 0.0, 2.0, 2u);
         let fade = clamp(1.0 - (m - 2.0) * 0.2, 0.0, 1.0);
-        let albedo = tex(tc[0], 10);
-        let normal = tex(tc[1], 11);
-        let mask = tex(tc[2], 11).a;
+        let albedo = tex(tc0, 10);
+        let normal = tex(tc1, 11);
+        let mask = tex(tc2, 11).a;
         let color = vec3<f32>(0.0, 0.0, 0.5) + vec3<f32>(normal.r);
         let alpha = mask * albedo.g * (normal.r + normal.g) * fade;
         return vec4<f32>(to_linear(color), clamp(alpha, 0.0, 1.0));
     }
-    let tc = impact_uv(in.uv, m, 0.0, 0.0, 0.0, 0.0, 1.0, -0.003, -0.06, -0.01, 1.0);
+    let tc0 = impact_uv(in.uv, m, 0.0, 0.0, 0.0, 0.0, 1.0, -0.003, -0.06, -0.01, 1.0, 0u);
+    let tc1 = impact_uv(in.uv, m, 0.0, 0.0, 0.0, 0.0, 1.0, -0.003, -0.06, -0.01, 1.0, 1u);
+    let tc2 = impact_uv(in.uv, m, 0.0, 0.0, 0.0, 0.0, 1.0, -0.003, -0.06, -0.01, 1.0, 2u);
     let fade = clamp(1.0 - (m - 6.0) * 0.15, 0.0, 1.0);
-    let c0 = tex(tc[0], 12);
-    let c1 = tex(tc[1], 12);
-    let c2 = tex(tc[2], 12);
+    let c0 = tex(tc0, 12);
+    let c1 = tex(tc1, 12);
+    let c2 = tex(tc2, 12);
     let color = c1.rrr + vec3<f32>(c0.g);
     let alpha = c1.b * c2.r * 4.5 * fade * c0.a;
     return vec4<f32>(to_linear(color), clamp(alpha, 0.0, 1.0));
