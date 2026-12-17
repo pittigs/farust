@@ -1029,6 +1029,45 @@ mod tests {
         assert_eq!(t.zombies.len(), 1);
     }
 
+    /// SEB-52: the soak's UDP shape — lossy `Netem` (loss + dup + reorder) with a
+    /// mid-match drop and rejoin — ends on the uninterrupted hash.
+    #[test]
+    fn udp_lossy_netem_match_with_drop_and_rejoin_ends_on_the_uninterrupted_hash() {
+        let hs = handshake(52_001, 600);
+        let expected = uninterrupted(&hs);
+        let lossy =
+            NetemConfig { loss_pct: 5.0, dup_pct: 2.0, reorder_window: 3, delay_ms: 0, jitter_ms: 0, seed: 52_001 };
+        let mux = UdpMux::bind("127.0.0.1:0", lossy.clone()).unwrap();
+        let addr = mux.local_addr().to_string();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            let mut host = LockstepHost::accept_players_udp(mux.clone(), &hs_host, &mut |_, _| {}).unwrap();
+            host.set_rejoin_sources(RejoinSources { udp: Some(mux), ..Default::default() });
+            host.enable_rejoin(None, &hs_host, Duration::from_secs(25)).unwrap();
+            let out = play(&mut host, &hs_host);
+            (out, host.rejoins().to_vec(), host.netem_stats().unwrap_or_default())
+        });
+        let mut cn = lossy.clone();
+        cn.seed = cn.seed.wrapping_add(7919);
+        let (c, chs) = LockstepClient::connect_udp_retry(&addr, cn, Duration::from_secs(15)).unwrap();
+        play_until(c, &chs, 200);
+        let mut rn = lossy.clone();
+        rn.seed = rn.seed.wrapping_add(0x1e101);
+        let target = Reconnect::Udp { addr: addr.clone(), netem: rn };
+        let (mut c, rhs) = LockstepClient::connect_rejoin_via_retry(&target, 1, Duration::from_secs(30)).unwrap();
+        assert!(rhs.join_turn > 0);
+        let (h_client, t_client) = play(&mut c, &rhs);
+        let st_client = c.netem_stats().unwrap_or_default();
+        let ((h_host, t_host), rejoins, st_host) = host.join().unwrap();
+        assert_eq!(rejoins.len(), 1, "one rejoin, got {rejoins:?}");
+        assert_eq!((h_host, t_host), (expected, limit(&hs)));
+        assert_eq!((h_client, t_client), (expected, limit(&hs)));
+        let dropped = st_host.dropped + st_client.dropped;
+        let reordered = st_host.reordered + st_client.reordered;
+        assert!(dropped > 0, "expected simulated drops (host {st_host:?}, client {st_client:?})");
+        assert!(reordered > 0, "expected simulated reorders (host {st_host:?}, client {st_client:?})");
+    }
+
     /// Interactive rejoin: the window path re-simulates behind the overlay, then plays live,
     /// and the session's recording covers the whole match (it replays to the final hash).
     #[test]

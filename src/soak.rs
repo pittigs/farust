@@ -7,8 +7,11 @@
 //!    their codecs and the files on disk, and the save is loaded back (re-simulated) to its
 //!    recorded hash.
 //! 2. **Network** — a 4-player lockstep match (+ 4 shared AI armies) hosted over loopback
-//!    TCP with rejoin enabled; one client drops mid-match, reconnects through the rejoin
-//!    path and re-simulates the history; every peer must end on the same hash.
+//!    TCP or UDP (alternating by default, `--net-transport` overrides) with rejoin enabled;
+//!    one client drops mid-match, reconnects through the rejoin path and re-simulates the
+//!    history; every peer must end on the same hash. UDP cycles run with `Netem` loss /
+//!    duplicate / reorder impairment switched on (`--netem` overrides the spec, the seed
+//!    rotates per cycle).
 //! 3. **Seek-heavy replay** — the AI 4v4 replay played back with a dozen random backward /
 //!    forward seeks, checked against its hash checkpoints and the final hash.
 //!
@@ -25,11 +28,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::net::{self, Handshake, LockstepClient, LockstepCore, LockstepHost};
+use crate::net::{self, Handshake, LockstepClient, LockstepCore, LockstepHost, Reconnect, RejoinSources};
 use crate::replay::{Replay, ReplayRecorder};
 use crate::savegame::SaveGame;
 use crate::skirmish::{ArmyId, ArmySetup, Catalog, MapContext, Skirmish};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
+use crate::udp_transport::{NetemConfig, NetemStats, UdpMux};
 
 /// One process sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,6 +111,50 @@ pub fn rss_drift(samples: &[Sample], warmup_s: f64, window_s: f64) -> Option<Dri
     })
 }
 
+/// Which transport the network workload uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetTransport {
+    Tcp,
+    Udp,
+    /// Alternate TCP / UDP per cycle (odd cycles TCP, even cycles UDP).
+    #[default]
+    Both,
+}
+
+impl NetTransport {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "tcp" => Ok(Self::Tcp),
+            "udp" => Ok(Self::Udp),
+            "both" | "alternate" | "all" => Ok(Self::Both),
+            other => Err(format!("invalid --net-transport '{other}' (expected tcp|udp|both)")),
+        }
+    }
+
+    /// Transport of cycle `cycle` (1-based).
+    pub fn for_cycle(self, cycle: u64) -> Self {
+        match self {
+            Self::Both if cycle.is_multiple_of(2) => Self::Udp,
+            Self::Both => Self::Tcp,
+            other => other,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// Default UDP impairment for the soak: the Phase 44 lossy spec (5 % loss, 2 % dup,
+/// reorder window 3). The seed rotates per cycle; `--netem` overrides the whole spec.
+pub fn default_soak_netem() -> NetemConfig {
+    NetemConfig { loss_pct: 5.0, dup_pct: 2.0, reorder_window: 3, delay_ms: 0, jitter_ms: 0, seed: 0x50A4 }
+}
+
 /// Soak configuration (`farust soak` flags).
 #[derive(Debug, Clone)]
 pub struct SoakConfig {
@@ -124,6 +172,10 @@ pub struct SoakConfig {
     pub seed: u64,
     /// Maps to rotate through (empty: every installed map with eight start spots).
     pub maps: Vec<String>,
+    /// Transport of the network workload.
+    pub net_transport: NetTransport,
+    /// Base UDP impairment (seed rotated per cycle).
+    pub netem: NetemConfig,
 }
 
 struct Shared {
@@ -140,7 +192,13 @@ pub struct SoakTotals {
     pub matches: u64,
     pub match_ticks: u64,
     pub net_matches: u64,
+    pub tcp_net_matches: u64,
+    pub udp_net_matches: u64,
     pub rejoins: u64,
+    /// Aggregated UDP impairment counters over all UDP net matches.
+    pub udp_dropped: u64,
+    pub udp_duplicated: u64,
+    pub udp_reordered: u64,
     pub seeks: u64,
     pub saves_loaded: u64,
     pub crashes: Vec<String>,
@@ -314,11 +372,8 @@ fn replay_seeks(catalog: &Catalog, map: &MapContext, replay: &Replay, seed: u64)
     Ok(seeks)
 }
 
-/// Workload 2: 4 players + 4 shared AIs over loopback TCP; the last client drops at
-/// `leave_at` and rejoins. Returns the agreed final hash.
-fn net_match(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, leave_at: u64) -> Result<u64, String> {
-    let players = 4;
-    let hs = Handshake {
+fn soak_handshake(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, players: usize) -> Handshake {
+    Handshake {
         sim_data: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
@@ -337,7 +392,14 @@ fn net_match(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, leave_a
         map_dir: None,
         options: crate::skirmish::GameOptions::default(),
         game_mode: None,
-    };
+    }
+}
+
+/// Workload 2: 4 players + 4 shared AIs over loopback TCP; the last client drops at
+/// `leave_at` and rejoins. Returns the agreed final hash.
+fn net_match_tcp(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, leave_at: u64) -> Result<u64, String> {
+    let players = 4;
+    let hs = soak_handshake(catalog, map, seed, ticks, players);
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?.to_string();
     let spare = listener.try_clone().map_err(|e| e.to_string())?;
@@ -399,6 +461,108 @@ fn net_match(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, leave_a
     })
 }
 
+/// A finished UDP soak client: its peers plus its aggregated `Netem` counters.
+type UdpClientOut = (Vec<(ArmyId, u64, u64)>, NetemStats);
+
+/// Workload 2 over loopback UDP with `Netem` impairment: same 4-player + rejoin shape as
+/// [`net_match_tcp`]. Returns the agreed final hash plus the aggregated impairment counters
+/// (host + all clients, initial links and the rejoin link).
+fn net_match_udp(
+    catalog: &Catalog,
+    map: &MapContext,
+    seed: u64,
+    ticks: u64,
+    leave_at: u64,
+    netem_base: &NetemConfig,
+) -> Result<(u64, NetemStats), String> {
+    let players = 4;
+    let hs = soak_handshake(catalog, map, seed, ticks, players);
+    let mut host_netem = netem_base.clone();
+    host_netem.seed = host_netem.seed.wrapping_add(seed).wrapping_add(0x5eed);
+    let mux = UdpMux::bind("127.0.0.1:0", host_netem)?;
+    let addr = mux.local_addr().to_string();
+    let leaver = (players - 1) as ArmyId;
+    let run_peer = |hs: &Handshake, t: &mut dyn net::TurnTransport, w: &mut Skirmish| -> Result<u64, String> {
+        let mut core = LockstepCore::from_handshake(w, hs);
+        net::run_headless(t, &mut core, w, hs.tick_limit)
+    };
+    std::thread::scope(|s| {
+        let mux_host = mux.clone();
+        let host = s.spawn(move || -> Result<(u64, u64, usize, NetemStats), String> {
+            let mut host = LockstepHost::accept_players_udp(mux_host.clone(), &hs, &mut |_, _| {})?;
+            host.set_rejoin_sources(RejoinSources { udp: Some(mux_host), ..Default::default() });
+            host.enable_rejoin(None, &hs, Duration::from_secs(25))?;
+            let mut w = net::world_from_handshake(catalog.clone(), map, &hs)?;
+            let h = run_peer(&hs, &mut host, &mut w)?;
+            Ok((h, w.tick(), host.rejoins().len(), host.netem_stats().unwrap_or_default()))
+        });
+        let clients: Vec<_> = (1..players)
+            .map(|idx| {
+                let addr = addr.clone();
+                let mut cn = netem_base.clone();
+                cn.seed = cn.seed.wrapping_add(seed).wrapping_add((idx as u64) * 7919 + 1);
+                s.spawn(move || -> Result<UdpClientOut, String> {
+                    let (mut c, hs) = LockstepClient::connect_udp_retry(&addr, cn.clone(), Duration::from_secs(20))?;
+                    let mut w = net::world_from_handshake(catalog.clone(), map, &hs)?;
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    if hs.assigned_army != leaver {
+                        let h = net::run_headless(&mut c, &mut core, &mut w, hs.tick_limit)?;
+                        let st = c.netem_stats().unwrap_or_default();
+                        return Ok((vec![(hs.assigned_army, h, w.tick())], st));
+                    }
+                    // Forced disconnect: leave mid-match and drop the link.
+                    net::run_headless_with(&mut c, &mut core, &mut w, hs.tick_limit, &mut |_, w| w.tick() < leave_at)?;
+                    let st0 = c.netem_stats().unwrap_or_default();
+                    drop(c);
+                    drop(core);
+                    drop(w);
+                    let mut rn = netem_base.clone();
+                    rn.seed = rn.seed.wrapping_add(seed).wrapping_add(0x1e101).wrapping_add(leaver as u64);
+                    let target = Reconnect::Udp { addr: addr.clone(), netem: rn };
+                    let (mut c, hs) =
+                        LockstepClient::connect_rejoin_via_retry(&target, leaver, Duration::from_secs(30))?;
+                    let mut w = net::world_from_handshake(catalog.clone(), map, &hs)?;
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    let h = net::run_headless(&mut c, &mut core, &mut w, hs.tick_limit)?;
+                    let st1 = c.netem_stats().unwrap_or_default();
+                    let st = NetemStats {
+                        sent: st0.sent + st1.sent,
+                        dropped: st0.dropped + st1.dropped,
+                        duplicated: st0.duplicated + st1.duplicated,
+                        reordered: st0.reordered + st1.reordered,
+                    };
+                    Ok((vec![(hs.assigned_army, h, w.tick())], st))
+                })
+            })
+            .collect();
+        let (host_hash, host_tick, rejoins, host_st) =
+            host.join().map_err(|_| "host thread panicked".to_string())??;
+        let mut peers = vec![(0, host_hash, host_tick)];
+        let mut agg = host_st;
+        for c in clients {
+            let (got, st) = c.join().map_err(|_| "client thread panicked".to_string())??;
+            peers.extend(got);
+            agg.sent += st.sent;
+            agg.dropped += st.dropped;
+            agg.duplicated += st.duplicated;
+            agg.reordered += st.reordered;
+        }
+        if peers.len() != players {
+            return Err(format!("{} of {players} peers finished", peers.len()));
+        }
+        if let Some(bad) = peers.iter().find(|p| p.1 != host_hash || p.2 != host_tick) {
+            return Err(format!(
+                "army {} ended on {:016x}@{} vs host {host_hash:016x}@{host_tick}",
+                bad.0, bad.1, bad.2
+            ));
+        }
+        if rejoins != 1 {
+            return Err(format!("host saw {rejoins} rejoins (expected 1)"));
+        }
+        Ok((host_hash, agg))
+    })
+}
+
 /// Every installed map with at least eight start spots (fallback: `SCMP_001`).
 fn soak_maps(game_dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -445,12 +609,18 @@ pub fn run_soak(cfg: &SoakConfig) -> Result<SoakReport, String> {
     log_line(
         &log,
         &format!(
-            "soak: {:.2} h on {} maps ({}), match {} ticks, net {} ticks, csv {}",
+            "soak: {:.2} h on {} maps ({}), match {} ticks, net {} ticks ({}), udp netem loss={} dup={} reorder={} delay={} jitter={}, csv {}",
             cfg.duration.as_secs_f64() / 3600.0,
             maps.len(),
             maps.iter().map(|m| m.map_id.as_str()).collect::<Vec<_>>().join(","),
             cfg.match_ticks,
             cfg.net_ticks,
+            cfg.net_transport.name(),
+            cfg.netem.loss_pct,
+            cfg.netem.dup_pct,
+            cfg.netem.reorder_window,
+            cfg.netem.delay_ms,
+            cfg.netem.jitter_ms,
             csv.display()
         ),
     );
@@ -559,13 +729,43 @@ pub fn run_soak(cfg: &SoakConfig) -> Result<SoakReport, String> {
 
         set_phase("net");
         let leave_at = cfg.net_ticks / 3 + (seed % (cfg.net_ticks / 4).max(1));
-        match catch_unwind(AssertUnwindSafe(|| net_match(&catalog, map, seed, cfg.net_ticks, leave_at))) {
-            Ok(Ok(_)) => {
-                totals.net_matches += 1;
-                totals.rejoins += 1;
+        let transport = cfg.net_transport.for_cycle(cycle);
+        match transport {
+            NetTransport::Tcp | NetTransport::Both => {
+                match catch_unwind(AssertUnwindSafe(|| net_match_tcp(&catalog, map, seed, cfg.net_ticks, leave_at))) {
+                    Ok(Ok(_)) => {
+                        totals.net_matches += 1;
+                        totals.tcp_net_matches += 1;
+                        totals.rejoins += 1;
+                    }
+                    Ok(Err(e)) => crash(&mut totals, format!("cycle {cycle} net-tcp {}: {e}", map.map_id)),
+                    Err(_) => crash(&mut totals, format!("cycle {cycle} net-tcp {}: panic", map.map_id)),
+                }
             }
-            Ok(Err(e)) => crash(&mut totals, format!("cycle {cycle} net {}: {e}", map.map_id)),
-            Err(_) => crash(&mut totals, format!("cycle {cycle} net {}: panic", map.map_id)),
+            NetTransport::Udp => {
+                let netem = cfg.netem.clone();
+                match catch_unwind(AssertUnwindSafe(|| {
+                    net_match_udp(&catalog, map, seed, cfg.net_ticks, leave_at, &netem)
+                })) {
+                    Ok(Ok((_, st))) => {
+                        totals.net_matches += 1;
+                        totals.udp_net_matches += 1;
+                        totals.rejoins += 1;
+                        totals.udp_dropped += st.dropped;
+                        totals.udp_duplicated += st.duplicated;
+                        totals.udp_reordered += st.reordered;
+                        log_line(
+                            &log,
+                            &format!(
+                                "soak: cycle {cycle} net-udp {} hash ok (netem sent={} dropped={} dup={} reordered={})",
+                                map.map_id, st.sent, st.dropped, st.duplicated, st.reordered
+                            ),
+                        );
+                    }
+                    Ok(Err(e)) => crash(&mut totals, format!("cycle {cycle} net-udp {}: {e}", map.map_id)),
+                    Err(_) => crash(&mut totals, format!("cycle {cycle} net-udp {}: panic", map.map_id)),
+                }
+            }
         }
         set_phase("idle");
         totals.cycles = cycle;
@@ -610,7 +810,7 @@ fn parse_duration(args: &[String]) -> Result<Duration, String> {
 
 /// `farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S]
 /// [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N]
-/// [--seed S] [--maps A,B]`.
+/// [--seed S] [--maps A,B] [--net-transport tcp|udp|both] [--netem SPEC]`.
 pub fn cmd_soak(args: &[String]) -> Result<(), String> {
     let duration = parse_duration(args)?;
     let game_dir =
@@ -624,6 +824,12 @@ pub fn cmd_soak(args: &[String]) -> Result<(), String> {
     };
     // Warm-up: 30 min (or a tenth of a short run); windows: 30 min (capped to half the rest).
     let default_warm = (duration.as_secs_f64() / 60.0 / 10.0).min(30.0);
+    let net_transport =
+        crate::flag_str(args, "--net-transport").map(NetTransport::parse).transpose()?.unwrap_or_default();
+    let netem = match crate::flag_str(args, "--netem") {
+        Some(spec) => NetemConfig::parse(spec)?,
+        None => default_soak_netem(),
+    };
     let cfg = SoakConfig {
         game_dir,
         duration,
@@ -636,11 +842,13 @@ pub fn cmd_soak(args: &[String]) -> Result<(), String> {
         net_ticks: crate::flag_usize(args, "--net-ticks").unwrap_or(1800) as u64,
         seed: crate::flag_str(args, "--seed").and_then(|v| v.parse().ok()).unwrap_or(0x50A4),
         maps: crate::flag_str(args, "--maps").map(|m| m.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        net_transport,
+        netem,
     };
     let report = run_soak(&cfg)?;
     let t = &report.totals;
     println!(
-        "soak: {:.2} h, {} cycles: {} AI 4v4 matches ({} ticks), {} saves loaded, {} replay seeks, {} net matches with {} rejoins, {} crashes",
+        "soak: {:.2} h, {} cycles: {} AI 4v4 matches ({} ticks), {} saves loaded, {} replay seeks, {} net matches (tcp={} udp={}) with {} rejoins, {} crashes",
         report.elapsed.as_secs_f64() / 3600.0,
         t.cycles,
         t.matches,
@@ -648,9 +856,17 @@ pub fn cmd_soak(args: &[String]) -> Result<(), String> {
         t.saves_loaded,
         t.seeks,
         t.net_matches,
+        t.tcp_net_matches,
+        t.udp_net_matches,
         t.rejoins,
         t.crashes.len()
     );
+    if t.udp_net_matches > 0 {
+        println!(
+            "soak: udp netem totals: dropped={} duplicated={} reordered={}",
+            t.udp_dropped, t.udp_duplicated, t.udp_reordered
+        );
+    }
     match &report.drift {
         Some(d) => println!(
             "soak: RSS baseline {} MiB -> final {} MiB (peak {} MiB): drift {:+.2}% over {} samples; fds {} -> {}; threads {} -> {}",
@@ -701,5 +917,29 @@ mod tests {
         assert!(d.drift_pct > 15.0, "{d:?}");
         // Too short: no verdict.
         assert!(rss_drift(&v[..12], 600.0, 1800.0).is_none());
+    }
+
+    #[test]
+    fn net_transport_parses_and_alternates() {
+        assert_eq!(NetTransport::parse("tcp").unwrap(), NetTransport::Tcp);
+        assert_eq!(NetTransport::parse("UDP").unwrap(), NetTransport::Udp);
+        assert_eq!(NetTransport::parse("both").unwrap(), NetTransport::Both);
+        assert!(NetTransport::parse("quic").is_err());
+        assert_eq!(NetTransport::default(), NetTransport::Both);
+        // Odd cycles TCP, even cycles UDP.
+        assert_eq!(NetTransport::Both.for_cycle(1), NetTransport::Tcp);
+        assert_eq!(NetTransport::Both.for_cycle(2), NetTransport::Udp);
+        assert_eq!(NetTransport::Both.for_cycle(3), NetTransport::Tcp);
+        assert_eq!(NetTransport::Tcp.for_cycle(2), NetTransport::Tcp);
+        assert_eq!(NetTransport::Udp.for_cycle(1), NetTransport::Udp);
+    }
+
+    #[test]
+    fn default_soak_netem_has_loss_and_reorder_on() {
+        let n = default_soak_netem();
+        assert!(n.is_active());
+        assert!(n.loss_pct > 0.0, "{n:?}");
+        assert!(n.reorder_window > 0, "{n:?}");
+        assert!(n.dup_pct > 0.0, "{n:?}");
     }
 }
