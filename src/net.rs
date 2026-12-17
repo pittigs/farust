@@ -1273,6 +1273,10 @@ pub struct LockstepHost {
     /// Phase 200: round trips of every client link, and when the table last went out.
     pings: PingBoard,
     pings_sent: Option<Instant>,
+    /// Test hook: at this turn send the bundle only to these armies, then die
+    /// (SEB-28: the original host dying mid-broadcast; mirrors `Relay::die_at`).
+    #[cfg(test)]
+    die_at: Option<(u64, Vec<ArmyId>)>,
 }
 
 /// Phase 45: host-side reconnect & late-join bookkeeping.
@@ -1317,6 +1321,33 @@ fn decode_rejoin(data: &[u8]) -> Result<ArmyId, String> {
         return Err(format!("rejoin protocol mismatch: peer v{v}, host v{PROTOCOL_VERSION}"));
     }
     read_u8(data, &mut pos)
+}
+
+/// Sends the rejoin state (handshake + turn history) on a fresh link: shared by the
+/// original host ([`LockstepHost::send_rejoin_state`]) and a migrated host serving a peer
+/// that never received bundle 0 (SEB-28).
+pub(crate) fn send_rejoin_state_to(
+    mut stream: PeerStream,
+    hs: &Handshake,
+    log: &[Vec<u8>],
+    army: ArmyId,
+    join_turn: u64,
+) -> Result<PeerStream, String> {
+    let mut h = hs.clone();
+    h.assigned_army = army;
+    h.join_turn = join_turn;
+    if let PeerStream::Tcp(s) = &stream {
+        let _ = s.set_nodelay(true);
+    }
+    stream.set_read_timeout(Some(NET_TIMEOUT));
+    stream.write_frame(&encode_handshake(&h))?;
+    let mut hdr = vec![MSG_HISTORY];
+    hdr.extend_from_slice(&(log.len() as u64).to_le_bytes());
+    stream.write_frame(&hdr)?;
+    for f in log {
+        stream.write_frame(f)?;
+    }
+    Ok(stream)
 }
 
 impl LockstepHost {
@@ -1385,23 +1416,9 @@ impl LockstepHost {
     }
 
     /// Sends a rejoining peer its handshake (`join_turn`) and the full turn history.
-    fn send_rejoin_state(&self, mut stream: PeerStream, army: ArmyId, join_turn: u64) -> Result<PeerStream, String> {
+    fn send_rejoin_state(&self, stream: PeerStream, army: ArmyId, join_turn: u64) -> Result<PeerStream, String> {
         let hs = self.rejoin.hs.as_ref().ok_or("rejoin disabled")?;
-        let mut h = hs.clone();
-        h.assigned_army = army;
-        h.join_turn = join_turn;
-        if let PeerStream::Tcp(s) = &stream {
-            let _ = s.set_nodelay(true);
-        }
-        stream.set_read_timeout(Some(NET_TIMEOUT));
-        stream.write_frame(&encode_handshake(&h))?;
-        let mut hdr = vec![MSG_HISTORY];
-        hdr.extend_from_slice(&(self.rejoin.log.len() as u64).to_le_bytes());
-        stream.write_frame(&hdr)?;
-        for f in &self.rejoin.log {
-            stream.write_frame(f)?;
-        }
-        Ok(stream)
+        send_rejoin_state_to(stream, hs, &self.rejoin.log, army, join_turn)
     }
 
     /// Phase 45: adopts queued late joiners at the start of `turn` (AI hand-back / observers).
@@ -1547,6 +1564,8 @@ impl LockstepHost {
             chat_throttle: Default::default(),
             pings: Default::default(),
             pings_sent: None,
+            #[cfg(test)]
+            die_at: None,
         })
     }
 
@@ -1705,6 +1724,8 @@ impl LockstepHost {
             chat_throttle: Default::default(),
             pings: Default::default(),
             pings_sent: None,
+            #[cfg(test)]
+            die_at: None,
         };
         host.rejoin.spare =
             RejoinSources { tcp: spare_tcp, udp: Some(udp_mux), registration: Some(reg), route: Some(route) };
@@ -1842,6 +1863,8 @@ impl LockstepHost {
             chat_throttle: Default::default(),
             pings: Default::default(),
             pings_sent: None,
+            #[cfg(test)]
+            die_at: None,
         };
         host.rejoin.spare = RejoinSources { tcp: spare_tcp, udp: None, registration: Some(reg), route: Some(route) };
         Ok((host, local_addr, code))
@@ -1896,6 +1919,8 @@ impl LockstepHost {
             chat_throttle: Default::default(),
             pings: Default::default(),
             pings_sent: None,
+            #[cfg(test)]
+            die_at: None,
         })
     }
 }
@@ -1984,6 +2009,21 @@ impl TurnTransport for LockstepHost {
         } else {
             None
         };
+        #[cfg(test)]
+        if let Some((t, to)) = &self.die_at
+            && *t == turn
+        {
+            for (army, stream) in &mut self.clients {
+                if to.contains(army) {
+                    let _ = stream.write_frame(&encoded);
+                }
+            }
+            for (_, stream) in &self.clients {
+                stream.shutdown();
+            }
+            self.clients.clear();
+            return Err(format!("host killed by the test at turn {turn}"));
+        }
         for (army, stream) in &mut self.clients {
             if let Err(e) = stream.write_frame(&encoded) {
                 // The next read fails too, so the drop is announced in the next bundle.
@@ -2399,6 +2439,8 @@ impl LockstepHost {
             chat_throttle: Default::default(),
             pings: Default::default(),
             pings_sent: None,
+            #[cfg(test)]
+            die_at: None,
         })
     }
 }
