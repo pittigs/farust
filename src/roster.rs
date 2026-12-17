@@ -581,8 +581,10 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
             )
         })
         .collect();
-    // Only keep options of builders that are themselves playable.
-    options.retain(|id, _| reached.contains(id));
+    // Only keep options of builders that are themselves playable — except actual
+    // constructors: a spawned engineering drone (SEB-9 pod drones) builds by its
+    // blueprint categories even though no commander tree reaches it.
+    options.retain(|id, _| reached.contains(id) || matches!(roles.get(id), Some(Ok(r)) if r.is_builder()));
     Roster { entries, options, playable }
 }
 

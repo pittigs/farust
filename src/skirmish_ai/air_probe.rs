@@ -624,6 +624,9 @@ mod tests {
     /// an air factory). The air war opens before any air factory stands, each army fields an
     /// air scout and strike aircraft and trades with them by 20 minutes, interceptors come only
     /// after enemy aircraft were seen; the pre-change AI (`pre205:hard`) builds no scout.
+    /// Seed 5: seed 1 ends by assassination at tick 5342 since rules-51 prop clearing
+    /// (SEB-10) removed the forests' reclaim from the battle zone, so it no longer
+    /// reaches the air war.
     #[test]
     fn hard_fights_in_the_air_on_a_land_map_after_its_land_opening() {
         let Some((cat, gd)) = fa() else { return };
@@ -631,7 +634,7 @@ mod tests {
         let f = [cat.faction_index("uef").unwrap(), cat.faction_index("aeon").unwrap()];
         let who = |s: &str| crate::ai_matrix::level_contestant(s).or_else(|_| Contestant::parse(s)).unwrap();
         let (logs, ..) =
-            play(&cat, &map, &f, 1, &[who("hard"), who("hard")], 12_000, GameOptions::default()).expect("game");
+            play(&cat, &map, &f, 5, &[who("hard"), who("hard")], 12_000, GameOptions::default()).expect("game");
         for (a, l) in logs.iter().enumerate() {
             let open = l.air_open.unwrap_or_else(|| panic!("army {a}: the air war never opened"));
             assert!(

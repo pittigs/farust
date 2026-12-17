@@ -14220,6 +14220,12 @@ impl Skirmish {
                             if my_heading_init && ws.turret_range_mrad > 0 {
                                 let pivot = combat::wrap_mrad(my_heading + ws.turret_arc_center());
                                 let raw = combat::wrap_mrad(desired - pivot);
+                                // Past the arc edge the turret never bears, so the hull
+                                // turns to bring it to bear (every narrow FA turret faces
+                                // forward, so facing the target always helps).
+                                if raw.abs() > ws.turret_range_mrad {
+                                    face_blocked = true;
+                                }
                                 let off = raw.clamp(-ws.turret_range_mrad, ws.turret_range_mrad);
                                 goal = combat::wrap_mrad(pivot + off);
                             }
@@ -14652,7 +14658,13 @@ impl Skirmish {
                         && w.turret_range_mrad > 0
                         && combat::wrap_mrad(rel - w.turret_arc_center()).abs()
                             > w.turret_range_mrad + w.firing_tolerance));
-            if my_heading_init && w.slave_to_body && !w.slave_allows(rel) {
+            if my_heading_init
+                && ((w.slave_to_body && !w.slave_allows(rel))
+                    || (w.turret_yaw_speed > 0
+                        && w.turret_range_mrad > 0
+                        && combat::wrap_mrad(rel - w.turret_arc_center()).abs()
+                            > w.turret_range_mrad + w.firing_tolerance))
+            {
                 face_blocked = true;
             }
             if w.energy_debt > 0
@@ -17129,13 +17141,14 @@ pub(crate) mod tests {
         w.run(30);
         assert!(w.shots_fired() > 0, "fires inside its arc");
 
-        // 90° off without a slave flag: holds fire and does not turn (FA turns the
-        // hull only for SlavedToBody; every narrow FA land turret carries the flag).
-        let (mut w, gun, _) = arc_world(3, (120 * SCALE, 150 * SCALE), narrow);
-        let pinned = w.unit(gun).unwrap().heading_mrad;
+        // 90° off without a slave flag: holds fire, turns the hull to bring the
+        // turret to bear (FA land units face their attack target; every narrow FA
+        // turret faces forward), then fires.
+        let (mut w, _, _) = arc_world(3, (120 * SCALE, 150 * SCALE), narrow);
+        w.run(5);
+        assert_eq!(w.shots_fired(), 0, "holds fire while turning");
         w.run(60);
-        assert_eq!(w.shots_fired(), 0, "holds fire outside its arc");
-        assert_eq!(w.unit(gun).unwrap().heading_mrad, pinned, "hull does not turn");
+        assert!(w.shots_fired() > 0, "turns to bear, then fires");
 
         // The FA pattern for a narrow turret (Blaze: turret ±10°, slave ±5°): the hull
         // faces the target, then the turret aims the last degrees.
@@ -18205,13 +18218,16 @@ pub(crate) mod tests {
             cat.types.iter().filter(|(_, t)| t.ext.can_capture).map(|(id, _)| id.clone()).collect();
         got.sort();
         let mut want = vec![
-            "UAL0001", "UAL0105", "UAL0208", "UAL0301", "UAL0309", "UEL0001", "UEL0105", "UEL0208", "UEL0301",
-            "UEL0309", "URL0001", "URL0105", "URL0208", "URL0301", "URL0309", "XEA3204", "XEL0209", "XRB0104",
-            "XRB0204", "XRB0304", "XSL0001", "XSL0105", "XSL0208", "XSL0301", "XSL0309",
+            "UAL0001", "UAL0105", "UAL0208", "UAL0301", "UAL0309", "UEA0001", "UEA0003", "UEL0001", "UEL0105",
+            "UEL0208", "UEL0301", "UEL0309", "URL0001", "URL0105", "URL0208", "URL0301", "URL0309", "XEA3204",
+            "XEL0209", "XRB0104", "XRB0204", "XRB0304", "XSL0001", "XSL0105", "XSL0208", "XSL0301", "XSL0309",
         ];
         want.sort_unstable();
         assert_eq!(got, want, "capture-cap unit set");
-        assert!(cat.get("UEA0001").is_none() && cat.get("UEA0003").is_none(), "pods not in roster");
+        // SEB-9: shoulder-pod drones are in the catalog (they spawn from enhancements)
+        // and carry the cap — they are CAPTURE-category engineers.
+        assert!(cat.get("UEA0001").unwrap().ext.can_capture);
+        assert!(cat.get("UEA0003").unwrap().ext.can_capture);
         if let Some(odd) = cat.get("URA0001") {
             assert!(!odd.ext.can_capture, "URA0001 has no capture cap");
         }

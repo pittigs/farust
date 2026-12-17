@@ -280,9 +280,12 @@ impl Combat {
                     .min_by_key(|f| (d2(pos(f), pos(u)), f.id))
             {
                 // Hold the band between the threat's range (+ margin) and our own range:
-                // inside it, step straight away.
+                // inside it, step straight away — but only while reloading (SEB-5: a
+                // re-issued Move cancels the Attack's turn, so a loaded weapon holds and
+                // fires instead of spinning).
                 let keep = th.max_range + margin;
-                if d2(pos(th), pos(u)) <= (keep as i128).pow(2) {
+                let reloading = u.weapons.iter().filter(|w| w.anti_surface).all(|w| w.cooldown > 0);
+                if reloading && d2(pos(th), pos(u)) <= (keep as i128).pow(2) {
                     let (dx, dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
                     let len = ((dx as f64).hypot(dz as f64)).max(1.0);
                     let step = 6.0 * U as f64;
