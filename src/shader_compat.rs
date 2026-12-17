@@ -373,6 +373,37 @@ mod tests {
         assert!(bad.is_empty(), "{} cell(s) fail:\n{}", bad.len(), bad.join("\n\n"));
     }
 
+    /// No shipped WGSL function returns an array. naga's HLSL backend miscompiles that
+    /// (`float2 f(...)` returning a `float2[3]` value): naga translation succeeds on every
+    /// backend, but FXC rejects the HLSL with X3017, so every DX12 render path fails at
+    /// startup (SEB-115: the `shield_fx` `impact_uv` array return killed the shield
+    /// pipelines; the invalid encoder then failed the submit and the frame wait panicked
+    /// in `Device::poll`). Structural check: no driver compiles the HLSL here.
+    #[test]
+    fn no_shader_returns_array() {
+        let mut bad = Vec::new();
+        for (name, src) in super::shipped_shaders() {
+            let module = naga::front::wgsl::parse_str(&src).expect("parse");
+            let mut check = |fn_name: &str, fun: &naga::Function| {
+                let returns_array = fun
+                    .result
+                    .as_ref()
+                    .map(|r| &module.types[r.ty])
+                    .is_some_and(|ty| matches!(ty.inner, TypeInner::Array { .. }));
+                if returns_array {
+                    bad.push(format!("{name}: `{fn_name}` returns an array"));
+                }
+            };
+            for (_, fun) in module.functions.iter() {
+                check(fun.name.as_deref().unwrap_or("?"), fun);
+            }
+            for ep in &module.entry_points {
+                check(&ep.name, &ep.function);
+            }
+        }
+        assert!(bad.is_empty(), "array-returning WGSL (FXC X3017 on DX12):\n{}", bad.join("\n"));
+    }
+
     /// Every `create_shader_module` call site in the renderer, by file. A new WGSL shader (or a
     /// new call site) changes these counts: add its sources to [`shipped_shaders`], then the
     /// count here.
