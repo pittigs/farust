@@ -414,7 +414,7 @@ fn read_u16(data: &[u8], pos: &mut usize) -> Result<u16, String> {
 // Framing & codecs
 // ---------------------------------------------------------------------------
 
-fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
+pub(crate) fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
     let len = u32::try_from(payload.len()).map_err(|_| "frame too large".to_string())?;
     let mut buf = Vec::with_capacity(4 + payload.len());
     buf.extend_from_slice(&len.to_le_bytes());
@@ -423,7 +423,7 @@ fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
     stream.flush().map_err(|e| format!("net flush: {e}"))
 }
 
-fn read_frame(stream: &mut impl Read) -> Result<Vec<u8>, String> {
+pub(crate) fn read_frame(stream: &mut impl Read) -> Result<Vec<u8>, String> {
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf).map_err(|e| format!("net read len: {e}"))?;
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -1158,6 +1158,14 @@ impl PeerStream {
             }
             PeerStream::Udp(c) => c.set_read_timeout(timeout),
             PeerStream::Pinged(l) => l.set_read_timeout(timeout),
+        }
+    }
+
+    /// SEB-15: a write deadline for links that can block on send (TCP only; UDP channel
+    /// sends are queued and never block, pinged links own their writer thread).
+    pub fn set_write_timeout(&mut self, timeout: Option<Duration>) {
+        if let PeerStream::Tcp(s) = self {
+            let _ = s.set_write_timeout(timeout);
         }
     }
 
@@ -2036,10 +2044,11 @@ impl LockstepClient {
             (ps, hs)
         } else {
             // Phase 20: a menu-hosted lobby greets first; join it as an auto-ready peer.
-            let hs = crate::net_lobby::auto_join(&mut stream, &raw)?;
-            let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
-            (PeerStream::Tcp(stream), hs)
+            let mut ps = PeerStream::Tcp(stream);
+            let hs = crate::net_lobby::auto_join(&mut ps, &raw)?;
+            ps.set_read_timeout(Some(NET_TIMEOUT));
+            ps.set_write_timeout(Some(NET_TIMEOUT));
+            (ps, hs)
         };
         let client = Self {
             stream,
@@ -2092,9 +2101,23 @@ impl LockstepClient {
     pub fn from_udp(mut channel: UdpChannel) -> Result<(Self, Handshake), String> {
         channel.set_read_timeout(Some(NET_TIMEOUT));
         let raw = channel.read_frame()?;
+        let mut ps = PeerStream::Udp(channel);
+        // SEB-15: a UDP menu-hosted lobby greets first, like its TCP sibling in
+        // `from_stream`; join it as an auto-ready peer.
+        if raw.first() != Some(&MSG_HANDSHAKE) {
+            let hs = crate::net_lobby::auto_join(&mut ps, &raw)?;
+            let client = Self {
+                stream: ps,
+                local_army: hs.assigned_army,
+                next_turn: 0,
+                silent_until: 0,
+                backlog: VecDeque::new(),
+                pings: Default::default(),
+            };
+            return Ok((client, hs));
+        }
         let local_mods = crate::mods::active().unwrap_or_default();
         let cache_dir = crate::mods::downloaded_mods_dir();
-        let mut ps = PeerStream::Udp(channel);
         let (hs, synced, dl) = client_finish_handshake_and_sync(
             &mut ps,
             &raw,
@@ -2279,12 +2302,12 @@ impl TurnTransport for LockstepClient {
 // Phase 20 pre-game lobby hooks (frames + lobby → lockstep handover; see net_lobby.rs)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn lobby_write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
-    write_frame(stream, payload)
+pub(crate) fn lobby_write_frame(stream: &mut PeerStream, payload: &[u8]) -> Result<(), String> {
+    stream.write_frame(payload)
 }
 
-pub(crate) fn lobby_read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
-    read_frame(stream)
+pub(crate) fn lobby_read_frame(stream: &mut PeerStream) -> Result<Vec<u8>, String> {
+    stream.read_frame()
 }
 
 /// Whether `data` is a lockstep [`Handshake`] frame.
@@ -2292,9 +2315,10 @@ pub(crate) fn lobby_is_handshake(data: &[u8]) -> bool {
     data.first() == Some(&MSG_HANDSHAKE)
 }
 
-/// Finishes a lockstep [`Handshake`] on an already-open lobby TCP stream, performing v16
-/// automatic mod sync (downloading, hash-verifying, caching and activating any missing host mods).
-pub(crate) fn lobby_finish_handshake(stream: &mut TcpStream, first_frame: &[u8]) -> Result<Handshake, String> {
+/// Finishes a lockstep [`Handshake`] on an already-open lobby stream (TCP or UDP),
+/// performing v16 automatic mod sync (downloading, hash-verifying, caching and activating
+/// any missing host mods).
+pub(crate) fn lobby_finish_handshake(stream: &mut PeerStream, first_frame: &[u8]) -> Result<Handshake, String> {
     lobby_finish_handshake_with(stream, first_frame, None, None).map(|(hs, _)| hs)
 }
 
@@ -2315,7 +2339,7 @@ pub struct LobbyModSync {
 /// the handshake and the mods of the match (host order). Phase 88: `maps` = where the host's
 /// map is looked up / cached (`None` = the process-wide game dir and per-user cache).
 pub(crate) fn lobby_finish_handshake_with(
-    stream: &mut TcpStream,
+    ps: &mut PeerStream,
     first_frame: &[u8],
     sync: Option<&LobbyModSync>,
     maps: Option<&crate::map_pack::MapSyncCfg>,
@@ -2328,14 +2352,12 @@ pub(crate) fn lobby_finish_handshake_with(
             &default_maps
         }
     };
-    let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
-    let cloned = stream.try_clone().map_err(|e| format!("socket clone failed: {e}"))?;
-    let mut ps = PeerStream::Tcp(cloned);
+    ps.set_read_timeout(Some(NET_TIMEOUT));
+    ps.set_write_timeout(Some(NET_TIMEOUT));
     match sync {
         Some(cfg) => {
             let (hs, synced, dl) = client_finish_handshake_and_sync(
-                &mut ps,
+                ps,
                 first_frame,
                 &cfg.local,
                 &cfg.cache_dir,
@@ -2352,7 +2374,7 @@ pub(crate) fn lobby_finish_handshake_with(
             let local_mods = crate::mods::active().unwrap_or_default();
             let cache_dir = crate::mods::downloaded_mods_dir();
             let (hs, synced, dl) =
-                client_finish_handshake_and_sync(&mut ps, first_frame, &local_mods, &cache_dir, true, maps)?;
+                client_finish_handshake_and_sync(ps, first_frame, &local_mods, &cache_dir, true, maps)?;
             activate_synced_mods(&hs, synced.clone(), dl);
             Ok((hs, synced))
         }
@@ -2374,18 +2396,31 @@ impl LockstepHost {
         hs: &Handshake,
         host_mods: &[crate::mods::Mod],
     ) -> Result<Self, String> {
+        for (_, s) in &peers {
+            let _ = s.set_nodelay(true);
+        }
+        let peers = peers.into_iter().map(|(a, s)| (a, PeerStream::Tcp(s))).collect();
+        Self::from_lobby_streams(peers, hs, host_mods)
+    }
+
+    /// SEB-15: [`Self::from_lobby_with_mods`] for lobbies whose pre-game handshake ran
+    /// over UDP (or a mix): the already-open peer streams become the lockstep links.
+    pub fn from_lobby_streams(
+        peers: Vec<(ArmyId, PeerStream)>,
+        hs: &Handshake,
+        host_mods: &[crate::mods::Mod],
+    ) -> Result<Self, String> {
         let n = hs.player_count;
         if !(2..=8).contains(&n) || peers.len() + 1 != n {
             return Err(format!("lobby start with {} peers for {n} players", peers.len()));
         }
         let mut clients = Vec::with_capacity(peers.len());
         for (army, stream) in peers {
-            let _ = stream.set_nodelay(true);
-            let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
+            let mut ps = stream;
+            ps.set_read_timeout(Some(NET_TIMEOUT));
+            ps.set_write_timeout(Some(NET_TIMEOUT));
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
-            let mut ps = PeerStream::Tcp(stream);
             host_send_handshake_and_sync(&mut ps, &client_hs, host_mods).map_err(|e| format!("army {army}: {e}"))?;
             clients.push((army, ps));
         }
@@ -2405,11 +2440,18 @@ impl LockstepHost {
 
 impl LockstepClient {
     /// Lockstep client on a lobby connection whose [`Handshake`] was already received.
+    #[allow(dead_code)]
     pub fn from_lobby(stream: TcpStream, hs: &Handshake) -> Self {
         let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
+        Self::from_lobby_stream(PeerStream::Tcp(stream), hs)
+    }
+
+    /// SEB-15: [`Self::from_lobby`] for a lobby stream of either transport (TCP or UDP).
+    pub fn from_lobby_stream(stream: PeerStream, hs: &Handshake) -> Self {
+        let mut stream = stream;
+        stream.set_read_timeout(Some(NET_TIMEOUT));
         Self {
-            stream: PeerStream::Tcp(stream),
+            stream,
             local_army: hs.assigned_army,
             next_turn: 0,
             silent_until: 0,

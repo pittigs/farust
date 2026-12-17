@@ -35,11 +35,13 @@ use std::time::{Duration, Instant};
 use crate::lobby_ii::{BanList, LobbyListing};
 use crate::mods::{Mod, ModIdentity};
 use crate::net::{
-    DEFAULT_INPUT_DELAY, Handshake, LobbyModSync, LockstepClient, LockstepHost, PROTOCOL_VERSION, TURN_TICKS,
-    lobby_finish_handshake, lobby_finish_handshake_with, lobby_is_handshake, lobby_read_frame, lobby_write_frame,
+    DEFAULT_INPUT_DELAY, Handshake, LobbyModSync, LockstepClient, LockstepHost, PROTOCOL_VERSION, PeerStream,
+    TURN_TICKS, lobby_finish_handshake, lobby_finish_handshake_with, lobby_is_handshake, lobby_read_frame,
+    lobby_write_frame,
 };
 use crate::replay::{read_str, read_u8, read_u32, read_u64, write_str};
 use crate::skirmish::{ArmyId, ArmySetup};
+use crate::udp_transport::{NetemConfig, UdpChannel, UdpMux};
 
 pub const MSG_WELCOME: u8 = 10;
 pub const MSG_HELLO: u8 = 11;
@@ -1038,8 +1040,90 @@ pub fn decode_lobby_msg(d: &[u8]) -> Result<LobbyMsg, String> {
     Ok(m)
 }
 
-fn send(stream: &mut TcpStream, m: &LobbyMsg) -> Result<(), String> {
-    lobby_write_frame(stream, &encode_lobby_msg(m))
+/// SEB-15 (Phase 44 leftover): a pre-game lobby connection over either transport. The
+/// menu lobby used to handshake over TCP only; a UDP host accepts [`UdpChannel`]s and runs
+/// the same [`LobbyMsg`] protocol over them, then hands the channels to lockstep at START.
+#[derive(Debug)]
+pub enum LobbyStream {
+    Tcp(TcpStream),
+    Udp(UdpChannel),
+}
+
+impl LobbyStream {
+    /// Another handle on the same connection: the reader thread keeps one, the writer
+    /// another. Only one handle may read, but any handle may write or shut it down.
+    fn try_clone(&self) -> Result<Self, String> {
+        match self {
+            LobbyStream::Tcp(s) => s.try_clone().map(LobbyStream::Tcp).map_err(|e| format!("socket clone failed: {e}")),
+            LobbyStream::Udp(c) => Ok(LobbyStream::Udp(c.clone())),
+        }
+    }
+
+    /// The greeting-time socket setup (no delay, short sends, blocking receives).
+    fn setup(&mut self) {
+        match self {
+            LobbyStream::Tcp(s) => {
+                let _ = s.set_nodelay(true);
+                let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+            }
+            LobbyStream::Udp(c) => c.set_read_timeout(Some(Duration::from_secs(10))),
+        }
+    }
+
+    fn read_frame(&mut self) -> Result<Vec<u8>, String> {
+        match self {
+            LobbyStream::Tcp(s) => crate::net::read_frame(s),
+            LobbyStream::Udp(c) => c.read_frame(),
+        }
+    }
+
+    fn write_frame(&mut self, payload: &[u8]) -> Result<(), String> {
+        match self {
+            LobbyStream::Tcp(s) => crate::net::write_frame(s, payload),
+            LobbyStream::Udp(c) => c.write_frame(payload),
+        }
+    }
+
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
+        match self {
+            LobbyStream::Tcp(s) => {
+                let _ = s.set_read_timeout(timeout);
+            }
+            LobbyStream::Udp(c) => c.set_read_timeout(timeout),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            LobbyStream::Tcp(s) => {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+            LobbyStream::Udp(c) => c.shutdown(),
+        }
+    }
+
+    fn into_peer_stream(self) -> PeerStream {
+        match self {
+            LobbyStream::Tcp(s) => PeerStream::Tcp(s),
+            LobbyStream::Udp(c) => PeerStream::Udp(c),
+        }
+    }
+}
+
+fn send(stream: &mut LobbyStream, m: &LobbyMsg) -> Result<(), String> {
+    stream.write_frame(&encode_lobby_msg(m))
+}
+
+/// SEB-15: splits the menu's lobby address into `(udp, addr)`: a `udp://` prefix selects
+/// the UDP pre-game handshake ([`NetLobbyHost::bind_udp`]); anything else stays TCP.
+pub fn split_lobby_transport(raw: &str) -> (bool, String) {
+    let t = raw.trim();
+    if t.len() > 6 && t[..6].eq_ignore_ascii_case("udp://") {
+        (true, t[6..].to_string())
+    } else {
+        (false, t.to_string())
+    }
 }
 
 fn clean_text(t: &str, max: usize) -> String {
@@ -1060,7 +1144,7 @@ fn push_chat(log: &mut Vec<ChatLine>, line: ChatLine) {
 #[allow(clippy::large_enum_variant)]
 enum HostEvent {
     Accepted {
-        stream: TcpStream,
+        stream: LobbyStream,
         addr: SocketAddr,
         relayed: bool,
     },
@@ -1076,7 +1160,7 @@ struct HostConn {
     #[allow(dead_code)]
     addr: SocketAddr,
     relayed: bool,
-    stream: TcpStream,
+    stream: LobbyStream,
     joined: bool,
     acked: bool,
 }
@@ -1096,7 +1180,7 @@ pub struct NetHostLaunch {
     /// Phase 85: the mods of the match (`state.mods` resolved, in that order). The host
     /// activates them before loading its catalog.
     pub mods: Vec<Mod>,
-    peers: Vec<(u8, TcpStream)>,
+    peers: Vec<(u8, LobbyStream)>,
     /// Phase 64: the lobby listener + invite code, kept open for rejoins during the match.
     sources: crate::net::RejoinSources,
     /// Phase 107: `(rendezvous, minimum delay)` registered for the match's broadcasts before
@@ -1161,9 +1245,9 @@ impl NetHostLaunch {
                 continue;
             }
             let i = peers.iter().position(|(p, _)| *p == id).ok_or_else(|| format!("peer {id} has no connection"))?;
-            streams.push((army, peers.swap_remove(i).1));
+            streams.push((army, peers.swap_remove(i).1.into_peer_stream()));
         }
-        let mut host = LockstepHost::from_lobby_with_mods(streams, &hs, &self.mods)?;
+        let mut host = LockstepHost::from_lobby_streams(streams, &hs, &self.mods)?;
         host.set_rejoin_sources(self.sources);
         Ok((hs, host))
     }
@@ -1182,6 +1266,8 @@ pub struct NetLobbyHost {
     registration: Option<crate::rendezvous::HostRegistration>,
     /// Phase 64: second handle on the lobby listener, handed to the match for rejoins.
     spare: Option<TcpListener>,
+    /// SEB-15: the UDP mux of a UDP lobby, handed to the match for rejoins (like `spare`).
+    udp_mux: Option<Arc<UdpMux>>,
     /// Phase 64: where the invite code's relay tunnels go (lobby first, then the match).
     route: crate::net::ConnRoute,
     next_id: u8,
@@ -1220,7 +1306,10 @@ impl NetLobbyHost {
                 match listener.accept() {
                     Ok((s, a)) => {
                         let _ = s.set_nonblocking(false);
-                        if atx.send(HostEvent::Accepted { stream: s, addr: a, relayed: false }).is_err() {
+                        if atx
+                            .send(HostEvent::Accepted { stream: LobbyStream::Tcp(s), addr: a, relayed: false })
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -1233,7 +1322,7 @@ impl NetLobbyHost {
         });
         let rtx = tx.clone();
         let route = crate::net::ConnRoute::new(move |stream, addr| {
-            let _ = rtx.send(HostEvent::Accepted { stream, addr, relayed: true });
+            let _ = rtx.send(HostEvent::Accepted { stream: LobbyStream::Tcp(stream), addr, relayed: true });
         });
         let mut chat = Vec::new();
         push_chat(&mut chat, ChatLine { from: String::new(), text: format!("Lobby open on {local_addr}") });
@@ -1249,6 +1338,74 @@ impl NetLobbyHost {
             accept: Some(accept),
             registration: None,
             spare,
+            udp_mux: None,
+            route,
+            next_id: 1,
+            starting: None,
+            closed: false,
+            password: None,
+            bans: BanList::in_memory(),
+            installs: HashMap::new(),
+            mod_sources: Vec::new(),
+            chat_times: HashMap::new(),
+            ratings_rv: None,
+            publisher: None,
+            last_listing: None,
+            launch_mods: Vec::new(),
+        })
+    }
+
+    /// SEB-15: [`Self::bind`] with the pre-game handshake over reliable-ordered UDP
+    /// instead of TCP. Peers join with [`NetLobbyClient::connect_udp`]; at START the UDP
+    /// channels become the lockstep links and the mux stays open for rejoins.
+    pub fn bind_udp(addr: &str, state: NetLobbyState) -> Result<Self, String> {
+        Self::bind_udp_with(addr, state, NetemConfig::default())
+    }
+
+    /// SEB-15: [`Self::bind_udp`] with link impairments on the host's socket (tests).
+    pub fn bind_udp_with(addr: &str, state: NetLobbyState, netem: NetemConfig) -> Result<Self, String> {
+        let mux = UdpMux::bind(addr, netem)?;
+        mux.set_accepting(true);
+        let local_addr = mux.local_addr();
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (atx, astop) = (tx.clone(), stop.clone());
+        let amux = mux.clone();
+        let accept = std::thread::spawn(move || {
+            while !astop.load(Ordering::Relaxed) {
+                match amux.accept(Some(Duration::from_millis(20))) {
+                    Ok(ch) => {
+                        let addr = ch.peer_addr();
+                        if atx.send(HostEvent::Accepted { stream: LobbyStream::Udp(ch), addr, relayed: false }).is_err()
+                        {
+                            return;
+                        }
+                    }
+                    // The accept timeout doubles as the stop poll; anything else is fatal.
+                    Err(e) if e.starts_with("udp accept timed out") => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        let rtx = tx.clone();
+        let route = crate::net::ConnRoute::new(move |stream, addr| {
+            let _ = rtx.send(HostEvent::Accepted { stream: LobbyStream::Tcp(stream), addr, relayed: true });
+        });
+        let mut chat = Vec::new();
+        push_chat(&mut chat, ChatLine { from: String::new(), text: format!("Lobby open on udp {local_addr}") });
+        Ok(Self {
+            state,
+            chat,
+            local_addr,
+            invite_code: None,
+            conns: Vec::new(),
+            tx,
+            rx,
+            stop,
+            accept: Some(accept),
+            registration: None,
+            spare: None,
+            udp_mux: Some(mux),
             route,
             next_id: 1,
             starting: None,
@@ -1305,7 +1462,7 @@ impl NetLobbyHost {
         let frame = encode_lobby_msg(m);
         let mut dead = Vec::new();
         for c in self.conns.iter_mut().filter(|c| c.joined) {
-            if let Err(e) = lobby_write_frame(&mut c.stream, &frame) {
+            if let Err(e) = c.stream.write_frame(&frame) {
                 dead.push((c.id, e));
             }
         }
@@ -1331,7 +1488,7 @@ impl NetLobbyHost {
             if let Some(r) = reason {
                 let _ = send(&mut c.stream, &LobbyMsg::Bye { reason: r.to_string() });
             }
-            let _ = c.stream.shutdown(Shutdown::Both);
+            c.stream.shutdown();
         }
     }
 
@@ -1684,14 +1841,13 @@ impl NetLobbyHost {
                     if self.starting.is_some() || full {
                         let reason = if full { "lobby is full" } else { "game is starting" };
                         let _ = send(&mut s, &LobbyMsg::Bye { reason: reason.into() });
-                        let _ = s.shutdown(Shutdown::Both);
+                        s.shutdown();
                         continue;
                     }
                     let id = self.next_id;
                     self.next_id = if self.next_id >= 250 { 1 } else { self.next_id + 1 };
-                    let _ = s.set_nodelay(true);
-                    let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
-                    let _ = s.set_read_timeout(None);
+                    s.setup();
+                    s.set_read_timeout(None);
                     let host_name = self.state.peer(HOST_ID).map(|p| p.name.clone()).unwrap_or_default();
                     let welcome = LobbyMsg::Welcome { version: PROTOCOL_VERSION, peer_id: id, host_name };
                     let Ok(reader) = s.try_clone() else {
@@ -1881,7 +2037,8 @@ impl NetLobbyHost {
         self.route.close();
         let registration = self.registration.take();
         let route = registration.as_ref().map(|_| self.route.clone());
-        let sources = crate::net::RejoinSources { tcp: self.spare.take(), udp: None, registration, route };
+        let sources =
+            crate::net::RejoinSources { tcp: self.spare.take(), udp: self.udp_mux.take(), registration, route };
         let peers = self.conns.drain(..).filter(|c| c.joined).map(|c| (c.id, c.stream)).collect();
         if let Some(tx) = self.publisher.take() {
             let _ = tx.send(None);
@@ -1917,9 +2074,9 @@ impl Drop for NetLobbyHost {
     }
 }
 
-fn host_reader(id: u8, mut stream: TcpStream, tx: Sender<HostEvent>) {
+fn host_reader(id: u8, mut stream: LobbyStream, tx: Sender<HostEvent>) {
     loop {
-        let ev = match lobby_read_frame(&mut stream).and_then(|raw| decode_lobby_msg(&raw)) {
+        let ev = match stream.read_frame().and_then(|raw| decode_lobby_msg(&raw)) {
             Ok(LobbyMsg::StartAck) => {
                 let _ = tx.send(HostEvent::Acked(id));
                 return;
@@ -1968,7 +2125,7 @@ pub struct ClientOptions {
 
 #[derive(Default)]
 struct Writer {
-    stream: Option<TcpStream>,
+    stream: Option<LobbyStream>,
     /// Set (under the lock) when `StartAck` was sent: no more lobby frames after it.
     started: bool,
 }
@@ -2059,6 +2216,39 @@ impl NetLobbyClient {
         }
     }
 
+    /// SEB-15: [`Self::connect`] against a UDP lobby ([`NetLobbyHost::bind_udp`]).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn connect_udp(addr: &str, name: &str) -> Self {
+        Self::connect_udp_with(addr, name, ClientOptions::default())
+    }
+
+    /// SEB-15: [`Self::connect_with`] against a UDP lobby ([`NetLobbyHost::bind_udp`]).
+    pub fn connect_udp_with(addr: &str, name: &str, opts: ClientOptions) -> Self {
+        let (opts, maps) = with_map_progress(opts);
+        let (tx, rx) = mpsc::channel();
+        let writer = Arc::new(Mutex::new(Writer::default()));
+        let (a, n, w) = (addr.to_string(), name.to_string(), writer.clone());
+        std::thread::spawn(move || client_thread_udp(a, n, opts, w, tx));
+        Self {
+            addr: addr.to_string(),
+            peer_id: None,
+            host_name: String::new(),
+            via_relay: None,
+            state: None,
+            chat: Vec::new(),
+            ready: false,
+            starting: false,
+            writer,
+            rx,
+            done: false,
+            reconnect: crate::net::Reconnect::Udp { addr: addr.to_string(), netem: NetemConfig::default() },
+            synced_mods: Vec::new(),
+            maps,
+            map_checked: None,
+            map_local: None,
+        }
+    }
+
     /// Connects via a Phase 26 invite code (`XXXX-XXXX`), trying direct TCP first and
     /// falling back automatically to the rendezvous relay tunnel.
     #[allow(dead_code)]
@@ -2085,7 +2275,7 @@ impl NetLobbyClient {
             match crate::rendezvous::connect_via_code(&rv, &cd, force_relay, Duration::from_millis(800)) {
                 Ok((stream, via)) => {
                     let _ = tx.send(ClientEvent::Connected { relayed: via.is_relayed() });
-                    run_client_stream(stream, nm, opts, wr, tx);
+                    run_client_stream(LobbyStream::Tcp(stream), nm, opts, wr, tx);
                 }
                 Err(e) => {
                     let _ = tx.send(ClientEvent::Gone(e));
@@ -2198,7 +2388,7 @@ impl NetLobbyClient {
             if !w.started {
                 let _ = send(&mut s, &LobbyMsg::Bye { reason: "left".into() });
             }
-            let _ = s.shutdown(Shutdown::Both);
+            s.shutdown();
         }
         self.done = true;
     }
@@ -2245,7 +2435,10 @@ impl NetLobbyClient {
                     });
                     self.done = true;
                     return match stream {
-                        Some(s) => ClientPoll::Launch(hs.clone(), Box::new(LockstepClient::from_lobby(s, &hs))),
+                        Some(s) => ClientPoll::Launch(
+                            hs.clone(),
+                            Box::new(LockstepClient::from_lobby_stream(s.into_peer_stream(), &hs)),
+                        ),
                         None => ClientPoll::Closed("connection lost at start".into()),
                     };
                 }
@@ -2265,7 +2458,26 @@ impl Drop for NetLobbyClient {
 
 fn client_thread(addr: String, name: String, opts: ClientOptions, writer: Arc<Mutex<Writer>>, tx: Sender<ClientEvent>) {
     let stream = match connect_any(&addr, Duration::from_secs(5)) {
-        Ok(s) => s,
+        Ok(s) => LobbyStream::Tcp(s),
+        Err(e) => {
+            let _ = tx.send(ClientEvent::Gone(e));
+            return;
+        }
+    };
+    let _ = tx.send(ClientEvent::Connected { relayed: false });
+    run_client_stream(stream, name, opts, writer, tx);
+}
+
+/// SEB-15: [`client_thread`] against a UDP lobby.
+fn client_thread_udp(
+    addr: String,
+    name: String,
+    opts: ClientOptions,
+    writer: Arc<Mutex<Writer>>,
+    tx: Sender<ClientEvent>,
+) {
+    let stream = match UdpChannel::connect(&addr, NetemConfig::default(), Duration::from_secs(5)) {
+        Ok(c) => LobbyStream::Udp(c),
         Err(e) => {
             let _ = tx.send(ClientEvent::Gone(e));
             return;
@@ -2276,7 +2488,7 @@ fn client_thread(addr: String, name: String, opts: ClientOptions, writer: Arc<Mu
 }
 
 fn run_client_stream(
-    mut stream: TcpStream,
+    mut stream: LobbyStream,
     name: String,
     opts: ClientOptions,
     writer: Arc<Mutex<Writer>>,
@@ -2285,14 +2497,12 @@ fn run_client_stream(
     let fail = |tx: &Sender<ClientEvent>, e: String| {
         let _ = tx.send(ClientEvent::Gone(e));
     };
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let first = match lobby_read_frame(&mut stream) {
+    stream.setup();
+    let first = match stream.read_frame() {
         Ok(f) => f,
         Err(e) => return fail(&tx, format!("no greeting from host: {e}")),
     };
-    let install = |s: &TcpStream| -> bool {
+    let install = |s: &LobbyStream| -> bool {
         match (s.try_clone(), writer.lock()) {
             (Ok(c), Ok(mut w)) => {
                 w.stream = Some(c);
@@ -2303,11 +2513,14 @@ fn run_client_stream(
     };
     // CLI host (`farust host`): the handshake comes first, sync mods & start right away.
     if lobby_is_handshake(&first) {
-        match lobby_finish_handshake_with(&mut stream, &first, opts.mod_sync.as_ref(), opts.map_sync.as_ref()) {
-            Ok((hs, mods)) if install(&stream) => {
+        if !install(&stream) {
+            return fail(&tx, "socket clone failed".into());
+        }
+        let mut ps = stream.into_peer_stream();
+        match lobby_finish_handshake_with(&mut ps, &first, opts.mod_sync.as_ref(), opts.map_sync.as_ref()) {
+            Ok((hs, mods)) => {
                 let _ = tx.send(ClientEvent::Handshake(hs, mods));
             }
-            Ok(_) => fail(&tx, "socket clone failed".into()),
             Err(e) => fail(&tx, e),
         }
         return;
@@ -2341,14 +2554,15 @@ fn run_client_stream(
         Ok(other) => return fail(&tx, format!("unexpected greeting {other:?}")),
         Err(e) => return fail(&tx, e),
     }
-    let _ = stream.set_read_timeout(None);
+    let mut ps = stream.into_peer_stream();
+    ps.set_read_timeout(None);
     loop {
-        let raw = match lobby_read_frame(&mut stream) {
+        let raw = match lobby_read_frame(&mut ps) {
             Ok(r) => r,
             Err(e) => return fail(&tx, format!("connection to host lost: {e}")),
         };
         if lobby_is_handshake(&raw) {
-            match lobby_finish_handshake_with(&mut stream, &raw, opts.mod_sync.as_ref(), opts.map_sync.as_ref()) {
+            match lobby_finish_handshake_with(&mut ps, &raw, opts.mod_sync.as_ref(), opts.map_sync.as_ref()) {
                 Ok((hs, mods)) => {
                     let _ = tx.send(ClientEvent::Handshake(hs, mods));
                 }
@@ -2385,7 +2599,8 @@ fn run_client_stream(
 
 /// `farust join` against a menu-hosted lobby: greets as an always-ready peer, honors the
 /// start barrier and returns the lockstep handshake. `first` is the already-read greeting.
-pub fn auto_join(stream: &mut TcpStream, first: &[u8]) -> Result<Handshake, String> {
+/// SEB-15: runs over either transport (TCP `join` or UDP `join --udp`).
+pub fn auto_join(stream: &mut PeerStream, first: &[u8]) -> Result<Handshake, String> {
     match decode_lobby_msg(first)? {
         LobbyMsg::Welcome { version, .. } if version == PROTOCOL_VERSION => {}
         LobbyMsg::Welcome { version, .. } => {
@@ -2394,20 +2609,21 @@ pub fn auto_join(stream: &mut TcpStream, first: &[u8]) -> Result<Handshake, Stri
         LobbyMsg::Bye { reason } => return Err(format!("host refused: {reason}")),
         other => return Err(format!("unexpected greeting {other:?}")),
     }
+    let send_msg = |stream: &mut PeerStream, m: &LobbyMsg| lobby_write_frame(stream, &encode_lobby_msg(m));
     let name = format!("CLI {}", std::process::id() % 1000);
     // Phase 85: a password-protected menu lobby takes `FARUST_LOBBY_PASSWORD`.
     let password = std::env::var("FARUST_LOBBY_PASSWORD").unwrap_or_default();
-    send(stream, &LobbyMsg::Hello { version: PROTOCOL_VERSION, name, install: 0, password })?;
-    send(stream, &LobbyMsg::Request(ClientRequest::Ready(true)))?;
+    send_msg(stream, &LobbyMsg::Hello { version: PROTOCOL_VERSION, name, install: 0, password })?;
+    send_msg(stream, &LobbyMsg::Request(ClientRequest::Ready(true)))?;
     println!("joined lobby as a ready CLI peer; waiting for the host to start...");
-    let _ = stream.set_read_timeout(None);
+    stream.set_read_timeout(None);
     loop {
         let raw = lobby_read_frame(stream)?;
         if lobby_is_handshake(&raw) {
             return lobby_finish_handshake(stream, &raw);
         }
         match decode_lobby_msg(&raw)? {
-            LobbyMsg::Start => send(stream, &LobbyMsg::StartAck)?,
+            LobbyMsg::Start => send_msg(stream, &LobbyMsg::StartAck)?,
             LobbyMsg::Bye { reason } => return Err(format!("lobby closed: {reason}")),
             _ => {}
         }
@@ -2893,6 +3109,152 @@ mod tests {
         let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
         let addr = host.local_addr.to_string();
         let cli = std::thread::spawn(move || LockstepClient::connect(&addr).map(|(_, hs)| hs));
+        let t0 = Instant::now();
+        while host.state.start_check().is_err() {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            host.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        host.begin_start().unwrap();
+        let launch = loop {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            if let HostPoll::Launch(l) = host.poll() {
+                break l;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let (hs, _t) = launch.into_transport(&starts(2)).unwrap();
+        let cli_hs = cli.join().unwrap().unwrap();
+        assert_eq!(cli_hs.assigned_army, 1);
+        assert_eq!(cli_hs.setups, hs.setups);
+    }
+
+    #[test]
+    fn split_lobby_transport_spots_the_udp_prefix() {
+        assert_eq!(split_lobby_transport("127.0.0.1:15000"), (false, "127.0.0.1:15000".into()));
+        assert_eq!(split_lobby_transport("udp://127.0.0.1:15000"), (true, "127.0.0.1:15000".into()));
+        assert_eq!(split_lobby_transport("  UDP://0.0.0.0:15000 "), (true, "0.0.0.0:15000".into()));
+        assert_eq!(split_lobby_transport("udp://"), (false, "udp://".into()));
+    }
+
+    /// SEB-15: the whole pre-game handshake (join, chat, ready, START barrier) over UDP,
+    /// then lockstep turns over the handed-over channels.
+    #[test]
+    fn udp_lobby_handshake_starts_and_turns_flow_over_the_channels() {
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 4242, 4, "Host", 0);
+        let mut host = NetLobbyHost::bind_udp("127.0.0.1:0", st).unwrap();
+        let addr = host.local_addr.to_string();
+        let mut a = NetLobbyClient::connect_udp(&addr, "Alice");
+        let mut b = NetLobbyClient::connect_udp(&addr, "Bob");
+        pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
+            h.state.peers.len() == 3 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 3))
+        });
+        a.set_ready(true);
+        b.set_ready(true);
+        a.send_chat("gl hf");
+        pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
+            h.state.start_check().is_ok()
+                && cs.iter().all(|c| {
+                    c.state.as_ref() == Some(&h.state) && c.chat.iter().any(|l| l.from == "Alice" && l.text == "gl hf")
+                })
+        });
+        host.begin_start().unwrap();
+        let t0 = Instant::now();
+        let launch = loop {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+            match host.poll() {
+                HostPoll::Launch(l) => break l,
+                HostPoll::Failed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert!(a.poll().is_live() && b.poll().is_live());
+        let (hs_host, mut t_host) = launch.into_transport(&starts(4)).unwrap();
+        let mut got = Vec::new();
+        for c in [&mut a, &mut b] {
+            let t0 = Instant::now();
+            loop {
+                assert!(t0.elapsed() < Duration::from_secs(10));
+                match c.poll() {
+                    ClientPoll::Launch(hs, t) => {
+                        got.push((hs, *t));
+                        break;
+                    }
+                    ClientPoll::Closed(e) => panic!("{e}"),
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        }
+        assert_eq!(hs_host.player_count, 3);
+        // The handed-over UDP channels carry lockstep turns: eight turns, one hash.
+        let mut clients: Vec<_> = got.into_iter().map(|(_, t)| t).collect();
+        for turn in 0..8u64 {
+            std::thread::scope(|s| {
+                for t in clients.iter_mut() {
+                    s.spawn(move || {
+                        t.exchange(TurnPacket { turn, hash: 9, commands: vec![], controls: vec![] }).unwrap()
+                    });
+                }
+                let hb = t_host.exchange(TurnPacket { turn, hash: 9, commands: vec![], controls: vec![] }).unwrap();
+                assert_eq!(hb.hashes.len(), 3, "turn {turn}");
+            });
+        }
+    }
+
+    /// SEB-15: the same over an impaired link (5% loss, duplicates, reordering).
+    #[test]
+    fn udp_lobby_handshake_survives_netem() {
+        let netem =
+            NetemConfig { loss_pct: 5.0, dup_pct: 2.0, reorder_window: 3, delay_ms: 0, jitter_ms: 0, seed: 15_015 };
+        let st = NetLobbyState::new("LOOP", "Loop", 2, 1, 2, "Host", 1);
+        let mut host = NetLobbyHost::bind_udp_with("127.0.0.1:0", st, netem).unwrap();
+        let addr = host.local_addr.to_string();
+        let mut a = NetLobbyClient::connect_udp(&addr, "Alice");
+        pump(&mut host, &mut [&mut a], |h, cs| {
+            h.state.peers.len() == 2 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 2))
+        });
+        a.set_ready(true);
+        pump(&mut host, &mut [&mut a], |h, _| h.state.start_check().is_ok());
+        host.begin_start().unwrap();
+        let t0 = Instant::now();
+        let launch = loop {
+            assert!(t0.elapsed() < Duration::from_secs(30));
+            match host.poll() {
+                HostPoll::Launch(l) => break l,
+                HostPoll::Failed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        let (_hs_host, mut t_host) = launch.into_transport(&starts(2)).unwrap();
+        let mut t_client = loop {
+            assert!(t0.elapsed() < Duration::from_secs(30));
+            match a.poll() {
+                ClientPoll::Launch(_, t) => break *t,
+                ClientPoll::Closed(e) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        let worker = std::thread::spawn(move || {
+            for turn in 0..4u64 {
+                t_client.exchange(TurnPacket { turn, hash: 7, commands: vec![], controls: vec![] }).unwrap();
+            }
+        });
+        for turn in 0..4u64 {
+            let hb = t_host.exchange(TurnPacket { turn, hash: 7, commands: vec![], controls: vec![] }).unwrap();
+            assert_eq!(hb.hashes.len(), 2, "turn {turn}");
+        }
+        worker.join().unwrap();
+    }
+
+    /// SEB-15: `farust join --udp` against a UDP menu lobby (the `from_udp` greeting path).
+    #[test]
+    fn cli_join_udp_auto_joins_a_udp_menu_lobby() {
+        let st = NetLobbyState::new("LOOP", "Loop", 2, 1, 2, "Host", 1);
+        let mut host = NetLobbyHost::bind_udp("127.0.0.1:0", st).unwrap();
+        let addr = host.local_addr.to_string();
+        let cli = std::thread::spawn(move || {
+            LockstepClient::connect_udp(&addr, NetemConfig::default(), Duration::from_secs(10)).map(|(_, hs)| hs)
+        });
         let t0 = Instant::now();
         while host.state.start_check().is_err() {
             assert!(t0.elapsed() < Duration::from_secs(10));
