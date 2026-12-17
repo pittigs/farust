@@ -391,6 +391,7 @@ fn fixture_data() -> Vec<String> {
     );
     v.extend(servers_screen::FIXTURE_TEXT.map(str::to_string));
     v.extend(tournament_screen::TOURN_FIXTURE_TEXT.map(str::to_string));
+    v.extend(profile_screen::PROF_FIXTURE_TEXT.map(str::to_string));
     v
 }
 
@@ -484,7 +485,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.settings_file = None;
     st.campaign = crate::campaign::CampaignFlow::new(crate::campaign::all_builtin_operations(), None);
     st.challenges = challenge_screens::ChallengePage::new("Commander", false);
-    st.profile = profile_screen::ProfilePage::new("Commander");
+    st.profile = profile_screen::ProfilePage::fixture();
     st.browser = lobby_ii_screens::BrowserPage::new();
     st.mod_browser = mod_browser_screen::ModBrowserPage::new(PathBuf::from("/nonexistent/mods"));
     st.friends = friends_screen::FriendsPage::new();

@@ -179,8 +179,9 @@ pub use broadcast::{
 /// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).
 #[path = "rendezvous_match.rs"]
 mod matchmaking;
+pub(crate) use matchmaking::FactionStat;
 #[cfg(test)]
-pub(crate) use matchmaking::{FactionStat, test_server};
+pub(crate) use matchmaking::test_server;
 #[allow(unused_imports)]
 pub use matchmaking::{
     GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchResolution, MatchmakingConfig,

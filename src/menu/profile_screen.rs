@@ -38,11 +38,36 @@ enum Reply {
     QueueDone(Result<String, String>),
 }
 
+/// Server-supplied text of [`ProfilePage::fixture`] (shown verbatim, never translated;
+/// `sigma` is the rating-line unit every language keeps).
+pub(super) const PROF_FIXTURE_TEXT: [&str; 5] = ["Birch", "Cass", "SCMP_001", "SCMP_002", "sigma"];
+
+/// SEB-41: which table the stats panel shows (factions come from the server, maps and
+/// head-to-head are grouped from the listed history).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum StatsKind {
+    #[default]
+    Factions,
+    Maps,
+    Opponents,
+}
+
+impl StatsKind {
+    fn next(self) -> Self {
+        match self {
+            Self::Factions => Self::Maps,
+            Self::Maps => Self::Opponents,
+            Self::Opponents => Self::Factions,
+        }
+    }
+}
+
 /// The page's state (owned by [`MenuState`]).
 pub(super) struct ProfilePage {
     pub(super) name: String,
     pub(super) view: ProfileView,
     pub(super) mode: QueueMode,
+    pub(super) stats_kind: StatsKind,
     /// OPT OUT was clicked once; the next click deletes the history.
     pub(super) confirm_opt_out: bool,
     /// Write / read the offline cache (off in tests).
@@ -65,6 +90,7 @@ impl ProfilePage {
                 "Press REFRESH to load the profile from the rendezvous",
             )),
             mode: QueueMode::OneVsOne,
+            stats_kind: StatsKind::Factions,
             confirm_opt_out: false,
             use_cache: !cfg!(test),
             queue_log: Vec::new(),
@@ -72,6 +98,55 @@ impl ProfilePage {
             queue_run: false,
             rx: None,
         }
+    }
+
+    /// Deterministic audit fixture: an online profile with rated games in 1v1.
+    pub(super) fn fixture() -> Self {
+        let mut p = Self::new("Commander");
+        let r = crate::rating::Rating::default();
+        let win = crate::rendezvous::GameResult::Win;
+        let loss = crate::rendezvous::GameResult::Loss;
+        let entry = |i: usize, result, map: &str, opp: &str| crate::rendezvous::HistoryEntry {
+            mode: QueueMode::OneVsOne,
+            time: 1_764_460_800 + i as u64 * 600,
+            match_id: 0x1000 + i as u64,
+            result,
+            before: r,
+            after: r,
+            team: 0,
+            map_id: map.into(),
+            faction: "uef".into(),
+            teammates: Vec::new(),
+            opponents: vec![opp.into()],
+        };
+        p.view = ProfileView::Online(crate::rendezvous::Profile {
+            name: "Commander".into(),
+            since: 1_764_460_000,
+            ratings: vec![crate::rendezvous::RatingEntry {
+                mode: QueueMode::OneVsOne,
+                name: "Commander".into(),
+                rating: r,
+                games: 3,
+                wins: 2,
+                losses: 1,
+                draws: 0,
+            }],
+            factions: vec![crate::rendezvous::FactionStat {
+                mode: QueueMode::OneVsOne,
+                faction: "uef".into(),
+                games: 3,
+                wins: 2,
+                losses: 1,
+                draws: 0,
+            }],
+            stored: vec![(QueueMode::OneVsOne, 3)],
+            history: vec![
+                entry(0, win, "SCMP_001", "Birch"),
+                entry(1, loss, "SCMP_001", "Birch"),
+                entry(2, win, "SCMP_002", "Cass"),
+            ],
+        });
+        p
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -309,6 +384,7 @@ pub(super) struct ProfileLayout {
     pub refresh: Rect,
     pub ratings: Rect,
     pub factions: Rect,
+    pub stats_kind: Rect,
     pub graph: Rect,
     /// Graph points (rating before the first game, then after each game), left to right.
     pub points: Vec<(f32, f32)>,
@@ -317,7 +393,7 @@ pub(super) struct ProfileLayout {
     pub history: Rect,
     /// One rect per history row on screen, newest first.
     pub history_rows: Vec<Rect>,
-    pub faction_rows: Vec<Rect>,
+    pub stat_rows: Vec<Rect>,
     pub back: Rect,
     pub mode: Rect,
     pub opt: Rect,
@@ -336,8 +412,9 @@ pub(super) fn profile_layout(w: f32, h: f32, page: &ProfilePage) -> ProfileLayou
     let right_w = c.right() - right_x;
     let name_field = Rect::new(c.x, c.y, left_w - 132.0, 34.0);
     let refresh = Rect::new(c.x + left_w - 120.0, c.y, 120.0, 34.0);
-    let ratings = Rect::new(c.x, c.y + 46.0, left_w, 150.0);
+    let ratings = Rect::new(c.x, c.y + 46.0, left_w, 194.0);
     let factions = Rect::new(c.x, ratings.bottom() + 14.0, left_w, (c.bottom() - ratings.bottom() - 14.0).max(80.0));
+    let stats_kind = Rect::new(factions.x + 10.0, factions.y + 46.0, factions.w - 20.0, 30.0);
     let graph_h = (c.h * 0.38).clamp(150.0, 280.0);
     let graph = Rect::new(right_x, c.y, right_w, graph_h);
     let history = Rect::new(right_x, graph.bottom() + 14.0, right_w, (c.bottom() - graph.bottom() - 14.0).max(80.0));
@@ -369,10 +446,17 @@ pub(super) fn profile_layout(w: f32, h: f32, page: &ProfilePage) -> ProfileLayou
     let history_rows = (0..n_hist)
         .map(|i| Rect::new(history.x + 10.0, rows_top + i as f32 * ROW_H, history.w - 20.0, ROW_H))
         .collect();
-    let frows_top = factions.y + 46.0 + ROW_H;
+    let frows_top = factions.y + 46.0 + 34.0 + ROW_H;
     let max_frows = ((factions.bottom() - 12.0 - frows_top) / ROW_H).floor().max(0.0) as usize;
-    let n_fac = shown.map_or(0, |p| p.factions.iter().filter(|s| s.mode == page.mode).count()).min(max_frows);
-    let faction_rows = (0..n_fac)
+    let n_stats = shown
+        .map(|p| match page.stats_kind {
+            StatsKind::Factions => p.factions.iter().filter(|s| s.mode == page.mode).count(),
+            StatsKind::Maps => crate::profiles::map_stats(p, page.mode).len(),
+            StatsKind::Opponents => crate::profiles::opponent_stats(p, page.mode).len(),
+        })
+        .unwrap_or(0)
+        .min(max_frows);
+    let stat_rows = (0..n_stats)
         .map(|i| Rect::new(factions.x + 10.0, frows_top + i as f32 * ROW_H, factions.w - 20.0, ROW_H))
         .collect();
 
@@ -381,12 +465,13 @@ pub(super) fn profile_layout(w: f32, h: f32, page: &ProfilePage) -> ProfileLayou
         refresh,
         ratings,
         factions,
+        stats_kind,
         graph,
         points,
         range,
         history,
         history_rows,
-        faction_rows,
+        stat_rows,
         back: f.footer_button(0, false, 160.0),
         mode: f.footer_button(1, false, 160.0),
         export: f.footer_button(0, true, 170.0),
@@ -413,6 +498,7 @@ impl MenuState {
             (l.mode, Action::ProfileMode),
             (l.opt, Action::ProfileOpt),
             (l.export, Action::ProfileExport),
+            (l.stats_kind, Action::ProfileStats),
             (l.queue, Action::ProfileQueue),
         ]
     }
@@ -451,6 +537,9 @@ impl MenuState {
             Action::ProfileExport => {
                 self.profile.start_export(&rv);
                 self.set_status("Exporting...", false);
+            }
+            Action::ProfileStats => {
+                self.profile.stats_kind = self.profile.stats_kind.next();
             }
             Action::ProfileQueue => {
                 let faction =
@@ -562,44 +651,64 @@ impl MenuState {
         let state_line = self.fonts.fit(body(crate::clean_tokens::PX_BODY), &state_line, inner.w);
         c.text(inner.x, inner.bottom() - 20.0, body(crate::clean_tokens::PX_BODY), &state_line, col);
 
-        // Faction stats.
-        let inner = c.titled_panel(
-            l.factions,
-            &crate::loc::tr("ui.prof.factions_mode", "FACTIONS ({m})").replace("{m}", page.mode.label()),
-        );
+        // Stats table (factions from the server, maps / head-to-head grouped from history).
+        let (title_key, title_fb, kind_key, kind_fb) = match page.stats_kind {
+            StatsKind::Factions => ("ui.prof.factions_mode", "FACTIONS ({m})", "ui.prof.faction", "FACTION"),
+            StatsKind::Maps => ("ui.prof.maps_mode", "MAPS ({m})", "ui.prof.map", "MAP"),
+            StatsKind::Opponents => ("ui.prof.opponents_mode", "OPPONENTS ({m})", "ui.prof.opponents", "OPPONENTS"),
+        };
+        let inner = c.titled_panel(l.factions, &crate::loc::tr(title_key, title_fb).replace("{m}", page.mode.label()));
+        let st = hover(c, l.stats_kind);
+        c.cycler(l.stats_kind, &crate::loc::tr(kind_key, kind_fb), 3, st);
         c.text(
             inner.x,
-            inner.y + 2.0,
+            inner.y + 36.0,
             bold(crate::clean_tokens::PX_BODY),
-            &crate::loc::tr("ui.prof.faction", "FACTION"),
+            &crate::loc::tr(kind_key, kind_fb),
             theme::DIM,
         );
         c.text(
             inner.x + 120.0,
-            inner.y + 2.0,
+            inner.y + 36.0,
             bold(crate::clean_tokens::PX_BODY),
             &crate::loc::tr("ui.prof.games", "GAMES"),
             theme::DIM,
         );
         c.text(
             inner.x + 190.0,
-            inner.y + 2.0,
+            inner.y + 36.0,
             bold(crate::clean_tokens::PX_BODY),
             &crate::loc::tr("ui.prof.wld", "W-L-D"),
             theme::DIM,
         );
         if let Some(p) = p {
-            let stats = p.factions.iter().filter(|s| s.mode == page.mode);
-            for (r, s) in l.faction_rows.iter().zip(stats) {
-                c.text_in(*r, body(crate::clean_tokens::PX_TITLE), &s.faction, theme::TEXT, Align::Left);
+            let rows: Vec<(String, u32, u32, u32, u32)> = match page.stats_kind {
+                StatsKind::Factions => p
+                    .factions
+                    .iter()
+                    .filter(|s| s.mode == page.mode)
+                    .map(|s| (s.faction.clone(), s.games, s.wins, s.losses, s.draws))
+                    .collect(),
+                StatsKind::Maps => profiles::map_stats(p, page.mode)
+                    .iter()
+                    .map(|s| (s.key.clone(), s.games, s.wins, s.losses, s.draws))
+                    .collect(),
+                StatsKind::Opponents => profiles::opponent_stats(p, page.mode)
+                    .iter()
+                    .map(|s| (s.key.clone(), s.games, s.wins, s.losses, s.draws))
+                    .collect(),
+            };
+            for (r, (key, games, wins, losses, draws)) in l.stat_rows.iter().zip(rows.iter()) {
+                let key = self.fonts.fit(body(crate::clean_tokens::PX_TITLE), key, 104.0);
+                c.text_in(*r, body(crate::clean_tokens::PX_TITLE), &key, theme::TEXT, Align::Left);
                 c.text_in(
                     Rect::new(r.x + 110.0, r.y, 60.0, r.h),
                     body(crate::clean_tokens::PX_TITLE),
-                    &s.games.to_string(),
+                    &games.to_string(),
                     theme::TEXT,
                     Align::Left,
                 );
-                let wl = format!("{}-{}-{}  {}%", s.wins, s.losses, s.draws, profiles::win_pct(s.wins, s.games));
+                let wl = format!("{wins}-{losses}-{draws}  {}%", profiles::win_pct(*wins, *games));
                 c.text_in(
                     Rect::new(r.x + 180.0, r.y, r.w - 180.0, r.h),
                     body(crate::clean_tokens::PX_TITLE),
@@ -608,10 +717,10 @@ impl MenuState {
                     Align::Left,
                 );
             }
-            if l.faction_rows.is_empty() {
+            if l.stat_rows.is_empty() {
                 c.text(
                     inner.x,
-                    inner.y + 34.0,
+                    inner.y + 68.0,
                     body(crate::clean_tokens::PX_BODY),
                     &crate::loc::tr("ui.prof.no_rated", "No rated games in this mode yet"),
                     theme::DIM,
@@ -831,7 +940,7 @@ mod tests {
         for (w, h) in [(1280.0, 800.0), (1024.0, 640.0), (1920.0, 1080.0)] {
             let l = profile_layout(w, h, &st.profile);
             assert_eq!(l.history_rows.len(), 3, "three history rows at {w}x{h}");
-            assert_eq!(l.faction_rows.len(), 2);
+            assert_eq!(l.stat_rows.len(), 2);
             assert_eq!(l.points.len(), 4, "start + one point per game");
             assert!(l.points.windows(2).all(|p| p[0].0 < p[1].0), "left to right");
             // Game 1 won (up = smaller y), game 2 lost, game 3 won.
@@ -840,7 +949,7 @@ mod tests {
             for &(x, y) in &l.points {
                 assert!(l.graph.contains(x, y), "point inside the graph panel");
             }
-            for r in l.history_rows.iter().chain(&l.faction_rows) {
+            for r in l.history_rows.iter().chain(&l.stat_rows) {
                 assert!(r.bottom() <= h - crate::ui_kit::FOOTER_H, "{r:?} above the footer at {w}x{h}");
             }
         }
@@ -941,7 +1050,7 @@ mod tests {
         let l = profile_layout(1280.0, 800.0, &st.profile);
         assert_eq!(l.history_rows.len(), 3, "three history rows on the page");
         assert_eq!(l.points.len(), 4, "rating graph: start + three games");
-        assert_eq!(l.faction_rows.len(), expect.len());
+        assert_eq!(l.stat_rows.len(), expect.len());
         let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
         st.draw(&mut c);
         let ws = st.widgets(1280.0, 800.0);
@@ -1097,5 +1206,37 @@ mod tests {
         assert!(v.contains("rated"), "{v}");
         assert!(pres.rated, "partner rated too: {pres:?}");
         assert!(st.profile.queue_log.iter().any(|l| l.contains("queued for")), "{:?}", st.profile.queue_log);
+    }
+
+    /// SEB-41: the stats cycler switches the factions / maps / head-to-head tables.
+    #[test]
+    fn stats_kind_cycles_factions_maps_opponents() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Profile);
+        st.profile.view = ProfileView::Online(sample_profile(3));
+        // Factions (server table): uef x2, cybran x1.
+        assert_eq!(st.profile.stats_kind, StatsKind::Factions);
+        assert_eq!(profile_layout(1280.0, 800.0, &st.profile).stat_rows.len(), 2);
+        // Maps: all three games on SCMP_019.
+        let (x, y) = profile_layout(1280.0, 800.0, &st.profile).stats_kind.center();
+        st.click(1280.0, 800.0, x, y);
+        assert_eq!(st.profile.stats_kind, StatsKind::Maps);
+        let l = profile_layout(1280.0, 800.0, &st.profile);
+        assert_eq!(l.stat_rows.len(), 1);
+        // Opponents: Rival0, Rival1, Rival2.
+        let (x, y) = l.stats_kind.center();
+        st.click(1280.0, 800.0, x, y);
+        assert_eq!(st.profile.stats_kind, StatsKind::Opponents);
+        assert_eq!(profile_layout(1280.0, 800.0, &st.profile).stat_rows.len(), 3);
+        // And back to factions; every kind draws without panicking.
+        let (x, y) = profile_layout(1280.0, 800.0, &st.profile).stats_kind.center();
+        st.click(1280.0, 800.0, x, y);
+        assert_eq!(st.profile.stats_kind, StatsKind::Factions);
+        for _ in 0..3 {
+            let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            let (x, y) = profile_layout(1280.0, 800.0, &st.profile).stats_kind.center();
+            st.click(1280.0, 800.0, x, y);
+        }
     }
 }
