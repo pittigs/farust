@@ -390,7 +390,7 @@ pub const USAGE: &[&str] = &[
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
     "  farust modding-ref [--write | --check] [--out DIR]   (Phase 116: generated modding reference, docs/modding/reference)",
-    "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--profile on|off]",
+    "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--rejoin-grace SECS] [--udp] [--play] [--mute] [--size WxH] [--profile on|off]",
     "  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]",
     "  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]",
     "  farust lobby-bans [list | unban NAME | ban NAME]",
@@ -1830,7 +1830,7 @@ fn run_or_snapshot(scene: scene::LoadedScene, width: u32, height: u32, args: &[S
     }
 }
 
-fn parse_size_flag(args: &[String]) -> Option<(u32, u32)> {
+pub(crate) fn parse_size_flag(args: &[String]) -> Option<(u32, u32)> {
     let raw = flag_str(args, "--size")?;
     let (w, h) = raw.split_once(['x', 'X'])?;
     Some((w.parse().ok()?, h.parse().ok()?))

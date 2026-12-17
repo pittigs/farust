@@ -496,11 +496,28 @@ pub struct RejoiningClient {
     target: Reconnect,
     status: LinkStatus,
     window: Duration,
+    /// Test hook: run the recovery path once for this turn (as if the exchange failed).
+    #[cfg(test)]
+    fail_once_at: Option<u64>,
 }
 
 impl RejoiningClient {
     pub fn new(inner: LockstepClient, target: Reconnect) -> Self {
-        Self { inner, target, status: LinkStatus::default(), window: RECONNECT_WINDOW }
+        Self {
+            inner,
+            target,
+            status: LinkStatus::default(),
+            window: RECONNECT_WINDOW,
+            #[cfg(test)]
+            fail_once_at: None,
+        }
+    }
+
+    /// Test hook (SEB-40): the exchange for `turn` fails once as a severed link would,
+    /// so the test exercises the real rejoin handshake mid-match, deterministically.
+    #[cfg(test)]
+    pub(crate) fn set_fail_once_at(&mut self, turn: u64) {
+        self.fail_once_at = Some(turn);
     }
 
     /// The wrapped client (Phase 65 reads its army, turn and socket).
@@ -590,6 +607,11 @@ impl RejoiningClient {
 impl TurnTransport for RejoiningClient {
     fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String> {
         let turn = pkt.turn;
+        #[cfg(test)]
+        if self.fail_once_at == Some(turn) {
+            self.fail_once_at = None;
+            return self.recover(pkt, "test sever".to_string());
+        }
         match self.inner.exchange(pkt.clone()) {
             Ok(b) => Ok(b),
             // Protocol errors (wrong turn order) are not link failures.

@@ -1571,6 +1571,28 @@ impl LockstepHost {
         hs: &Handshake,
         netem: NetemConfig,
         on_code: impl FnOnce(&str),
+        on_join: impl FnMut(ArmyId, SocketAddr, crate::rendezvous::ConnectVia),
+    ) -> Result<(Self, SocketAddr, String), String> {
+        let mut once = Some(on_code);
+        let mut on_code = |code: &str| {
+            if let Some(f) = once.take() {
+                f(code);
+            }
+            Ok(())
+        };
+        Self::bind_players_udp_with_code_opts(addr, rendezvous_addr, hs, netem, &mut on_code, None, on_join)
+    }
+
+    /// SEB-40: [`Self::bind_players_udp_with_code_notify`] that hands the registered code
+    /// to `on_code` (fallibly, before accepting) and gives up when not every player
+    /// connected within `accept_timeout` (mirrors [`Self::bind_players_with_code_opts`]).
+    pub fn bind_players_udp_with_code_opts(
+        addr: &str,
+        rendezvous_addr: &str,
+        hs: &Handshake,
+        netem: NetemConfig,
+        on_code: &mut dyn FnMut(&str) -> Result<(), String>,
+        accept_timeout: Option<Duration>,
         mut on_join: impl FnMut(ArmyId, SocketAddr, crate::rendezvous::ConnectVia),
     ) -> Result<(Self, SocketAddr, String), String> {
         let n = hs.player_count;
@@ -1664,29 +1686,48 @@ impl LockstepHost {
         };
         let code = reg.code.clone();
         println!("Invite code: {code} (rendezvous {rendezvous_addr}, UDP punch + TCP relay)");
-        on_code(&code);
 
-        let host_mods = crate::mods::active()?;
-        let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-        let mut slot = 1;
-        while slot < n + hs.observers {
-            let (mut stream, peer, via) =
-                rx.recv().map_err(|_| format!("accept slot {slot} failed: listener closed"))?;
-            if let PeerStream::Tcp(s) = &stream {
-                let _ = s.set_nodelay(true);
-                let _ = s.set_write_timeout(Some(NET_TIMEOUT));
+        let deadline = accept_timeout.map(|t| Instant::now() + t);
+        let mut accept_all = || -> Result<Vec<(ArmyId, PeerStream)>, String> {
+            on_code(&code)?;
+            let host_mods = crate::mods::active()?;
+            let mut clients = Vec::with_capacity(n - 1 + hs.observers);
+            let mut slot = 1;
+            while slot < n + hs.observers {
+                let (mut stream, peer, via) = match deadline {
+                    Some(d) => rx
+                        .recv_timeout(d.saturating_duration_since(Instant::now()))
+                        .map_err(|_| format!("accept slot {slot} failed: no player within the accept timeout"))?,
+                    None => rx.recv().map_err(|_| format!("accept slot {slot} failed: listener closed"))?,
+                };
+                if let PeerStream::Tcp(s) = &stream {
+                    let _ = s.set_nodelay(true);
+                    let _ = s.set_write_timeout(Some(NET_TIMEOUT));
+                }
+                stream.set_read_timeout(Some(NET_TIMEOUT));
+                let army = slot_army(slot, n);
+                let mut client_hs = hs.clone();
+                client_hs.assigned_army = army;
+                if !host_handshake_or_turn_away(&mut stream, &client_hs, &host_mods, peer)? {
+                    continue;
+                }
+                on_join(army, peer, via);
+                clients.push((army, stream));
+                slot += 1;
             }
-            stream.set_read_timeout(Some(NET_TIMEOUT));
-            let army = slot_army(slot, n);
-            let mut client_hs = hs.clone();
-            client_hs.assigned_army = army;
-            if !host_handshake_or_turn_away(&mut stream, &client_hs, &host_mods, peer)? {
-                continue;
+            Ok(clients)
+        };
+        let clients = match accept_all() {
+            Ok(c) => c,
+            Err(e) => {
+                route.close();
+                udp_mux.set_accepting(false);
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = tcp_thread.join();
+                let _ = udp_thread.join();
+                return Err(e);
             }
-            on_join(army, peer, via);
-            clients.push((army, stream));
-            slot += 1;
-        }
+        };
 
         // Phase 64: the code stays registered (and the sockets open) for rejoins.
         route.close();
@@ -3196,7 +3237,7 @@ fn run_headless_inner(
     hook: &mut dyn FnMut(&mut LockstepCore, &Skirmish) -> bool,
 ) -> Result<u64, String> {
     // Round the limit up to a turn boundary so every peer stops after the same exchange.
-    let limit = ticks.div_ceil(core.turn_ticks) * core.turn_ticks;
+    let limit = tick_limit_end(ticks, core.turn_ticks);
     let mut primed: VecDeque<TurnPacket> = core.prime(world).into();
     while let Some(pkt) = primed.pop_front() {
         let b = transport.exchange(pkt)?;
@@ -3342,6 +3383,11 @@ pub struct NetPlay {
     core: LockstepCore,
     bridge: AsyncLockstepBridge,
     failure: Option<String>,
+    /// SEB-40: the tick the match ends on (the handshake's limit rounded up to a turn
+    /// boundary, like `run_headless_inner`; 0 = unlimited, as in interactive matches).
+    tick_limit_end: u64,
+    /// SEB-40: set once the tick limit stopped the pump (the world sits at the final tick).
+    net_done: bool,
     /// Smoothed time from submitting a turn packet to receiving that turn's bundle (the
     /// status line's `TURN`; it was shown as `PING` before Phase 200).
     turn_ms: f64,
@@ -3360,6 +3406,13 @@ pub struct NetPlay {
     chat_throttle: crate::chat::ChatThrottle,
     /// Phase 200: measured network round trips (`None` for transports without links).
     pings: Option<PingBoard>,
+}
+
+/// SEB-40: the tick a match with handshake limit `ticks` ends on: rounded up to a turn
+/// boundary so every peer stops after the same exchange (0 = unlimited). Shared by the
+/// headless loop and the window pump.
+fn tick_limit_end(ticks: u64, turn_ticks: u64) -> u64 {
+    if ticks == 0 || turn_ticks == 0 { 0 } else { ticks.div_ceil(turn_ticks) * turn_ticks }
 }
 
 /// Shared handle stored on [`PlaySession::net`] (Clone + Debug like the session).
@@ -3431,10 +3484,14 @@ impl NetHandle {
         for pkt in core.prime(world) {
             bridge.submit(pkt)?;
         }
+        // SEB-40: the headless end tick, so a window peer stops on the same exchange.
+        let tick_limit_end = tick_limit_end(hs.tick_limit, core.turn_ticks);
         Ok(Self(Arc::new(Mutex::new(NetPlay {
             core,
             bridge,
             failure: None,
+            tick_limit_end,
+            net_done: false,
             turn_ms: 0.0,
             stall_ticks: 0,
             stalled_now: false,
@@ -3464,6 +3521,12 @@ impl NetHandle {
     /// history is re-simulated.
     pub fn reconnect_banner(&self) -> Option<String> {
         self.0.lock().ok().and_then(|n| rejoin::overlay_text(&n))
+    }
+
+    /// SEB-40: the tick limit ended the match (the pump stopped submitting; the world sits
+    /// at the final tick and the window may show the score screen or leave the match).
+    pub fn match_done(&self) -> bool {
+        self.0.lock().is_ok_and(|n| n.net_done)
     }
 
     /// Turns a fresh single-player session into a networked one for `hs.assigned_army`.
@@ -3503,6 +3566,10 @@ impl NetHandle {
             return;
         }
         if n.failure.is_some() {
+            return;
+        }
+        // SEB-40: the tick limit already ended the match; the world sits at the final tick.
+        if n.net_done {
             return;
         }
         // Phase 64: re-simulate history (fresh rejoin or after a reconnect) at full speed.
@@ -3597,19 +3664,28 @@ impl NetHandle {
             TickOutcome::Stepped(pkts) | TickOutcome::Paused(pkts) => {
                 n.stalled_now = false;
                 s.selected.retain(|id| s.world.unit(*id).is_some());
-                for pkt in pkts {
-                    if pkt.turn % 100 == 0 && std::env::var_os("FARUST_NET_LOG").is_some() {
-                        println!(
-                            "[net] army {} tick {} hash {:016x} | {}",
-                            local,
-                            s.world.tick(),
-                            pkt.hash,
-                            format_status(n).text()
-                        );
-                    }
-                    if let Err(e) = n.bridge.submit(pkt) {
-                        n.failure = Some(format!("NET ERROR: {e}"));
-                        break;
+                // SEB-40: the headless end rule (`run_headless_inner`): once the tick limit
+                // is reached, no further turn is submitted, so a window peer ends on the
+                // same exchange (and hash) as its headless peers. A decided result already
+                // stops the driver above us.
+                if !pkts.is_empty() && n.tick_limit_end > 0 && s.world.tick() >= n.tick_limit_end {
+                    n.net_done = true;
+                    s.status_banner = format!("TICK LIMIT {} REACHED", n.tick_limit_end);
+                } else {
+                    for pkt in pkts {
+                        if pkt.turn % 100 == 0 && std::env::var_os("FARUST_NET_LOG").is_some() {
+                            println!(
+                                "[net] army {} tick {} hash {:016x} | {}",
+                                local,
+                                s.world.tick(),
+                                pkt.hash,
+                                format_status(n).text()
+                            );
+                        }
+                        if let Err(e) = n.bridge.submit(pkt) {
+                            n.failure = Some(format!("NET ERROR: {e}"));
+                            break;
+                        }
                     }
                 }
             }
@@ -4235,6 +4311,50 @@ pub(crate) mod tests {
     /// Phase 107: a synthetic handshake for other modules' tests.
     pub(crate) fn handshake_for_test(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
         handshake(players, armies, seed, ticks)
+    }
+
+    /// SEB-40: the shared headless/window end tick (0 = unlimited).
+    #[test]
+    fn tick_limit_end_rounds_up_to_a_turn_boundary() {
+        assert_eq!(tick_limit_end(0, TURN_TICKS), 0);
+        assert_eq!(tick_limit_end(240, 10), 240);
+        assert_eq!(tick_limit_end(241, 10), 250);
+        assert_eq!(tick_limit_end(1, 10), 10);
+    }
+
+    /// SEB-40: the window pump ends a tick-limited match on the same exchange as headless
+    /// peers (same final tick and hash), so `queue --play` reports agree with the others.
+    #[test]
+    fn window_pump_stops_at_the_tick_limit_like_headless() {
+        let ticks = 100u64;
+        let hs_host = handshake(2, 2, 4242, ticks);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            let mut w = world(&hs_host.setups, hs_host.seed);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            let h = run_headless(&mut t, &mut core, &mut w, hs_host.tick_limit).unwrap();
+            (h, w.tick())
+        });
+        let (c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+        assert_eq!(hs.tick_limit, ticks);
+        let w = world(&hs.setups, hs.seed);
+        let mut sess = crate::play::PlaySession::new(w, hs.assigned_army, false, 1);
+        let handle = NetHandle::start(&sess.world, &hs, Box::new(c)).unwrap();
+        handle.attach(&mut sess);
+        let net = sess.net.clone().unwrap();
+        let t0 = std::time::Instant::now();
+        while !net.match_done() {
+            assert!(t0.elapsed() < Duration::from_secs(30), "pump did not reach the tick limit");
+            net.step_session(&mut sess);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (host_hash, host_tick) = host.join().unwrap();
+        let want_tick = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        assert_eq!(sess.world.tick(), want_tick);
+        assert_eq!(host_tick, want_tick);
+        assert_eq!(sess.world.state_hash(), host_hash, "window peer hash == headless hash");
     }
 
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {

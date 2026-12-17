@@ -872,7 +872,11 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ matchmaking::MSG_QUEUE_JOIN..=matchmaking::MSG_PROFILE_EXPORT_DATA => {
             RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?)
         }
-        id @ matchmaking::MSG_QUEUE_JOIN_V3..=114 => RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?),
+        // SEB-40: 115 is the lobby list v2 (its own arm below), so the v4 matchmaking
+        // ids join the range as explicit alternatives, not an extension.
+        id @ (matchmaking::MSG_QUEUE_JOIN_V3..=114 | matchmaking::MSG_QUEUE_JOIN_V4 | matchmaking::MSG_MATCHED_V2) => {
+            RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?)
+        }
         id @ lobby_list::MSG_LOBBY_PUBLISH..=lobby_list::MSG_LOBBY_LIST => {
             RvMsg::Lobby(lobby_list::decode(id, data, &mut pos)?)
         }
@@ -1673,7 +1677,11 @@ fn class_action(m: &RvMsg) -> Option<moderation::Action> {
             | matchmaking::MmMsg::ProfileSet { .. }
             | matchmaking::MmMsg::ProfileExport { .. },
         ) => A::ProfileAccess,
-        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. } | matchmaking::MmMsg::QueueJoinV3 { .. }) => return None,
+        RvMsg::Mm(
+            matchmaking::MmMsg::QueueJoin { .. }
+            | matchmaking::MmMsg::QueueJoinV3 { .. }
+            | matchmaking::MmMsg::QueueJoinV4 { .. },
+        ) => return None,
         RvMsg::Lobby(lobby_list::LbMsg::Query { .. }) => A::LobbyQuery,
         RvMsg::Lobby(_) => A::LobbyPublish,
         RvMsg::BcastOpen { .. } => A::BroadcastOpen,
@@ -1729,7 +1737,11 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
     // Queue joins and party queue joins also count against the address, so a
     // flood of fresh names cannot walk around the per-name limit (finding 9).
     let queue_by_ip = match &first {
-        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { .. } | matchmaking::MmMsg::QueueJoinV3 { .. })
+        RvMsg::Mm(
+            matchmaking::MmMsg::QueueJoin { .. }
+            | matchmaking::MmMsg::QueueJoinV3 { .. }
+            | matchmaking::MmMsg::QueueJoinV4 { .. },
+        )
         | RvMsg::Social(social::SoMsg::PartyQueueJoin { .. }) => Some(moderation::Action::QueueJoinIp),
         _ => None,
     };
@@ -2030,6 +2042,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 profile,
                 None,
                 GameVersion::LOCAL,
+                false,
             );
         }
         RvMsg::Mm(matchmaking::MmMsg::QueueJoinV3 { mode, name, key, faction, profile, version }) => {
@@ -2037,7 +2050,25 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 let _ = send_msg(&mut stream, &RvMsg::Error(e));
                 return;
             }
-            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile, None, version);
+            matchmaking::serve_queue(
+                stream,
+                &state.matchmaker,
+                mode,
+                name,
+                key,
+                faction,
+                profile,
+                None,
+                version,
+                false,
+            );
+        }
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoinV4 { mode, name, key, faction, profile, version, udp }) => {
+            if let Err(e) = state.admit(&name, moderation::Action::QueueJoin) {
+                let _ = send_msg(&mut stream, &RvMsg::Error(e));
+                return;
+            }
+            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile, None, version, udp);
         }
         RvMsg::Mm(matchmaking::MmMsg::ReportV3 { match_id, ticket, report, factions, .. }) => {
             matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions, || {
@@ -2931,6 +2962,8 @@ mod tests {
         want.extend(ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO);
         // Phase 276: wire negotiation, versioned rooms / lobbies / queue (107–115).
         want.extend(MSG_WIRE_HELLO..=lobby_list::MSG_LOBBY_LIST_V2);
+        // SEB-40: ranked transport wish (V4 queue join + v2 matched, 116–117).
+        want.extend(matchmaking::MSG_QUEUE_JOIN_V4..=matchmaking::MSG_MATCHED_V2);
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);
