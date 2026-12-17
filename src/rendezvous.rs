@@ -2936,7 +2936,7 @@ mod tests {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);
         }
     }
-    use crate::net::{lobby_read_frame, lobby_write_frame};
+    use crate::net::{read_frame as tcp_read_frame, write_frame as tcp_write_frame};
 
     #[test]
     fn code_codec_validates_and_normalizes() {
@@ -2985,17 +2985,17 @@ mod tests {
             connect_via_code(&rv_addr, &code.to_ascii_lowercase(), false, Duration::from_secs(1)).unwrap();
         assert!(!via.is_relayed());
         let (mut hs_direct, _) = host_listener.accept().unwrap();
-        lobby_write_frame(&mut cs_direct, b"ping-direct").unwrap();
-        assert_eq!(lobby_read_frame(&mut hs_direct).unwrap(), b"ping-direct");
+        tcp_write_frame(&mut cs_direct, b"ping-direct").unwrap();
+        assert_eq!(tcp_read_frame(&mut hs_direct).unwrap(), b"ping-direct");
 
         // 2. Forced-relay path splices frames cleanly in both directions through the server.
         let (mut cs_relay, via_r) = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap();
         assert!(via_r.is_relayed());
         let (mut hs_relay, _) = tunnel_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        lobby_write_frame(&mut cs_relay, b"ping-relay").unwrap();
-        assert_eq!(lobby_read_frame(&mut hs_relay).unwrap(), b"ping-relay");
-        lobby_write_frame(&mut hs_relay, b"pong-relay").unwrap();
-        assert_eq!(lobby_read_frame(&mut cs_relay).unwrap(), b"pong-relay");
+        tcp_write_frame(&mut cs_relay, b"ping-relay").unwrap();
+        assert_eq!(tcp_read_frame(&mut hs_relay).unwrap(), b"ping-relay");
+        tcp_write_frame(&mut hs_relay, b"pong-relay").unwrap();
+        assert_eq!(tcp_read_frame(&mut cs_relay).unwrap(), b"pong-relay");
 
         // 3. Dropping/closing the registration immediately expires the code.
         reg.close();
@@ -3075,8 +3075,8 @@ mod tests {
         let (mut cs, via) = connect_via_code(&rv_addr, &reg.code, true, Duration::from_millis(200)).unwrap();
         assert!(via.is_relayed());
         let (mut hs, _) = tunnel_rx.recv_timeout(Duration::from_secs(5)).expect("tunnel after an idle period");
-        lobby_write_frame(&mut cs, b"still-here").unwrap();
-        assert_eq!(lobby_read_frame(&mut hs).unwrap(), b"still-here");
+        tcp_write_frame(&mut cs, b"still-here").unwrap();
+        assert_eq!(tcp_read_frame(&mut hs).unwrap(), b"still-here");
     }
 
     #[test]
@@ -3149,8 +3149,8 @@ mod tests {
             RendezvousStream::Udp(_) => panic!("expected TCP relay fallback"),
         };
         let (mut hs_r, _) = tunnel_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        lobby_write_frame(&mut cs_r, b"fallback-relay").unwrap();
-        assert_eq!(lobby_read_frame(&mut hs_r).unwrap(), b"fallback-relay");
+        tcp_write_frame(&mut cs_r, b"fallback-relay").unwrap();
+        assert_eq!(tcp_read_frame(&mut hs_r).unwrap(), b"fallback-relay");
         reg.close();
 
         // 2. TCP-only host (no UDP registered): UDP client falls back to TCP direct seamlessly.
@@ -3181,8 +3181,8 @@ mod tests {
             RendezvousStream::Udp(_) => panic!("expected TCP direct fallback"),
         };
         let (mut hs_fb, _) = tcp_only.accept().unwrap();
-        lobby_write_frame(&mut cs_fb, b"tcp-direct-fallback").unwrap();
-        assert_eq!(lobby_read_frame(&mut hs_fb).unwrap(), b"tcp-direct-fallback");
+        tcp_write_frame(&mut cs_fb, b"tcp-direct-fallback").unwrap();
+        assert_eq!(tcp_read_frame(&mut hs_fb).unwrap(), b"tcp-direct-fallback");
         reg_tcp.close();
     }
 

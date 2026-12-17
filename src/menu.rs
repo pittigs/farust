@@ -54,7 +54,9 @@ use winit::window::WindowId;
 
 use crate::lobby::{self, FACTIONS, LobbyAction, LobbyMap, LobbyState, faction_label};
 use crate::net::{NetHandle, world_from_handshake};
-use crate::net_lobby::{ClientPoll, HOST_ID, HostPoll, NetLobbyClient, NetLobbyHost, NetLobbyState, NetSlotKind};
+use crate::net_lobby::{
+    ClientPoll, HOST_ID, HostPoll, NetLobbyClient, NetLobbyHost, NetLobbyState, NetSlotKind, split_lobby_transport,
+};
 use crate::play::{PlayApp, PlayExit, PlaySession, UnitMeshCache};
 use crate::replay::Replay;
 use crate::savegame;
@@ -1306,7 +1308,9 @@ impl MenuState {
         {
             st.sim_data = crate::sim_data::fingerprint(&self.game_dir);
         }
-        let mut host = NetLobbyHost::bind(addr, st)?;
+        // SEB-15: a `udp://` prefix on the bind address selects the UDP pre-game handshake.
+        let (udp, bind_addr) = split_lobby_transport(addr);
+        let mut host = if udp { NetLobbyHost::bind_udp(&bind_addr, st)? } else { NetLobbyHost::bind(addr, st)? };
         self.mp_host_addr = host.local_addr.to_string();
         // Phase 85: password, persistent ban list, installed mods offered for the vote.
         if !self.mp_password.trim().is_empty() {
@@ -1366,13 +1370,19 @@ impl MenuState {
             self.set_status(format!("Resolving invite code {code} via {rv}..."), false);
             return Ok(());
         }
-        let addr = validate_host_addr(&raw)?;
+        // SEB-15: a `udp://` prefix selects the UDP pre-game handshake.
+        let (udp, bare) = split_lobby_transport(&raw);
+        let addr = validate_host_addr(&bare)?;
         self.settings.last_host = addr.clone();
         self.draft.last_host = addr.clone();
         if let Some(path) = settings::settings_path() {
             let _ = self.settings.save_to(&path);
         }
-        let client = NetLobbyClient::connect_with(&addr, &self.settings.player_name, self.join_options());
+        let client = if udp {
+            NetLobbyClient::connect_udp_with(&addr, &self.settings.player_name, self.join_options())
+        } else {
+            NetLobbyClient::connect_with(&addr, &self.settings.player_name, self.join_options())
+        };
         self.mp_session = MpSession::Client(Box::new(client));
         self.screen = ScreenId::MpLobby;
         self.focus = FocusField::MpChat;
@@ -2285,7 +2295,7 @@ impl MenuState {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
                 Action::Focus(FocusField::MpHostAddr) => {
-                    self.field(c, r, &self.mp_host_addr, FocusField::MpHostAddr, "0.0.0.0:15000", st);
+                    self.field(c, r, &self.mp_host_addr, FocusField::MpHostAddr, "[udp://]0.0.0.0:15000", st);
                 }
                 Action::ToggleMpUseCode => c.checkbox(r, self.mp_use_code, st),
                 Action::ToggleMpBroadcast => c.checkbox(r, self.mp_broadcast, st),
@@ -2314,7 +2324,14 @@ impl MenuState {
                     WState { primary: true, ..st },
                 ),
                 Action::Focus(FocusField::MpJoinAddr) => {
-                    self.field(c, r, &self.mp_join_addr, FocusField::MpJoinAddr, "XXXX-XXXX or 127.0.0.1:15000", st);
+                    self.field(
+                        c,
+                        r,
+                        &self.mp_join_addr,
+                        FocusField::MpJoinAddr,
+                        "XXXX-XXXX or [udp://]127.0.0.1:15000",
+                        st,
+                    );
                 }
                 Action::JoinLobby => {
                     c.button(r, &crate::loc::tr("ui.menu.connect", "CONNECT TO HOST"), WState { primary: true, ..st })

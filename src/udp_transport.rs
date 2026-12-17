@@ -1307,6 +1307,27 @@ pub struct UdpChannel {
     idle_timeout: Arc<Mutex<Option<Duration>>>,
 }
 
+// SEB-15: clones share the connection (one close guard, one receive queue); only one
+// clone may read frames, but any clone may write or shut the channel down.
+impl std::fmt::Debug for UdpChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UdpChannel").field("remote", &self.remote).finish()
+    }
+}
+
+impl Clone for UdpChannel {
+    fn clone(&self) -> Self {
+        Self {
+            guard: self.guard.clone(),
+            remote: self.remote,
+            out_tx: self.out_tx.clone(),
+            in_rx: self.in_rx.clone(),
+            stats: self.stats.clone(),
+            idle_timeout: self.idle_timeout.clone(),
+        }
+    }
+}
+
 impl UdpChannel {
     fn new(
         mux: Arc<UdpMux>,
@@ -1386,7 +1407,6 @@ impl UdpChannel {
         })
     }
 
-    #[allow(dead_code)]
     pub fn peer_addr(&self) -> SocketAddr {
         self.remote
     }
