@@ -174,6 +174,16 @@ pub fn steam_library_paths(vdf: &str) -> Vec<PathBuf> {
     out
 }
 
+/// Whether the install / library scan may touch `p` on this OS.
+///
+/// macOS keeps user homes under `/Users`; `/home` is an automount stub and
+/// touching anything under it can stall the process (it hung every menu test
+/// via the `/` fallback scan). Linux and Windows probe everything, exactly as
+/// before.
+pub fn install_scan_probes(p: &Path) -> bool {
+    if cfg!(target_os = "macos") { !p.starts_with("/home") } else { true }
+}
+
 /// Steam installation roots to look in on this OS.
 pub fn steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -195,6 +205,9 @@ pub fn steam_roots() -> Vec<PathBuf> {
             roots.push(h.join("snap/steam/common/.local/share/Steam"));
         }
     }
+    // No `/home` on macOS (see `install_scan_probes`); filter before the
+    // canonicalize below, which would touch the automount itself.
+    roots.retain(|r| install_scan_probes(r));
     // `~/.steam/steam` and `~/.steam/root` are usually symlinks to the same install.
     let mut seen = Vec::new();
     roots.retain(|r| {
@@ -268,6 +281,9 @@ pub fn fa_install_candidates() -> Vec<PathBuf> {
             }
         }
     }
+    // No `/home` on macOS (see `install_scan_probes`): a shared or copied
+    // `libraryfolders.vdf`, or a `$HOME` under `/home`, must not stall the scan.
+    out.retain(|p| install_scan_probes(p));
     out
 }
 
@@ -289,7 +305,9 @@ pub fn steam_library_roots() -> Vec<PathBuf> {
         }
         if let Ok(vdf) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
             for lib in steam_library_paths(&vdf) {
-                if !out.contains(&lib) {
+                // No `/home` on macOS (see `install_scan_probes`): never follow a
+                // Linux library path into the automount from a shared `.vdf`.
+                if install_scan_probes(&lib) && !out.contains(&lib) {
                     out.push(lib);
                 }
             }
@@ -495,6 +513,41 @@ mod tests {
             vec![PathBuf::from("D:\\GOG Games\\Supreme Commander - Forged Alliance"), PathBuf::from("C:\\THQ\\FA")]
         );
         assert!(parse_reg_query("ERROR: The system was unable to find the specified registry key").is_empty());
+    }
+
+    #[test]
+    fn install_scan_skips_home_on_macos_only() {
+        // macOS homes live under `/Users`; `/home` is an automount stub that can
+        // stall the scan, so it is skipped there — and only there.
+        let home = Path::new("/home/player/.local/share/Steam");
+        if cfg!(target_os = "macos") {
+            assert!(!install_scan_probes(home));
+            assert!(!install_scan_probes(Path::new("/home")));
+            assert!(!install_scan_probes(Path::new("/home/player")));
+        } else {
+            assert!(install_scan_probes(home));
+            assert!(install_scan_probes(Path::new("/home")));
+        }
+        // Everything else is probed on every OS (a `/home2` prefix is not `/home`).
+        for p in [
+            "/Users/player/Library/Application Support/Steam",
+            "/home2/player/Steam",
+            "C:\\Program Files (x86)\\Steam",
+            "relative/path",
+            "/",
+        ] {
+            assert!(install_scan_probes(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn install_scan_roots_and_candidates_are_all_probeable() {
+        let roots = steam_roots();
+        let libs = steam_library_roots();
+        let cands = fa_install_candidates();
+        for p in roots.iter().chain(&libs).chain(&cands) {
+            assert!(install_scan_probes(p), "unprobeable scan path: {}", p.display());
+        }
     }
 
     #[test]

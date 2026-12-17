@@ -437,9 +437,12 @@ fn classify_without_gamedata_inner(path: &Path, suggestion: &mut Option<PathBuf>
     }
     // The install may be one level down (picked "GOG Games" or a drive root).
     if search {
-        *suggestion = std::fs::read_dir(path)
-            .ok()
-            .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && working_install(p)));
+        *suggestion = std::fs::read_dir(path).ok().and_then(|rd| {
+            rd.flatten().map(|e| e.path()).find(|p| {
+                // Pure gate first: on macOS `/home` is never even stat'ed.
+                platform::install_scan_probes(p) && p.is_dir() && working_install(p)
+            })
+        });
     }
     Problem::WrongFolder
 }
@@ -504,14 +507,18 @@ fn warnings(path: &Path) -> Vec<Warning> {
 fn nearby_install(path: &Path) -> Option<PathBuf> {
     let parent = path.ancestors().skip(1).find(|p| p.is_dir())?;
     let rd = std::fs::read_dir(parent).ok()?;
-    rd.flatten().map(|e| e.path()).find(|p| p.is_dir() && working_install(p))
+    // The gate is pure and comes first: on macOS `/home` is never even stat'ed.
+    rd.flatten().map(|e| e.path()).find(|p| platform::install_scan_probes(p) && p.is_dir() && working_install(p))
 }
 
 /// Next to an original Supreme Commander folder: a working Forged Alliance one (same library).
 fn sibling_fa_install(path: &Path) -> Option<PathBuf> {
     let parent = path.parent()?;
     let rd = std::fs::read_dir(parent).ok()?;
-    rd.flatten().map(|e| e.path()).filter(|p| p.as_path() != path).find(|p| p.is_dir() && working_install(p))
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.as_path() != path)
+        .find(|p| platform::install_scan_probes(p) && p.is_dir() && working_install(p))
 }
 
 /// One install candidate found on this machine.
@@ -938,6 +945,21 @@ mod tests {
             let f = crate::ui_kit::Fonts::load(&t.0);
             let _ = f.measure(crate::ui_kit::body(15.0), "Forged Alliance");
         }
+    }
+
+    /// Suggestion scans never offer a path the scan may not probe (on macOS:
+    /// nothing under `/home`, so the `/` fallback of a missing path cannot
+    /// stall on the automount).
+    #[test]
+    fn suggestions_are_always_probeable_paths() {
+        let t = tmp("probeable");
+        let missing = t.0.join("nowhere");
+        let d = diagnose(&missing);
+        assert_eq!(d.code(), "not_found");
+        assert!(d.suggestion.as_ref().is_none_or(|s| platform::install_scan_probes(s)));
+        let d = diagnose(Path::new("/nonexistent-farust-probe"));
+        assert_eq!(d.code(), "not_found");
+        assert!(d.suggestion.as_ref().is_none_or(|s| platform::install_scan_probes(s)));
     }
 
     /// The real install on this machine (skipped when there is none).
