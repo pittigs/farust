@@ -105,6 +105,44 @@ impl CatExpr {
         Self::Atom(s.to_ascii_uppercase())
     }
 
+    /// SEB-11: parses an FA blueprint category string (`TargetPriorities` entries like
+    /// `'AIR MOBILE -INTELLIGENCE'`): whitespace separates ANDed atoms, a `-` prefix
+    /// excludes, commas separate ORed clauses.
+    pub fn parse_fa(src: &str) -> Self {
+        let mut out: Option<Self> = None;
+        for clause in src.split(',') {
+            let mut incl: Option<Self> = None;
+            let mut excl: Option<Self> = None;
+            for tok in clause.split_whitespace() {
+                if let Some(neg) = tok.strip_prefix('-') {
+                    if neg.is_empty() {
+                        continue;
+                    }
+                    let e = Self::atom(neg);
+                    excl = Some(match excl {
+                        None => e,
+                        Some(p) => Self::Union(Box::new(p), Box::new(e)),
+                    });
+                } else {
+                    let e = Self::atom(tok);
+                    incl = Some(match incl {
+                        None => e,
+                        Some(p) => Self::Intersect(Box::new(p), Box::new(e)),
+                    });
+                }
+            }
+            let mut c = incl.unwrap_or_else(|| Self::atom("ALLUNITS"));
+            if let Some(x) = excl {
+                c = Self::Diff(Box::new(c), Box::new(x));
+            }
+            out = Some(match out {
+                None => c,
+                Some(p) => Self::Union(Box::new(p), Box::new(c)),
+            });
+        }
+        out.unwrap_or_else(|| Self::atom("ALLUNITS"))
+    }
+
     pub fn depth(&self) -> usize {
         match self {
             CatExpr::Atom(_) => 1,
@@ -4969,6 +5007,24 @@ pub fn run_maths_probe() -> Result<(u64, usize, String), VmError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_fa_reads_priority_strings() {
+        let cats = |s: &[&str]| s.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let m = |e: &str, c: &[&str]| CatExpr::parse_fa(e).matches(&cats(c));
+        assert!(m("AIR MOBILE", &["AIR", "MOBILE"]));
+        assert!(!m("AIR MOBILE", &["AIR"]));
+        assert!(!m("AIR MOBILE", &["MOBILE", "LAND"]));
+        assert!(m("AIR MOBILE -INTELLIGENCE", &["AIR", "MOBILE"]));
+        assert!(!m("AIR MOBILE -INTELLIGENCE", &["AIR", "MOBILE", "INTELLIGENCE"]));
+        assert!(m("TECH1 MOBILE, TECH2 MOBILE", &["TECH2", "MOBILE"]));
+        assert!(!m("TECH1 MOBILE, TECH2 MOBILE", &["TECH3", "MOBILE"]));
+        assert!(m("ALLUNITS", &[]));
+        assert!(m("SPECIALHIGHPRI", &["SPECIALHIGHPRI"]));
+        assert!(!m("SPECIALHIGHPRI", &["MOBILE"]));
+        assert!(m("", &["MOBILE"]));
+        assert!(m("air mobile", &["AIR", "MOBILE"]));
+    }
 
     struct TestHost {
         log: Vec<String>,

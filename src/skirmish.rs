@@ -33,6 +33,7 @@ use crate::flowfield::{self, FlowFieldCache, NavDomain, NavLayer};
 use crate::formation::{self, Formation};
 use crate::hpath::{self, NavHierarchy};
 use crate::jobs::WorkerPool;
+use crate::lua_vm::CatExpr;
 use crate::mods;
 use crate::pathfinding::{PathGrid, PathRequest};
 use crate::roster;
@@ -898,6 +899,8 @@ pub struct WeaponType {
     /// may target. `heading_range_mrad` 0 = unrestricted (absent, 0, or >= 180).
     pub heading_center_mrad: i64,
     pub heading_range_mrad: i64,
+    /// SEB-11: blueprint `TargetPriorities` (empty = none): category classes, best first.
+    pub target_priorities: Vec<CatExpr>,
     /// Phase 89: blueprint `RateOfFire` (milli shots/s), for rate-of-fire buffs.
     pub rof_milli: i64,
     /// Phase 89: only fires at naval units (target layers without `Land` / `Air`, e.g. the
@@ -1789,6 +1792,8 @@ pub struct MotionSpec {
     pub winged: bool,
     /// Gunship / circling VTOL aircraft: strafe-circles targets at weapon range.
     pub circling_air: bool,
+    /// SEB-11: turn-rate multiplier while circling (`Air.CirclingTurnMult * 1000`, milli).
+    pub circling_turn_mult_milli: i64,
     /// Distance past target to extend after an attack pass (`Air.BreakOffDistance`, milli).
     pub break_off_dist: i64,
     /// Proximity to target that triggers a break-off pass (`Air.BreakOffTrigger`, milli).
@@ -1827,6 +1832,7 @@ impl MotionSpec {
                 bank_factor_milli: if winged { 2_000 } else { 100 },
                 winged,
                 circling_air: false,
+                circling_turn_mult_milli: 1000,
                 break_off_dist: if winged { 10 * SCALE } else { 0 },
                 break_off_trigger: if winged { 15 * SCALE } else { 0 },
                 bomber: false,
@@ -1853,6 +1859,7 @@ impl MotionSpec {
                 bank_factor_milli: 0,
                 winged: false,
                 circling_air: false,
+                circling_turn_mult_milli: 1000,
                 break_off_dist: 0,
                 break_off_trigger: 0,
                 bomber: false,
@@ -1948,6 +1955,9 @@ impl MotionSpec {
                 && role != Role::Engineer
                 && !weapons.is_empty();
             let motion_kind = if is_transport { MotionKind::Transport } else { MotionKind::Air };
+            // SEB-11: turn-rate multiplier while circling (gunships carry 3).
+            let circle_mult = air.and_then(|a| a.get_f64("CirclingTurnMult")).filter(|&v| v > 0.0).unwrap_or(1.0);
+            let circling_turn_mult_milli = (circle_mult * 1000.0).round() as i64;
             return Self {
                 accel_per_tick,
                 brake_per_tick,
@@ -1957,6 +1967,7 @@ impl MotionSpec {
                 bank_factor_milli,
                 winged,
                 circling_air,
+                circling_turn_mult_milli,
                 break_off_dist,
                 break_off_trigger,
                 bomber,
@@ -1991,6 +2002,7 @@ impl MotionSpec {
             bank_factor_milli: 0,
             winged: false,
             circling_air: false,
+            circling_turn_mult_milli: 1000,
             break_off_dist: 0,
             break_off_trigger: 0,
             bomber: false,
@@ -2095,6 +2107,13 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
     let heading_range_mrad = arc_mrad("HeadingArcRange");
     let heading_center_mrad =
         if heading_range_mrad > 0 { deg_to_mrad(t.get_f64("HeadingArcCenter").unwrap_or(0.0)) } else { 0 };
+    let target_priorities = t
+        .get("TargetPriorities")
+        .map(Value::string_list)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| CatExpr::parse_fa(s))
+        .collect();
     let lead_target = t.get_bool("LeadTarget").unwrap_or(true);
     let emp = t.get_str("DamageType") == Some("EMP");
     let stun = weapon_stun(t);
@@ -2194,6 +2213,7 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         slave_arc_mrad,
         heading_center_mrad,
         heading_range_mrad,
+        target_priorities,
         rof_milli: q(rof),
         naval_only: naval_only || sub_only,
         sub_only,
@@ -2213,6 +2233,14 @@ pub struct UnitType {
     pub name: String,
     pub role: Role,
     pub tier: u8,
+    /// SEB-11: index into [`Catalog::type_index`] (BTreeMap order), assigned by
+    /// [`Catalog::refresh_target_priority_tables`]; `u32::MAX` until assigned.
+    pub type_idx: u32,
+    /// SEB-11: the unit's acquisition priority list ([`Catalog::target_priority_lists`]
+    /// index): its first auto weapon's `TargetPriorities`, `u32::MAX` when none. FA
+    /// acquires per weapon; the sim acquires one target per unit, so the first list
+    /// decides (AA and surface weapons of one unit share their layer's list).
+    pub target_priority_list: u32,
     pub domain: NavDomain,
     pub strategic_icon: String,
     pub upgrades_to: Option<String>,
@@ -2614,6 +2642,8 @@ impl UnitType {
             name,
             role,
             tier,
+            type_idx: u32::MAX,
+            target_priority_list: u32::MAX,
             domain,
             strategic_icon,
             upgrades_to,
@@ -3281,6 +3311,15 @@ pub struct Catalog {
     /// FA adjacency buff table loaded from `gamedata/lua.scd` (`lua/sim/AdjacencyBuffs.lua`),
     /// falling back to [`AdjacencyTable::fa_fallback`] when the install is absent.
     pub adjacency: Arc<AdjacencyTable>,
+    /// SEB-11: interned `TargetPriorities` lists (best class first), indexed by
+    /// [`UnitType::target_priority_list`].
+    pub target_priority_lists: Vec<Vec<CatExpr>>,
+    /// SEB-11: unit type id -> index into [`Catalog::type_categories`] (BTreeMap order).
+    pub type_index: BTreeMap<String, u32>,
+    /// SEB-11: uppercased blueprint `Categories` per type index.
+    pub type_categories: Vec<Vec<String>>,
+    /// SEB-11: `[list][type]` first-match class (`u8::MAX` = matches nothing).
+    pub target_priority_classes: Vec<Vec<u8>>,
 }
 
 impl Catalog {
@@ -3289,6 +3328,50 @@ impl Catalog {
         match r {
             BuffRef::Inline(d) => Some(Arc::clone(d)),
             BuffRef::Named(n) => self.buffs.get(n).cloned(),
+        }
+    }
+
+    /// SEB-11: (re)builds the target-priority tables from `types`: per-type indices,
+    /// interned first-auto-weapon priority lists, and the `[list][type]` first-match
+    /// class table. Called by [`Skirmish::new`]; tests that insert types afterwards
+    /// re-run it to opt those types in (unknown types keep `u32::MAX` = no priorities).
+    pub fn refresh_target_priority_tables(&mut self) {
+        self.type_index.clear();
+        self.type_categories.clear();
+        self.target_priority_lists.clear();
+        self.target_priority_classes.clear();
+        for t in self.types.values() {
+            let idx = self.type_categories.len() as u32;
+            self.type_index.insert(t.id.clone(), idx);
+            self.type_categories.push(t.ext.categories.clone());
+        }
+        for (idx, t) in self.types.values_mut().enumerate() {
+            t.type_idx = idx as u32;
+            t.target_priority_list = u32::MAX;
+            let list = t
+                .weapons
+                .iter()
+                .find(|w| w.anti_air || w.anti_surface)
+                .filter(|w| !w.target_priorities.is_empty())
+                .map(|w| w.target_priorities.clone());
+            if let Some(list) = list {
+                let pos = match self.target_priority_lists.iter().position(|l| *l == list) {
+                    Some(p) => p,
+                    None => {
+                        self.target_priority_lists.push(list);
+                        self.target_priority_lists.len() - 1
+                    }
+                };
+                t.target_priority_list = pos as u32;
+            }
+        }
+        for list in &self.target_priority_lists {
+            self.target_priority_classes.push(
+                self.type_categories
+                    .iter()
+                    .map(|cats| list.iter().position(|e| e.matches(cats)).map(|i| i.min(254) as u8).unwrap_or(u8::MAX))
+                    .collect(),
+            );
         }
     }
 
@@ -4657,6 +4740,11 @@ struct UnitSpatialSnap {
     /// Phase 98: moved last tick, and that tick's displacement (crowd yielding / sidestep).
     moving: bool,
     vel: (i64, i64),
+    /// SEB-11: [`Catalog::type_index`] of this unit's type (`u32::MAX` when unknown).
+    type_idx: u32,
+    /// SEB-11: this unit's acquisition priority list ([`Catalog::target_priority_lists`]
+    /// index, `u32::MAX` when none).
+    tpl: u32,
 }
 
 impl UnitSpatialSnap {
@@ -5252,6 +5340,8 @@ pub struct Skirmish {
     group_fields: BTreeMap<(u32, NavLayer), Arc<flowfield::FlowField>>,
     spatial: Arc<SpatialGrid>,
     spatial_snap: Arc<Vec<UnitSpatialSnap>>,
+    /// SEB-11: `[list][type]` first-match priority classes, shared with Pass A workers.
+    target_priority_classes: Arc<Vec<Vec<u8>>>,
     pool: Option<Arc<WorkerPool>>,
     size: (i64, i64),
     mass_points: Vec<(i64, i64)>,
@@ -5442,6 +5532,10 @@ impl Skirmish {
         let claims = vec![None; mass_points.len()];
         let spatial = Arc::new(SpatialGrid::new(size.0, size.1, SPATIAL_CELL_MILLI));
         let grid_arc = Arc::new(grid);
+        let mut catalog = catalog;
+        // SEB-11: per-type indices and the priority class table for acquisition.
+        catalog.refresh_target_priority_tables();
+        let target_priority_classes = Arc::new(catalog.target_priority_classes.clone());
         let mut w = Self {
             tick: 0,
             seed,
@@ -5496,6 +5590,7 @@ impl Skirmish {
             group_fields: BTreeMap::new(),
             spatial,
             spatial_snap: Arc::new(Vec::new()),
+            target_priority_classes,
             pool: None,
             size,
             mass_points,
@@ -6242,6 +6337,13 @@ impl Skirmish {
 
     /// Phase 97 (balance-parity bench): direct mutable access to a unit (fire state, test
     /// set-up). Never used by normal play.
+    /// SEB-11: rebuilds the target-priority tables after inserting types into an
+    /// existing world's catalog (tests); `Skirmish::new` already runs this.
+    pub fn rebuild_target_priority_tables(&mut self) {
+        self.catalog.refresh_target_priority_tables();
+        self.target_priority_classes = Arc::new(self.catalog.target_priority_classes.clone());
+    }
+
     pub fn bench_unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
         self.units.get_mut(&id)
     }
@@ -8887,6 +8989,8 @@ impl Skirmish {
                 omni_mask: u.omni_mask,
                 moving: u.moving,
                 vel: u.vel,
+                type_idx: self.catalog.get(&u.type_id).map(|t| t.type_idx).unwrap_or(u32::MAX),
+                tpl: self.catalog.get(&u.type_id).map(|t| t.target_priority_list).unwrap_or(u32::MAX),
             });
         }
         let spatial = Arc::make_mut(&mut self.spatial);
@@ -11300,7 +11404,9 @@ impl Skirmish {
                 let desired = combat::atan2_mrad(dx, dy);
                 u.heading_init = true;
                 let omega = u.motion.turn_rate_mrad.max(1);
-                let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega);
+                // SEB-11: circling turns at `CirclingTurnMult` × the turn rate.
+                let circle_omega = (omega as i128 * u.motion.circling_turn_mult_milli as i128 / 1000).max(1) as i64;
+                let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-circle_omega, circle_omega);
                 u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
                 Self::update_air_bank(u, delta_yaw, 350);
                 let target_v = (max_v * 2 / 3).max(u.motion.min_speed_per_tick).min(max_v).max(1);
@@ -13250,14 +13356,16 @@ impl Skirmish {
         snap: &[UnitSpatialSnap],
         grid: &SpatialGrid,
         alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
+        classes: &[Vec<u8>],
     ) -> (UnitId, Option<UnitId>) {
         let u = &snap[idx];
         let lim_r = u.max_range + 8 * SCALE;
         let lim_sq = (lim_r as i128) * (lim_r as i128);
         let p = (u.x, u.y);
-        let mut best_mobile: Option<(i128, UnitId)> = None;
-        let mut best_struct: Option<(i128, UnitId)> = None;
-        let mut best_wall: Option<(i128, UnitId)> = None;
+        // SEB-11: rank candidates by (priority class, mobile/struct/wall, distance, id).
+        // Without a list every candidate is class 0: the old nearest-mobile-first order.
+        let list = if u.tpl == u32::MAX { None } else { classes.get(u.tpl as usize) };
+        let mut best: Option<(u8, u8, i128, UnitId)> = None;
         let mut consider = |oidx: u32| {
             let o = &snap[oidx as usize];
             if !is_enemy_with_matrix(alliances, u.army, u.team, o.army, o.team) || o.hidden_from(u.army) {
@@ -13275,15 +13383,20 @@ impl Skirmish {
             if d > lim_sq || d > reach * reach || d < (u.min_range as i128) * (u.min_range as i128) {
                 return;
             }
-            let slot = if o.is_wall {
-                &mut best_wall
-            } else if o.is_struct {
-                &mut best_struct
-            } else {
-                &mut best_mobile
+            let class = match list {
+                None => 0,
+                Some(l) => l.get(o.type_idx as usize).copied().unwrap_or(u8::MAX),
             };
-            if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && o.id < bid)) {
-                *slot = Some((d, o.id));
+            let layer = if o.is_wall {
+                2
+            } else if o.is_struct {
+                1
+            } else {
+                0
+            };
+            let key = (class, layer, d, o.id);
+            if best.is_none_or(|b| key < b) {
+                best = Some(key);
             }
         };
         if alliances.is_some() {
@@ -13291,7 +13404,7 @@ impl Skirmish {
         } else {
             grid.for_each_enemy_in_radius(p.0, p.1, lim_r + 6 * SCALE, u.team, &mut consider);
         }
-        (u.id, best_mobile.or(best_struct).or(best_wall).map(|(_, id)| id))
+        (u.id, best.map(|(_, _, _, id)| id))
     }
 
     fn step_weapons(&mut self) {
@@ -13307,16 +13420,21 @@ impl Skirmish {
         {
             let snap_arc = Arc::clone(&self.spatial_snap);
             let grid_arc = Arc::clone(&self.spatial);
+            let classes_arc = Arc::clone(&self.target_priority_classes);
             pool.par_map_ordered_arc(
                 Arc::new(armed_snaps),
                 Arc::new(move |_: usize, &sidx: &usize| {
-                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, alliances.as_ref())
+                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, alliances.as_ref(), &classes_arc)
                 }),
             )
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
-            armed_snaps.iter().map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, alliances.as_ref())).collect()
+            let classes = &self.target_priority_classes;
+            armed_snaps
+                .iter()
+                .map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, alliances.as_ref(), classes))
+                .collect()
         };
 
         let mut target_map: BTreeMap<UnitId, UnitId> = BTreeMap::new();
@@ -15446,6 +15564,8 @@ pub(crate) mod synthetic {
             name: id.into(),
             role,
             tier: 1,
+            type_idx: u32::MAX,
+            target_priority_list: u32::MAX,
             domain,
             strategic_icon: default_strategic_icon(role, 1).into(),
             upgrades_to: None,
@@ -15479,6 +15599,7 @@ pub(crate) mod synthetic {
                     slave_arc_mrad: 0,
                     heading_center_mrad: 0,
                     heading_range_mrad: 0,
+                    target_priorities: Vec::new(),
                     rof_milli: 1000,
                     naval_only: false,
                     sub_only: false,
@@ -16437,6 +16558,164 @@ pub(crate) mod tests {
         let u = w.unit(jet).unwrap();
         assert!(!u.moving && u.pos.x == pos.0 && u.pos.y == pos.1, "held winged air stays put");
         assert_eq!(u.heading_mrad, pinned, "held heading stays pinned");
+    }
+
+    #[test]
+    fn acquisition_prefers_priority_class_over_distance() {
+        let mut w = wall_world();
+        // Shooter prefers TECH3 MOBILE, then TECH1 MOBILE, then anything.
+        let mut gun = ty("GUN", Role::Mobile, 500, 0, 25, 30);
+        gun.weapons[0].target_priorities =
+            ["TECH3 MOBILE", "TECH1 MOBILE", "ALLUNITS"].iter().map(|s| CatExpr::parse_fa(s)).collect();
+        let gun2 = ty("GUN2", Role::Mobile, 500, 0, 25, 30);
+        let mut t1 = ty("T1", Role::Mobile, 500, 0, 0, 0);
+        t1.ext.categories = vec!["TECH1".into(), "MOBILE".into()];
+        let mut t3 = ty("T3", Role::Mobile, 500, 0, 0, 0);
+        t3.ext.categories = vec!["TECH3".into(), "MOBILE".into()];
+        w.catalog.types.insert("GUN".into(), gun);
+        w.catalog.types.insert("GUN2".into(), gun2);
+        w.catalog.types.insert("T1".into(), t1);
+        w.catalog.types.insert("T3".into(), t3);
+        w.rebuild_target_priority_tables();
+        let gpos = (100 * SCALE, 150 * SCALE);
+        let gun = w.spawn_unit(0, "GUN", gpos).unwrap();
+        let gun2 = w.spawn_unit(0, "GUN2", (102 * SCALE, 150 * SCALE)).unwrap();
+        let near = w.spawn_unit(1, "T1", (100 * SCALE, 140 * SCALE)).unwrap();
+        let far = w.spawn_unit(1, "T3", (100 * SCALE, 125 * SCALE)).unwrap();
+        w.run(15);
+        assert_eq!(w.unit(gun).unwrap().last_shot.map(|(t, _)| t), Some(far), "priority class beats distance");
+        assert_eq!(w.unit(gun2).unwrap().last_shot.map(|(t, _)| t), Some(near), "list-less shooter takes the nearest");
+    }
+
+    #[test]
+    fn acquisition_priorities_are_deterministic_across_thread_counts() {
+        let run_with = |threads: usize| {
+            let mut w = wall_world();
+            let mut gun = ty("GUN", Role::Mobile, 500, 0, 25, 30);
+            gun.weapons[0].target_priorities =
+                ["TECH3 MOBILE", "ALLUNITS"].iter().map(|s| CatExpr::parse_fa(s)).collect();
+            let mut t1 = ty("T1", Role::Mobile, 500, 0, 0, 0);
+            t1.ext.categories = vec!["TECH1".into(), "MOBILE".into()];
+            let mut t3 = ty("T3", Role::Mobile, 500, 0, 0, 0);
+            t3.ext.categories = vec!["TECH3".into(), "MOBILE".into()];
+            w.catalog.types.insert("GUN".into(), gun);
+            w.catalog.types.insert("T1".into(), t1);
+            w.catalog.types.insert("T3".into(), t3);
+            w.rebuild_target_priority_tables();
+            // 130 armed units: the parallel acquisition path (threshold 128).
+            for i in 0..130 {
+                w.spawn_unit(0, "GUN", ((20 + i % 20) * SCALE, (40 + i / 20) * SCALE)).unwrap();
+            }
+            w.spawn_unit(1, "T1", (25 * SCALE, 60 * SCALE)).unwrap();
+            w.spawn_unit(1, "T3", (30 * SCALE, 62 * SCALE)).unwrap();
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            w.run(20);
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+    }
+
+    /// SEB-11 on FA data: a T1 tank's list ranks MOBILE above STRUCTURE DEFENSE, so it
+    /// shoots a far tank while a near point defense stands untouched.
+    #[test]
+    fn fa_target_priorities_prefer_mobiles_over_defenses() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (236 * SCALE, 20 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 12).unwrap();
+        // Parsed: the list and the precomputed classes.
+        let list = w.catalog.get("UEL0101").unwrap().target_priority_list;
+        assert_ne!(list, u32::MAX);
+        assert_eq!(w.catalog.target_priority_lists[list as usize].len(), 5);
+        let class = |id: &str| {
+            let t = w.catalog.get(id).unwrap().type_idx as usize;
+            w.catalog.target_priority_classes[list as usize][t]
+        };
+        assert_eq!(class("UEL0101"), 1, "MOBILE is class 1");
+        assert_eq!(class("UEB2101"), 2, "STRUCTURE DEFENSE is class 2");
+        // Live: near PD at 12 m off to the side, far tank at 18 m; the tank takes the hits.
+        let shooter = w.spawn_unit(0, "UEL0101", (100 * SCALE, 150 * SCALE)).unwrap();
+        let pd = w.spawn_unit(1, "UEB2101", (112 * SCALE, 150 * SCALE)).unwrap();
+        let tank = w.spawn_unit(1, "UEL0101", (100 * SCALE, 132 * SCALE)).unwrap();
+        w.units.get_mut(&pd).unwrap().fire_state = FireState::HoldFire;
+        w.units.get_mut(&tank).unwrap().fire_state = FireState::HoldFire;
+        let (pd_hp, tank_hp) = (w.unit(pd).unwrap().hp, w.unit(tank).unwrap().hp);
+        w.run(40);
+        assert!(w.shots_fired() > 0, "shooter fires");
+        assert_eq!(w.unit(shooter).unwrap().last_shot.map(|(t, _)| t), Some(tank));
+        assert!(w.unit(tank).unwrap().hp < tank_hp, "far tank damaged");
+        assert_eq!(w.unit(pd).unwrap().hp, pd_hp, "near PD untouched");
+    }
+
+    #[test]
+    fn attack_move_stops_turns_and_resumes_with_a_slaved_weapon() {
+        // Stop-and-shoot with SEB-5 facing: the gun halts in range, turns onto the target
+        // across its hull (it could never fire on the march heading), kills it, and moves on.
+        let mut w = wall_world();
+        let mut g = ty("GUN", Role::Mobile, 500, 6, 25, 26);
+        g.weapons[0].slave_to_body = true;
+        g.weapons[0].slave_arc_mrad = 87;
+        w.catalog.types.insert("GUN".into(), g);
+        let gun = w.spawn_unit(0, "GUN", (60 * SCALE, 60 * SCALE)).unwrap();
+        let foe = w.spawn_unit(1, "BT", (130 * SCALE, 75 * SCALE)).unwrap();
+        w.units.get_mut(&foe).unwrap().fire_state = FireState::HoldFire;
+        w.issue(0, Command::AttackMove { units: vec![gun], x: 200 * SCALE, y: 60 * SCALE, queue: false });
+        w.run(600);
+        assert!(w.shots_fired() > 0, "stopped and fired across the hull");
+        assert!(w.unit(foe).is_none(), "killed the blocker");
+        let u = w.unit(gun).unwrap();
+        assert!(u.orders.is_empty(), "attack-move completes");
+        let d = dist_sq((u.pos.x, u.pos.y), (200 * SCALE, 60 * SCALE));
+        assert!(d < (10 * SCALE as i128) * (10 * SCALE as i128), "resumed to the goal");
+    }
+
+    #[test]
+    fn circling_uses_its_blueprint_turn_multiplier() {
+        // Same saturated ~110° steering error: mult 3 turns 3× the base rate per tick.
+        for (mult, want) in [(1000, 52), (3000, 156)] {
+            let mut w = wall_world();
+            let mut g = ty("SHIP", Role::Mobile, 500, 12, 25, 22);
+            g.domain = NavDomain::Air;
+            g.elevation = 15 * SCALE;
+            g.motion = MotionSpec::default_for(NavDomain::Air, g.speed_per_tick, false);
+            g.motion.circling_air = true;
+            g.motion.turn_rate_mrad = 52;
+            g.motion.circling_turn_mult_milli = mult;
+            w.catalog.types.insert("SHIP".into(), g);
+            let ship = w.spawn_unit(0, "SHIP", (100 * SCALE, 150 * SCALE)).unwrap();
+            let foe = w.spawn_unit(1, "BT", (100 * SCALE, 130 * SCALE)).unwrap();
+            w.units.get_mut(&foe).unwrap().fire_state = FireState::HoldFire;
+            {
+                let u = w.units.get_mut(&ship).unwrap();
+                u.heading_mrad = 0;
+                u.heading_init = true;
+            }
+            w.issue(0, Command::Attack { units: vec![ship], target: foe, queue: false });
+            w.run(1);
+            let h = w.unit(ship).unwrap().heading_mrad;
+            assert_eq!(h.abs(), want, "mult {mult} turns {want} mrad in one tick");
+        }
+        // FA data: gunships carry CirclingTurnMult 3.
+        let root = blueprint::parse_blueprint(
+            "UnitBlueprint { Categories = {'AEON','MOBILE','AIR'}, Physics = { MaxSpeed = 8, MotionType = 'RULEUMT_Air' }, Air = { MaxAirspeed = 8, MinAirspeed = 3, CirclingTurnMult = 3 }, Weapon = { { Label = 'Gun', Damage = 10, MaxRadius = 20, RateOfFire = 1, FireTargetLayerCapsTable = { Land = 'Land' } } } }",
+        )
+        .unwrap();
+        let t = UnitType::from_blueprint("T", Role::Mobile, &root);
+        assert!(t.motion.circling_air);
+        assert_eq!(t.motion.circling_turn_mult_milli, 3000);
     }
 
     #[test]

@@ -1625,6 +1625,7 @@ mod tests {
             slave_arc_mrad: 0,
             heading_center_mrad: 0,
             heading_range_mrad: 0,
+            target_priorities: Vec::new(),
             rof_milli: 1000,
             naval_only: false,
             sub_only: false,
