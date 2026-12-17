@@ -570,8 +570,9 @@ pub struct RunReport {
     pub after_load: MemSample,
     pub settings: String,
     pub stutter_ms: f64,
-    /// 1-minute load average at the start and the end, and the core count.
-    pub load: (f64, f64, usize),
+    /// 1-minute load average at the start and the end (`None` where the OS has none),
+    /// and the core count.
+    pub load: (Option<f64>, Option<f64>, usize),
     /// Pacing of the frames the machine did not hold up (see [`contended`]).
     pub uncontended: Pacing,
     pub contended_frames: usize,
@@ -610,12 +611,23 @@ fn rq_wait_ns() -> (u64, u64) {
 }
 
 /// The 1-minute load average and the core count (machine load during a run).
-fn load_avg() -> (f64, usize) {
+/// `None` where the OS has no load average (SEB-116: Windows) or it cannot be read —
+/// never a 0 that reads as an idle machine.
+fn load_avg() -> (Option<f64>, usize) {
     let la = std::fs::read_to_string("/proc/loadavg")
         .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
-        .unwrap_or(0.0);
+        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()));
     (la, std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+}
+
+/// A load average for the text report (`n/a` where the OS has none).
+fn fmt_load_avg(v: Option<f64>) -> String {
+    v.map_or_else(|| "n/a".to_string(), |x| format!("{x:.1}"))
+}
+
+/// A load average for the JSON report (`null` where the OS has none).
+fn json_load_avg(v: Option<f64>) -> String {
+    v.map_or_else(|| "null".to_string(), |x| format!("{x:.2}"))
 }
 
 fn rss_kb() -> u64 {
@@ -1429,8 +1441,12 @@ impl RunReport {
         );
         println!("  settings: {}", self.settings);
         println!(
-            "  machine load: 1-min load average {:.1} at start, {:.1} at end, {} cores; {} of {} frames waited for a core (run queue >= 2 ms main / >= 10 ms all threads)",
-            self.load.0, self.load.1, self.load.2, self.contended_frames, self.pacing.frames
+            "  machine load: 1-min load average {} at start, {} at end, {} cores; {} of {} frames waited for a core (run queue >= 2 ms main / >= 10 ms all threads)",
+            fmt_load_avg(self.load.0),
+            fmt_load_avg(self.load.1),
+            self.load.2,
+            self.contended_frames,
+            self.pacing.frames
         );
         println!(
             "  played {:.0} game s in {:.0} wall s (tick {}, peak {} units{}), {} frames",
@@ -1568,7 +1584,7 @@ impl RunReport {
             _ => (0, 0, 0, 0, 0, 0),
         };
         format!(
-            "{{\"label\":\"{}\",\"map\":\"{}\",\"scenario\":\"{}\",\"adapter\":\"{}\",\"size\":[{},{}],\"settings\":\"{}\",\"load_to_first_frame_ms\":{:.1},\"first_frame_ms\":{:.1},\"load_stages\":[{}],\"game_s\":{:.1},\"wall_s\":{:.1},\"end_tick\":{},\"peak_units\":{},\"ended\":{},\"frames\":{},\"warmup\":{},\"pacing\":{},\"by_tag\":{{{}}},\"stutters\":{},\"rss_kb\":[{},{},{}],\"gpu_bytes\":[{},{},{}],\"after_load_rss_kb\":{},\"after_load_gpu_bytes\":{},\"window\":[{}],\"gpu_errors\":{},\"load_avg\":[{:.2},{:.2}],\"cores\":{},\"contended_frames\":{},\"contended_stutters\":{},\"uncontended\":{},\"big_units\":{},\"big\":{},\"big_uncontended\":{}}}",
+            "{{\"label\":\"{}\",\"map\":\"{}\",\"scenario\":\"{}\",\"adapter\":\"{}\",\"size\":[{},{}],\"settings\":\"{}\",\"load_to_first_frame_ms\":{:.1},\"first_frame_ms\":{:.1},\"load_stages\":[{}],\"game_s\":{:.1},\"wall_s\":{:.1},\"end_tick\":{},\"peak_units\":{},\"ended\":{},\"frames\":{},\"warmup\":{},\"pacing\":{},\"by_tag\":{{{}}},\"stutters\":{},\"rss_kb\":[{},{},{}],\"gpu_bytes\":[{},{},{}],\"after_load_rss_kb\":{},\"after_load_gpu_bytes\":{},\"window\":[{}],\"gpu_errors\":{},\"load_avg\":[{},{}],\"cores\":{},\"contended_frames\":{},\"contended_stutters\":{},\"uncontended\":{},\"big_units\":{},\"big\":{},\"big_uncontended\":{}}}",
             self.label.replace('"', "'"),
             self.map,
             self.scenario,
@@ -1599,8 +1615,8 @@ impl RunReport {
             self.after_load.gpu_bytes,
             win.join(","),
             self.gpu_errors.len(),
-            self.load.0,
-            self.load.1,
+            json_load_avg(self.load.0),
+            json_load_avg(self.load.1),
             self.load.2,
             self.contended_frames,
             self.contended_stutters,
@@ -2146,5 +2162,22 @@ mod tests {
         assert!(r.frames.iter().any(|f| f.tags & tag::SELECT != 0));
         // The suspend gap does not burst the sim: at most 8 steps in one frame (SimClock cap).
         assert!(r.frames.iter().all(|f| f.steps <= 8));
+    }
+
+    /// SEB-116: no `/proc/loadavg` means no load average (never a 0.0 that reads as an
+    /// idle machine); the text report says `n/a`, the JSON report `null`.
+    #[test]
+    fn load_average_is_absent_where_the_os_has_none() {
+        let (la, cores) = load_avg();
+        assert!(cores >= 1);
+        if cfg!(target_os = "linux") {
+            assert!(la.is_some(), "Linux always has /proc/loadavg");
+        } else {
+            assert!(la.is_none(), "/proc/loadavg does not exist here");
+        }
+        assert_eq!(fmt_load_avg(Some(2.25)), "2.2");
+        assert_eq!(fmt_load_avg(None), "n/a");
+        assert_eq!(json_load_avg(Some(2.25)), "2.25");
+        assert_eq!(json_load_avg(None), "null");
     }
 }

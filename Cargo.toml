@@ -45,6 +45,20 @@ needless_range_loop = "allow"
 embed-resource = "3"
 
 # SEB-119: `proc_stats` samples RSS / threads / fds through libproc on macOS
-# (`proc_pidinfo`, `getrusage`); other platforms use /proc or nothing.
+# (`proc_pidinfo`, `getrusage`); Linux reads /proc, Windows the process API below.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+
+# SEB-116: `proc_stats` samples the working set, peak working set, thread count and
+# handle count through the Windows API. Same windows-sys minor winit 0.30 uses, so
+# this adds features to an already-locked crate, not a new one.
+[target.'cfg(windows)'.dependencies]
+windows-sys = {
+    version = "0.52",
+    features = [
+        "Win32_Foundation",
+        "Win32_System_Diagnostics_ToolHelp",
+        "Win32_System_ProcessStatus",
+        "Win32_System_Threading",
+    ],
+}
