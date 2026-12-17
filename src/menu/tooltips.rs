@@ -331,6 +331,8 @@ impl MenuState {
                 FriendAct::Decline(_) | FriendAct::DeclineParty(_) => plain(DECLINE),
                 FriendAct::Cancel(_) => plain(("tt.cancel", "Cancel the request")),
                 FriendAct::LeaveParty => plain(LEAVE),
+                FriendAct::QueueParty => plain(("tt.party_queue", "Queue this party for 2v2")),
+                FriendAct::UnqueueParty => plain(("tt.party_unqueue", "Leave the 2v2 queue (the party stays)")),
                 FriendAct::JoinParty(_) | FriendAct::JoinGame(_) => plain(JOIN),
                 FriendAct::Dismiss(_) => plain(("tt.dismiss", "Dismiss this notice")),
                 #[allow(unreachable_patterns)]

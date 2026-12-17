@@ -5,10 +5,14 @@
 //! signed in the menu keeps the player's presence up to date (menu / lobby / playing /
 //! watching), on every screen.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use super::*;
-use crate::rendezvous::{NOT_OPTED_IN, Presence, SocialClient, SocialReq, SocialState};
+use crate::rendezvous::{
+    MatchAssignment, NOT_OPTED_IN, Presence, QueueMode, QueueSession, SocialClient, SocialReq, SocialState,
+};
 
 const ROW_H: f32 = 30.0;
 const BTN_W: f32 = 82.0;
@@ -31,6 +35,9 @@ pub(super) enum FriendAct {
     LeaveParty,
     JoinParty(usize),
     DeclineParty(usize),
+    /// SEB-63: the party leader queues / unqueues the party of two for 2v2.
+    QueueParty,
+    UnqueueParty,
     JoinGame(usize),
     Dismiss(usize),
 }
@@ -52,6 +59,78 @@ pub(super) struct FriendsPage {
     pending: Vec<(u32, String)>,
     /// Tests: the key to sign in with (instead of this install's key file).
     pub(super) key_override: Option<u64>,
+    /// SEB-63: this client's stream in the party's 2v2 queue (worker-owned; opened
+    /// when the pushed state shows the party queued, like the CLI member in
+    /// `social::join_party_queue`).
+    party_queue: Option<PartyQueueWorker>,
+    /// Party id the worker must not (re)join: its stream failed or matched, until
+    /// the party unqueues (a new queue clears it).
+    party_queue_hold: Option<u64>,
+    /// A terminal worker event is expected (we unqueued / left): swallow it silently.
+    party_queue_silent: bool,
+}
+
+/// Events from a party-queue worker thread (it owns the [`QueueSession`]: joining
+/// and waiting block, so they never run on the UI thread).
+enum PartyQueueEvent {
+    /// The queue stream is open; the party holds its queue spot.
+    Joined,
+    /// The matchmaker assigned a match (the worker already left the stream: ranked
+    /// matches still play from the CLI).
+    Matched(MatchAssignment),
+    /// Joining or waiting failed.
+    Error(String),
+}
+
+struct PartyQueueWorker {
+    /// The queued party's id (a new party means a new stream).
+    party: u64,
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<PartyQueueEvent>,
+}
+
+/// Opens this member's stream in the party's 2v2 queue and waits for the match
+/// (the CLI's [`QueueSession::join_party`] + `wait_matched`, on a worker thread).
+fn party_queue_worker(
+    rendezvous: String,
+    name: String,
+    key: u64,
+    party: u64,
+    cancel: Arc<AtomicBool>,
+    tx: mpsc::Sender<PartyQueueEvent>,
+) {
+    let mut q = match QueueSession::join_party(&rendezvous, QueueMode::TwoVsTwo, &name, key, None, party) {
+        Ok((q, _)) => q,
+        Err(e) => {
+            let _ = tx.send(PartyQueueEvent::Error(e));
+            return;
+        }
+    };
+    if cancel.load(Ordering::Relaxed) {
+        q.leave();
+        return;
+    }
+    let _ = tx.send(PartyQueueEvent::Joined);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            q.leave();
+            return;
+        }
+        // Short slices: `wait_matched` has no cancel handle, so a local cancel lands
+        // within one slice. Only its own timeout continues; anything else ends the worker.
+        match q.wait_matched(Duration::from_millis(500), &mut |_| {}) {
+            Ok(a) => {
+                let _ = tx.send(PartyQueueEvent::Matched(a));
+                q.leave();
+                return;
+            }
+            Err(e) if e.starts_with("timed out waiting for ") => {}
+            Err(e) => {
+                let _ = tx.send(PartyQueueEvent::Error(e));
+                return;
+            }
+        }
+    }
 }
 
 impl FriendsPage {
@@ -66,6 +145,9 @@ impl FriendsPage {
             shown: None,
             pending: Vec::new(),
             key_override: None,
+            party_queue: None,
+            party_queue_hold: None,
+            party_queue_silent: false,
         }
     }
 
@@ -101,6 +183,35 @@ impl FriendsPage {
         self.shown = None;
         self.pending.clear();
         self.sent_presence = None;
+        self.stop_party_queue();
+        self.party_queue_hold = None;
+        self.party_queue_silent = false;
+    }
+
+    /// Whether this client currently holds a stream in the party's queue.
+    pub(super) fn party_queue_open(&self) -> bool {
+        self.party_queue.is_some()
+    }
+
+    /// Starts the queue worker for `party` (the pushed state shows it queued).
+    fn start_party_queue(&mut self, rendezvous: &str, name: &str, key: u64, party: u64) {
+        if self.party_queue.is_some() {
+            return;
+        }
+        let (rv, name) = (rendezvous.to_string(), name.to_string());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let c = cancel.clone();
+        std::thread::spawn(move || party_queue_worker(rv, name, key, party, c, tx));
+        self.party_queue = Some(PartyQueueWorker { party, cancel, rx });
+        self.party_queue_silent = false;
+    }
+
+    /// Drops the queue worker; its thread leaves the stream within one slice.
+    fn stop_party_queue(&mut self) {
+        if let Some(w) = self.party_queue.take() {
+            w.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Sends `req`; `ok` is the status line once the server confirmed it.
@@ -174,6 +285,90 @@ impl FriendsPage {
             self.disconnect();
             dirty = true;
         }
+        // SEB-63: every member holds its own stream while the pushed state shows the
+        // party queued (the CLI member in `social::join_party_queue` does the same).
+        if self.client.is_some() {
+            let queued_id =
+                self.shown.as_ref().and_then(|s| s.party.as_ref()).filter(|p| p.queue.is_some()).map(|p| p.id);
+            let worker_party = self.party_queue.as_ref().map(|w| w.party);
+            match (queued_id, worker_party) {
+                (Some(id), None) if self.party_queue_hold != Some(id) => {
+                    let (rv, name) =
+                        self.client.as_ref().map(|c| (c.rendezvous.clone(), c.name.clone())).expect("signed in");
+                    let key = match self.key_override {
+                        Some(k) => Ok(k),
+                        None => crate::ranked::client_key(),
+                    };
+                    match key {
+                        Ok(key) => {
+                            self.start_party_queue(&rv, &name, key, id);
+                            dirty = true;
+                        }
+                        Err(e) => {
+                            status = Some((e, true));
+                            self.party_queue_hold = Some(id);
+                            dirty = true;
+                        }
+                    }
+                }
+                (Some(id), Some(w)) if w != id => {
+                    // A new party queued while an old stream lingers: replace it next poll.
+                    self.stop_party_queue();
+                    dirty = true;
+                }
+                (None, Some(_)) => {
+                    // Unqueued, left, or disbanded: leave silently.
+                    self.stop_party_queue();
+                    self.party_queue_hold = None;
+                    self.party_queue_silent = false;
+                    dirty = true;
+                }
+                (None, None) => {
+                    self.party_queue_hold = None;
+                    self.party_queue_silent = false;
+                }
+                _ => {}
+            }
+            // Worker events (at most one per poll; a worker sends at most two per stream).
+            let ev = self.party_queue.as_ref().and_then(|w| w.rx.try_recv().ok());
+            match ev {
+                Some(PartyQueueEvent::Joined) => {
+                    status = Some(("Joined the 2v2 queue as a party (waiting for a match)".into(), false));
+                    dirty = true;
+                }
+                Some(PartyQueueEvent::Matched(a)) => {
+                    self.party_queue = None;
+                    // The server unqueues the party now that our stream ended; hold rejoining
+                    // until that push arrives (a new queue clears the hold).
+                    if let Some(id) = self.shown.as_ref().and_then(|s| s.party.as_ref()).map(|p| p.id) {
+                        self.party_queue_hold = Some(id);
+                    }
+                    status = Some((
+                        format!(
+                            "Match found on {} as army {} - the menu cannot play ranked matches yet, so the queue spot was released",
+                            a.map_id, a.army
+                        ),
+                        false,
+                    ));
+                    dirty = true;
+                }
+                Some(PartyQueueEvent::Error(e)) => {
+                    self.party_queue = None;
+                    if let Some(id) = self.shown.as_ref().and_then(|s| s.party.as_ref()).map(|p| p.id) {
+                        self.party_queue_hold = Some(id);
+                    }
+                    let silent = self.party_queue_silent
+                        || self.shown.as_ref().and_then(|s| s.party.as_ref()).is_none_or(|p| p.queue.is_none());
+                    if silent {
+                        self.party_queue_silent = false;
+                    } else {
+                        status = Some((e, true));
+                    }
+                    dirty = true;
+                }
+                None => {}
+            }
+        }
         (dirty, status)
     }
 }
@@ -238,6 +433,7 @@ fn button_label(id: &str) -> String {
         "CANCEL" => "ui.friends.cancel",
         "LEAVE" => "ui.friends.leave",
         "JOIN" => "ui.friends.join",
+        "QUEUE 2V2" => "ui.friends.queue",
         "DISMISS" => "ui.friends.dismiss",
         _ => return id.to_string(),
     };
@@ -319,13 +515,27 @@ pub(super) fn friends_layout(w: f32, h: f32, s: Option<&SocialState>, hosting: b
         })
         .collect();
     let members = s.party.as_ref().map_or(0, |p| p.members.len());
+    let am_leader = s.party.as_ref().is_some_and(|p| p.leader.eq_ignore_ascii_case(&s.name));
+    let queued = s.party.as_ref().is_some_and(|p| p.queue.is_some());
     let party_rows = rows_in(party, members + s.party_invites.len())
         .into_iter()
         .enumerate()
         .map(|(i, r)| {
             let me = s.party.as_ref().and_then(|p| p.members.get(i)).is_some_and(|m| m.eq_ignore_ascii_case(&s.name));
             if i < members {
-                row(r, if me { &[(FriendAct::LeaveParty, "LEAVE")] } else { &[] })
+                // SEB-63: with a party of two, the leader's own row queues and unqueues.
+                let queue = if me && am_leader && members == 2 && !queued {
+                    Some((FriendAct::QueueParty, "QUEUE 2V2"))
+                } else if me && am_leader && members == 2 && queued {
+                    Some((FriendAct::UnqueueParty, "CANCEL"))
+                } else {
+                    None
+                };
+                match (me, queue) {
+                    (true, Some(q)) => row(r, &[q, (FriendAct::LeaveParty, "LEAVE")]),
+                    (true, None) => row(r, &[(FriendAct::LeaveParty, "LEAVE")]),
+                    (false, _) => row(r, &[]),
+                }
             } else {
                 let k = i - members;
                 row(r, &[(FriendAct::JoinParty(k), "JOIN"), (FriendAct::DeclineParty(k), "DECLINE")])
@@ -376,7 +586,10 @@ impl MenuState {
 
     /// What the player is doing in the menu (lobby while a lobby session exists).
     pub(super) fn menu_presence(&self) -> Presence {
-        if self.screen == ScreenId::MpLobby || !matches!(self.mp_session, MpSession::None) {
+        // SEB-63: holding a stream in the party's queue reads as "in queue", like the CLI.
+        if self.friends.party_queue_open() {
+            Presence::Queue
+        } else if self.screen == ScreenId::MpLobby || !matches!(self.mp_session, MpSession::None) {
             Presence::Lobby
         } else {
             Presence::Menu
@@ -488,7 +701,29 @@ impl MenuState {
                 Some(n) => self.friends.send(SocialReq::RemoveFriend(n.clone()), format!("Request to {n} cancelled")),
                 None => return,
             },
-            FriendAct::LeaveParty => self.friends.send(SocialReq::PartyLeave, "Left the party"),
+            FriendAct::LeaveParty => {
+                // Leaving unqueues the party too: the worker's terminal event is expected.
+                self.friends.party_queue_silent = true;
+                self.friends.send(SocialReq::PartyLeave, "Left the party")
+            }
+            FriendAct::QueueParty => {
+                let queueable = s.party.as_ref().is_some_and(|p| {
+                    p.queue.is_none() && p.members.len() == 2 && p.leader.eq_ignore_ascii_case(&s.name)
+                });
+                if !queueable {
+                    return;
+                }
+                self.friends.send(SocialReq::PartyQueue(QueueMode::TwoVsTwo), "Party queued for 2v2")
+            }
+            FriendAct::UnqueueParty => {
+                let queued =
+                    s.party.as_ref().is_some_and(|p| p.queue.is_some() && p.leader.eq_ignore_ascii_case(&s.name));
+                if !queued {
+                    return;
+                }
+                self.friends.party_queue_silent = true;
+                self.friends.send(SocialReq::PartyUnqueue, "Party queue cancelled")
+            }
             FriendAct::JoinParty(i) => match s.party_invites.get(i) {
                 Some(n) => self.friends.send(SocialReq::PartyAccept(n.clone()), format!("Joined {n}'s party")),
                 None => return,
@@ -742,6 +977,37 @@ mod tests {
         st.click(1280.0, 800.0, x, y);
     }
 
+    fn poll2_until(
+        ash: &mut MenuState,
+        birch: &mut MenuState,
+        what: &str,
+        pred: impl Fn(&MenuState, &MenuState) -> bool,
+    ) {
+        let t0 = Instant::now();
+        while !pred(ash, birch) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(15),
+                "timed out waiting for {what} (ash: {}, birch: {})",
+                ash.status,
+                birch.status
+            );
+            for st in [&mut *ash, &mut *birch] {
+                let p = st.menu_presence();
+                st.poll_friends(p);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn to_friends(st: &mut MenuState) {
+        st.navigate(ScreenId::Multiplayer);
+        let ws = st.widgets(1280.0, 800.0);
+        let (r, _) = ws.iter().find(|(_, a)| *a == Action::Go(ScreenId::Friends)).expect("friends hub entry");
+        let (x, y) = r.center();
+        st.click(1280.0, 800.0, x, y);
+        assert_eq!(st.screen, ScreenId::Friends);
+    }
+
     /// The menu page signs in (opt-in), accepts a friend request, shows presence, joins a
     /// friend's party and follows a game invite into the friend's lobby without a code; the
     /// friend then sees the menu player "in lobby".
@@ -837,6 +1103,110 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// SEB-63: two menu clients befriend, form a party of two on the FRIENDS page and
+    /// queue it for 2v2 from there: the leader's row offers QUEUE 2V2 / CANCEL, both
+    /// members see QUEUED 2V2, both hold a queue stream (the server sees two queued)
+    /// and read as "in queue", and the leader's cancel unqueues both silently.
+    #[test]
+    fn friends_page_queues_and_cancels_a_party_of_two() {
+        use crate::rendezvous::QueueMode;
+        let (srv, dir) = test_server("menu_party_queue", |_| {});
+        let rv = srv.local_addr().to_string();
+        let mut ash = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        let mut birch = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        for (st, name, key) in [(&mut ash, "Ash", 1), (&mut birch, "Birch", 2)] {
+            st.settings.player_name = name.into();
+            st.settings.rendezvous_server = rv.clone();
+            st.friends.key_override = Some(key);
+            to_friends(st);
+            click(st, FriendAct::Connect);
+        }
+        poll2_until(&mut ash, &mut birch, "the opt-in refusals", |a, b| a.friends.need_opt_in && b.friends.need_opt_in);
+        click(&mut ash, FriendAct::Connect);
+        click(&mut birch, FriendAct::Connect);
+        poll2_until(&mut ash, &mut birch, "sign-in", |a, b| {
+            a.friends.online() && b.friends.online() && a.friends.shown.is_some() && b.friends.shown.is_some()
+        });
+
+        // Befriend through the page: Ash adds, Birch accepts.
+        ash.friends.add_name = "Birch".into();
+        click(&mut ash, FriendAct::Add);
+        poll2_until(&mut ash, &mut birch, "the request", |_, b| {
+            b.friends.shown.as_ref().is_some_and(|s| s.incoming == ["Ash"])
+        });
+        click(&mut birch, FriendAct::Accept(0));
+        poll2_until(&mut ash, &mut birch, "the friendship", |a, b| {
+            a.friends.shown.as_ref().is_some_and(|s| s.is_friend("Birch"))
+                && b.friends.shown.as_ref().is_some_and(|s| s.is_friend("Ash"))
+        });
+
+        // Party of two: Ash invites from the friend row, Birch joins.
+        click(&mut ash, FriendAct::Party(0));
+        poll2_until(&mut ash, &mut birch, "the party invite", |_, b| {
+            b.friends.shown.as_ref().is_some_and(|s| !s.party_invites.is_empty())
+        });
+        click(&mut birch, FriendAct::JoinParty(0));
+        poll2_until(&mut ash, &mut birch, "the party", |a, b| {
+            let sorted = |s: &MenuState| {
+                s.friends.shown.as_ref().and_then(|s| s.party.clone()).map(|mut p| {
+                    p.members.sort();
+                    (p.leader, p.members)
+                })
+            };
+            sorted(a).is_some_and(|(l, m)| l == "Ash" && m == ["Ash", "Birch"]) && sorted(a) == sorted(b)
+        });
+
+        // Only the leader can queue; the member only sees the state.
+        let queued_mode = |s: &MenuState| s.friends.shown.as_ref().and_then(|s| s.party.as_ref()?.queue);
+        assert!(queued_mode(&ash).is_none() && queued_mode(&birch).is_none());
+        let has =
+            |st: &MenuState, act: FriendAct| st.widgets(1280.0, 800.0).iter().any(|(_, a)| *a == Action::Friends(act));
+        assert!(has(&ash, FriendAct::QueueParty), "the leader offers QUEUE 2V2");
+        assert!(!has(&ash, FriendAct::UnqueueParty));
+        assert!(!has(&birch, FriendAct::QueueParty), "the member cannot queue");
+        assert!(!has(&birch, FriendAct::UnqueueParty));
+
+        // Queue: both see QUEUED 2V2, both hold a stream, both read as "in queue".
+        click(&mut ash, FriendAct::QueueParty);
+        poll2_until(&mut ash, &mut birch, "both queued", |a, b| {
+            queued_mode(a) == Some(QueueMode::TwoVsTwo) && queued_mode(b) == Some(QueueMode::TwoVsTwo)
+        });
+        assert!(has(&ash, FriendAct::UnqueueParty), "the leader offers CANCEL");
+        assert!(!has(&ash, FriendAct::QueueParty));
+        poll2_until(&mut ash, &mut birch, "both streams", |a, b| {
+            a.friends.party_queue_open() && b.friends.party_queue_open() && srv.queued(QueueMode::TwoVsTwo) == 2
+        });
+        poll2_until(&mut ash, &mut birch, "queue presence", |a, b| {
+            a.friends.shown.as_ref().is_some_and(|s| s.friend("Birch").is_some_and(|f| f.presence == Presence::Queue))
+                && b.friends
+                    .shown
+                    .as_ref()
+                    .is_some_and(|s| s.friend("Ash").is_some_and(|f| f.presence == Presence::Queue))
+        });
+
+        // Cancel: both see the plain party again, the streams are gone, silently.
+        click(&mut ash, FriendAct::UnqueueParty);
+        poll2_until(&mut ash, &mut birch, "both unqueued", |a, b| {
+            queued_mode(a).is_none()
+                && queued_mode(b).is_none()
+                && !a.friends.party_queue_open()
+                && !b.friends.party_queue_open()
+                && srv.queued(QueueMode::TwoVsTwo) == 0
+        });
+        assert_eq!(ash.status, "Party queue cancelled");
+        assert!(!ash.status_err, "{}", ash.status);
+        assert!(has(&ash, FriendAct::QueueParty), "the leader can queue again");
+        poll2_until(&mut ash, &mut birch, "menu presence", |a, b| {
+            a.friends.shown.as_ref().is_some_and(|s| s.friend("Birch").is_some_and(|f| f.presence == Presence::Menu))
+                && b.friends
+                    .shown
+                    .as_ref()
+                    .is_some_and(|s| s.friend("Ash").is_some_and(|f| f.presence == Presence::Menu))
+        });
+        drop((ash, birch, srv));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Layout: every row and button stays inside its panel at common window sizes; buttons
     /// depend on presence and on hosting.
     #[test]
@@ -897,10 +1267,33 @@ mod tests {
                 let offline = l.friend_rows[0].buttons.iter().map(|b| b.2).collect::<Vec<_>>();
                 assert_eq!(offline, ["REMOVE"]);
                 assert_eq!(online, if hosting { vec!["PARTY", "INVITE", "REMOVE"] } else { vec!["PARTY", "REMOVE"] });
-                // Only my own party row has LEAVE.
-                assert_eq!(l.party_rows[0].buttons.len(), 1);
+                // SEB-63: the queued leader's own row cancels the queue; the other's has none.
+                let mine: Vec<&str> = l.party_rows[0].buttons.iter().map(|b| b.2).collect();
+                assert_eq!(mine, ["CANCEL", "LEAVE"], "{w}x{h}");
                 assert!(l.party_rows[1].buttons.is_empty());
             }
         }
+        // SEB-63: the queue button only shows for a leader of two while unqueued.
+        let mut unqueued = s.clone();
+        unqueued.party.as_mut().expect("party").queue = None;
+        let l = friends_layout(1280.0, 800.0, Some(&unqueued), false);
+        let mine: Vec<&str> = l.party_rows[0].buttons.iter().map(|b| b.2).collect();
+        assert_eq!(mine, ["QUEUE 2V2", "LEAVE"]);
+        assert!(l.party_rows[1].buttons.is_empty());
+        // As a member (Birch leads) my row only leaves; alone, the leader cannot queue.
+        let mut member = unqueued.clone();
+        let p = member.party.as_mut().expect("party");
+        p.leader = "Birch".into();
+        p.members = vec!["Birch".into(), "Ash".into()];
+        let l = friends_layout(1280.0, 800.0, Some(&member), false);
+        assert!(l.party_rows[0].buttons.is_empty());
+        let mine: Vec<&str> = l.party_rows[1].buttons.iter().map(|b| b.2).collect();
+        assert_eq!(mine, ["LEAVE"]);
+        let mut solo = unqueued;
+        solo.party.as_mut().expect("party").members = vec!["Ash".into()];
+        let l = friends_layout(1280.0, 800.0, Some(&solo), false);
+        assert_eq!(l.party_rows.len(), 2, "one member row plus the invite row");
+        let mine: Vec<&str> = l.party_rows[0].buttons.iter().map(|b| b.2).collect();
+        assert_eq!(mine, ["LEAVE"]);
     }
 }
