@@ -765,6 +765,9 @@ pub enum MatchMenuAction {
     ShareUnits {
         to: crate::skirmish::ArmyId,
     },
+    /// SEB-67: score-table REPORT chip for `army` (networked matches, other humans
+    /// only): starts `/report NAME` in the chat input, like the lobby button.
+    ReportArmy(crate::skirmish::ArmyId),
     ContinueWatching,
     QuitToMenu,
     QuitGame,
@@ -777,6 +780,18 @@ pub struct MatchMenuButton {
     pub action: MatchMenuAction,
     pub active: bool,
     pub disabled: bool,
+}
+
+/// SEB-67: a score-table row gets a REPORT chip when it is another human's army.
+/// Never yourself (spectators have no army, so every row counts for them) and never
+/// AI armies — a report targets a rendezvous account.
+fn score_row_reportable(
+    army: crate::skirmish::ArmyId,
+    human: crate::skirmish::ArmyId,
+    spectate: bool,
+    ai_driven: bool,
+) -> bool {
+    (spectate || army != human) && !ai_driven
 }
 
 #[derive(Debug, Clone)]
@@ -942,6 +957,27 @@ impl MatchMenuLayout {
                         active: *series == s,
                         disabled: false,
                     });
+                }
+                // SEB-67: one REPORT chip per reportable row (the score table is the
+                // player list both mid-match and post-game). Chips are ordinary menu
+                // buttons, so hit-testing, hover and tooltips come for free; narrow
+                // panels skip them rather than overlap the table text.
+                if session.net.is_some() && pw >= 700.0 {
+                    let ty = py + 48.0;
+                    let chip_label = crate::loc::tr("ui.lobby.report", "Report");
+                    for (ri, r) in session.stats.rows(&session.world).iter().take(8).enumerate() {
+                        let ai_driven = session.ais.iter().any(|ai| ai.army == r.army);
+                        if !score_row_reportable(r.army, session.human_army, session.spectate, ai_driven) {
+                            continue;
+                        }
+                        buttons.push(MatchMenuButton {
+                            rect: [px + pw - 18.0 - 96.0, ty + 20.0 + ri as f32 * 22.0 + 1.0, 96.0, 18.0],
+                            label: chip_label.clone(),
+                            action: MatchMenuAction::ReportArmy(r.army),
+                            active: false,
+                            disabled: false,
+                        });
+                    }
                 }
                 let gy = tabs_y + 34.0;
                 let gh = (py + ph - 62.0 - gy).max(90.0);
@@ -5881,6 +5917,7 @@ pub fn match_menu_tooltip(a: &MatchMenuAction) -> Vec<String> {
             ),
             None,
         ),
+        MatchMenuAction::ReportArmy(_) => (tr("tt.report", "Report this player"), None),
         MatchMenuAction::QuitToMenu => (tr("tt.mm.quit_menu", "Leave the match and return to the main menu"), None),
         MatchMenuAction::QuitGame => (tr("tt.mm.quit_game", "Leave the match and close the game"), None),
     };
@@ -7962,6 +7999,26 @@ mod tests {
         let above = (l.orders_panel[0] + 10.0, l.orders_panel[1] - 4.0);
         assert!(!l.over_hud_l(above.0, above.1), "empty area above orders must not swallow clicks");
         assert!(l.over_hud_l(l.orders_panel[0] + 10.0, l.orders_panel[1] + 10.0));
+    }
+
+    /// SEB-67: score-table REPORT chips target other humans only; solo matches show none.
+    #[test]
+    fn score_report_chips_target_other_humans_only() {
+        assert!(score_row_reportable(1, 0, false, false));
+        assert!(!score_row_reportable(0, 0, false, false), "never yourself");
+        assert!(!score_row_reportable(1, 0, false, true), "never AI armies");
+        assert!(score_row_reportable(0, 0, true, false), "spectators may report any human");
+        assert!(!score_row_reportable(0, 0, true, true));
+        assert!(!match_menu_tooltip(&MatchMenuAction::ReportArmy(1)).is_empty());
+
+        // Solo match (no network): no chips at all.
+        let mut sess = PlaySession::new(test_world(51), 0, false, 1);
+        sess.menu = MatchMenu::Score { series: Series::MassIncome };
+        let lay = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        assert!(
+            !lay.buttons.iter().any(|b| matches!(b.action, MatchMenuAction::ReportArmy(_))),
+            "solo score screen has no REPORT chips"
+        );
     }
 
     #[test]
