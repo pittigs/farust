@@ -344,6 +344,30 @@ pub fn cmd_update_check(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// SEB-53: a `/releases/latest` answer in the full shape the GitHub API sends (every
+/// surrounding field the parser must ignore: ids, urls, author/uploader objects, asset metadata,
+/// `label: null`, `"body": null` in lists). Shared with the legacy download test so both parse
+/// the same realistic payload. Tag v99.0.0 sorts newer than any current build.
+#[cfg(test)]
+pub(crate) const FULL_SHAPE_LATEST_FOR_TESTS: &str = r###"{"url":"https://api.github.com/repos/pittigs/farust/releases/9",
+    "assets_url":"https://api.github.com/repos/pittigs/farust/releases/9/assets",
+    "upload_url":"https://uploads.github.com/repos/pittigs/farust/releases/9/assets{?name,label}",
+    "html_url":"https://github.com/pittigs/farust/releases/tag/v99.0.0","id":9,
+    "author":{"login":"pittigs","id":1,"node_id":"AAA","avatar_url":"https://avatars.example/1",
+    "gravatar_id":"","url":"https://api.github.com/users/pittigs","type":"User","site_admin":false},
+    "node_id":"BBB","tag_name":"v99.0.0","target_commitish":"main","name":"farust 99",
+    "draft":false,"prerelease":false,"created_at":"2027-01-01T00:00:00Z",
+    "published_at":"2027-01-01T00:00:00Z",
+    "assets":[{"url":"https://api.github.com/repos/pittigs/farust/releases/assets/1","id":1,
+    "node_id":"CCC","name":"farust-rules14-linux-x86_64","label":null,
+    "uploader":{"login":"pittigs","id":1,"type":"User"},"content_type":"application/octet-stream",
+    "state":"uploaded","size":123,"download_count":7,"created_at":"2027-01-01T00:00:00Z",
+    "updated_at":"2027-01-01T00:00:00Z",
+    "browser_download_url":"https://example.invalid/a"}],
+    "tarball_url":"https://api.github.com/repos/pittigs/farust/tarball/v99.0.0",
+    "zipball_url":"https://api.github.com/repos/pittigs/farust/zipball/v99.0.0",
+    "body":"## Changes\n- faster \u00e9"}"###;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +415,25 @@ mod tests {
         assert_eq!(r.assets, vec![("farust-rules14-linux-x86_64".into(), "https://example.invalid/a".into())]);
         assert_eq!(parse_list(&format!("[{LATEST},{{\"draft\":true}}]")).unwrap().len(), 1);
         assert!(parse_latest("{}").is_err() && parse_latest("not json").is_err());
+    }
+
+    /// SEB-53: the parser tolerates the full GitHub payload shape (extra objects, `label: null`,
+    /// `"body": null`) and a list keeps newest-first order, which the asset lookup relies on.
+    #[test]
+    fn parses_full_shape_github_payload() {
+        let r = parse_latest(FULL_SHAPE_LATEST_FOR_TESTS).unwrap();
+        assert_eq!(r.tag, "v99.0.0");
+        assert_eq!(r.name, "farust 99");
+        assert_eq!(r.url, "https://github.com/pittigs/farust/releases/tag/v99.0.0");
+        assert_eq!(r.published, "2027-01-01T00:00:00Z");
+        assert_eq!(r.body, "## Changes\n- faster é");
+        assert_eq!(r.assets, vec![("farust-rules14-linux-x86_64".into(), "https://example.invalid/a".into())]);
+        let v2 = FULL_SHAPE_LATEST_FOR_TESTS
+            .replace("v99.0.0", "v98.0.0")
+            .replace("\"body\":\"##", "\"body\":null,\"x\":\"##");
+        let list = parse_list(&format!("[{FULL_SHAPE_LATEST_FOR_TESTS},{v2}]")).unwrap();
+        assert_eq!(list.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(), ["v99.0.0", "v98.0.0"]);
+        assert!(list[1].body.is_empty(), "a null body parses as empty");
     }
 
     /// Phase 96: the check against a mocked releases API: a newer release is reported once,

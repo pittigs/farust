@@ -711,31 +711,206 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The `farust` binary next to this test harness, built on demand (`cargo test` alone
+    /// does not produce it). Honors `CARGO_BUILD_JOBS` like cargo does.
+    fn built_binary() -> PathBuf {
+        let bin = match option_env!("CARGO_BIN_EXE_farust") {
+            Some(p) => PathBuf::from(p),
+            None => {
+                let exe = std::env::current_exe().expect("test harness path");
+                exe.parent().and_then(|d| d.parent()).expect("target dir").join(exe_name())
+            }
+        };
+        if bin.is_file() {
+            return bin;
+        }
+        eprintln!("legacy test: building {} ...", bin.display());
+        let mut cmd = std::process::Command::new("cargo");
+        cmd.arg("build")
+            .arg("--release")
+            .arg("--bin")
+            .arg("farust")
+            .arg("--manifest-path")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+        if let Ok(j) = std::env::var("CARGO_BUILD_JOBS") {
+            cmd.arg("--jobs").arg(j);
+        }
+        let out = cmd.output().expect("cargo build runs in the test environment");
+        assert!(
+            out.status.success(),
+            "cargo build --release --bin farust failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(bin.is_file(), "{} was not built", bin.display());
+        bin
+    }
+
+    /// SEB-53: the release-asset path end to end with a real binary. A loopback server answers
+    /// the releases list in the real GitHub shape (extra fields, several assets per release, a
+    /// newer release without this platform's asset); the served bytes are the just-built `farust`
+    /// binary, which is downloaded, installed, executed for its rules self-report, and then runs
+    /// `update-check` against the same server. The only unreal part left is the server's
+    /// operator: no tagged release exists yet, so GitHub itself cannot answer.
+    #[test]
+    fn release_asset_path_downloads_and_self_reports_a_real_binary() {
+        use crate::http_fetch::mock;
+        let bin = built_binary();
+        let asset_bytes = std::fs::read(&bin).unwrap();
+        let name = asset_name(RULES_VERSION);
+        // A second, other-platform asset proves the lookup matches the exact file name.
+        let other = format!("farust-rules{RULES_VERSION}-plan9-riscv");
+        let list = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let l2 = list.clone();
+        let base = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let b2 = base.clone();
+        let srv = mock::serve(Box::new(move |path| {
+            if path == "/asset" {
+                return (200, vec![("Content-Type".into(), "application/octet-stream".into())], asset_bytes.clone());
+            }
+            if path == "/latest" {
+                let json = crate::update_check::FULL_SHAPE_LATEST_FOR_TESTS;
+                return (200, vec![("Content-Type".into(), "application/json".into())], json.as_bytes().to_vec());
+            }
+            assert_eq!(path, "/releases");
+            (200, vec![("Content-Type".into(), "application/json".into())], l2.lock().unwrap().clone().into_bytes())
+        }));
+        *base.lock().unwrap() = srv.base.clone();
+        *list.lock().unwrap() = format!(
+            r#"[{{"url":"{0}/r/2","html_url":"https://github.com/pittigs/farust/releases/tag/v0.2.0","id":2,
+                "tag_name":"v0.2.0","target_commitish":"main","name":"Second","draft":false,"prerelease":false,
+                "created_at":"2027-02-01T00:00:00Z","published_at":"2027-02-01T00:00:00Z",
+                "author":{{"login":"pittigs","id":1,"type":"User"}},"assets":[
+                {{"url":"{0}/a/1","id":1,"name":"{other}","label":null,
+                  "uploader":{{"login":"pittigs","id":1}},"content_type":"application/octet-stream",
+                  "state":"uploaded","size":123,"download_count":7,
+                  "created_at":"2027-02-01T00:00:00Z","updated_at":"2027-02-01T00:00:00Z",
+                  "browser_download_url":"{0}/asset"}}],
+                "tarball_url":"{0}/t","zipball_url":"{0}/z","body":"notes"}},
+               {{"url":"{0}/r/1","html_url":"https://github.com/pittigs/farust/releases/tag/v0.1.0","id":1,
+                "tag_name":"v0.1.0","target_commitish":"main","name":"First","draft":false,"prerelease":false,
+                "created_at":"2027-01-01T00:00:00Z","published_at":"2027-01-01T00:00:00Z",
+                "author":{{"login":"pittigs","id":1,"type":"User"}},"assets":[
+                {{"url":"{0}/a/2","id":2,"name":"{name}","label":"",
+                  "uploader":{{"login":"pittigs","id":1}},"content_type":"application/octet-stream",
+                  "state":"uploaded","size":456,"download_count":9,
+                  "created_at":"2027-01-01T00:00:00Z","updated_at":"2027-01-01T00:00:00Z",
+                  "browser_download_url":"{0}/asset"}}],
+                "tarball_url":"{0}/t","zipball_url":"{0}/z","body":null}}]"#,
+            b2.lock().unwrap()
+        );
+        let dir = std::env::temp_dir().join(format!("farust-legacy-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = binary_path(&dir, RULES_VERSION);
+        // The newest release carries only the other platform's asset, so the older release's
+        // exact-name asset must win (both point at the same bytes here).
+        fetch_release_asset(&format!("{}/releases", srv.base), RULES_VERSION, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), std::fs::read(&bin).unwrap(), "downloaded bytes are the binary");
+        check_binary(&dest, RULES_VERSION).unwrap();
+        let v = std::process::Command::new(&dest).arg("version").output().unwrap();
+        assert!(v.status.success());
+        assert_eq!(parse_rules_from_version(&String::from_utf8_lossy(&v.stdout)), Some(RULES_VERSION));
+        // The downloaded binary then runs the update check against the same server.
+        let cache = dir.join("updates");
+        let o = std::process::Command::new(&dest)
+            .args(["update-check", "--url", &format!("{}/latest", srv.base), "--cache"])
+            .arg(&cache)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let text = String::from_utf8_lossy(&o.stdout);
+        assert!(text.contains("New version v99.0.0 available"), "{text}");
+        let o = std::process::Command::new(&dest)
+            .args(["update-check", "--url", &format!("{}/latest", srv.base), "--cache"])
+            .arg(&cache)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&o.stdout);
+        assert!(text.contains("(cached; --force asks again)"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SEB-53: every commit the legacy table names must exist in the clone the test runs from,
+    /// else the source fallback would fail for that rules version. (One `git cat-file` call.)
+    #[test]
+    fn legacy_table_commits_exist_in_this_clone() {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("git")
+            .arg("-C")
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(["cat-file", "--batch-check"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("git runs in the test environment");
+        let input: String = LEGACY_BUILDS.iter().map(|b| format!("{}\n", b.commit)).collect();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout);
+        let missing: Vec<String> = LEGACY_BUILDS
+            .iter()
+            .zip(text.lines())
+            .filter(|(_, l)| l.split_whitespace().nth(1) != Some("commit"))
+            .map(|(b, _)| format!("rules v{} = {}", b.rules, b.commit))
+            .collect();
+        assert!(missing.is_empty(), "commits missing from this clone: {}", missing.join(", "));
+    }
+
     pub const FIXTURE: &str = "tests/fixtures/replays/rules14_scmp001.farust-replay";
     /// Final hash the rules-14 build (commit e601d1b, the parent of the rules-15 bump 6aba97d)
     /// recorded: `farust skirmish SCMP_001 --max-ticks 6000 --record ...` (FA data needed).
     pub const FIXTURE_FINAL_HASH: u64 = 0x81ea_6c4d_2be8_d580;
 
+    /// SEB-53: the committed rules-13 fixture (recorded by a build of the table's rules-13
+    /// commit `4ec024dc` with `farust skirmish SCMP_001 --max-ticks 1200 --record`, AI vs AI,
+    /// 40 commands, 0 shots) is detected as legacy and refused by this build.
+    pub const FIXTURE13: &str = "tests/fixtures/replays/rules13_scmp001.farust-replay";
+    pub const FIXTURE13_FINAL_HASH: u64 = 0xbe48_26c2_3ac2_46dc;
+    #[test]
+    fn rules13_fixture_dispatches_to_the_archived_build() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE13);
+        let rep = Replay::load(&p).unwrap();
+        assert_eq!(rep.header.rules, 13);
+        assert_eq!(rep.final_hash, FIXTURE13_FINAL_HASH);
+        assert_eq!(rep.final_tick, 1200);
+        assert!(rep.header.build.is_empty(), "v6 header: no build id");
+        assert!(matches!(dispatch(rep.header.rules), Dispatch::Legacy(b) if b.rules == 13));
+        assert!(rep.header.check_rules("x").is_err());
+    }
+
     /// Phase 96 exit (ignored: needs the FA data and builds an old commit, ~minutes):
     /// `cargo test --release legacy_exit -- --ignored --nocapture`.
-    /// The current build (rules 18) refuses the rules-14 fixture, obtains the archived rules-14
-    /// build through the legacy mechanism (release asset, else a local build of the table's
-    /// commit) and that build plays the replay to its recorded final hash.
+    /// The current build refuses each fixture, obtains the archived build through the legacy
+    /// mechanism (release asset, else a local build of the table's commit) and that build plays
+    /// the replay to its recorded final hash. SEB-53 added the rules-13 leg (the first rules
+    /// version Phase 96 left untested).
     #[test]
     #[ignore = "slow: needs FA data and builds an old commit (minutes)"]
     fn legacy_exit_rules14_replay_plays_to_its_recorded_hash() {
+        legacy_exit_for_fixture(FIXTURE, 14, 6000, FIXTURE_FINAL_HASH);
+    }
+
+    #[test]
+    #[ignore = "slow: needs FA data and builds an old commit (minutes)"]
+    fn legacy_exit_rules13_replay_plays_to_its_recorded_hash() {
+        legacy_exit_for_fixture(FIXTURE13, 13, 1200, FIXTURE13_FINAL_HASH);
+    }
+
+    fn legacy_exit_for_fixture(fixture: &str, rules: u32, ticks: u64, hash: u64) {
         let game_dir = crate::scd::default_game_dir();
         if !game_dir.join("gamedata").is_dir() {
             eprintln!("skipped: no FA data at {}", game_dir.display());
             return;
         }
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
         assert!(refusal(&p, Replay::load(&p).unwrap().header.rules).is_some());
         let root = cache_root();
         let opts = EnsureOptions { allow_source_build: true, jobs: 4, ..Default::default() };
-        let bin = ensure(&root, 14, &opts, &mut |m| eprintln!("legacy: {m}")).unwrap();
+        let bin = ensure(&root, rules, &opts, &mut |m| eprintln!("legacy: {m}")).unwrap();
         let v = verify_with(&bin, &root, &p, &game_dir).unwrap();
-        assert_eq!((v.rules, v.ticks, v.final_hash), (14, 6000, FIXTURE_FINAL_HASH));
-        eprintln!("legacy exit: rules v14 replay verified at hash {:016x} via {}", v.final_hash, bin.display());
+        assert_eq!((v.rules, v.ticks, v.final_hash), (rules, ticks, hash));
+        eprintln!("legacy exit: rules v{rules} replay verified at hash {:016x} via {}", v.final_hash, bin.display());
     }
 }
