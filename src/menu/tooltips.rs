@@ -205,7 +205,9 @@ impl MenuState {
             Action::MpBalance => plain(("tt.balance", "Balance the teams by rating")),
             Action::MpApplyVotes => plain(("tt.apply_votes", "Apply the result of the votes")),
             Action::MpTogglePublic | Action::SteamTogglePublic => plain(PUBLIC),
-            Action::ToggleMpBroadcast => plain(("tt.broadcast", "Let others watch your matches live")),
+            Action::ToggleMpBroadcast | Action::ToggleMpClientBroadcast => {
+                plain(("tt.broadcast", "Let others watch your matches live"))
+            }
             Action::CycleMpBroadcastMinDelay => {
                 Some((t(("tt.broadcast_delay", "Delay before live spectators see the match")), arrows))
             }
