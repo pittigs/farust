@@ -745,6 +745,7 @@ enum Action {
     ProfileMode,
     ProfileOpt,
     ProfileExport,
+    ProfileQueue,
     // Phase 92 first-run wizard
     RunFirstRun,
     FrNext,
@@ -3726,9 +3727,11 @@ impl MenuState {
             }
             Action::Tournaments(a) => self.tournaments_click(a),
             Action::Servers(a) => self.servers_click(a),
-            Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
-                self.profile_click(act)
-            }
+            Action::ProfileRefresh
+            | Action::ProfileMode
+            | Action::ProfileOpt
+            | Action::ProfileExport
+            | Action::ProfileQueue => self.profile_click(act),
             Action::MpHostBan(_)
             | Action::MpHostSilence(_)
             | Action::MpMutePeer(_)

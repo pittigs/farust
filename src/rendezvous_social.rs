@@ -1303,6 +1303,8 @@ fn serve_party_queue(
         ProfileChoice::Keep,
         Some(matchmaking::PartyTag { id: party, size }),
         GameVersion::LOCAL,
+        // SEB-40: parties queue TCP-only for now (no transport wish on the party join).
+        false,
     );
     if state.social.queue_ended(party) {
         state.matchmaker.cancel_party(party, "a party member left the queue");

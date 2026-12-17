@@ -62,6 +62,10 @@ const MSG_PROFILE_EXPORT: u8 = 46;
 pub(super) const MSG_QUEUE_JOIN_V3: u8 = 113;
 /// Phase 276: `Report` carrying the match's game version (id 114).
 const MSG_MATCH_REPORT_V3: u8 = 114;
+/// SEB-40: `QueueJoinV3` plus the seat's UDP wish (id 116).
+pub(super) const MSG_QUEUE_JOIN_V4: u8 = 116;
+/// SEB-40: `Matched` plus the match's agreed transport (id 117).
+pub(super) const MSG_MATCHED_V2: u8 = 117;
 pub(super) const MSG_PROFILE_EXPORT_DATA: u8 = 47;
 
 /// Longest player name (ASCII letters, digits, `_`, `-`, `.`).
@@ -170,6 +174,9 @@ pub struct MatchAssignment {
     pub ticks: u64,
     /// All seats in army order.
     pub seats: Vec<MatchSeat>,
+    /// SEB-40: every seat queued with the UDP wish: the host binds UDP-with-code and the
+    /// joiners connect over UDP. `false` for `Matched` v1 (older servers and joins).
+    pub udp: bool,
 }
 
 impl MatchAssignment {
@@ -263,6 +270,17 @@ pub(super) enum MmMsg {
         faction: u8,
         profile: ProfileChoice,
         version: GameVersion,
+    },
+    /// SEB-40: queue join carrying the game version and the seat's transport wish (`udp`).
+    /// Only seats with the same wish are matched together.
+    QueueJoinV4 {
+        mode: QueueMode,
+        name: String,
+        key: u64,
+        faction: u8,
+        profile: ProfileChoice,
+        version: GameVersion,
+        udp: bool,
     },
     /// `factions`: the faction key of every army (empty = a Phase 83 report).
     Report {
@@ -365,6 +383,16 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &MmMsg) {
             out.push(profile.byte());
             write_game_version(out, *version);
         }
+        MmMsg::QueueJoinV4 { mode, name, key, faction, profile, version, udp } => {
+            out.push(MSG_QUEUE_JOIN_V4);
+            out.push(mode.byte());
+            write_str(out, name);
+            out.extend_from_slice(&key.to_le_bytes());
+            out.push(*faction);
+            out.push(profile.byte());
+            write_game_version(out, *version);
+            out.push(u8::from(*udp));
+        }
         MmMsg::ReportV3 { match_id, ticket, report, factions, version } => {
             out.push(MSG_MATCH_REPORT_V3);
             for v in [*match_id, *ticket] {
@@ -387,7 +415,9 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &MmMsg) {
         }
         MmMsg::QueueLeave => out.push(MSG_QUEUE_LEAVE),
         MmMsg::Matched(a) => {
-            out.extend([MSG_MATCHED, a.mode.byte(), a.army]);
+            // A UDP match only ever holds V4 seats, so it may use the v2 id; anything
+            // else stays on v1, which every client since Phase 83 decodes.
+            out.extend([if a.udp { MSG_MATCHED_V2 } else { MSG_MATCHED }, a.mode.byte(), a.army]);
             for v in [a.match_id, a.ticket] {
                 out.extend_from_slice(&v.to_le_bytes());
             }
@@ -399,6 +429,9 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &MmMsg) {
                 write_str(out, &s.name);
                 out.extend([s.army, s.team, s.faction]);
                 write_rating(out, s.rating);
+            }
+            if a.udp {
+                out.push(1);
             }
         }
         MmMsg::MatchHosted { match_id, ticket, code } => {
@@ -513,6 +546,15 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
             profile: ProfileChoice::from_byte(read_u8(data, pos)?)?,
             version: read_game_version(data, pos)?,
         },
+        MSG_QUEUE_JOIN_V4 => MmMsg::QueueJoinV4 {
+            mode: QueueMode::from_byte(read_u8(data, pos)?)?,
+            name: read_str(data, pos)?,
+            key: read_u64(data, pos)?,
+            faction: read_u8(data, pos)?,
+            profile: ProfileChoice::from_byte(read_u8(data, pos)?)?,
+            version: read_game_version(data, pos)?,
+            udp: read_u8(data, pos)? != 0,
+        },
         MSG_MATCH_REPORT_V3 => {
             let match_id = read_u64(data, pos)?;
             let ticket = read_u64(data, pos)?;
@@ -532,7 +574,7 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
             waited_ms: read_u32(data, pos)?,
         }),
         MSG_QUEUE_LEAVE => MmMsg::QueueLeave,
-        MSG_MATCHED => {
+        MSG_MATCHED | MSG_MATCHED_V2 => {
             let mode = QueueMode::from_byte(read_u8(data, pos)?)?;
             let army = read_u8(data, pos)?;
             let match_id = read_u64(data, pos)?;
@@ -551,7 +593,8 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MmMsg, Stri
                     rating: read_rating(data, pos)?,
                 });
             }
-            MmMsg::Matched(MatchAssignment { match_id, ticket, mode, army, map_id, seed, ticks, seats })
+            let udp = id == MSG_MATCHED_V2 && read_u8(data, pos)? != 0;
+            MmMsg::Matched(MatchAssignment { match_id, ticket, mode, army, map_id, seed, ticks, seats, udp })
         }
         MSG_MATCH_HOSTED => MmMsg::MatchHosted {
             match_id: read_u64(data, pos)?,
@@ -954,6 +997,8 @@ struct Queued {
     party: Option<PartyTag>,
     /// Phase 276: only players of the same version are matched together.
     version: GameVersion,
+    /// SEB-40: the seat's transport wish (V4 joins; older joins are TCP).
+    udp: bool,
 }
 
 /// Phase 106: a party queue join (`id` from the social registry, `size` members).
@@ -996,6 +1041,7 @@ fn units(queue: &[Queued], mode: QueueMode) -> Vec<Unit> {
     }
     out.retain(|u| queue[u.idxs[0]].party.is_none_or(|p| u.idxs.len() == p.size));
     out.retain(|u| u.idxs.iter().all(|&i| queue[i].version == queue[u.idxs[0]].version));
+    out.retain(|u| u.idxs.iter().all(|&i| queue[i].udp == queue[u.idxs[0]].udp));
     out
 }
 
@@ -1015,6 +1061,8 @@ struct PendingMatch {
     mode: QueueMode,
     /// Phase 276: the version every seat queued with.
     version: GameVersion,
+    /// SEB-40: the transport every seat queued with (UDP or TCP).
+    udp: bool,
     map_id: String,
     seed: u64,
     seats: Vec<Seat>,
@@ -1150,6 +1198,7 @@ impl Matchmaker {
         tx: mpsc::Sender<RvMsg>,
         party: Option<PartyTag>,
         version: GameVersion,
+        udp: bool,
     ) -> Result<u64, String> {
         if !valid_name(name) {
             return Err(format!("invalid name '{name}' (1-{MAX_NAME_LEN} letters, digits, '_', '-', '.')"));
@@ -1191,6 +1240,7 @@ impl Matchmaker {
             tx,
             party,
             version,
+            udp,
         });
         Ok(conn)
     }
@@ -1212,7 +1262,8 @@ impl Matchmaker {
         let q = inner.queue.iter().find(|q| q.conn == conn)?;
         let waited = q.since.elapsed();
         Some(QueueStatus {
-            queued: inner.queue.iter().filter(|o| o.mode == q.mode && o.version == q.version).count() as u32,
+            queued: inner.queue.iter().filter(|o| o.mode == q.mode && o.version == q.version && o.udp == q.udp).count()
+                as u32,
             window: self.cfg.window(waited) as u32,
             waited_ms: waited.as_millis().min(u32::MAX as u128) as u32,
         })
@@ -1238,6 +1289,7 @@ impl Matchmaker {
                         .enumerate()
                         .filter(|&(bi, _)| bi != ai)
                         .filter(|&(_bi, b)| inner.queue[b.idxs[0]].version == inner.queue[a.idxs[0]].version)
+                        .filter(|&(_bi, b)| inner.queue[b.idxs[0]].udp == inner.queue[a.idxs[0]].udp)
                         .filter_map(|(bi, b)| {
                             let diff = (a.mu - b.mu).abs();
                             let wb = self.cfg.window(now.duration_since(b.since));
@@ -1274,6 +1326,7 @@ impl Matchmaker {
 
     fn create_match(&self, inner: &mut MmInner, mode: QueueMode, players: Vec<Queued>, now: Instant) {
         let players_version = players.first().map_or(GameVersion::LOCAL, |q| q.version);
+        let udp = players.first().is_some_and(|q| q.udp);
         // Team split: 1v1 = anchor vs opponent; 2v2 = the split with the smallest mu gap that
         // keeps every party on one team (Phase 106).
         let (team_a, team_b): (Vec<Queued>, Vec<Queued>) = if players.len() == 4 {
@@ -1338,6 +1391,7 @@ impl Matchmaker {
         let m = PendingMatch {
             mode,
             version: players_version,
+            udp,
             map_id,
             seed,
             seats,
@@ -1370,12 +1424,20 @@ impl Matchmaker {
                 seed: m.seed,
                 ticks: self.cfg.match_ticks,
                 seats: public.clone(),
+                udp: m.udp,
             };
             if let Some(tx) = &s.tx {
                 let _ = tx.send(RvMsg::Mm(MmMsg::Matched(a)));
             }
         }
-        println!("matchmaking: {} match {match_id:016x} on {} seed {}: {}", mode.label(), m.map_id, m.seed, m.names());
+        println!(
+            "matchmaking: {} match {match_id:016x} on {} seed {} ({}): {}",
+            mode.label(),
+            m.map_id,
+            m.seed,
+            if m.udp { "udp" } else { "tcp" },
+            m.names()
+        );
         inner.matches.insert(match_id, m);
     }
 
@@ -1745,9 +1807,10 @@ pub(super) fn serve_queue(
     profile: ProfileChoice,
     party: Option<PartyTag>,
     version: GameVersion,
+    udp: bool,
 ) {
     let (tx, rx) = mpsc::channel::<RvMsg>();
-    let conn = match mm.enqueue(mode, &name, key, faction, profile, tx, party, version) {
+    let conn = match mm.enqueue(mode, &name, key, faction, profile, tx, party, version, udp) {
         Ok(c) => c,
         Err(e) => {
             let _ = send_msg(&mut stream, &RvMsg::Error(e));
@@ -1905,26 +1968,61 @@ impl QueueSession {
         faction: Option<u8>,
         profile: ProfileChoice,
     ) -> Result<(Self, QueueStatus), String> {
-        // Phase 276: versioned join first; a pre-276 server answers
-        // `unknown rendezvous message` and gets the old join instead.
-        let v3 = MmMsg::QueueJoinV3 {
+        Self::join_with_profile_udp(rendezvous_addr, mode, name, key, faction, profile, false)
+    }
+
+    /// SEB-40: [`Self::join_with_profile`] with the seat's transport wish (`udp`): a V4
+    /// join first; a server that does not understand it gets the V3 join instead (TCP
+    /// seats only — a UDP seat fails loudly rather than silently playing TCP).
+    pub fn join_with_profile_udp(
+        rendezvous_addr: &str,
+        mode: QueueMode,
+        name: &str,
+        key: u64,
+        faction: Option<u8>,
+        profile: ProfileChoice,
+        udp: bool,
+    ) -> Result<(Self, QueueStatus), String> {
+        let v4 = MmMsg::QueueJoinV4 {
             mode,
             name: name.to_string(),
             key,
             faction: faction.unwrap_or(u8::MAX),
             profile,
             version: GameVersion::LOCAL,
+            udp,
         };
-        match Self::open(rendezvous_addr, name, RvMsg::Mm(v3)) {
+        match Self::open(rendezvous_addr, name, RvMsg::Mm(v4)) {
             Err(e) if e.contains("unknown rendezvous message") => {
-                let msg = MmMsg::QueueJoin {
+                if udp {
+                    return Err(
+                        "ranked UDP needs a rendezvous from this build or newer (the server refused the queue join)"
+                            .into(),
+                    );
+                }
+                // Phase 276: versioned join first; a pre-276 server answers
+                // `unknown rendezvous message` and gets the old join instead.
+                let v3 = MmMsg::QueueJoinV3 {
                     mode,
                     name: name.to_string(),
                     key,
                     faction: faction.unwrap_or(u8::MAX),
                     profile,
+                    version: GameVersion::LOCAL,
                 };
-                Self::open(rendezvous_addr, name, RvMsg::Mm(msg))
+                match Self::open(rendezvous_addr, name, RvMsg::Mm(v3)) {
+                    Err(e) if e.contains("unknown rendezvous message") => {
+                        let msg = MmMsg::QueueJoin {
+                            mode,
+                            name: name.to_string(),
+                            key,
+                            faction: faction.unwrap_or(u8::MAX),
+                            profile,
+                        };
+                        Self::open(rendezvous_addr, name, RvMsg::Mm(msg))
+                    }
+                    r => r,
+                }
             }
             r => r,
         }
@@ -2208,8 +2306,28 @@ pub(super) fn fuzz_samples() -> Vec<MmMsg> {
         profile: ProfileChoice::Keep,
         version: GameVersion::LOCAL,
     });
+    v.push(MmMsg::QueueJoinV4 {
+        mode: QueueMode::TwoVsTwo,
+        name: "Udp_1".into(),
+        key: 78,
+        faction: 2,
+        profile: ProfileChoice::Keep,
+        version: GameVersion::LOCAL,
+        udp: true,
+    });
     v.push(MmMsg::QueueStatus(QueueStatus { queued: 3, window: 180, waited_ms: 2500 }));
     v.push(MmMsg::QueueLeave);
+    v.push(MmMsg::Matched(MatchAssignment {
+        match_id: 10,
+        ticket: 11,
+        mode: QueueMode::TwoVsTwo,
+        army: 0,
+        map_id: "SCMP_015".into(),
+        seed: 6,
+        ticks: 300,
+        seats: vec![seat.clone()],
+        udp: true,
+    }));
     v.push(MmMsg::Matched(MatchAssignment {
         match_id: 9,
         ticket: 10,
@@ -2219,6 +2337,7 @@ pub(super) fn fuzz_samples() -> Vec<MmMsg> {
         seed: 5,
         ticks: 300,
         seats: vec![seat.clone(), MatchSeat { army: 0, team: 0, ..seat }],
+        udp: false,
     }));
     v.push(MmMsg::MatchHosted { match_id: 1, ticket: 2, code: "ABCD-EFGH".into() });
     v.push(MmMsg::MatchCode { match_id: 1, code: "ABCD-EFGH".into() });
@@ -2363,6 +2482,58 @@ mod tests {
         });
         roundtrip(MmMsg::QueueStatus(QueueStatus { queued: 3, window: 180, waited_ms: 2500 }));
         roundtrip(MmMsg::QueueLeave);
+        // SEB-40: the v2 id carries the agreed UDP transport.
+        roundtrip(MmMsg::QueueJoinV4 {
+            mode: QueueMode::TwoVsTwo,
+            name: "Udp_1".into(),
+            key: 78,
+            faction: 2,
+            profile: ProfileChoice::Keep,
+            version: GameVersion::LOCAL,
+            udp: true,
+        });
+        roundtrip(MmMsg::Matched(MatchAssignment {
+            match_id: 10,
+            ticket: 11,
+            mode: QueueMode::TwoVsTwo,
+            army: 0,
+            map_id: "SCMP_015".into(),
+            seed: 6,
+            ticks: 300,
+            seats: vec![seat.clone()],
+            udp: true,
+        }));
+        // SEB-40: TCP matches keep the exact v1 bytes (id 32, no trailing flag); only UDP
+        // matches use v2 (id 117), which only V4 seats ever receive.
+        let tcp = MatchAssignment {
+            match_id: 9,
+            ticket: 10,
+            mode: QueueMode::OneVsOne,
+            army: 1,
+            map_id: "SCMP_013".into(),
+            seed: 5,
+            ticks: 300,
+            seats: vec![seat.clone()],
+            udp: false,
+        };
+        let raw = encode_msg(&RvMsg::Mm(MmMsg::Matched(tcp)));
+        assert_eq!(raw[2], MSG_MATCHED);
+        let mut udp = MatchAssignment {
+            match_id: 10,
+            ticket: 11,
+            mode: QueueMode::OneVsOne,
+            army: 0,
+            map_id: "SCMP_013".into(),
+            seed: 5,
+            ticks: 300,
+            seats: vec![seat.clone()],
+            udp: true,
+        };
+        let raw = encode_msg(&RvMsg::Mm(MmMsg::Matched(udp.clone())));
+        assert_eq!((raw[2], raw[raw.len() - 1]), (MSG_MATCHED_V2, 1));
+        udp.udp = false;
+        let raw = encode_msg(&RvMsg::Mm(MmMsg::Matched(udp)));
+        assert_eq!(raw[2], MSG_MATCHED);
         roundtrip(MmMsg::Matched(MatchAssignment {
             match_id: 9,
             ticket: 10,
@@ -2372,6 +2543,7 @@ mod tests {
             seed: 5,
             ticks: 300,
             seats: vec![seat.clone(), MatchSeat { army: 0, team: 0, ..seat }],
+            udp: false,
         }));
         roundtrip(MmMsg::MatchHosted { match_id: 1, ticket: 2, code: "ABCD-EFGH".into() });
         roundtrip(MmMsg::MatchCode { match_id: 1, code: "ABCD-EFGH".into() });
@@ -2513,6 +2685,41 @@ mod tests {
         assert_eq!(res_host, res_join);
         assert!(!res_host.rated && res_host.reason.contains("does not know rules v43"), "{res_host:?}");
         assert!(query_ratings(&rv, None, "OldA", 10).unwrap().is_empty(), "an unknown version rates nobody");
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// SEB-40: TCP and UDP seats share one queue without meeting; same-transport pairs
+    /// match, and only the UDP pair's assignment carries the v2 transport flag.
+    #[test]
+    fn queue_only_matches_same_transport() {
+        let (srv, dir) = test_server("udp-match", |_| {});
+        let rv = srv.local_addr().to_string();
+        let join = |name: &str, key: u64, udp: bool| {
+            QueueSession::join_with_profile_udp(&rv, QueueMode::OneVsOne, name, key, None, ProfileChoice::Keep, udp)
+                .unwrap()
+        };
+        let (mut qt, _) = join("TcpA", 21, false);
+        let (mut qu, _) = join("UdpA", 22, true);
+        // Different transports: nobody is matched.
+        assert!(qt.wait_matched(Duration::from_millis(700), &mut |_| {}).is_err());
+        assert!(qu.wait_matched(Duration::from_millis(100), &mut |_| {}).is_err());
+        // Same-transport partners arrive and both pairs match.
+        let (mut qu2, _) = join("UdpB", 23, true);
+        let ma = qu.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        let mb = qu2.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        assert_eq!(ma.match_id, mb.match_id);
+        assert!(ma.udp && mb.udp, "the UDP pair agrees on UDP");
+        let (mut qt2, _) = join("TcpB", 24, false);
+        let mc = qt.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        let md = qt2.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap();
+        assert_eq!(mc.match_id, md.match_id);
+        assert_ne!(ma.match_id, mc.match_id);
+        assert!(!mc.udp && !md.udp, "the TCP pair stays TCP");
+        qt.leave();
+        qt2.leave();
+        qu.leave();
+        qu2.leave();
         drop(srv);
         let _ = fs::remove_dir_all(&dir);
     }

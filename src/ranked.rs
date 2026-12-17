@@ -15,6 +15,7 @@ use crate::net::{self, Handshake, LockstepClient, LockstepCore, LockstepHost, Tu
 use crate::rendezvous::{MatchAssignment, MatchOutcome, MatchReport, ProfileChoice, QueueMode, QueueSession};
 use crate::skirmish::{ArmySetup, GameResult, Role, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
+use crate::udp_transport::NetemConfig;
 
 fn splitmix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -163,61 +164,156 @@ pub struct PlayOptions<'a> {
     pub setup_timeout: Duration,
     /// AI playing the local army (`None` = the default skirmish AI).
     pub ai: Option<ScriptedAi>,
+    /// SEB-40: how long the hosting seat holds a turn for a dropped peer before the AI
+    /// takes over (late returns still hand the army back; 0 = take over at once).
+    pub rejoin_grace: Duration,
+    /// SEB-40: test hook, forwarded to the joiner's [`net::RejoiningClient`].
+    #[cfg(test)]
+    pub fail_exchange_once_at: Option<u64>,
+}
+
+/// Binds (host) or joins (joiner) the assigned match's lockstep session and leaves the
+/// queue; shared by the headless and window runners.
+fn setup_match(
+    mut q: QueueSession,
+    a: &MatchAssignment,
+    host_hs: Option<Handshake>,
+    o: &PlayOptions,
+) -> Result<(Box<dyn TurnTransport>, Handshake), String> {
+    let (transport, hs): (Box<dyn TurnTransport>, Handshake) = if a.is_host() {
+        let hs = host_hs.ok_or("the hosting seat needs a handshake")?;
+        let mut host = {
+            let mut hosted = |code: &str| q.send_hosted(a, code);
+            if a.udp {
+                let on_join = |army, peer, via: crate::rendezvous::ConnectVia| {
+                    println!("  ranked: army {army} joined from {peer} ({})", via.label());
+                };
+                let (host, _, _) = LockstepHost::bind_players_udp_with_code_opts(
+                    o.bind_addr,
+                    o.rendezvous,
+                    &hs,
+                    NetemConfig::default(),
+                    &mut hosted,
+                    Some(o.setup_timeout),
+                    on_join,
+                )?;
+                host
+            } else {
+                let on_join = |army, peer, relayed: bool| {
+                    println!("  ranked: army {army} joined from {peer} ({})", if relayed { "relay" } else { "direct" });
+                };
+                let (host, _, _) = LockstepHost::bind_players_with_code_opts(
+                    o.bind_addr,
+                    o.rendezvous,
+                    &hs,
+                    &mut hosted,
+                    Some(o.setup_timeout),
+                    on_join,
+                )?;
+                host
+            }
+        };
+        // SEB-40: a dropped peer may rejoin (within the grace the match continues as if
+        // it never left; later the AI covers it and hands the army back on its return).
+        host.enable_rejoin(None, &hs, o.rejoin_grace)?;
+        (Box::new(host), hs)
+    } else {
+        let code = q.wait_code(a, o.setup_timeout)?;
+        let (client, hs, via) = if a.udp {
+            LockstepClient::connect_code_udp_retry(
+                o.rendezvous,
+                &code,
+                false,
+                NetemConfig::default(),
+                Duration::from_secs(30),
+            )?
+        } else {
+            LockstepClient::connect_code_retry(o.rendezvous, &code, false, Duration::from_secs(30))?
+        };
+        verify_handshake(a, &hs)?;
+        q.send_joined(a, hs.assigned_army)?;
+        println!("  ranked: joined {code} as army {} ({})", hs.assigned_army, via.label());
+        // SEB-40: the same wrappers as `farust join`: a broken link is re-established
+        // automatically, and if the host stays unreachable the survivors migrate.
+        let reconnect = net::Reconnect::Code {
+            rendezvous: o.rendezvous.to_string(),
+            code: code.clone(),
+            relay: via.is_relayed(),
+            udp: a.udp,
+            netem: Default::default(),
+        };
+        #[allow(unused_mut)]
+        let mut rejoining = net::RejoiningClient::new(client, reconnect);
+        #[cfg(test)]
+        if let Some(turn) = o.fail_exchange_once_at {
+            rejoining.set_fail_once_at(turn);
+        }
+        let migrate = net::MigrationConfig {
+            enabled: true,
+            rendezvous: Some((o.rendezvous.to_string(), code)),
+            ..net::MigrationConfig::default()
+        };
+        (Box::new(net::MigratingClient::new(rejoining, &hs, migrate)), hs)
+    };
+    q.leave();
+    Ok((transport, hs))
+}
+
+/// This seat's report from its final world (headless and window runners share it).
+fn report_from_world(world: &Skirmish, hs: &Handshake) -> MatchReport {
+    MatchReport {
+        army: hs.assigned_army,
+        outcome: ranked_outcome(world, &hs.setups),
+        final_tick: world.tick(),
+        final_hash: world.state_hash(),
+    }
 }
 
 /// Plays `a` headless to its end and returns this seat's report (not yet sent).
 /// `host_hs` is the host's handshake ([`match_handshake`]); joiners pass `None`.
 pub fn play_match(
-    mut q: QueueSession,
+    q: QueueSession,
     a: &MatchAssignment,
     host_hs: Option<Handshake>,
     build_world: &dyn Fn(&Handshake) -> Result<Skirmish, String>,
     o: &PlayOptions,
 ) -> Result<(MatchReport, Handshake), String> {
-    let (mut transport, hs): (Box<dyn TurnTransport>, Handshake) = if a.is_host() {
-        let hs = host_hs.ok_or("the hosting seat needs a handshake")?;
-        let host = {
-            let mut hosted = |code: &str| q.send_hosted(a, code);
-            let on_join = |army, peer, relayed: bool| {
-                println!("  ranked: army {army} joined from {peer} ({})", if relayed { "relay" } else { "direct" });
-            };
-            let (host, _, _) = LockstepHost::bind_players_with_code_opts(
-                o.bind_addr,
-                o.rendezvous,
-                &hs,
-                &mut hosted,
-                Some(o.setup_timeout),
-                on_join,
-            )?;
-            host
-        };
-        (Box::new(host), hs)
-    } else {
-        let code = q.wait_code(a, o.setup_timeout)?;
-        let (client, hs, via) =
-            LockstepClient::connect_code_retry(o.rendezvous, &code, false, Duration::from_secs(30))?;
-        verify_handshake(a, &hs)?;
-        q.send_joined(a, hs.assigned_army)?;
-        println!("  ranked: joined {code} as army {} ({})", hs.assigned_army, via.label());
-        (Box::new(client), hs)
-    };
-    q.leave();
+    let (mut transport, hs) = setup_match(q, a, host_hs, o)?;
     let mut world = build_world(&hs)?;
     let mut core = LockstepCore::from_handshake(&world, &hs);
-    let hash = match &o.ai {
+    match &o.ai {
         Some(ai) => {
             let ai = ScriptedAi::with_difficulty(hs.assigned_army, ai.difficulty);
-            net::run_headless_ai(&mut *transport, &mut core, &mut world, hs.tick_limit, ai)?
+            net::run_headless_ai(&mut *transport, &mut core, &mut world, hs.tick_limit, ai)?;
         }
-        None => net::run_headless(&mut *transport, &mut core, &mut world, hs.tick_limit)?,
-    };
-    let report = MatchReport {
-        army: hs.assigned_army,
-        outcome: ranked_outcome(&world, &hs.setups),
-        final_tick: world.tick(),
-        final_hash: hash,
-    };
-    Ok((report, hs))
+        None => {
+            net::run_headless(&mut *transport, &mut core, &mut world, hs.tick_limit)?;
+        }
+    }
+    Ok((report_from_world(&world, &hs), hs))
+}
+
+/// SEB-40: plays `a` in the interactive window (the human plays the local army) and
+/// returns this seat's report from the handed-back final world (not yet sent).
+fn play_match_window(
+    o: &QueueOpts,
+    q: QueueSession,
+    a: &MatchAssignment,
+    host_hs: Option<Handshake>,
+    po: &PlayOptions,
+    map: crate::skirmish::MapContext,
+) -> Result<(MatchReport, Handshake), String> {
+    let (transport, hs) = setup_match(q, a, host_hs, po)?;
+    let world = net::world_from_handshake(o.catalog.clone(), &map, &hs)?;
+    let meshes = crate::play::UnitMeshCache::load(Some(o.game_dir.as_path()), &o.catalog);
+    let mut session = crate::play::PlaySession::new(world, hs.assigned_army, false, 1);
+    session.exit_at_match_end = true;
+    session.muted = o.mute;
+    net::NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
+    println!("ranked: playing army {} in the window (it closes at match end)...", hs.assigned_army);
+    let (width, height) = o.size;
+    let world = crate::play::run_play_window_handoff(Some(o.game_dir.as_path()), session, map, meshes, width, height)?;
+    Ok((report_from_world(&world, &hs), hs))
 }
 
 /// This install's matchmaking key (binds the ranked names it uses): `FARUST_MM_KEY`, else a
@@ -257,19 +353,33 @@ pub struct QueueOpts {
     pub ai: Option<ScriptedAi>,
     pub timeout: Duration,
     pub bind: String,
+    /// SEB-40: how long the hosting seat holds a turn for a dropped peer (`--rejoin-grace`).
+    pub rejoin_grace: Duration,
+    /// SEB-40: queue for a UDP match (`--udp`; only matched with other UDP seats).
+    pub udp: bool,
+    /// SEB-40: play the match in the window instead of headless (`--play`).
+    pub play: bool,
+    /// SEB-40: start the `--play` window muted (`--mute`).
+    pub mute: bool,
+    /// SEB-40: the `--play` window size (`--size WxH`).
+    pub size: (u32, u32),
 }
 
 impl QueueOpts {
     /// Parses the common flags; positionals start at `args[first]` (the first one is the game
     /// folder), `value_flags` are the caller's own flags that take a value.
     pub fn parse(args: &[String], first: usize, value_flags: &[&str]) -> Result<Self, String> {
-        if crate::has_flag(args, "--play") {
-            return Err(
-                "ranked --play is not supported yet: ranked matches run headless (pick the AI with --human-ai DIFF)"
-                    .into(),
-            );
-        }
-        let common = ["--name", "--rendezvous", "--faction", "--human-ai", "--queue-timeout", "--bind", "--profile"];
+        let common = [
+            "--name",
+            "--rendezvous",
+            "--faction",
+            "--human-ai",
+            "--queue-timeout",
+            "--bind",
+            "--profile",
+            "--rejoin-grace",
+            "--size",
+        ];
         let mut pos = Vec::new();
         let mut i = first;
         while i < args.len() {
@@ -299,46 +409,60 @@ impl QueueOpts {
         };
         let timeout = Duration::from_secs(crate::flag_usize(args, "--queue-timeout").unwrap_or(600) as u64);
         let bind = crate::flag_str(args, "--bind").unwrap_or("0.0.0.0:0").to_string();
-        Ok(Self { rv, game_dir, catalog, faction, ai, timeout, bind })
+        let rejoin_grace = Duration::from_secs(crate::flag_usize(args, "--rejoin-grace").unwrap_or(20).min(30) as u64);
+        let udp = crate::has_flag(args, "--udp");
+        let play = crate::has_flag(args, "--play");
+        let mute = crate::has_flag(args, "--mute");
+        let size = crate::parse_size_flag(args).unwrap_or((1280, 800));
+        Ok(Self { rv, game_dir, catalog, faction, ai, timeout, bind, rejoin_grace, udp, play, mute, size })
     }
 }
 
 /// `farust queue 1v1|2v2 --name NAME [GAME_DIR] ...`: queue, play the match headless with
 /// the local army on the AI, report, and print the verdict.
 pub fn cmd_queue(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction uef|aeon|cybran|seraphim|random] [--human-ai DIFF] [--queue-timeout SECS] [--bind ADDR:PORT] [--profile on|off]";
+    let usage = "usage: farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction uef|aeon|cybran|seraphim|random] [--human-ai DIFF] [--queue-timeout SECS] [--bind ADDR:PORT] [--rejoin-grace SECS] [--udp] [--play] [--mute] [--size WxH] [--profile on|off]";
     let mode = args.get(2).and_then(|m| QueueMode::parse(m)).ok_or(usage)?;
     let name = crate::flag_str(args, "--name").ok_or(usage)?;
     let profile = parse_profile_flag(args)?;
     let o = QueueOpts::parse(args, 3, &[])?;
-    let (q, st) = QueueSession::join_with_profile(&o.rv, mode, name, client_key()?, o.faction, profile)?;
+    let (q, st) = QueueSession::join_with_profile_udp(&o.rv, mode, name, client_key()?, o.faction, profile, o.udp)?;
     match profile {
         ProfileChoice::OptIn => println!("Profile: opted in (rated matches are recorded; `farust profile {name}`)"),
         ProfileChoice::OptOut => println!("Profile: opted out (stored history deleted)"),
         ProfileChoice::Keep => {}
     }
-    println!("Queued for {} as {name} on {} ({} waiting, window +/-{})", mode.label(), o.rv, st.queued, st.window);
-    play_queued(&o, q, &|| {}).map(|_| ())
+    println!(
+        "Queued for {} as {name} on {} ({} waiting, window +/-{}, {})",
+        mode.label(),
+        o.rv,
+        st.queued,
+        st.window,
+        if o.udp { "udp" } else { "tcp" }
+    );
+    let mut log = |s: String| println!("{s}");
+    play_queued(&o, q, &|| {}, &mut log).map(|_| ())
 }
 
-/// Waits for the match on `q` (`on_matched` runs once it is assigned), plays it headless,
-/// reports and prints the verdict.
+/// Waits for the match on `q` (`on_matched` runs once it is assigned), plays it, reports
+/// and logs the verdict (`log` prints for the CLI and feeds the menu queue worker).
 pub fn play_queued(
     o: &QueueOpts,
     mut q: QueueSession,
     on_matched: &dyn Fn(),
+    log: &mut dyn FnMut(String),
 ) -> Result<(MatchAssignment, crate::rendezvous::MatchResolution), String> {
     let mut last = std::time::Instant::now();
     let a = q.wait_matched(o.timeout, &mut |s| {
         if last.elapsed() >= Duration::from_secs(10) {
             last = std::time::Instant::now();
-            println!("  waiting {}s: {} in queue, window +/-{}", s.waited_ms / 1000, s.queued, s.window);
+            log(format!("waiting {}s: {} in queue, window +/-{}", s.waited_ms / 1000, s.queued, s.window));
         }
     })?;
     on_matched();
     let team = |t: u8| a.seats.iter().filter(|s| s.team == t).map(|s| s.rating).collect::<Vec<_>>();
     let me = a.me().ok_or("the assignment has no seat for this player")?;
-    println!(
+    log(format!(
         "Matched: {} {:016x} on {} seed {} ({} ticks); you are army {} on team {}, team 0 win chance {:.1}%",
         a.mode.label(),
         a.match_id,
@@ -348,10 +472,10 @@ pub fn play_queued(
         me.army,
         me.team,
         crate::rating::win_chance_permille(&team(0), &team(1)) as f64 / 10.0
-    );
+    ));
     for s in &a.seats {
-        println!(
-            "  army {} team {} {:<24} rating {} (mu {} sigma {}){}",
+        log(format!(
+            "army {} team {} {:<24} rating {} (mu {} sigma {}){}",
             s.army,
             s.team,
             s.name,
@@ -359,7 +483,7 @@ pub fn play_queued(
             s.rating.mu_points(),
             s.rating.sigma / 1000,
             if s.army == a.army { "  <- you" } else { "" }
-        );
+        ));
     }
     let catalog = &o.catalog;
     let map = crate::skirmish::MapContext::load(&o.game_dir, &a.map_id)?;
@@ -368,28 +492,39 @@ pub fn play_queued(
         false => None,
     };
     let build = |hs: &Handshake| net::world_from_handshake(catalog.clone(), &map, hs);
-    let po =
-        PlayOptions { rendezvous: &o.rv, bind_addr: &o.bind, setup_timeout: Duration::from_secs(90), ai: o.ai.clone() };
+    let po = PlayOptions {
+        rendezvous: &o.rv,
+        bind_addr: &o.bind,
+        setup_timeout: Duration::from_secs(90),
+        ai: o.ai.clone(),
+        rejoin_grace: o.rejoin_grace,
+        #[cfg(test)]
+        fail_exchange_once_at: None,
+    };
     let t0 = std::time::Instant::now();
-    let (report, hs) = play_match(q, &a, host_hs, &build, &po)?;
+    let (report, hs) = if o.play {
+        play_match_window(o, q, &a, host_hs, &po, map)?
+    } else {
+        play_match(q, &a, host_hs, &build, &po)?
+    };
     let factions = match_factions(&hs, &catalog.factions);
-    println!(
+    log(format!(
         "ranked match complete: army={} {} at tick {} hash={:016x} ({:.0}ms); reporting...",
         report.army,
         report.outcome.label(),
         report.final_tick,
         report.final_hash,
         t0.elapsed().as_secs_f64() * 1000.0
-    );
+    ));
     let res = crate::rendezvous::report_result_with_factions(&o.rv, &a, report, &factions, Duration::from_secs(300))?;
     if !res.rated {
-        println!("match void (ratings unchanged): {}", res.reason);
+        log(format!("match void (ratings unchanged): {}", res.reason));
         return Ok((a, res));
     }
-    println!("match rated ({}):", res.reason);
+    log(format!("match rated ({}):", res.reason));
     for u in &res.updates {
-        println!(
-            "  {:<24} team {} {} -> {} (mu {} -> {}, sigma {} -> {})",
+        log(format!(
+            "{:<24} team {} {} -> {} (mu {} -> {}, sigma {} -> {})",
             u.name,
             u.team,
             u.before.display(),
@@ -398,7 +533,7 @@ pub fn play_queued(
             u.after.mu_points(),
             u.before.sigma / 1000,
             u.after.sigma / 1000
-        );
+        ));
     }
     Ok((a, res))
 }
@@ -499,17 +634,66 @@ pub(crate) mod tests {
         play_tampered(rv, name, q, |_| {})
     }
 
+    /// SEB-40: like [`client`], but queues with the UDP wish: the match plays over
+    /// UDP-with-code lockstep.
+    fn client_udp(rv: String, mode: QueueMode, name: String, key: u64) -> SeatRun {
+        let (q, _) = QueueSession::join_with_profile_udp(
+            &rv,
+            mode,
+            &name,
+            key,
+            Some((key % 2) as u8),
+            ProfileChoice::Keep,
+            true,
+        )
+        .unwrap();
+        play_tampered(&rv, &name, q, |_| {})
+    }
+
+    /// SEB-40: like [`client`], but the joiner (whoever it is) severs one exchange
+    /// mid-match, so the test exercises the rejoin path through the match code.
+    fn client_maybe_sever(rv: String, mode: QueueMode, name: String, key: u64) -> SeatRun {
+        let (mut q, _) =
+            QueueSession::join_with_profile(&rv, mode, &name, key, Some((key % 2) as u8), ProfileChoice::Keep).unwrap();
+        let a = q.wait_matched(Duration::from_secs(20), &mut |_| {}).unwrap();
+        let mut o = test_play_options(&rv);
+        if !a.is_host() {
+            o.fail_exchange_once_at = Some(5);
+        }
+        play_tampered_with(&rv, &name, q, &a, |_| {}, o)
+    }
+
     fn play_tampered(rv: &str, name: &str, mut q: QueueSession, tamper: fn(&mut MatchReport)) -> SeatRun {
         let a = q.wait_matched(Duration::from_secs(20), &mut |_| {}).unwrap();
-        let host_hs = a.is_host().then(|| match_handshake(&a, &starts(), 2, Vec::new()).unwrap());
-        let o =
-            PlayOptions { rendezvous: rv, bind_addr: "127.0.0.1:0", setup_timeout: Duration::from_secs(20), ai: None };
-        let (mut report, hs) = play_match(q, &a, host_hs, &world, &o).unwrap();
+        play_tampered_with(rv, name, q, &a, tamper, test_play_options(rv))
+    }
+
+    fn test_play_options(rv: &str) -> PlayOptions<'_> {
+        PlayOptions {
+            rendezvous: rv,
+            bind_addr: "127.0.0.1:0",
+            setup_timeout: Duration::from_secs(20),
+            ai: None,
+            rejoin_grace: Duration::from_secs(5),
+            fail_exchange_once_at: None,
+        }
+    }
+
+    fn play_tampered_with(
+        rv: &str,
+        name: &str,
+        q: QueueSession,
+        a: &MatchAssignment,
+        tamper: fn(&mut MatchReport),
+        o: PlayOptions,
+    ) -> SeatRun {
+        let host_hs = a.is_host().then(|| match_handshake(a, &starts(), 2, Vec::new()).unwrap());
+        let (mut report, hs) = play_match(q, a, host_hs, &world, &o).unwrap();
         tamper(&mut report);
         let factions = match_factions(&hs, &test_catalog().factions);
         let res =
-            crate::rendezvous::report_result_with_factions(rv, &a, report, &factions, Duration::from_secs(30)).unwrap();
-        SeatRun { name: name.to_string(), a, report, res, factions }
+            crate::rendezvous::report_result_with_factions(rv, a, report, &factions, Duration::from_secs(30)).unwrap();
+        SeatRun { name: name.to_string(), a: a.clone(), report, res, factions }
     }
 
     /// Queues `names` in order (a short stagger keeps the queue order) and plays every match.
@@ -705,5 +889,65 @@ pub(crate) mod tests {
         assert!(query_ratings(&rv, None, "", 10).unwrap().is_empty(), "nobody is rated");
         drop(srv);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SEB-40: a joiner whose link drops mid-match rejoins through the match code on its
+    /// own; both seats still report the same hash, so the match rates instead of voiding.
+    #[test]
+    fn ranked_joiner_rejoins_mid_match_and_the_match_rates() {
+        let (srv, _dir) = test_server("rejoin", |c| c.match_ticks = 240);
+        let rv = srv.local_addr().to_string();
+        let names = ["Ash", "Birch"];
+        let hs: Vec<_> = names
+            .iter()
+            .map(|&n| {
+                let (rv, name) = (rv.clone(), n.to_string());
+                let key = test_key(n);
+                let h = std::thread::spawn(move || client_maybe_sever(rv, QueueMode::OneVsOne, name, key));
+                std::thread::sleep(Duration::from_millis(30));
+                h
+            })
+            .collect();
+        let runs: Vec<SeatRun> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(runs[0].a.match_id, runs[1].a.match_id, "one 1v1 match");
+        let refs: Vec<&SeatRun> = runs.iter().collect();
+        check_match(&refs);
+    }
+
+    /// SEB-40: the shared headless/window report reads army, outcome, tick and hash
+    /// from the final world (what `queue --play` sends for the handed-back world).
+    #[test]
+    fn report_from_world_matches_the_final_state() {
+        let hs = crate::net::tests::handshake_for_test(2, 2, 99, 240);
+        let w = world(&hs).unwrap();
+        let r = report_from_world(&w, &hs);
+        assert_eq!(r.army, hs.assigned_army);
+        assert_eq!(r.final_tick, w.tick());
+        assert_eq!(r.final_hash, w.state_hash());
+        assert_eq!(r.outcome, ranked_outcome(&w, &hs.setups));
+    }
+
+    /// SEB-40: two UDP seats queue, match, play the whole match over UDP-with-code
+    /// lockstep and report the same hash, so the match rates.
+    #[test]
+    fn ranked_udp_match_plays_and_rates() {
+        let (srv, _dir) = test_server("udp", |c| c.match_ticks = 240);
+        let rv = srv.local_addr().to_string();
+        let names = ["Ash", "Birch"];
+        let hs: Vec<_> = names
+            .iter()
+            .map(|&n| {
+                let (rv, name) = (rv.clone(), n.to_string());
+                let key = test_key(n);
+                let h = std::thread::spawn(move || client_udp(rv, QueueMode::OneVsOne, name, key));
+                std::thread::sleep(Duration::from_millis(30));
+                h
+            })
+            .collect();
+        let runs: Vec<SeatRun> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(runs[0].a.match_id, runs[1].a.match_id, "one 1v1 match");
+        assert!(runs.iter().all(|r| r.a.udp), "both seats agreed on UDP");
+        let refs: Vec<&SeatRun> = runs.iter().collect();
+        check_match(&refs);
     }
 }

@@ -740,6 +740,10 @@ pub struct PlaySession {
     pub ui: crate::controls::UiState,
     /// Phase 15 lockstep: when set, `step_sim` is gated on network turn bundles.
     pub net: Option<crate::net::NetHandle>,
+    /// SEB-40: leave the match (close the window) as soon as it ends instead of showing
+    /// the score screen (`farust queue --play` reports right away; the frozen final world
+    /// is handed back to the caller).
+    pub exit_at_match_end: bool,
     /// Phase 21: in-memory record of every command applied (human, AI, network) — the
     /// source of saves and the automatic match replay. `None` for replay playback.
     pub recorder: Option<crate::savegame::MatchRecorder>,
@@ -868,6 +872,7 @@ impl PlaySession {
             replay: None,
             ui: crate::controls::UiState::default(),
             net: None,
+            exit_at_match_end: false,
             recorder: Some(recorder),
             load: None,
             stats,
@@ -927,6 +932,7 @@ impl PlaySession {
             replay: Some((replay, 0)),
             ui,
             net: None,
+            exit_at_match_end: false,
             recorder: None,
             load: None,
             stats,
@@ -1084,6 +1090,8 @@ impl PlaySession {
         }
         self.world.result().is_some()
             || (!self.spectate && self.world.army(self.human_army).is_some_and(|a| a.defeated))
+            // SEB-40: a tick-limit draw ends the match with no sim result.
+            || self.net.as_ref().is_some_and(|n| n.match_done())
     }
 
     /// Single-player bookkeeping around one `world.step()`: record the commands about to be
@@ -3938,6 +3946,26 @@ pub fn run_play_window(
     Ok(())
 }
 
+/// SEB-40: [`run_play_window`] that hands the final world back: the session must set
+/// `exit_at_match_end`, and the window then closes itself at match end with the frozen
+/// final world. A window closed by hand (or never reaching match end) is an error.
+pub fn run_play_window_handoff(
+    game_dir: Option<&Path>,
+    session: PlaySession,
+    map: MapContext,
+    meshes: UnitMeshCache,
+    width: u32,
+    height: u32,
+) -> Result<Skirmish, String> {
+    let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
+    let mut app = PlayApp::new(game_dir, session, map, meshes, width, height);
+    event_loop.run_app(&mut app).map_err(|e| format!("event loop error: {e}"))?;
+    if let Some(err) = app.init_err.take() {
+        return Err(err);
+    }
+    app.handed_world.take().ok_or_else(|| "the match window closed before the match ended".to_string())
+}
+
 struct PlayGpuState {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -4052,6 +4080,9 @@ pub(crate) struct PlayApp {
     init_err: Option<String>,
     /// Set when the player asked to leave the match; see [`PlayExit`].
     pub(crate) exit: Option<PlayExit>,
+    /// SEB-40: the frozen final world, cloned out when `exit_at_match_end` closes the
+    /// window ([`run_play_window_handoff`]).
+    handed_world: Option<Skirmish>,
     /// Phase 105: replay handed off to the Analysis screen on [`PlayExit::ToAnalysis`].
     pub(crate) analysis_replay: Option<(Replay, Option<ArmyId>)>,
     /// True when hosted inside another app (menu/lobby) on the same event loop: a
@@ -4099,6 +4130,7 @@ impl PlayApp {
             state: None,
             init_err: None,
             exit: None,
+            handed_world: None,
             analysis_replay: None,
             embedded: false,
             pads: crate::gamepad::Gamepads::new(),
@@ -5410,6 +5442,17 @@ impl ApplicationHandler for PlayApp {
             st.dirty_dynamic = true;
             st.window.request_redraw();
             animating_sim = true;
+        }
+        // SEB-40: ranked `--play` leaves at once (the report must go out while the
+        // other seats still wait for it); the frozen final world is handed back.
+        // Inlined from `leave_match` (`st` still borrows `self.state` here).
+        if self.session.exit_at_match_end && self.session.end_of_game_due() {
+            let _ = self.session.write_auto_replay(&self.map.map_id);
+            self.session.finish_achievements(&self.map);
+            self.handed_world = Some(self.session.world.clone());
+            self.exit = Some(PlayExit::Quit);
+            event_loop.exit();
+            return;
         }
         if self.session.end_of_game_due() {
             self.session.end_shown = true;

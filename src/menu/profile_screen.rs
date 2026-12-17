@@ -3,6 +3,7 @@
 //! thread. Offline it falls back to the last fetched copy (or says why there is none).
 
 use std::sync::mpsc;
+use std::time::Duration;
 
 use super::*;
 use crate::profiles;
@@ -31,6 +32,10 @@ enum Reply {
     Fetched(Result<Profile, String>),
     Set(Result<ProfileState, String>),
     Exported(Result<PathBuf, String>),
+    /// SEB-40: one queue progress line (more replies follow; the channel stays open).
+    QueueLog(String),
+    /// SEB-40: the queue run ended with the verdict line (or the error).
+    QueueDone(Result<String, String>),
 }
 
 /// The page's state (owned by [`MenuState`]).
@@ -42,6 +47,12 @@ pub(super) struct ProfilePage {
     pub(super) confirm_opt_out: bool,
     /// Write / read the offline cache (off in tests).
     pub(super) use_cache: bool,
+    /// SEB-40: progress lines of the running (or last) queue run, oldest first.
+    pub(super) queue_log: Vec<String>,
+    /// SEB-40: the last queue run's verdict (`None` while it runs or never queued).
+    pub(super) queue_verdict: Option<String>,
+    /// SEB-40: the open worker is the queue runner (its channel stays open for logs).
+    queue_run: bool,
     rx: Option<mpsc::Receiver<Reply>>,
 }
 
@@ -56,12 +67,20 @@ impl ProfilePage {
             mode: QueueMode::OneVsOne,
             confirm_opt_out: false,
             use_cache: !cfg!(test),
+            queue_log: Vec::new(),
+            queue_verdict: None,
+            queue_run: false,
             rx: None,
         }
     }
 
     pub(super) fn busy(&self) -> bool {
         self.rx.is_some()
+    }
+
+    /// SEB-40: the queue worker runs (progress lines stream in until [`Reply::QueueDone`]).
+    pub(super) fn queueing(&self) -> bool {
+        self.queue_run && self.busy()
     }
 
     /// The profile on screen (live or cached).
@@ -132,6 +151,80 @@ impl ProfilePage {
         });
     }
 
+    /// SEB-40: queues `self.name` for `self.mode` on a worker thread: it waits for the
+    /// match, plays it headless with the default AI and reports (no-op while busy).
+    /// Progress streams back as [`Reply::QueueLog`]; the verdict lands in `queue_verdict`.
+    pub(super) fn start_queue(
+        &mut self,
+        rendezvous: &str,
+        game_dir: &std::path::Path,
+        faction_key: &str,
+        timeout: Duration,
+    ) {
+        if self.busy() || !crate::rendezvous::valid_name(&self.name) {
+            return;
+        }
+        self.confirm_opt_out = false;
+        self.queue_log.clear();
+        self.queue_verdict = None;
+        self.queue_run = true;
+        let (rv, name, dir, faction, mode) =
+            (rendezvous.to_string(), self.name.clone(), game_dir.to_path_buf(), faction_key.to_string(), self.mode);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut log = |s: String| {
+                let _ = tx.send(Reply::QueueLog(s));
+            };
+            let done = (|| {
+                let catalog = crate::skirmish::Catalog::load(&dir)?;
+                let faction = catalog.faction_index(&faction).map(|i| i as u8);
+                let o = crate::ranked::QueueOpts {
+                    rv: rv.clone(),
+                    game_dir: dir,
+                    catalog,
+                    faction,
+                    ai: None,
+                    timeout,
+                    bind: "0.0.0.0:0".into(),
+                    rejoin_grace: Duration::from_secs(20),
+                    udp: false,
+                    play: false,
+                    mute: false,
+                    size: (1280, 800),
+                };
+                let key = crate::ranked::client_key()?;
+                let (q, st) = crate::rendezvous::QueueSession::join_with_profile_udp(
+                    &rv,
+                    mode,
+                    &name,
+                    key,
+                    o.faction,
+                    crate::rendezvous::ProfileChoice::Keep,
+                    false,
+                )?;
+                log(format!("queued for {} ({} waiting)", mode.label(), st.queued));
+                let (a, res) = crate::ranked::play_queued(&o, q, &|| {}, &mut log)?;
+                if !res.rated {
+                    return Ok(format!("{} match {:016x} void: {}", mode.label(), a.match_id, res.reason));
+                }
+                let me = res.updates.iter().find(|u| u.name == name);
+                Ok(match me {
+                    Some(u) => format!(
+                        "{} match {:016x} rated: {} {} -> {}",
+                        mode.label(),
+                        a.match_id,
+                        u.name,
+                        u.before.display(),
+                        u.after.display()
+                    ),
+                    None => format!("{} match {:016x} rated ({})", mode.label(), a.match_id, res.reason),
+                })
+            })();
+            let _ = tx.send(Reply::QueueDone(done));
+        });
+        self.rx = Some(rx);
+    }
+
     /// Applies a finished request; returns `(status, is_error, refetch)` when one finished.
     pub(super) fn poll(&mut self) -> Option<(String, bool, bool)> {
         let reply = match self.rx.as_ref()?.try_recv() {
@@ -139,10 +232,20 @@ impl ProfilePage {
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.rx = None;
+                self.queue_run = false;
                 return Some(("profile request failed".into(), true, false));
             }
         };
+        // The queue channel streams: log lines keep it open, only the verdict closes it.
+        if let Reply::QueueLog(line) = reply {
+            self.queue_log.push(line.clone());
+            if self.queue_log.len() > 20 {
+                self.queue_log.remove(0);
+            }
+            return Some((line, false, false));
+        }
         self.rx = None;
+        self.queue_run = false;
         Some(match reply {
             Reply::Fetched(Ok(p)) => {
                 self.mode = profiles::default_mode(&p);
@@ -185,6 +288,16 @@ impl ProfilePage {
             Reply::Set(Err(e)) => (e, true, false),
             Reply::Exported(Ok(path)) => (format!("Exported to {}", path.display()), false, false),
             Reply::Exported(Err(e)) => (e, true, false),
+            Reply::QueueDone(Ok(verdict)) => {
+                self.queue_verdict = Some(verdict.clone());
+                (verdict, false, true)
+            }
+            Reply::QueueDone(Err(e)) => {
+                let v = format!("queue failed: {e}");
+                self.queue_verdict = Some(v.clone());
+                (v, true, false)
+            }
+            Reply::QueueLog(_) => unreachable!("queue logs return early above"),
         })
     }
 }
@@ -209,6 +322,8 @@ pub(super) struct ProfileLayout {
     pub mode: Rect,
     pub opt: Rect,
     pub export: Rect,
+    /// SEB-40: the ranked-queue button (queues for `page.mode`).
+    pub queue: Rect,
 }
 
 const ROW_H: f32 = 26.0;
@@ -276,6 +391,7 @@ pub(super) fn profile_layout(w: f32, h: f32, page: &ProfilePage) -> ProfileLayou
         mode: f.footer_button(1, false, 160.0),
         export: f.footer_button(0, true, 170.0),
         opt: f.footer_button(1, true, 220.0),
+        queue: f.footer_button(2, false, 190.0),
     }
 }
 
@@ -297,6 +413,7 @@ impl MenuState {
             (l.mode, Action::ProfileMode),
             (l.opt, Action::ProfileOpt),
             (l.export, Action::ProfileExport),
+            (l.queue, Action::ProfileQueue),
         ]
     }
 
@@ -334,6 +451,15 @@ impl MenuState {
             Action::ProfileExport => {
                 self.profile.start_export(&rv);
                 self.set_status("Exporting...", false);
+            }
+            Action::ProfileQueue => {
+                let faction =
+                    crate::settings::FACTION_KEYS[self.settings.default_faction % crate::settings::FACTION_KEYS.len()];
+                let game_dir = self.game_dir.clone();
+                self.profile.start_queue(&rv, &game_dir, faction, Duration::from_secs(600));
+                if self.profile.queueing() {
+                    self.set_status(format!("Queued for {}...", self.profile.mode.label()), false);
+                }
             }
             _ => {}
         }
@@ -409,6 +535,12 @@ impl MenuState {
             let v = self.fonts.fit(body(crate::clean_tokens::PX_TITLE), &v, inner.w - 50.0);
             c.text(inner.x + 50.0, y, body(crate::clean_tokens::PX_TITLE), &v, theme::TEXT);
             y += 28.0;
+        }
+        // SEB-40: the queue runner's latest line (or the last verdict).
+        if page.queueing() || page.queue_verdict.is_some() || !page.queue_log.is_empty() {
+            let q = page.queue_verdict.as_deref().or(page.queue_log.last().map(String::as_str)).unwrap_or_default();
+            let q = self.fonts.fit(body(crate::clean_tokens::PX_BODY), &format!("Queue: {q}"), inner.w);
+            c.text(inner.x, y, body(crate::clean_tokens::PX_BODY), &q, theme::ACCENT);
         }
         let state_line = match &page.view {
             ProfileView::Online(p) => crate::loc::tr("ui.prof.public_since", "Public since {t} UTC")
@@ -603,6 +735,13 @@ impl MenuState {
         c.button(l.back, &crate::loc::tr("ui.back", "BACK"), st);
         let st = hover(c, l.mode);
         c.cycler(l.mode, page.mode.label(), 2, st);
+        let st = hover(c, l.queue);
+        let queue_label = if page.queueing() {
+            crate::loc::tr("ui.prof.queueing", "QUEUED...")
+        } else {
+            crate::loc::tr("ui.prof.queue_mode", "QUEUE {m}").replace("{m}", page.mode.label())
+        };
+        c.button(l.queue, &queue_label, WState { primary: true, ..st });
         let opt_label = match self.profile_opt_choice() {
             ProfileChoice::OptOut if page.confirm_opt_out => {
                 crate::loc::tr("ui.prof.confirm_optout", "CONFIRM OPT-OUT")
@@ -843,5 +982,120 @@ mod tests {
         st.profile.name = "Not A Name".into();
         st.profile.start_fetch(&addr);
         assert!(!st.profile.busy() && matches!(st.profile.view, ProfileView::Empty(_)));
+    }
+
+    /// SEB-40: the QUEUE button exists, hits `ProfileQueue` and shows the mode it queues.
+    #[test]
+    fn profile_queue_button_exists_and_hits() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Profile);
+        let l = profile_layout(1280.0, 800.0, &st.profile);
+        assert!(l.queue.w > 100.0 && l.queue.h > 20.0, "a real button rect");
+        let ws = st.profile_widgets(1280.0, 800.0);
+        assert!(ws.iter().any(|(r, a)| *r == l.queue && *a == Action::ProfileQueue));
+        // It sits left of the right-hand buttons (no overlap with back/mode/export/opt).
+        for r in [l.back, l.mode, l.export, l.opt] {
+            assert!(
+                l.queue.right() <= r.x || l.queue.x >= r.right() || l.queue.bottom() <= r.y || l.queue.y >= r.bottom(),
+                "queue overlaps {r:?}"
+            );
+        }
+    }
+
+    /// SEB-40: without game data the queue worker reports the load error as its verdict
+    /// (no hang, no panic).
+    #[test]
+    fn profile_queue_without_game_data_reports_the_error() {
+        let (srv, _dir) = crate::rendezvous::test_server("menu-queue-nofa", |_| {});
+        let rv = srv.local_addr().to_string();
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Profile);
+        st.profile.name = "MenuNoFa".into();
+        st.profile.start_queue(&rv, Path::new("/nonexistent"), "uef", Duration::from_secs(5));
+        assert!(st.profile.queueing());
+        let t0 = std::time::Instant::now();
+        while st.profile.queueing() {
+            assert!(t0.elapsed() < Duration::from_secs(20));
+            st.poll_profile();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        st.poll_profile();
+        let v = st.profile.queue_verdict.clone().unwrap();
+        assert!(v.contains("failed"), "{v}");
+        assert!(st.status_err);
+    }
+
+    fn fa_dir() -> Option<std::path::PathBuf> {
+        let d = crate::scd::default_game_dir();
+        crate::scd::gamedata_dir(&d).join("units.scd").is_file().then_some(d)
+    }
+
+    /// SEB-40: the full menu queue run against FA data — a partner joins, the match plays
+    /// headless on both sides and both seats report the same hash, so it rates.
+    #[test]
+    fn profile_queue_plays_a_rated_match() {
+        let Some(game_dir) = fa_dir() else {
+            eprintln!("skipping profile_queue_plays_a_rated_match: no FA install (set FA_PATH)");
+            return;
+        };
+        // SAFETY: no other test in this process reads FARUST_MM_KEY.
+        unsafe {
+            std::env::set_var("FARUST_MM_KEY", "0x51");
+        }
+        let (srv, _dir) = crate::rendezvous::test_server("menu-queue", |c| {
+            c.match_ticks = 120;
+        });
+        let rv = srv.local_addr().to_string();
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Profile);
+        st.profile.name = "MenuHero".into();
+        st.profile.start_queue(&rv, &game_dir, "uef", Duration::from_secs(120));
+        assert!(st.profile.queueing());
+        let rv2 = rv.clone();
+        let dir2 = game_dir.clone();
+        let partner = std::thread::spawn(move || {
+            use crate::ranked::{PlayOptions, match_factions, match_handshake, play_match};
+            use crate::rendezvous::{ProfileChoice, QueueMode, QueueSession, report_result_with_factions};
+            let (mut q, _) = QueueSession::join_with_profile_udp(
+                &rv2,
+                QueueMode::OneVsOne,
+                "MenuFoe",
+                0xF0,
+                None,
+                ProfileChoice::Keep,
+                false,
+            )
+            .unwrap();
+            let a = q.wait_matched(Duration::from_secs(60), &mut |_| {}).unwrap();
+            let catalog = crate::skirmish::Catalog::load(&dir2).unwrap();
+            let map = crate::skirmish::MapContext::load(&dir2, &a.map_id).unwrap();
+            let host_hs = a
+                .is_host()
+                .then(|| match_handshake(&a, &map.starts, catalog.factions.len(), catalog.mods.clone()).unwrap());
+            let build = |hs: &crate::net::Handshake| crate::net::world_from_handshake(catalog.clone(), &map, hs);
+            let o = PlayOptions {
+                rendezvous: &rv2,
+                bind_addr: "127.0.0.1:0",
+                setup_timeout: Duration::from_secs(60),
+                ai: None,
+                rejoin_grace: Duration::from_secs(5),
+                fail_exchange_once_at: None,
+            };
+            let (report, hs) = play_match(q, &a, host_hs, &build, &o).unwrap();
+            let factions = match_factions(&hs, &catalog.factions);
+            report_result_with_factions(&rv2, &a, report, &factions, Duration::from_secs(60)).unwrap()
+        });
+        let t0 = std::time::Instant::now();
+        while st.profile.queueing() {
+            assert!(t0.elapsed() < Duration::from_secs(180), "queue run stuck: {:?}", st.profile.queue_log);
+            st.poll_profile();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        st.poll_profile();
+        let pres = partner.join().unwrap();
+        let v = st.profile.queue_verdict.clone().unwrap();
+        assert!(v.contains("rated"), "{v}");
+        assert!(pres.rated, "partner rated too: {pres:?}");
+        assert!(st.profile.queue_log.iter().any(|l| l.contains("queued for")), "{:?}", st.profile.queue_log);
     }
 }
