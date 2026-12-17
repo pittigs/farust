@@ -269,9 +269,16 @@ pub const MODE_STATEMENTS: &[Entry] = &[
     ec(
         "hill",
         "hill center|X,Z|MARKER radius R",
-        "King of the hill: the hill (radius 5–500). Every second, the live non-air, non-structure units inside count per team; a team alone on it scores.",
+        "King of the hill: the hill (radius 5–500). Repeat the line for several hills (every hill scores its holder at once unless `hill_rotate` is set). Every second, the live non-air, non-structure units inside count per team; a team alone on it scores.",
         "hill center radius 40",
         "hill_target 300",
+    ),
+    ec(
+        "hill_rotate",
+        "hill_rotate m:ss",
+        "With several hills, only one scores at a time, advancing round-robin every period.",
+        "hill_rotate 2:00",
+        "hill center radius 40\nhill 200,200 radius 30\nhill_target 300",
     ),
     ec(
         "hill_points",
@@ -889,6 +896,28 @@ pub const FA_KEYS: &[&str] = &[
     "WeaponUnpackAnimationRate",
     "WeaponUnpackLocksMotion",
     "WeaponUnpacks",
+    // Sim-leftovers batch (rules 51): turret arcs, target priorities, toggles, capture,
+    // hangars, torpedo/sonar/deflector/scry keys, stun tiers, pod slots.
+    "Abilities",
+    "Active",
+    "AntiMissile",
+    "CirclingTurnMult",
+    "HeadingArcCenter",
+    "InitialRemoteViewingEnergyDrain",
+    "OnFire",
+    "RULEUCC_Capture",
+    "RULEUTC_ProductionToggle",
+    "RedirectRateOfFire",
+    "RemoteViewingRadius",
+    "SlavedToBody",
+    "SlavedToBodyArcRange",
+    "SonarRadius",
+    "StorageSlots",
+    "TargetDisallow",
+    "TargetLocation",
+    "TargetPriorities",
+    "ToggleCaps",
+    "TurretYaw",
 ];
 
 /// Generic sub-keys of farust blocks (documented in their block's value column) and literals the
