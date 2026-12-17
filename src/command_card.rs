@@ -723,6 +723,8 @@ pub enum OrderKind {
     LaunchMissile,
     ToggleShield,
     ToggleRepeat,
+    /// SEB-6: auto-refuel toggle for selected aircraft (Phase 30 leftover).
+    ToggleRefuel,
     Pause,
     Fog,
     Ai,
@@ -771,6 +773,7 @@ impl OrderKind {
             OrderKind::LaunchMissile => "MISSILE",
             OrderKind::ToggleShield => "SHIELD",
             OrderKind::ToggleRepeat => "REPEAT",
+            OrderKind::ToggleRefuel => "REFUEL",
             OrderKind::Pause => "PAUSE",
             OrderKind::Fog => "FOG",
             OrderKind::Ai => "AI",
@@ -809,6 +812,7 @@ impl OrderKind {
             OrderKind::LaunchMissile => "fire_tactical",
             OrderKind::ToggleShield => "toggle_shield",
             OrderKind::ToggleRepeat => "toggle_repeat",
+            OrderKind::ToggleRefuel => "toggle_refuel",
             OrderKind::Pause => "pause",
             OrderKind::Fog => "fog",
             OrderKind::Ai => "ai",
@@ -903,6 +907,7 @@ impl OrderKind {
             OrderKind::AttackGround
             | OrderKind::FireState
             | OrderKind::PauseBuild
+            | OrderKind::ToggleRefuel
             | OrderKind::Ferry
             | OrderKind::Teleport
             | OrderKind::MutateA
@@ -933,6 +938,8 @@ impl OrderKind {
                 [0.95, 0.62, 0.20]
             }
             OrderKind::Scrap => [0.95, 0.40, 0.25],
+            // SEB-6: amber matches the unit-view fuel bar.
+            OrderKind::ToggleRefuel => [0.85, 0.65, 0.25],
             _ => [0.9, 0.92, 0.96],
         }
     }
@@ -1303,6 +1310,7 @@ pub fn order_monogram(kind: OrderKind) -> &'static str {
         OrderKind::LaunchMissile => "NU",
         OrderKind::ToggleShield => "SH",
         OrderKind::ToggleRepeat => "RE",
+        OrderKind::ToggleRefuel => "RF",
         OrderKind::Pause => "||",
         OrderKind::Fog => "FG",
         OrderKind::Ai => "AI",
@@ -1325,7 +1333,7 @@ pub fn order_monogram(kind: OrderKind) -> &'static str {
 }
 
 /// Phase 142b: every [`OrderKind`] (for atlas packing).
-pub const ORDER_KINDS: [OrderKind; 32] = [
+pub const ORDER_KINDS: [OrderKind; 33] = [
     OrderKind::Move,
     OrderKind::Attack,
     OrderKind::Patrol,
@@ -1340,6 +1348,7 @@ pub const ORDER_KINDS: [OrderKind; 32] = [
     OrderKind::LaunchMissile,
     OrderKind::ToggleShield,
     OrderKind::ToggleRepeat,
+    OrderKind::ToggleRefuel,
     OrderKind::Pause,
     OrderKind::Fog,
     OrderKind::Ai,
@@ -1385,6 +1394,8 @@ pub fn order_fa(kind: OrderKind) -> (&'static str, u8) {
         OrderKind::Deploy => ("deploy", 10),
         OrderKind::Repair => ("repair", 12),
         OrderKind::ToggleRepeat => ("production", 9),
+        // SEB-6: farust-only order; slot 9 is the air-logistics family (ferry/teleport).
+        OrderKind::ToggleRefuel => ("refuel", 9),
         OrderKind::PauseBuild => ("production", 9),
         OrderKind::AttackGround => ("attack", 2),
         OrderKind::Pause => ("stop", 4),
@@ -1429,6 +1440,7 @@ pub fn order_icon_id_str(kind: OrderKind) -> &'static str {
         OrderKind::Deploy => "order:deploy",
         OrderKind::Repair | OrderKind::IdleEngineer => "order:repair",
         OrderKind::ToggleRepeat | OrderKind::PauseBuild | OrderKind::Ai => "order:production",
+        OrderKind::ToggleRefuel => "order:refuel",
         OrderKind::Fog | OrderKind::Tether => "order:intel",
         OrderKind::MutateA
         | OrderKind::MutateB
@@ -1600,6 +1612,11 @@ pub fn order_pictogram(kind: OrderKind) -> RgbaImage {
         OrderKind::ToggleShield => {
             p.circle(24, 26, 15, a, 1);
             p.line((9, 26), (39, 26), a, 1);
+        }
+        OrderKind::ToggleRefuel => {
+            // SEB-6: fuel droplet (amber, like the unit-view fuel bar).
+            p.circle(24, 30, 10, y, 1);
+            p.tri((24, 6), (15, 25), (33, 25), y);
         }
         OrderKind::Teleport | OrderKind::Gate => {
             p.circle(24, 24, 14, [200, 150, 255, 255], 1);
@@ -2507,6 +2524,8 @@ impl PlaySession {
             let mut build_paused = false;
             let mut has_shields = false;
             let mut shield_on = false;
+            let mut has_refuel = false;
+            let mut refuel_on = false;
             let mut has_facs = false;
             let mut repeat_on = false;
 
@@ -2526,6 +2545,13 @@ impl PlaySession {
                     has_shields = true;
                     if u.shield_on {
                         shield_on = true;
+                    }
+                }
+                // SEB-6: aircraft with a fuel tank show the auto-refuel toggle.
+                if cat.get(&u.type_id).is_some_and(|t| t.ext.fuel_ticks > 0) {
+                    has_refuel = true;
+                    if u.auto_refuel {
+                        refuel_on = true;
                     }
                 }
                 if self.world.is_producer(u) {
@@ -2600,6 +2626,8 @@ impl PlaySession {
                     && shield_on
                     && has_facs
                     && repeat_on
+                    && has_refuel
+                    && refuel_on
                 {
                     break;
                 }
@@ -2687,6 +2715,9 @@ impl PlaySession {
             if has_facs {
                 out.push((OrderKind::ToggleRepeat, repeat_on));
             }
+            if has_refuel {
+                out.push((OrderKind::ToggleRefuel, refuel_on));
+            }
         }
         // The match pause (it shares the stop icon) stays off a unit's order bar: there a
         // pause button reads as "pause this unit" (owner report 2026-12-13). Space, the Esc
@@ -2726,6 +2757,7 @@ impl PlaySession {
         match kind {
             OrderKind::Stop => self.trigger_stop(),
             OrderKind::ToggleShield => self.trigger_toggle_shield(),
+            OrderKind::ToggleRefuel => self.trigger_toggle_refuel(),
             OrderKind::MutateA | OrderKind::MutateB => {
                 let units = self.selected_with(|u| u.lay.cocoon.is_none());
                 let units: Vec<_> = units
@@ -3267,6 +3299,7 @@ mod tests {
             LaunchMissile,
             ToggleShield,
             ToggleRepeat,
+            ToggleRefuel,
             Pause,
             Fog,
             Ai,
@@ -3304,6 +3337,7 @@ mod tests {
             OrderKind::Overcharge,
             OrderKind::LaunchMissile,
             OrderKind::Teleport,
+            OrderKind::ToggleRefuel,
         ] {
             let img = order_pictogram(k);
             assert_eq!((img.width, img.height), (48, 48));
@@ -3597,6 +3631,62 @@ mod tests {
         assert!(s.attack_move_mode);
         s.trigger_order(OrderKind::Attack);
         assert!(!s.attack_move_mode, "second press cancels");
+    }
+
+    /// SEB-6: the order bar shows the auto-refuel toggle only for own aircraft
+    /// with a fuel tank, and the button flips `SetAutoRefuel` through the sim.
+    #[test]
+    fn refuel_toggle_button_shows_for_aircraft_and_flips_auto_refuel() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+        let mut cat = test_catalog();
+        cat.types.get_mut("RAIR").unwrap().ext.fuel_ticks = 100;
+        cat.types.get_mut("BAIR").unwrap().ext.fuel_ticks = 100;
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            909,
+        )
+        .unwrap();
+        let tank = w.spawn_unit(0, "RT", (60 * SCALE, 60 * SCALE)).unwrap();
+        let air = w.spawn_unit(0, "RAIR", (40 * SCALE, 100 * SCALE)).unwrap();
+        let foe = w.spawn_unit(1, "BAIR", (200 * SCALE, 200 * SCALE)).unwrap();
+        w.run(2);
+        let mut s = PlaySession::new(w, 0, false, 1);
+        let btn = |s: &PlaySession| s.order_buttons().iter().find(|b| b.0 == OrderKind::ToggleRefuel).map(|b| b.1);
+        // Land units alone, and enemy aircraft, show no button.
+        s.selected = vec![tank];
+        assert_eq!(btn(&s), None);
+        s.selected = vec![foe];
+        assert_eq!(btn(&s), None);
+        // Own aircraft: button, active (spawn default is auto-refuel on).
+        s.selected = vec![air];
+        assert_eq!(btn(&s), Some(true));
+        assert!(s.world.unit(air).unwrap().auto_refuel);
+        s.trigger_order(OrderKind::ToggleRefuel);
+        s.step_sim();
+        assert!(!s.world.unit(air).unwrap().auto_refuel);
+        assert_eq!(btn(&s), Some(false));
+        assert_eq!(s.status_banner, crate::loc::tr("hud.refuel_off", "Auto-refuel OFF"));
+        s.trigger_order(OrderKind::ToggleRefuel);
+        s.step_sim();
+        assert!(s.world.unit(air).unwrap().auto_refuel);
+        assert_eq!(btn(&s), Some(true));
+        // Tooltip resolves in English and German.
+        let (title, help) = OrderKind::ToggleRefuel.tooltip();
+        assert!(title.contains("Refuel"), "{title:?}");
+        assert!(help.contains("refuel"), "{help:?}");
+        crate::loc::set_thread_language(Some("de"));
+        let (dt, dh) = OrderKind::ToggleRefuel.tooltip();
+        crate::loc::set_thread_language(None);
+        assert!(dt.contains("Auftanken"), "{dt:?}");
+        assert!(dh.contains("Auftanken"), "{dh:?}");
     }
 
     #[test]

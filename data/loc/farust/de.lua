@@ -643,6 +643,9 @@ order.mutate_b.help="Verdant Bloom: Eine voll geladene Einheit verpuppt sich 6 s
 -- Phase 115b: lobby/profile/steam/mod/playtest/HUD strings.
 hud.repeat_on="Wiederholen: ein"
 hud.repeat_off="Wiederholen: aus"
+hud.refuel_on="Auto-Auftanken EIN"
+hud.refuel_off="Auto-Auftanken AUS"
+hud.refuel_none="Keine Flugzeuge mit Treibstoff gewählt"
 hud.queue="Warteschlange"
 ui.lobby2.map_vote="Kartenwahl"
 ui.lobby2.yes="Ja"

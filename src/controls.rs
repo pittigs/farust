@@ -1836,6 +1836,37 @@ impl PlaySession {
         self.status_banner = if enabled { "Shields toggled ON".to_string() } else { "Shields toggled OFF".to_string() };
     }
 
+    /// SEB-6: selected own aircraft with a fuel tank.
+    pub fn selected_refuel_units(&self) -> Vec<UnitId> {
+        self.selected
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| {
+                    u.army == self.human_army
+                        && self.world.catalog().get(&u.type_id).is_some_and(|t| t.ext.fuel_ticks > 0)
+                })
+            })
+            .collect()
+    }
+
+    /// SEB-6: flip auto-refuel on the selected aircraft (Phase 30 `SetAutoRefuel`).
+    pub fn trigger_toggle_refuel(&mut self) {
+        let units = self.selected_refuel_units();
+        if units.is_empty() {
+            self.status_banner = crate::loc::tr("hud.refuel_none", "No aircraft with fuel selected");
+            return;
+        }
+        let any_on = units.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.auto_refuel));
+        let enabled = !any_on;
+        self.issue_local(Command::SetAutoRefuel { units, enabled });
+        self.status_banner = if enabled {
+            crate::loc::tr("hud.refuel_on", "Auto-refuel ON")
+        } else {
+            crate::loc::tr("hud.refuel_off", "Auto-refuel OFF")
+        };
+    }
+
     /// Test/snapshot hook: select the human army's ACU + mobile units so selection overlays
     /// (range rings, stats card) are visible in offscreen snapshots.
     pub fn preselect_army_for_snapshot(&mut self) {
