@@ -8,7 +8,19 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v50 — current (protocol v35, replay header v11, save v3, settings schema 21)
+### rules v51 — current (protocol v35, replay header v11, save v3, settings schema 21)
+
+- **Sim-leftovers batch** (SEB-5/7/8/9/10/11/33/46/54/56/60; rules bump; replays of rules 50
+  play in the archived build `3e123023`). Turrets respect their yaw limits and fixed weapons
+  their hull facing; units prefer the targets their blueprints name; tanks hold still to
+  shoot and aircraft dive and hover as in FA; fabricators toggle production; stalling
+  consumers slow down instead of cutting out; stations reclaim and capture; carriers store
+  and launch aircraft; weapons flatten trees and rocks; torpedo defences, sonar, the
+  deflector, Chrono Dampener, EMP Burst, shoulder drones and the Eye of Rhianne all work;
+  King of the Hill takes several and rotating hills; co-op partners share the starting
+  army. Details in `docs/PLAN.md`.
+
+### rules v50 (protocol v35, replay header v11, save v3, settings schema 21)
 
 - **Fix: flak no longer damages the ground** (SEB-3; rules bump; replays of rules 49 play in
   the archived build `923e491`). The blast of an area shell fired at an aircraft (T2 flak,

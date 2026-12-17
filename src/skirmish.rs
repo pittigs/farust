@@ -1489,7 +1489,19 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      (T2 flak and every other area weapon while it shoots at aircraft; nukes excepted)
 ///      damages only air units, never surface units or structures under the burst. Changes
 ///      every game in which such a shell bursts within reach of an enemy surface unit.
-pub const RULES_VERSION: u32 = 50;
+/// 51 = sim-leftovers batch (SEB-5/7/8/9/10/11/33/46/54/56/60): turret yaw limits and
+///      hull-facing fixed weapons gate firing in the sim; blueprint target priorities order
+///      acquisition; stop-and-shoot holds still tanks; winged air dives and hovers per FA
+///      data; mass-fabricator production toggles (sim-side, unwired); proportional stall for
+///      every consumer; engineering-station reclaim and capture; carrier aircraft storage and
+///      launch; weapons destroy props; torpedo interception, sonar blips, the deflector,
+///      Chrono Dampener OnFire stun, the EMP-charge stun gate, shoulder-pod drones and Eye of
+///      Rhianne remote viewing; 0 hp is dead (regen, repair, staging, refresh and veterancy
+///      no longer resurrect); KOTH takes several and rotating hills; co-op partners share the
+///      scripted starting mobiles. Changes any game in which one of these mechanics fires
+///      (single-hill KOTH, single-player missions and games without the touched units or
+///      abilities simulate exactly as rules 50).
+pub const RULES_VERSION: u32 = 51;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
