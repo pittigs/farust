@@ -517,6 +517,7 @@ fn order_cue(cmd: &Command) -> &'static str {
         | Command::Reclaim { .. }
         | Command::Repair { .. }
         | Command::Assist { .. }
+        | Command::Capture { .. }
         | Command::Upgrade { .. } => UI_ORDER_BUILD,
         Command::Produce { .. } => UI_ORDER_PRODUCE,
         Command::Stop { .. } | Command::ToggleShield { .. } => UI_ORDER_STOP,

@@ -852,6 +852,8 @@ impl PendingOrderTracker {
             }
             // Phase 195: the team-share panel shows the setting itself; no unit to acknowledge.
             Command::SetShare { .. } | Command::Gift { .. } | Command::Ask { .. } => {}
+            // SEB-7: unwired (no UI issues it yet); feedback comes with the wiring.
+            Command::Capture { .. } => {}
             Command::Mutate { units, .. }
             | Command::Deploy { units, .. }
             | Command::SwapHardpoint { units, .. }
@@ -1313,7 +1315,7 @@ fn unit_order_dest(world: &Skirmish, u: &crate::skirmish::Unit, ord: &UnitOrder)
         UnitOrder::Attack(tid) | UnitOrder::Overcharge(tid) => {
             world.unit(*tid).map(|t| ((t.pos.x, t.pos.y), [1.0, 0.22, 0.22, 0.32]))
         }
-        UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
+        UnitOrder::Repair(tid) | UnitOrder::Assist(tid) | UnitOrder::Capture(tid) => {
             world.unit(*tid).map(|t| ((t.pos.x, t.pos.y), [0.30, 0.75, 1.0, 0.28]))
         }
         UnitOrder::Board(tid) => world.unit(*tid).map(|t| ((t.pos.x, t.pos.y), [0.85, 0.80, 0.30, 0.28])),
@@ -1356,7 +1358,7 @@ fn unit_order_dest_visual(
         UnitOrder::Attack(tid) | UnitOrder::Overcharge(tid) => {
             world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [1.0, 0.22, 0.22, 0.32]))
         }
-        UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
+        UnitOrder::Repair(tid) | UnitOrder::Assist(tid) | UnitOrder::Capture(tid) => {
             world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [0.30, 0.75, 1.0, 0.28]))
         }
         UnitOrder::Board(tid) => world.unit(*tid).map(|t| (interp.unit_visual_xz(t), [0.85, 0.80, 0.30, 0.28])),

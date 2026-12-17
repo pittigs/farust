@@ -575,6 +575,10 @@ pub struct UnitTypeExt {
     /// (FA mass extractors / fabricators / Hives; the Paragon sets it `false`).
     /// Only these units accept `Command::ToggleProduction`.
     pub production_toggle: bool,
+    /// SEB-7 (Phase 31 leftover): `General.CommandCaps.RULEUCC_Capture` (FA
+    /// engineers, ACUs, SCUs, Hives and Kennel drones — all but `URA0001`).
+    /// Only these units accept `Command::Capture`.
+    pub can_capture: bool,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -2751,6 +2755,12 @@ impl UnitTypeExt {
             .and_then(|g| g.get("ToggleCaps"))
             .and_then(|t| t.get_bool("RULEUTC_ProductionToggle"))
             .unwrap_or(false);
+        // SEB-7 (Phase 31 leftover): FA capture cap.
+        out.can_capture = root
+            .get("General")
+            .and_then(|g| g.get("CommandCaps"))
+            .and_then(|c| c.get_bool("RULEUCC_Capture"))
+            .unwrap_or(false);
 
         let transport = root.get("Transport");
         let t_f = |k: &str| transport.and_then(|t| t.get_f64(k));
@@ -3981,6 +3991,8 @@ pub enum UnitOrder {
     },
     Repair(UnitId),
     Assist(UnitId),
+    /// SEB-7 (Phase 31 leftover): capture enemy structure `UnitId`.
+    Capture(UnitId),
     Overcharge(UnitId),
     Upgrade(String),
     LaunchMissile {
@@ -4167,6 +4179,18 @@ pub enum Command {
     ToggleProduction {
         units: Vec<UnitId>,
         enabled: bool,
+    },
+    /// SEB-7 (Phase 31 leftover): FA `RULEUCC_Capture`. Engineers (`can_capture`)
+    /// capture the enemy structure `target`: capture work accrues on the target
+    /// at the capturers' build rates and it transfers at its `build_work` (FA's
+    /// engine-side timing is not in the data; the work-against-cost shape mirrors
+    /// construction and uses only blueprint values). Sim side only: nothing
+    /// issues it yet (no UI, no AI), so the wire tag is allocated but the
+    /// protocol stays at v35 — wiring it up is the owner's decision.
+    Capture {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
     },
     /// Phase 18: `units` board air transport `transport`.
     Load {
@@ -4672,6 +4696,9 @@ pub struct Unit {
     /// SEB-54 (Phase 97 leftover): paid-for charge below one tick, in millionths
     /// (partial teleport payments in a stall accumulate here).
     pub teleport_frac: i64,
+    /// SEB-7 (Phase 31 leftover): capture work done on this unit (work units, at
+    /// the capturers' build rates); transfers at the type's `build_work`.
+    pub capture_progress: i64,
     /// Phase 89: shield timing of the active shield (blueprint or enhancement).
     pub shield_timing: ShieldTiming,
     /// Phase 89: ticks until shield regeneration resumes after a hit.
@@ -8093,6 +8120,8 @@ impl Skirmish {
                 u.repeat_queue = false;
                 u.rally = None;
                 u.last_shot = None;
+                // SEB-7: a change of owner wipes hostile capture progress.
+                u.capture_progress = 0;
                 moved += 1;
             }
             if moved_struct {
@@ -8302,6 +8331,30 @@ impl Skirmish {
                     self.owned_builders(army, &units).into_iter().filter(|&id| id != target).collect();
                 for id in &ids {
                     self.push_order(*id, UnitOrder::Assist(target), queue);
+                }
+                !ids.is_empty()
+            }
+            Command::Capture { units, target, queue } => {
+                // SEB-7: FA captures enemy structures (the 9 `Not Capturable`
+                // blueprints are all mobile, so the structure rule excludes them).
+                if !self.unit(target).is_some_and(|t| t.role.is_structure() && !self.are_allies(army, t.army)) {
+                    return false;
+                }
+                let mut ids: Vec<UnitId> = units
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.unit(*id).is_some_and(|u| {
+                            u.army == army
+                                && u.carried_by.is_none()
+                                && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.can_capture)
+                        })
+                    })
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                for id in &ids {
+                    self.push_order(*id, UnitOrder::Capture(target), queue);
                 }
                 !ids.is_empty()
             }
@@ -8872,6 +8925,7 @@ impl Skirmish {
                 buffs: Vec::new(),
                 teleport_progress: 0,
                 teleport_frac: 0,
+                capture_progress: 0,
                 shield_timing: t.ext.shield_timing,
                 shield_regen_wait: 0,
                 shield_refill: false,
@@ -10859,6 +10913,44 @@ impl Skirmish {
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                         }
                     }
+                    Some(UnitOrder::Capture(tid)) => {
+                        // SEB-7: capture work accrues on the target at this capturer's
+                        // build rate; at the target's build_work it transfers with its
+                        // pods and cargo (FA's pod-transfer capture). Free: FA capture
+                        // costs no resources, only time.
+                        let tinfo = self
+                            .unit(tid)
+                            .filter(|t| !self.are_allies(army, t.army))
+                            .map(|t| ((t.pos.x, t.pos.y), t.radius, t.army, t.type_id.clone()));
+                        let Some((tpos, tr, tarmy, ttype)) = tinfo else {
+                            // Dead, or no longer an enemy (captured, lent away).
+                            self.units.get_mut(&id).unwrap().orders.pop_front();
+                            continue;
+                        };
+                        let reach = (build_range + tr + radius) as i128;
+                        if dist_sq(pos, tpos) > reach * reach {
+                            continue;
+                        }
+                        let work_total = self.catalog.get(&ttype).map(|t| t.build_work.max(1)).unwrap_or(100);
+                        let done = {
+                            let t = self.units.get_mut(&tid).unwrap();
+                            t.capture_progress += build_rate.max(1);
+                            t.capture_progress >= work_total
+                        };
+                        if !done {
+                            continue;
+                        }
+                        if self.at_unit_cap(army) {
+                            // No room: hold the finished progress and retry.
+                            continue;
+                        }
+                        self.transfer_units(tarmy, &[tid], army, true);
+                        if self.unit(tid).is_some_and(|t| t.army == army) {
+                            self.units.get_mut(&id).unwrap().orders.pop_front();
+                        }
+                        // Else someone else took it first; the order stays and the
+                        // (reset) progress restarts against the new owner.
+                    }
                     Some(UnitOrder::Enhance(name)) => {
                         // Phase 18: in-place ACU/SCU enhancement, paid like construction.
                         if self.units[&id].build.is_none() {
@@ -11908,7 +12000,7 @@ impl Skirmish {
                         MoveIntent::Waypoint { goal: target }
                     });
                 }
-                UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
+                UnitOrder::Repair(tid) | UnitOrder::Assist(tid) | UnitOrder::Capture(tid) => {
                     let Some(t) = self.unit(tid) else {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
@@ -15540,7 +15632,13 @@ impl Skirmish {
             // Phase 89 ability state, mixed only when non-default (pre-Phase-89 hashes kept).
             // SEB-54: the teleport fraction joins the condition and is mixed only when
             // non-zero, so full-efficiency teleports hash exactly as before.
-            if !u.buffs.is_empty() || u.teleport_progress > 0 || u.teleport_frac != 0 || u.enh.missile.is_some() {
+            // SEB-7: capture progress likewise (games without captures hash as before).
+            if !u.buffs.is_empty()
+                || u.teleport_progress > 0
+                || u.teleport_frac != 0
+                || u.capture_progress != 0
+                || u.enh.missile.is_some()
+            {
                 m(&mut h, b"P89U");
                 for b in &u.buffs {
                     m(&mut h, b.def.name.as_bytes());
@@ -15549,6 +15647,9 @@ impl Skirmish {
                 m(&mut h, &u.teleport_progress.to_le_bytes());
                 if u.teleport_frac != 0 {
                     m(&mut h, &u.teleport_frac.to_le_bytes());
+                }
+                if u.capture_progress != 0 {
+                    m(&mut h, &u.capture_progress.to_le_bytes());
                 }
                 m(&mut h, &u.silo_progress.to_le_bytes());
             }
@@ -17191,6 +17292,127 @@ pub(crate) mod tests {
         assert!(all.iter().all(|p| w.unit(*p).is_none()), "pods die with their station");
     }
 
+    /// SEB-7 (Phase 31 leftover): capture gating — only capturers take the order,
+    /// only enemy structures are targets.
+    #[test]
+    fn capture_orders_gate_on_capturer_cap_and_enemy_structure() {
+        let mut w = test_world(21);
+        w.catalog.types.get_mut("RENG").unwrap().ext.can_capture = true;
+        let eng = w.spawn_unit(0, "RENG", (100 * SCALE, 100 * SCALE)).unwrap();
+        let tank = w.spawn_unit(0, "RT", (101 * SCALE, 100 * SCALE)).unwrap();
+        let foe_pd = w.spawn_unit(1, "BPD", (103 * SCALE, 100 * SCALE)).unwrap();
+        let foe_tank = w.spawn_unit(1, "BT", (104 * SCALE, 100 * SCALE)).unwrap();
+        let own_pd = w.spawn_unit(0, "RPD", (97 * SCALE, 100 * SCALE)).unwrap();
+        let cap = |w: &mut Skirmish, units: Vec<UnitId>, target: UnitId| {
+            w.apply_command_direct(0, Command::Capture { units, target, queue: false })
+        };
+        assert!(!cap(&mut w, vec![tank], foe_pd), "tank has no capture cap");
+        assert!(!cap(&mut w, vec![eng], foe_tank), "mobiles are not capturable");
+        assert!(!cap(&mut w, vec![eng], own_pd), "own structures are not targets");
+        w.units.get_mut(&foe_pd).unwrap().alive = false;
+        assert!(!cap(&mut w, vec![eng], foe_pd), "dead targets are rejected");
+        w.units.get_mut(&foe_pd).unwrap().alive = true;
+        assert!(cap(&mut w, vec![eng, tank], foe_pd), "engineer takes the order");
+        assert!(matches!(w.unit(eng).unwrap().orders.front(), Some(UnitOrder::Capture(t)) if *t == foe_pd));
+        assert!(w.unit(tank).unwrap().orders.is_empty(), "tank took no order");
+    }
+
+    /// SEB-7: an engineer captures an enemy structure (work at build rate against
+    /// build_work), which transfers undamaged with cleared orders. Same hash twice,
+    /// 1 thread == 4 threads.
+    #[test]
+    fn engineer_captures_enemy_structure() {
+        let run_with = |threads: usize| {
+            let mut w = test_world(22);
+            w.catalog.types.get_mut("RENG").unwrap().ext.can_capture = true;
+            let eng = w.spawn_unit(0, "RENG", (100 * SCALE, 100 * SCALE)).unwrap();
+            let foe = w.spawn_unit(1, "BPD", (102 * SCALE, 100 * SCALE)).unwrap();
+            w.units.get_mut(&foe).unwrap().fire_state = FireState::HoldFire;
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            assert!(w.apply_command_direct(0, Command::Capture { units: vec![eng], target: foe, queue: false }));
+            w.run(10);
+            assert_eq!(w.unit(foe).unwrap().capture_progress, 100, "half captured");
+            w.run(10);
+            let t = w.unit(foe).unwrap();
+            assert_eq!(t.army, 0, "transferred");
+            assert_eq!(t.capture_progress, 0, "progress reset on transfer");
+            assert!(t.orders.is_empty());
+            assert_eq!(t.hp, t.max_hp, "undamaged");
+            assert!(w.unit(eng).unwrap().orders.is_empty(), "order done");
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+    }
+
+    /// SEB-7: capturing a station transfers it with its pod drones (FA pod-transfer
+    /// capture, `TPodTowerUnit.OnCaptured`).
+    #[test]
+    fn capturing_a_station_transfers_it_with_its_pods() {
+        let mut w = station_world();
+        w.catalog.types.get_mut("RENG").unwrap().ext.can_capture = true;
+        let ken = w.spawn_unit(1, "RKEN", (100 * SCALE, 100 * SCALE)).unwrap();
+        let pod = w.pods_of(ken)[0];
+        let eng = w.spawn_unit(0, "RENG", (102 * SCALE, 100 * SCALE)).unwrap();
+        w.issue(0, Command::Capture { units: vec![eng], target: ken, queue: false });
+        w.run(40);
+        assert_eq!(w.unit(ken).unwrap().army, 0, "station transferred");
+        assert_eq!(w.unit(pod).unwrap().army, 0, "pod transferred with it");
+        assert_eq!(w.unit(pod).unwrap().drone_of, Some(ken));
+        assert!(w.unit(ken).unwrap().orders.is_empty());
+        assert!(w.unit(eng).unwrap().orders.is_empty(), "order done");
+    }
+
+    /// SEB-7: the capture cap parses from `General.CommandCaps` (true / false / absent).
+    #[test]
+    fn capture_cap_parsed_from_blueprint() {
+        let parse = |src: &str| {
+            let root = blueprint::parse_blueprint(src).unwrap();
+            UnitType::from_blueprint("T", Role::Engineer, &root)
+        };
+        let t = parse(
+            "UnitBlueprint { Categories = {'UEF','MOBILE','ENGINEER'}, General = { CommandCaps = { RULEUCC_Capture = true } } }",
+        );
+        assert!(t.ext.can_capture);
+        let t = parse(
+            "UnitBlueprint { Categories = {'UEF','MOBILE','ENGINEER'}, General = { CommandCaps = { RULEUCC_Capture = false } } }",
+        );
+        assert!(!t.ext.can_capture);
+        let t = parse("UnitBlueprint { Categories = {'UEF','MOBILE','ENGINEER'} }");
+        assert!(!t.ext.can_capture);
+    }
+
+    /// SEB-7 on FA data: the 25 roster engineer/command units carry
+    /// `RULEUCC_Capture` (27 in `units.scd`, but the `UEA0001` / `UEA0003` pods are
+    /// not in the roster; the engineer `URA0001` has no cap).
+    #[test]
+    fn fa_capture_caps_match_blueprint_data() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let mut got: Vec<String> =
+            cat.types.iter().filter(|(_, t)| t.ext.can_capture).map(|(id, _)| id.clone()).collect();
+        got.sort();
+        let mut want = vec![
+            "UAL0001", "UAL0105", "UAL0208", "UAL0301", "UAL0309", "UEL0001", "UEL0105", "UEL0208", "UEL0301",
+            "UEL0309", "URL0001", "URL0105", "URL0208", "URL0301", "URL0309", "XEA3204", "XEL0209", "XRB0104",
+            "XRB0204", "XRB0304", "XSL0001", "XSL0105", "XSL0208", "XSL0301", "XSL0309",
+        ];
+        want.sort_unstable();
+        assert_eq!(got, want, "capture-cap unit set");
+        assert!(cat.get("UEA0001").is_none() && cat.get("UEA0003").is_none(), "pods not in roster");
+        if let Some(odd) = cat.get("URA0001") {
+            assert!(!odd.ext.can_capture, "URA0001 has no capture cap");
+        }
+    }
+
     /// Phase 32 fixture: a Fatboy-like mobile factory + air staging `RFAT`, a Megalith-like
     /// mobile builder `RMEGA` and an egg `REGG` that hatches into an engineer.
     fn mobile_factory_world() -> Skirmish {
@@ -17487,6 +17709,31 @@ pub(crate) mod tests {
         assert!(w.wrecks().next().is_none(), "reclaimed units leave no wreck");
         assert_eq!(w.armies[0].mass - control.armies[0].mass, 20 * SCALE, "refunds the wall's mass cost");
         assert!(!w.is_wall_cell((100 * SCALE, 100 * SCALE)), "path grid re-opened");
+        assert!(w.unit(eng).unwrap().orders.is_empty());
+    }
+
+    /// SEB-7 (Phase 31 leftover): reclaiming a station refunds its mass cost, leaves
+    /// no station wreck, re-opens the path grid, and its pods die with it (FA
+    /// `TPodTowerUnit.OnDestroy` kills the pods).
+    #[test]
+    fn engineers_reclaim_stations_and_their_pods_die_with_them() {
+        let mut w = station_world();
+        let ken = w.spawn_unit(0, "RKEN", (100 * SCALE, 100 * SCALE)).unwrap();
+        let eng = w.spawn_unit(0, "RENG", (94 * SCALE, 100 * SCALE)).unwrap();
+        assert_eq!(w.pods_of(ken).len(), 1, "station spawns with its pod");
+        assert!(!w.site_is_free("RPD", 100 * SCALE, 100 * SCALE), "station blocks its cell");
+        w.armies[0].mass = 0;
+        let mut control = w.clone();
+        w.issue(0, Command::Reclaim { units: vec![eng], x: 100 * SCALE, y: 100 * SCALE, queue: false });
+        w.run(60);
+        control.run(60);
+        assert!(w.unit(ken).is_none(), "station reclaimed away");
+        assert!(w.pods_of(ken).is_empty(), "pod died with the station");
+        assert_eq!(w.armies[0].mass - control.armies[0].mass, 50 * SCALE, "refunds the mass cost");
+        let wrecks: Vec<i64> = w.wrecks().map(|r| r.mass_left).collect();
+        assert_eq!(wrecks, vec![25 * SCALE * 81 / 100], "pod wreck only, no station wreck");
+        assert_eq!(w.kills, 1, "the pod's death counts, the reclaim does not");
+        assert!(w.site_is_free("RPD", 100 * SCALE, 100 * SCALE), "path grid re-opened");
         assert!(w.unit(eng).unwrap().orders.is_empty());
     }
 
