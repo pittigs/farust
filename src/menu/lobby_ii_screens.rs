@@ -43,6 +43,7 @@ pub(super) struct RoomLayout {
     /// Offered mods without a row (not enough room).
     pub mods_hidden: usize,
     pub balance: Option<Rect>,
+    pub auto_balance: Option<Rect>,
     pub apply: Option<Rect>,
     pub public: Option<Rect>,
     /// Per listed peer (not this player): `(peer id, local mute, host silence, report)`.
@@ -68,13 +69,13 @@ pub(super) fn room_layout(w: f32, h: f32, st: &NetLobbyState, is_host: bool, me:
         y += 26.0;
     }
     let mods_hidden = st.mod_pool.len() - mod_rows.len();
-    let (balance, apply, public) = if is_host {
-        let bw = ((left_w - 48.0) / 3.0).min(150.0);
+    let (balance, auto_balance, apply, public) = if is_host {
+        let bw = ((left_w - 56.0) / 4.0).min(150.0);
         let by = c.bottom() - 60.0;
         let r = |i: f32| Some(Rect::new(c.x + 12.0 + i * (bw + 8.0), by, bw, 28.0));
-        (r(0.0), r(1.0), r(2.0))
+        (r(0.0), r(1.0), r(2.0), r(3.0))
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     let mut peer_buttons = Vec::new();
     for (k, p) in st.peers.iter().take(MAX_PEER_ROWS).enumerate() {
@@ -88,7 +89,17 @@ pub(super) fn room_layout(w: f32, h: f32, st: &NetLobbyState, is_host: bool, me:
         let report = Rect::new(right_x + right_w - 232.0, py - 2.0, 52.0, 18.0);
         peer_buttons.push((p.id, mute, silence, report));
     }
-    RoomLayout { ratings_at: (c.x + 14.0, y0), map_vote, mod_rows, mods_hidden, balance, apply, public, peer_buttons }
+    RoomLayout {
+        ratings_at: (c.x + 14.0, y0),
+        map_vote,
+        mod_rows,
+        mods_hidden,
+        balance,
+        auto_balance,
+        apply,
+        public,
+        peer_buttons,
+    }
 }
 
 /// Phase 88: the map sync line for a lobby state (pure; see `MenuState::map_sync_line`).
@@ -203,9 +214,12 @@ impl MenuState {
             out.push((l.map_vote, Action::MpVoteMap));
         }
         out.extend(l.mod_rows.iter().enumerate().map(|(i, r)| (*r, Action::MpVoteMod(i))));
-        for (r, a) in
-            [(l.balance, Action::MpBalance), (l.apply, Action::MpApplyVotes), (l.public, Action::MpTogglePublic)]
-        {
+        for (r, a) in [
+            (l.balance, Action::MpBalance),
+            (l.auto_balance, Action::MpAutoBalance),
+            (l.apply, Action::MpApplyVotes),
+            (l.public, Action::MpTogglePublic),
+        ] {
             if let Some(r) = r {
                 out.push((r, a));
             }
@@ -325,6 +339,10 @@ impl MenuState {
                 );
             }
             Action::MpBalance => c.button(r, &crate::loc::tr("ui.lobby2.balance", "BALANCE TEAMS"), st),
+            Action::MpAutoBalance => {
+                let on = matches!(&self.mp_session, MpSession::Host(h) if h.auto_balance());
+                c.button(r, &crate::loc::tr("ui.lobby2.auto_balance", "AUTO-BALANCE"), WState { active: on, ..st });
+            }
             Action::MpApplyVotes => {
                 c.button(r, &crate::loc::tr("ui.lobby2.apply_votes", "APPLY VOTES"), WState { primary: true, ..st })
             }
@@ -419,6 +437,16 @@ impl MenuState {
                         }
                         Err(e) => self.set_status(format!("Cannot balance: {e}"), true),
                     }
+                }
+            }
+            Action::MpAutoBalance => {
+                if let MpSession::Host(h) = &mut self.mp_session {
+                    let on = !h.auto_balance();
+                    h.set_auto_balance(on);
+                    self.set_status(
+                        if on { "Auto-balance on: teams re-balance on every join/leave" } else { "Auto-balance off" },
+                        false,
+                    );
                 }
             }
             Action::MpApplyVotes => {
@@ -1023,6 +1051,7 @@ mod tests {
                 Action::MpVoteMap,
                 Action::MpVoteMod(0),
                 Action::MpBalance,
+                Action::MpAutoBalance,
                 Action::MpApplyVotes,
                 Action::MpTogglePublic,
             ] {
@@ -1056,6 +1085,17 @@ mod tests {
         let s = host(&st);
         assert_eq!(crate::lobby_ii::team_rating_sums(&s), vec![(0, 3400, 2), (1, 3000, 2)], "{}", st.status);
         assert!(team_ratings_line(&s).contains("T1 3400 (2)"));
+        // SEB-42: the auto-balance toggle flips the host flag (and balances at once).
+        let flag = |st: &MenuState| match &st.mp_session {
+            MpSession::Host(h) => h.auto_balance(),
+            _ => unreachable!(),
+        };
+        assert!(!flag(&st));
+        click(&mut st, Action::MpAutoBalance);
+        assert!(flag(&st));
+        assert!(st.status.contains("Auto-balance on"), "{}", st.status);
+        click(&mut st, Action::MpAutoBalance);
+        assert!(!flag(&st));
         // Host votes: map cycles to the next map; mod toggles; apply enables the host's mod
         // only with a majority (1 of 3 -> no).
         click(&mut st, Action::MpVoteMap);
@@ -1086,7 +1126,7 @@ mod tests {
         click(&mut st, Action::MpHostBan(10));
         assert!(host(&st).peer(10).is_none());
         if let MpSession::Host(h) = &st.mp_session {
-            assert!(h.bans.find("birch", 0).is_some());
+            assert!(h.bans.find("birch", 0, None).is_some());
         }
         st.close_mp_session();
     }

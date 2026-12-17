@@ -15,6 +15,7 @@
 //! * **Lobby browser**: the public [`LobbyListing`] a host publishes on the rendezvous and the
 //!   [`LobbyFilter`] the browser (and the server) match it against.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use crate::net_lobby::{NetLobbyState, NetSlotKind};
@@ -206,6 +207,9 @@ pub struct BanEntry {
     pub install: u64,
     /// Unix seconds of the ban.
     pub when: u64,
+    /// SEB-42: the banned client's host-observed IP (`None` = not recorded): a new key
+    /// file changes the self-reported install id, but not the address the ban was seen at.
+    pub ip: Option<IpAddr>,
 }
 
 const BAN_MAGIC: &str = "FARBAN1";
@@ -257,18 +261,26 @@ impl BanList {
     }
 
     /// Loads `path` (missing = empty); [`Self::add`] / [`Self::remove`] write it back.
+    /// Pre-SEB-42 lines (`ban <install> <when> <name>`) load with no IP.
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut entries = Vec::new();
         for line in read_list(path, BAN_MAGIC)? {
-            let mut f = line.splitn(4, ' ');
-            let (Some("ban"), Some(install), Some(when), Some(name)) = (f.next(), f.next(), f.next(), f.next()) else {
-                return Err(format!("bad line in {}: {line}", path.display()));
-            };
+            // Names may hold spaces, so the optional address is parsed off the right.
+            let parts: Vec<&str> = line.split_whitespace().collect();
             let bad = || format!("bad line in {}: {line}", path.display());
+            if parts.len() < 4 || parts[0] != "ban" {
+                return Err(bad());
+            }
+            let ip: Option<IpAddr> = parts.last().and_then(|s| s.parse().ok());
+            let name_end = if ip.is_some() { parts.len() - 1 } else { parts.len() };
+            if name_end < 4 {
+                return Err(bad());
+            }
             entries.push(BanEntry {
-                name: name.to_string(),
-                install: u64::from_str_radix(install, 16).map_err(|_| bad())?,
-                when: when.parse().map_err(|_| bad())?,
+                name: parts[3..name_end].join(" "),
+                install: u64::from_str_radix(parts[1], 16).map_err(|_| bad())?,
+                when: parts[2].parse().map_err(|_| bad())?,
+                ip,
             });
         }
         Ok(Self { path: Some(path.to_path_buf()), entries })
@@ -290,24 +302,32 @@ impl BanList {
         };
         let mut out = format!("{BAN_MAGIC}\n");
         for e in &self.entries {
-            out.push_str(&format!("ban {:016x} {} {}\n", e.install, e.when, e.name));
+            match e.ip {
+                Some(ip) => out.push_str(&format!("ban {:016x} {} {} {ip}\n", e.install, e.when, e.name)),
+                None => out.push_str(&format!("ban {:016x} {} {}\n", e.install, e.when, e.name)),
+            }
         }
         write_atomic(path, &out)
     }
 
-    /// The entry refusing a joiner called `name` with install id `install` (0 = unknown).
-    pub fn find(&self, name: &str, install: u64) -> Option<&BanEntry> {
-        self.entries.iter().find(|e| e.name.eq_ignore_ascii_case(name.trim()) || (install != 0 && e.install == install))
+    /// The entry refusing a joiner called `name` with install id `install` (0 = unknown)
+    /// from `ip`: a name, install-id or address match refuses.
+    pub fn find(&self, name: &str, install: u64, ip: Option<IpAddr>) -> Option<&BanEntry> {
+        self.entries.iter().find(|e| {
+            e.name.eq_ignore_ascii_case(name.trim())
+                || (install != 0 && e.install == install)
+                || ip.is_some_and(|a| e.ip == Some(a))
+        })
     }
 
     /// Bans `name` (and `install` when known); replaces an entry of the same name.
-    pub fn add(&mut self, name: &str, install: u64) -> Result<(), String> {
+    pub fn add(&mut self, name: &str, install: u64, ip: Option<IpAddr>) -> Result<(), String> {
         let name: String = name.trim().chars().filter(|c| !c.is_control()).take(40).collect();
         if name.is_empty() {
             return Err("cannot ban an empty name".into());
         }
         self.entries.retain(|e| !e.name.eq_ignore_ascii_case(&name));
-        self.entries.push(BanEntry { name, install, when: now_secs() });
+        self.entries.push(BanEntry { name, install, when: now_secs(), ip });
         self.save()
     }
 
@@ -615,7 +635,8 @@ pub fn cmd_lobby_bans(args: &[String]) -> Result<(), String> {
             }
             for e in &bans.entries {
                 let install = if e.install == 0 { "-".to_string() } else { format!("{:016x}", e.install) };
-                println!("  {:<24} install {install}  since {}", e.name, e.when);
+                let ip = e.ip.map(|a| format!(" ip {a}")).unwrap_or_default();
+                println!("  {:<24} install {install}{ip}  since {}", e.name, e.when);
             }
             Ok(())
         }
@@ -628,7 +649,7 @@ pub fn cmd_lobby_bans(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         (Some("ban"), Some(name)) => {
-            bans.add(name, 0)?;
+            bans.add(name, 0, None)?;
             println!("banned {name} (by name)");
             Ok(())
         }
@@ -781,16 +802,27 @@ mod tests {
         let bans_path = dir.join("bans.txt");
         let mut bans = BanList::load(&bans_path).unwrap();
         assert!(bans.entries.is_empty());
-        bans.add("Griefer", 0xabc).unwrap();
-        bans.add("Spammer Two", 0).unwrap();
-        bans.add("griefer", 0xdef).unwrap(); // same name replaces
+        bans.add("Griefer", 0xabc, None).unwrap();
+        bans.add("Spammer Two", 0, None).unwrap();
+        bans.add("griefer", 0xdef, Some("203.0.113.7".parse().unwrap())).unwrap(); // same name replaces
         let again = BanList::load(&bans_path).unwrap();
         assert_eq!(again.entries.len(), 2);
-        assert!(again.find("GRIEFER", 0).is_some());
-        assert!(again.find("Renamed", 0xdef).is_some(), "install id matches under another name");
-        assert!(again.find("Renamed", 0xabc).is_none(), "old install id replaced");
-        assert!(again.find("spammer two", 7).is_some());
-        assert!(again.find("Nobody", 0).is_none(), "install 0 never matches");
+        assert!(again.find("GRIEFER", 0, None).is_some());
+        assert!(again.find("Renamed", 0xdef, None).is_some(), "install id matches under another name");
+        assert!(again.find("Renamed", 0xabc, None).is_none(), "old install id replaced");
+        assert!(again.find("spammer two", 7, None).is_some());
+        assert!(again.find("Nobody", 0, None).is_none(), "install 0 never matches");
+        // SEB-42: the recorded IP matches under another name and install id.
+        let ip = "203.0.113.7".parse().unwrap();
+        assert!(again.find("Renamed", 0x1234, Some(ip)).is_some(), "IP matches a fresh identity");
+        assert!(again.find("Renamed", 0x1234, Some("198.51.100.9".parse().unwrap())).is_none());
+        assert!(again.find("Renamed", 0x1234, None).is_none(), "no address, no IP match");
+        // A pre-SEB-42 file (no address column) loads with no IP recorded.
+        std::fs::write(&bans_path, "FARBAN1\nban 0000000000000abc 1700000000 Griefer\n").unwrap();
+        let old = BanList::load(&bans_path).unwrap();
+        assert_eq!(old.entries.len(), 1);
+        assert_eq!(old.entries[0].ip, None);
+        assert!(old.find("Griefer", 0, Some(ip)).is_some(), "the name still matches");
         let mut again = again;
         assert!(again.remove("Spammer Two").unwrap());
         assert!(!again.remove("Spammer Two").unwrap());

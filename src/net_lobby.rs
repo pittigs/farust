@@ -1279,6 +1279,8 @@ pub struct NetLobbyHost {
     pub bans: BanList,
     /// Phase 85: install id each peer presented in its `Hello`.
     installs: HashMap<u8, u64>,
+    /// SEB-42: re-run the rating balance whenever the roster changes.
+    auto_balance: bool,
     /// Phase 85: the loaded mods behind `state.mod_pool`.
     mod_sources: Vec<Mod>,
     /// Phase 85: recent chat line times per peer (flood guard).
@@ -1413,6 +1415,7 @@ impl NetLobbyHost {
             password: None,
             bans: BanList::in_memory(),
             installs: HashMap::new(),
+            auto_balance: false,
             mod_sources: Vec::new(),
             chat_times: HashMap::new(),
             ratings_rv: None,
@@ -1505,6 +1508,7 @@ impl NetLobbyHost {
             }
         }
         self.broadcast_state();
+        self.maybe_auto_balance();
     }
 
     pub fn send_chat(&mut self, text: &str) {
@@ -1527,6 +1531,7 @@ impl NetLobbyHost {
             self.installs.remove(&id);
             self.system(format!("{} was kicked", p.name));
             self.broadcast_state();
+            self.maybe_auto_balance();
         }
     }
 
@@ -1545,7 +1550,8 @@ impl NetLobbyHost {
         self.bans = bans;
     }
 
-    /// Bans a seated peer (name + install id, persisted) and removes it from the lobby.
+    /// Bans a seated peer (name + install id + host-observed IP, persisted) and removes
+    /// it from the lobby.
     pub fn ban(&mut self, id: u8) -> Result<(), String> {
         if id == HOST_ID {
             return Err("the host cannot ban itself".into());
@@ -1555,12 +1561,14 @@ impl NetLobbyHost {
         }
         let name = self.state.peer(id).map(|p| p.name.clone()).ok_or_else(|| format!("no peer {id}"))?;
         let install = self.installs.get(&id).copied().unwrap_or(0);
-        self.bans.add(&name, install)?;
+        let ip = self.conns.iter().find(|c| c.id == id).map(|c| c.addr.ip());
+        self.bans.add(&name, install, ip)?;
         if self.state.remove_peer(id).is_some() {
             self.drop_conn(id, Some("banned by host"));
             self.installs.remove(&id);
             self.system(format!("{name} was banned"));
             self.broadcast_state();
+            self.maybe_auto_balance();
         }
         Ok(())
     }
@@ -1717,6 +1725,36 @@ impl NetLobbyHost {
         Ok(b)
     }
 
+    /// SEB-42: re-balances by rating on every roster change (`on`); balancing at once
+    /// when enabled so the toggle takes effect visibly.
+    pub fn set_auto_balance(&mut self, on: bool) {
+        self.auto_balance = on;
+        if on && self.starting.is_none() && !self.closed {
+            self.maybe_auto_balance();
+        }
+    }
+
+    /// Whether the roster re-balances itself on join/leave.
+    pub fn auto_balance(&self) -> bool {
+        self.auto_balance
+    }
+
+    /// Re-runs the rating balance after a roster change when enabled; announces and
+    /// broadcasts only when a team actually moved (co-op and starting lobbies skip).
+    fn maybe_auto_balance(&mut self) {
+        if !self.auto_balance || self.starting.is_some() || self.closed || self.state.coop.is_some() {
+            return;
+        }
+        let before: Vec<u8> = self.state.slots.iter().map(|s| s.team).collect();
+        match crate::lobby_ii::apply_balance(&mut self.state) {
+            Ok(b) if !self.state.slots.iter().map(|s| s.team).eq(before.iter().copied()) => {
+                self.system(format!("Teams auto-balanced by rating: T1 {} vs T2 {}", b.sums[0], b.sums[1]));
+                self.broadcast_state();
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+
     /// The lobby's browser listing.
     pub fn listing(&self) -> LobbyListing {
         let host = self.state.peer(HOST_ID).map(|p| p.name.clone()).unwrap_or_default();
@@ -1870,6 +1908,7 @@ impl NetLobbyHost {
                         let why = if e.contains("bye") { String::new() } else { format!(" ({e})") };
                         self.system(format!("{} left{why}", p.name));
                         self.broadcast_state();
+                        self.maybe_auto_balance();
                     }
                 }
                 HostEvent::Acked(id) => {
@@ -1885,6 +1924,7 @@ impl NetLobbyHost {
                     }
                     if self.starting.is_none() {
                         self.broadcast_state();
+                        self.maybe_auto_balance();
                     }
                 }
                 HostEvent::Ratings(Err(e)) => {
@@ -1935,7 +1975,8 @@ impl NetLobbyHost {
                     self.drop_conn(id, Some("wrong lobby password"));
                     return;
                 }
-                if self.bans.find(&name, install).is_some() {
+                let peer_ip = self.conns.iter().find(|c| c.id == id).map(|c| c.addr.ip());
+                if self.bans.find(&name, install, peer_ip).is_some() {
                     self.drop_conn(id, Some("you are banned from this lobby"));
                     self.system(format!("{name} is banned and was turned away"));
                     return;
@@ -1952,6 +1993,7 @@ impl NetLobbyHost {
                         }
                         let shown = self.state.peer(id).map(|p| p.name.clone()).unwrap_or(name);
                         self.broadcast_state();
+                        self.maybe_auto_balance();
                         // Catch the newcomer up on recent chat.
                         let recent: Vec<ChatLine> = self.chat.iter().rev().take(20).rev().cloned().collect();
                         if let Some(c) = self.conns.iter_mut().find(|c| c.id == id) {
@@ -2876,6 +2918,48 @@ mod tests {
         }
     }
 
+    /// SEB-42: with auto-balance on, enabling balances at once, a join re-splits the
+    /// teams, arrived ratings re-split them again, and a leave re-splits once more.
+    #[test]
+    fn auto_balance_rebalances_on_toggle_join_ratings_and_leave() {
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 4242, 4, "Host", 0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let addr = host.local_addr.to_string();
+        let mut a = NetLobbyClient::connect(&addr, "Alice");
+        pump(&mut host, &mut [&mut a], |h, cs| {
+            h.state.peers.len() == 2 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 2))
+        });
+        for p in host.state.peers.iter_mut() {
+            p.rating = Some(if p.name == "Host" { 2000 } else { 1000 });
+        }
+        for s in host.state.slots.iter_mut() {
+            s.team = 0;
+        }
+        host.set_auto_balance(true);
+        assert!(host.auto_balance());
+        assert_eq!(crate::lobby_ii::team_rating_sums(&host.state), vec![(0, 2000, 1), (1, 1000, 1)]);
+        // Bob joins unrated (default 1500): {Host} vs {Alice, Bob}.
+        let mut b = NetLobbyClient::connect(&addr, "Bob");
+        pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
+            h.state.peers.len() == 3 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 3))
+        });
+        assert_eq!(crate::lobby_ii::team_rating_sums(&host.state), vec![(0, 2000, 1), (1, 2500, 2)]);
+        assert!(b.state.as_ref().unwrap().slots.iter().any(|s| s.team == 1), "clients see the split");
+        // Bob's rating lands: {Host} vs {Alice, Bob} at 2000 vs 2900.
+        host.tx.send(HostEvent::Ratings(Ok(vec![("Bob".to_string(), Some(1900))]))).unwrap();
+        pump(&mut host, &mut [&mut a, &mut b], |h, _| {
+            h.state.peer(2).map(|p| p.rating) == Some(Some(1900))
+                && crate::lobby_ii::team_rating_sums(&h.state) == vec![(0, 2000, 1), (1, 2900, 2)]
+        });
+        // Alice leaves: {Host} vs {Bob}.
+        a.leave();
+        pump(&mut host, &mut [&mut b], |h, cs| {
+            h.state.peers.len() == 2 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 2))
+        });
+        assert_eq!(crate::lobby_ii::team_rating_sums(&host.state), vec![(0, 2000, 1), (1, 1900, 1)]);
+        assert!(host.chat.iter().any(|l| l.text.contains("auto-balanced")), "announced");
+    }
+
     #[test]
     fn loopback_host_and_two_clients_ready_start_and_share_setup() {
         let st = NetLobbyState::new("LOOP", "Loop", 4, 4242, 4, "Host", 0);
@@ -3752,14 +3836,17 @@ mod tests {
         g.send_chat("sorry");
         pump(&mut host, &mut [&mut g, &mut n], |_, cs| cs[1].chat.iter().any(|l| l.text == "sorry"));
 
-        // Ban: persisted with name + install id.
+        // Ban: persisted with name + install id + host-observed IP.
         host.ban(gid).unwrap();
         assert!(wait_closed(&mut g).contains("banned"));
         let saved = crate::lobby_ii::BanList::load(&bans).unwrap();
         assert_eq!(saved.entries.len(), 1);
         assert_eq!((saved.entries[0].name.as_str(), saved.entries[0].install), ("Griefer", 0xbad));
-        // Same name, other install -> refused; other name, same install -> refused.
-        for (name, install) in [("Griefer", 1), ("Innocent", 0xbad)] {
+        assert_eq!(saved.entries[0].ip, Some("127.0.0.1".parse().unwrap()));
+        // Same name, other install -> refused; other name, same install -> refused;
+        // fresh name and install from the same address -> refused by IP (SEB-42: a new
+        // key file alone no longer evades the ban).
+        for (name, install) in [("Griefer", 1), ("Innocent", 0xbad), ("Mallory", 0x1234)] {
             let mut c = NetLobbyClient::connect_with(&addr, name, opts(install, ""));
             let t0 = Instant::now();
             let why = loop {
@@ -3801,9 +3888,13 @@ mod tests {
         };
         assert!(try_join(&mut host, "Griefer", 0xbad, "hunter2").unwrap_err().contains("banned"));
         assert!(try_join(&mut host, "Friend", 7, "wrong").unwrap_err().contains("password"));
-        try_join(&mut host, "Friend", 7, "hunter2").unwrap();
+        // SEB-42: the whole loopback interface shares one address, so Friend is refused
+        // by IP too until the unban (on the internet this is one player's address, or
+        // one NAT's — the documented bluntness of the IP match).
+        assert!(try_join(&mut host, "Friend", 7, "hunter2").unwrap_err().contains("banned"));
         assert!(host.unban("griefer").unwrap());
         assert!(crate::lobby_ii::BanList::load(&bans).unwrap().entries.is_empty());
+        try_join(&mut host, "Friend", 7, "hunter2").unwrap();
         try_join(&mut host, "Griefer", 0xbad, "hunter2").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

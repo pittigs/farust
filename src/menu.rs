@@ -650,6 +650,7 @@ enum Action {
     MpVoteMap,
     MpVoteMod(usize),
     MpBalance,
+    MpAutoBalance,
     MpApplyVotes,
     MpTogglePublic,
     // Phase 85 lobby browser
@@ -3739,6 +3740,7 @@ impl MenuState {
             | Action::MpVoteMap
             | Action::MpVoteMod(_)
             | Action::MpBalance
+            | Action::MpAutoBalance
             | Action::MpApplyVotes
             | Action::MpTogglePublic => self.room_click(act),
             Action::BrowserRefresh
