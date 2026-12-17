@@ -28,6 +28,7 @@ All files live in the ratings directory (`--ratings-dir`, default
 | `profiles.farust-profiles` | `h` | `name`, `mode`, `time`, `match_id`, `result`, `mu_before`, `sigma_before`, `mu_after`, `sigma_after`, `team`, `map`, `faction`, `teammates`, `opponents` | match history of an opted-in profile (last 50 per mode) | profile opt-out, `clear-name` |
 | `profiles.farust-profiles` | `f` | `name`, `mode`, `faction`, `games`, `wins`, `losses`, `draws` | per-faction record of an opted-in profile | profile opt-out, `clear-name` |
 | `index.farust-mods` | `e` | `sha256`, `publisher`, `published_at`, `downloads` | mod index entry (Phase 87; bundles stored next to it under `--mods-dir`) | kept (published content) |
+| `index.farust-mods` | `y` | `sha256`, `publisher`, `published_at`, `downloads` | yanked (hidden, kept) index entry (SEB-44) | kept until unyanked or deleted |
 | `social.farust-social` | `o` | `name` | opted in to friends (Phase 106) | friends opt-out, `clear-name` |
 | `social.farust-social` | `f` | `name_a`, `name_b` | a mutual friendship | either side removes it, a block, opt-out |
 | `social.farust-social` | `r` | `from`, `to` | a pending friend request | accepted / declined / cancelled, a block, opt-out |
@@ -117,7 +118,8 @@ exportable by the owner.
 - Replays (Phase 47): uploaded `.farust-replay` files under `--replay-dir`, addressed by a
   content-derived code; replays contain the player names and orders of the match.
 - Mod index (Phase 87): `index.farust-mods` (`e SHA256 PUBLISHER UNIX_TIME DOWNLOADS`) and the
-  uploaded bundles; the publisher is a ranked name.
+  uploaded bundles; the publisher is a ranked name. Yanked entries are `y` lines with the same
+  fields (SEB-44); deleting a uid removes its lines and blobs.
 - In memory only: lobby rooms (code, host name, map, host addresses for direct connects,
   browser listing), relays, broadcasts (Phase 73 turn bundles while a broadcast runs).
 - Friends opt-out (`farust friends opt-out`) deletes every `o`/`f`/`r` line naming the player.

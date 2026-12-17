@@ -33,7 +33,7 @@ farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--v
 Publish / search / inspect / install mods on a rendezvous mod index.
 
 ```text
-farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]
+farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR] [--temp] | clean-temp | yank|unyank|delete UID[@REQ] [--name NAME] | transfer UID NEWOWNER [--name NAME]   [--rendezvous ADDR]
 ```
 
 ## `farust rendezvous`

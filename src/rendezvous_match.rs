@@ -1187,6 +1187,12 @@ impl Matchmaker {
         self.store().claim(name, key)
     }
 
+    /// SEB-44: whether `name` has a key binding (queued, published or managed before).
+    pub(super) fn name_known(&self, name: &str) -> bool {
+        let mut store = self.store();
+        store.load().is_ok() && store.keys.contains_key(&name.to_ascii_lowercase())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn enqueue(
         &self,

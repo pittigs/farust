@@ -125,6 +125,8 @@ pub const STORED_RECORDS: &[StoredRecord] = &[
     rec("profiles.farust-profiles", "f", &["name", "mode", "faction", "games", "wins", "losses", "draws"]),
     // Phase 87 mod index.
     rec("index.farust-mods", "e", &["sha256", "publisher", "published_at", "downloads"]),
+    // SEB-44: a yanked (hidden, kept) index entry.
+    rec("index.farust-mods", "y", &["sha256", "publisher", "published_at", "downloads"]),
     // Phase 106 friends.
     rec("social.farust-social", "o", &["name"]),
     rec("social.farust-social", "f", &["name_a", "name_b"]),
