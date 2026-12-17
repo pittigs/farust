@@ -2901,10 +2901,11 @@ impl Smart {
             }
         }
         let focus = focus_enemy(w, me);
-        // Phase 103 king of the hill: the army gathers on (and so contests) the hill.
+        // Phase 103 king of the hill: the army gathers on (and so contests) the hill
+        // (SEB-60: the active one under rotation).
         let hill = w
             .mode()
-            .and_then(|m| m.hill())
+            .and_then(|m| m.hill(w.tick()))
             .map(|(x, z, _)| (x, z))
             .filter(|g| self.land.as_ref().is_none_or(|r| r.near(*g, 1)));
         let gather = match (hill, focus) {
