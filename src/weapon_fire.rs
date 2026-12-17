@@ -841,6 +841,7 @@ fn measure_slot(
             shell: crate::skirmish::ShellExtra::default(),
             weapon_slot: slot,
             drop_alt: 0,
+            is_torpedo: false,
         };
         d.shell_mesh = living.projectile_mesh_key(w, &p);
         if let Some(u) = w.unit(me) {
@@ -2365,6 +2366,7 @@ mod tests {
             emp: false,
             kamikaze: false,
             stun: None,
+            stun_gated_by: None,
             forward_arc_mrad: 0,
             turret_center_mrad: 0,
             turret_range_mrad: 0,
@@ -2376,6 +2378,8 @@ mod tests {
             rof_milli: 1000,
             naval_only: false,
             sub_only: false,
+            torpedo: false,
+            projectile_id: String::new(),
             burst: Burst::SINGLE,
             energy_required: 0,
             energy_drain_per_tick: 0,

@@ -42,7 +42,8 @@
 //! no commanders: the shooter and a target are held in place with [`Skirmish::bench_hold`];
 //! DPS is the damage dealt in a window of whole reference cycles (≥ 60 cycles) starting at
 //! the first hit against a dummy whose health is refilled every tick; TTK is first hit to
-//! death of a real (held, hold-fire) victim; speed is the best 1 s displacement on a straight
+//! death of a real (held, hold-fire) victim; interception is off in both (it has its own
+//! sim tests); speed is the best 1 s displacement on a straight
 //! 380-unit move; build time is order-to-rollout with unlimited resources.
 //!
 //! A metric is *within tolerance* at ≤ 5 % deviation (TTK also within one 0.1 s tick);
@@ -626,6 +627,8 @@ pub fn measure_dps(cat: &Catalog, id: &str, b: Bucket, d: f64, ref_cycle: u32) -
     let mut w = bench_world(cat).ok()?;
     // Phase 193: cycle × damage only; artillery accuracy has its own rows.
     w.bench_exact_aim(true);
+    // SEB-9: interception has its own sim tests; the rows measure the weapons.
+    w.bench_no_intercept(true);
     let s_pos = (150 * SCALE, 256 * SCALE);
     let t_pos = (s_pos.0 + milli(d), s_pos.1);
     let shooter = w.spawn_unit(0, id, s_pos)?;
@@ -670,6 +673,8 @@ pub fn measure_ttk(cat: &Catalog, id: &str, victim: &str, d: f64, cap_secs: f64)
     let mut w = bench_world(cat).ok()?;
     // Phase 193: cycle × damage only; artillery accuracy has its own rows.
     w.bench_exact_aim(true);
+    // SEB-9: interception has its own sim tests; the rows measure the weapons.
+    w.bench_no_intercept(true);
     let s_pos = (150 * SCALE, 256 * SCALE);
     let t_pos = (s_pos.0 + milli(d), s_pos.1);
     let shooter = w.spawn_unit(0, id, s_pos)?;

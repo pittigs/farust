@@ -470,6 +470,8 @@ pub struct EnhCtx<'a> {
     /// Effective blueprint vision / omni radius (milli).
     pub vision: i64,
     pub omni: i64,
+    /// SEB-46: blueprint `Defense.RegenRate` (milli-hp/s), the `Regen` base.
+    pub regen: i64,
     /// `(label, MaxRadius, RateOfFire)` of the primary weapon (blueprint `Weapon[1]`).
     pub primary: Option<(String, f64, f64)>,
     /// `MaxRadius` of every weapon by label (for range upgrades that also re-range others).
@@ -484,6 +486,36 @@ const FA_EXTRA_RANGE_TARGETS: &[(&str, &str, &str)] = &[("URL0001", "CoolingUpgr
 /// FA Seraphim ACU Restoration Field targets (`RegenBuffThread` category filter).
 const FA_REGEN_AURA_CATEGORIES: &[&str] = &["BUILTBYTIER3FACTORY", "BUILTBYQUANTUMGATE", "NEEDMOBILEBUILD"];
 
+/// SEB-46: FA enhancements whose unit script calls `SetRegenRate` (an absolute rate)
+/// instead of a `Regen = { Add }` buff: `(unit, enhancement)`. Every other
+/// `NewRegenRate` is a buff Add on top of the base.
+pub(crate) const FA_SET_REGEN: &[(&str, &str)] = &[
+    ("UEL0001", "DamageStablization"),         // Nano-Repair System → 200 hp/s (not 210)
+    ("UAL0301", "SystemIntegrityCompensator"), // → 300 hp/s
+    ("URL0301", "SelfRepairSystem"),           // → 400 hp/s
+];
+
+/// SEB-46: FA weapon stun buffs the unit script starts disabled and an enhancement
+/// re-enables (`DisableBuff` / `ReEnableBuff`): `(unit, weapon label, enhancement)`.
+/// Only the Cybran SCU does this (EMP Burst unlocks the disintegrator stun).
+pub(crate) const FA_STUN_GATED: &[(&str, &str, &str)] = &[("URL0301", "RightDisintegrator", "EMPCharge")];
+
+/// SEB-9: FA shoulder-pod drones — `(unit, enhancement, drone unit)`: the UEF ACU's
+/// C-D1s and the UEF SCU's C-D2 spawn as free units on install. (Kennel pods are
+/// Phase 31 `Ext::pods`.) Pod enhancements coexist with everything in their slot.
+pub(crate) const FA_POD_SPAWN: &[(&str, &str, &str)] =
+    &[("UEL0001", "LeftPod", "UEA0001"), ("UEL0001", "RightPod", "UEA0001"), ("UEL0301", "Pod", "UEA0003")];
+
+/// SEB-9: drone unit spawned by enhancement `enh` on `unit`, if it is a pod enh.
+pub(crate) fn pod_spawn_for(unit: &str, enh: &str) -> Option<&'static str> {
+    FA_POD_SPAWN.iter().find(|(u, e, _)| *u == unit && *e == enh).map(|(_, _, p)| *p)
+}
+
+/// SEB-9: whether `enh` on `unit` is a shoulder-pod enhancement.
+pub(crate) fn is_pod_enh(unit: &str, enh: &str) -> bool {
+    pod_spawn_for(unit, enh).is_some()
+}
+
 /// Translates the FA enhancement keys FA's unit scripts read into a permanent buff, plus
 /// FA's regen-aura keys into an aura. Returns `(buff mods, auras)`.
 pub fn fa_enhancement_buffs(name: &str, e: &Value, ctx: &EnhCtx) -> (Vec<BuffMod>, Vec<AuraSpec>) {
@@ -497,8 +529,11 @@ pub fn fa_enhancement_buffs(name: &str, e: &Value, ctx: &EnhCtx) -> (Vec<BuffMod
     }
     // Rules 35 (Phase 198): a negative `NewRegenRate` is a drawback (Rustborn Overclock costs
     // regeneration) and applies too; the unit's total regen stays clamped at 0.
+    // SEB-46: `SetRegenRate` enhancements land exactly on their value (the Add is
+    // relative to the base, so other regen buffs still stack on top, as in FA).
     if let Some(v) = f("NewRegenRate").filter(|v| *v != 0.0) {
-        mods.push(BuffMod::add(BuffAffect::Regen, q(v)));
+        let add = if FA_SET_REGEN.contains(&(ctx.unit_id, name)) { q(v) - ctx.regen } else { q(v) };
+        mods.push(BuffMod::add(BuffAffect::Regen, add));
     }
     if let Some(v) = f("NewVisionRadius").filter(|v| *v > 0.0) {
         mods.push(BuffMod::add(BuffAffect::VisionRadius, (q(v) - ctx.vision).max(0)));
@@ -632,7 +667,8 @@ mod tests {
     #[test]
     fn fa_regen_aura_keys_become_an_aura() {
         let e = bp("Radius = 15, RegenCeiling = 75, RegenFloor = 0, RegenPerSecond = 0.0055555555");
-        let ctx = EnhCtx { unit_id: "XSL0001", build_rate: 10.0, vision: 0, omni: 0, primary: None, radii: vec![] };
+        let ctx =
+            EnhCtx { unit_id: "XSL0001", build_rate: 10.0, vision: 0, omni: 0, regen: 0, primary: None, radii: vec![] };
         let (mods, auras) = fa_enhancement_buffs("RegenAura", &e, &ctx);
         assert!(mods.is_empty());
         assert_eq!(auras.len(), 1);

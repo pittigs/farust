@@ -359,8 +359,14 @@ fn fa_acu_enhancements_enable_weapons_launchers_and_teleport() {
     assert_eq!(regen.auras.len(), 1);
     assert_eq!(regen.auras[0].radius, 15 * SCALE);
     // Aeon: Chrono Dampener enabled by its enhancement; shields carry FA timing.
+    // SEB-46: the stun is `OnFire` (around the ACU, refusing experimentals and
+    // commanders), not at the impact.
     let aeon = w.catalog.get("UAL0001").unwrap();
-    assert!(aeon.ext.enh_weapons.iter().any(|(e, w)| e == "ChronoDampener" && w.stun == Some((35, 22 * SCALE))));
+    let damp = &aeon.ext.enh_weapons.iter().find(|(e, _)| *e == "ChronoDampener").unwrap().1;
+    assert_eq!(damp.stun, None, "no impact stun");
+    assert_eq!(damp.fire.stun_on_fire, Some((35, 22 * SCALE)));
+    assert_eq!(damp.fire.stun_tiers, 0, "MOBILE is unfiltered");
+    assert_eq!(damp.fire.stun_disallow, (1 << 4) | (1 << 5), "not experimentals/commanders");
     let heavy = aeon.ext.enhancement("ShieldHeavy").unwrap().shield.clone().unwrap();
     assert_eq!((heavy.max_hp, heavy.personal, heavy.timing.recharge_ticks), (44_000 * SCALE, true, 2000));
 }

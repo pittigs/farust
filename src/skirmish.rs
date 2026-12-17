@@ -131,6 +131,16 @@ pub const OVERCHARGE_RANGE: i64 = 22 * SCALE;
 
 /// Phase 152: an `OverCharge` weapon from the blueprint (all four FA ACUs: `Damage = 12000`,
 /// `DamageRadius = 2.5`, `DamageType = 'Overcharge'`, `EnergyRequired = 5000`,
+/// SEB-9: FA remote viewing — a targetable satellite granting plain vision
+/// (`lua/RemoteViewing.lua`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteViewingSpec {
+    /// Satellite vision radius (milli).
+    pub radius: i64,
+    /// Instant energy cost of (re)targeting (milli).
+    pub initial_drain: i64,
+}
+
 /// `EnergyDrainPerSecond = 5000`, `EnergyChargeForFirstShot = false`, `MaxRadius = 22`,
 /// `MuzzleVelocity = 25`, `RateOfFire = 0.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,6 +489,11 @@ pub struct UnitTypeExt {
     /// Missile defense: intercepts tactical (TMD) and/or strategic (SMD) missiles.
     pub intercept_tactical: bool,
     pub intercept_strategic: bool,
+    /// SEB-9: torpedo defense (`Defense` weapon with `TargetRestrictOnlyAllow = 'TORPEDO'`).
+    pub intercept_torpedo: bool,
+    /// SEB-9: torpedo engagement envelope (`MaxRadius` / `MinRadius` over its mounts).
+    pub intercept_torp_radius: i64,
+    pub intercept_torp_min: i64,
     /// Ticks between two interceptions.
     pub intercept_reset: u32,
     /// Interceptor missile storage (`MaxProjectileStorage`, SMD); 0 = no ammo needed.
@@ -530,6 +545,9 @@ pub struct UnitTypeExt {
     pub untargetable: bool,
     /// Phase 33: satellite an orbital launch centre keeps in orbit (resolved by the catalog).
     pub satellite: Option<String>,
+    /// SEB-9: remote-viewing scry (`Intel.RemoteViewingRadius` +
+    /// `Economy.InitialRemoteViewingEnergyDrain`, `Abilities.TargetLocation` active).
+    pub remote_viewing: Option<RemoteViewingSpec>,
     /// Phase 89: blueprint categories (upper-case), for aura filters.
     pub categories: Vec<String>,
     /// Phase 89: `Defense.RegenRate` (milli-health per second).
@@ -889,6 +907,9 @@ pub struct WeaponType {
     pub lead_target: bool,
     /// Phase 33: `DamageType = 'EMP'` — applies the unit's `Buffs.Stun` on impact.
     pub emp: bool,
+    /// SEB-46: enhancement that unlocks the weapon stun (script `ReEnableBuff`); the
+    /// stun stays off until it is installed.
+    pub stun_gated_by: Option<String>,
     /// Phase 33: `WeaponCategory = 'Kamikaze'` — detonates the unit on firing.
     pub kamikaze: bool,
     /// Phase 33: weapon `Buffs` STUN applied on impact (ticks, radius).
@@ -916,10 +937,19 @@ pub struct WeaponType {
     /// Phase 89: blueprint `RateOfFire` (milli shots/s), for rate-of-fire buffs.
     pub rof_milli: i64,
     /// Phase 89: only fires at naval units (target layers without `Land` / `Air`, e.g. the
-    /// Cybran ACU torpedo). Set on enhancement weapons only (see Phase 89 leftovers).
+    /// Cybran ACU torpedo). SEB-9: also set from `WeaponCategory = 'Anti Navy'`, which
+    /// covers table-less torpedoes (the Phase 89 "base torpedo weapons still hit surface
+    /// units" leftover: no `Anti Navy` weapon lists `Land` in FA data).
     pub naval_only: bool,
     /// Phase 97: only fires at submarines (`SUBMERSIBLE` naval units; depth charges).
     pub sub_only: bool,
+    /// SEB-9: the weapon fires a `TORPEDO`-category projectile (resolved from
+    /// `projectiles.scd` at catalog load, heuristic below otherwise), so torpedo
+    /// defenses can intercept it. Depth charges and cluster shells are not torpedoes.
+    pub torpedo: bool,
+    /// SEB-9: blueprint `ProjectileId` (empty when none), retained so the catalog can
+    /// resolve the projectile's categories.
+    pub projectile_id: String,
     /// Phase 97: FA fire cycle (salvos, racks); `damage` is per projectile.
     pub burst: Burst,
     /// FA `EnergyRequired` (milli-energy per shot; 0 = no energy charge).
@@ -962,6 +992,11 @@ pub struct FireModel {
     /// The weapon's stun buff `TargetAllow` as a tier mask (bit 1–3 = `TECH1`–`TECH3`, bit 4
     /// = `EXPERIMENTAL`, bit 5 = `COMMAND`); 0 = every mobile unit.
     pub stun_tiers: u8,
+    /// SEB-46: the stun buff's `TargetDisallow` as the same mask (0 = nothing refused).
+    pub stun_disallow: u8,
+    /// SEB-46: an `OnFire` stun buff (the Chrono Dampener): `(ticks, radius)` applied
+    /// around the firer when the weapon fires, instead of at the impact.
+    pub stun_on_fire: Option<(u32, i64)>,
     /// Phase 259 (rules 44): an FA free-fall bomb.
     pub bomb: Option<BombSpec>,
 }
@@ -1084,6 +1119,24 @@ fn stun_tier_mask(allow: Option<&str>) -> u8 {
     m
 }
 
+/// SEB-46: `TargetDisallow` categories as a [`FireModel::stun_disallow`] mask (unknown
+/// categories are skipped: the sim only refuses what it understands).
+fn stun_disallow_mask(disallow: Option<&str>) -> u8 {
+    let Some(a) = disallow else { return 0 };
+    let mut m = 0u8;
+    for c in a.split([',', ' ']).map(str::trim).filter(|c| !c.is_empty()) {
+        m |= match c.to_ascii_uppercase().as_str() {
+            "TECH1" => 1 << 1,
+            "TECH2" => 1 << 2,
+            "TECH3" => 1 << 3,
+            "EXPERIMENTAL" => 1 << 4,
+            "COMMAND" => 1 << 5,
+            _ => 0,
+        };
+    }
+    m
+}
+
 /// Phase 193: flight of an artillery shell over horizontal distance `d` (milli) with height
 /// difference `dh` (target minus muzzle, milli): `(ticks, apex above the higher end, milli)`.
 /// FA engine ballistics at gravity 4.9 m/s²: launch angle `tan θ = (v² ± sqrt(v⁴ − g(g d² +
@@ -1134,18 +1187,35 @@ pub fn missile_flight_ticks(m: &MissileFlight, len: i64) -> u32 {
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
 /// on impact, as (ticks, radius milli).
 fn weapon_stun(w: &Value) -> Option<(u32, i64)> {
+    weapon_stun_parts(w, false).map(|(ticks, radius, _, _)| (ticks, radius))
+}
+
+/// SEB-46: the weapon's STUN buff for `on_fire` (`Add.OnFire`) or impact (`Add.OnImpact`,
+/// defaulting to impact unless the buff is explicitly `OnFire`-only):
+/// `(ticks, radius, allow-tiers, disallow-tiers)`.
+fn weapon_stun_parts(w: &Value, on_fire: bool) -> Option<(u32, i64, u8, u8)> {
     w.get("Buffs")?
         .table_list()
         .into_iter()
         .find_map(|b| {
-            let on_impact = b.get("Add").and_then(|a| a.get_bool("OnImpact")).unwrap_or(true);
-            (b.get_str("BuffType") == Some("STUN") && on_impact).then(|| {
+            let add = b.get("Add");
+            let fire = add.and_then(|a| a.get_bool("OnFire")).unwrap_or(false);
+            let impact = add.and_then(|a| a.get_bool("OnImpact")).unwrap_or(!fire);
+            let wanted = if on_fire { fire } else { impact };
+            (b.get_str("BuffType") == Some("STUN") && wanted).then(|| {
                 let ticks = (b.get_f64("Duration").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32;
                 let radius = (b.get_f64("Radius").unwrap_or(0.0).max(0.0) * SCALE as f64).round() as i64;
-                (ticks, radius)
+                let tiers = stun_tier_mask(b.get_str("TargetAllow"));
+                let disallow = stun_disallow_mask(b.get_str("TargetDisallow"));
+                (ticks, radius, tiers, disallow)
             })
         })
         .filter(|s| s.0 > 0)
+}
+
+/// SEB-46: the weapon's STUN buff for `on_fire` (`Add.OnFire`) or impact.
+fn weapon_stun_flagged(w: &Value, on_fire: bool) -> Option<(u32, i64)> {
+    weapon_stun_parts(w, on_fire).map(|(ticks, radius, _, _)| (ticks, radius))
 }
 
 /// Phase 33: a death effect to resolve after cleanup: (army, position, death damage, death
@@ -2088,6 +2158,13 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         && !layers_str.contains("Land")
         && !layers_str.contains("Air")
         && (layers_str.contains("Water") || layers_str.contains("Sub"));
+    // SEB-9: every FA `Anti Navy` weapon only engages naval targets (none lists `Land`;
+    // table-less torpedoes like the destroyer's `Torpedo1` are covered here).
+    let anti_navy = anti_surface && t.get_str("WeaponCategory") == Some("Anti Navy");
+    // SEB-9: torpedo heuristic for blueprints whose projectile cannot be resolved (no
+    // `projectiles.scd` at hand, e.g. mods): `Anti Navy` minus depth charges. The catalog
+    // overwrites this with the projectile's real categories whenever it can.
+    let torpedo = anti_navy && !sub_only;
 
     let splash_radius = t.get_f64("DamageRadius").map(q).unwrap_or(0).max(0);
     let muzzle_velocity = t.get_f64("MuzzleVelocity").map(per_tick).unwrap_or(0).max(0);
@@ -2181,13 +2258,14 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
                 fragment_ring: frag.map_or(0, |f| f.2),
             }
         });
-    let stun_tiers = t
+    let stun_buff = t
         .get("Buffs")
         .map(Value::table_list)
         .unwrap_or_default()
         .into_iter()
-        .find(|b| b.get_str("BuffType") == Some("STUN"))
-        .map_or(0, |b| stun_tier_mask(b.get_str("TargetAllow")));
+        .find(|b| b.get_str("BuffType") == Some("STUN"));
+    let stun_tiers = stun_buff.as_ref().map_or(0, |b| stun_tier_mask(b.get_str("TargetAllow")));
+    let stun_disallow = stun_buff.as_ref().map_or(0, |b| stun_disallow_mask(b.get_str("TargetDisallow")));
     let unpacks = t.get_bool("WeaponUnpacks").unwrap_or(false);
     let fire = FireModel {
         min_range: q(t.get_f64("MinRadius").unwrap_or(0.0).max(0.0)),
@@ -2198,6 +2276,8 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         unpack_locks_motion: unpacks && t.get_bool("WeaponUnpackLocksMotion").unwrap_or(false),
         repack_wait: (t.get_f64("WeaponRepackTimeout").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32,
         stun_tiers,
+        stun_disallow,
+        stun_on_fire: weapon_stun_flagged(t, true),
         bomb,
     };
     Some(WeaponType {
@@ -2227,13 +2307,16 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         heading_range_mrad,
         target_priorities,
         rof_milli: q(rof),
-        naval_only: naval_only || sub_only,
+        naval_only: naval_only || sub_only || anti_navy,
         sub_only,
+        torpedo,
+        projectile_id: t.get_str("ProjectileId").unwrap_or("").to_string(),
         burst,
         energy_required,
         energy_drain_per_tick,
         energy_charge_first,
         fire,
+        stun_gated_by: None,
         bp_slot: NO_BP_SLOT,
     })
 }
@@ -2276,6 +2359,8 @@ pub struct UnitType {
     pub storage_energy: i64,
     pub vision_radius: i64,
     pub radar_radius: i64,
+    /// SEB-9: `Intel.SonarRadius` (detects naval units only).
+    pub sonar_radius: i64,
     pub shield_max_hp: i64,
     pub shield_radius: i64,
     pub shield_energy_upkeep: i64,
@@ -2287,7 +2372,8 @@ pub struct UnitType {
     pub missile_splash: i64,
     pub missile_range: i64,
     /// Phase 33: stun carried by this silo's missiles (Cybran nukes).
-    pub missile_stun: Option<(u32, i64)>,
+    /// SEB-46: silo / unit missile stun `(ticks, radius, allow-tiers, disallow-tiers)`.
+    pub missile_stun: Option<(u32, i64, u8, u8)>,
     pub intercept_radius: i64,
     /// Footprint half-size (milli) and render size (milli).
     pub radius: i64,
@@ -2445,7 +2531,7 @@ impl UnitType {
         let raw_weapons: Vec<&Value> = root.get("Weapon").map(|w| w.table_list()).unwrap_or_default();
 
         let mut missile_damage = 0i64;
-        let mut missile_stun: Option<(u32, i64)> = None;
+        let mut missile_stun: Option<(u32, i64, u8, u8)> = None;
         let mut missile_splash = 0i64;
         let mut missile_range = 0i64;
         let mut intercept_radius = 0i64;
@@ -2464,7 +2550,7 @@ impl UnitType {
                 let is_tac_missile = role == Role::MissileSilo && (label.contains("Missile") || has_cat("SILO"));
 
                 if is_nuke || is_tac_missile {
-                    missile_stun = missile_stun.or(weapon_stun(t));
+                    missile_stun = missile_stun.or(weapon_stun_parts(t, false));
                     let md =
                         t.get_f64("Damage").unwrap_or(0.0).max(nuke_dmg).max(if is_nuke { 70_000.0 } else { 6_000.0 });
                     let mr = t
@@ -2476,16 +2562,19 @@ impl UnitType {
                     missile_range = q(r.min(2_000.0));
                     return None;
                 }
-                if role == Role::MissileDefense
-                    && (label.contains("AntiNuke")
-                        || t.get_str("RangeCategory") == Some("UWRC_Countermeasure")
-                        || r >= 25.0)
-                {
+                let countermeasure =
+                    label.contains("AntiNuke") || t.get_str("RangeCategory") == Some("UWRC_Countermeasure");
+                if role == Role::MissileDefense && (countermeasure || r >= 25.0) {
                     intercept_radius = intercept_radius.max(q(r));
                     // Phase 18: countermeasure turrets only intercept missiles (no AA fire).
-                    if label.contains("AntiNuke") || t.get_str("RangeCategory") == Some("UWRC_Countermeasure") {
+                    if countermeasure {
                         return None;
                     }
+                } else if countermeasure {
+                    // SEB-9: ship tactical-missile defenses (cruisers) intercept like a
+                    // ground battery; previously only `MissileDefense` roles engaged.
+                    intercept_radius = intercept_radius.max(q(r));
+                    return None;
                 }
                 if label.contains("TacMissile") || label.contains("TacNuke") {
                     return None;
@@ -2506,6 +2595,10 @@ impl UnitType {
 
                 let mut wt = weapon_type_from(t, label, r, role, tier, is_winged_air)?;
                 wt.bp_slot = u8::try_from(slot).unwrap_or(NO_BP_SLOT);
+                // SEB-46: script-gated stun buffs (unit label → unlocking enhancement).
+                if let Some(g) = abilities::FA_STUN_GATED.iter().find(|(u, l, _)| *u == id && *l == wt.label) {
+                    wt.stun_gated_by = Some(g.2.to_string());
+                }
                 Some(wt)
             })
             .collect();
@@ -2523,6 +2616,12 @@ impl UnitType {
         }
         if role == Role::MissileDefense && intercept_radius == 0 {
             intercept_radius = if tier >= 3 { 90 * SCALE } else { 30 * SCALE };
+        }
+        // SEB-9: Cybran missile deflectors (`Defense.AntiMissile`, tac only) engage
+        // like a short-range TMD. FA *redirects* the missile; the redirect destination
+        // is engine-side, so the sim destroys it instead.
+        if let Some(am) = defense.and_then(|d| d.get("AntiMissile")) {
+            intercept_radius = intercept_radius.max(q(am.get_f64("Radius").unwrap_or(0.0).max(0.0)));
         }
 
         let size_x = root.get_f64("SizeX").unwrap_or(1.0).max(0.2);
@@ -2675,6 +2774,7 @@ impl UnitType {
             storage_energy: q(econ_f("StorageEnergy")),
             vision_radius,
             radar_radius: q(intel_f("RadarRadius").max(0.0)),
+            sonar_radius: q(intel_f("SonarRadius").max(0.0)),
             shield_max_hp,
             shield_radius,
             shield_energy_upkeep,
@@ -2900,26 +3000,35 @@ impl UnitTypeExt {
             out.transport_class = t_class as u8;
         }
 
-        if role == Role::MissileDefense {
-            for w in raw_weapons {
-                let only = w.get_str("TargetRestrictOnlyAllow").unwrap_or("").to_ascii_uppercase();
-                let label = w.get_str("Label").unwrap_or("");
-                let counter = w.get_str("RangeCategory") == Some("UWRC_Countermeasure") || label.contains("AntiNuke");
-                if !counter {
-                    continue;
-                }
-                let strategic = only.contains("STRATEGIC") || label.contains("AntiNuke");
-                if strategic {
-                    out.intercept_strategic = true;
-                    out.ammo_cap =
-                        out.ammo_cap.max(w.get_f64("MaxProjectileStorage").unwrap_or(5.0).clamp(1.0, 20.0) as u32);
-                } else {
-                    out.intercept_tactical = true;
-                }
-                let rof = w.get_f64("RateOfFire").unwrap_or(0.5).max(0.01);
-                let reset = combat::cooldown_reset_ticks(TICK_HZ, q(rof));
-                out.intercept_reset = out.intercept_reset.max(reset.min(600));
+        // SEB-9: countermeasure scan on every role (ships carry torpedo and tactical
+        // defenses); only the no-weapon fallback stays `MissileDefense`-only.
+        for w in raw_weapons {
+            let only = w.get_str("TargetRestrictOnlyAllow").unwrap_or("").to_ascii_uppercase();
+            let label = w.get_str("Label").unwrap_or("");
+            let counter = w.get_str("RangeCategory") == Some("UWRC_Countermeasure") || label.contains("AntiNuke");
+            if !counter {
+                continue;
             }
+            let rof = w.get_f64("RateOfFire").unwrap_or(0.5).max(0.01);
+            let reset = combat::cooldown_reset_ticks(TICK_HZ, q(rof));
+            out.intercept_reset = out.intercept_reset.max(reset.min(600));
+            if only.contains("TORPEDO") {
+                out.intercept_torpedo = true;
+                out.intercept_torp_radius =
+                    out.intercept_torp_radius.max(q(w.get_f64("MaxRadius").unwrap_or(0.0).max(0.0)));
+                out.intercept_torp_min = out.intercept_torp_min.max(q(w.get_f64("MinRadius").unwrap_or(0.0).max(0.0)));
+                continue;
+            }
+            let strategic = only.contains("STRATEGIC") || label.contains("AntiNuke");
+            if strategic {
+                out.intercept_strategic = true;
+                out.ammo_cap =
+                    out.ammo_cap.max(w.get_f64("MaxProjectileStorage").unwrap_or(5.0).clamp(1.0, 20.0) as u32);
+            } else {
+                out.intercept_tactical = true;
+            }
+        }
+        if role == Role::MissileDefense {
             if !out.intercept_strategic && !out.intercept_tactical {
                 if tier >= 3 {
                     out.intercept_strategic = true;
@@ -2931,6 +3040,16 @@ impl UnitTypeExt {
             if out.intercept_reset == 0 {
                 out.intercept_reset = 20;
             }
+        } else if out.intercept_reset == 0
+            && (out.intercept_tactical || out.intercept_strategic || out.intercept_torpedo)
+        {
+            out.intercept_reset = 20;
+        }
+        // SEB-9: missile-deflector rate (`Defense.AntiMissile.RedirectRateOfFire`).
+        if let Some(am) = root.get("Defense").and_then(|d| d.get("AntiMissile")) {
+            out.intercept_tactical = true;
+            let rof = am.get_f64("RedirectRateOfFire").unwrap_or(1.0).max(0.01);
+            out.intercept_reset = out.intercept_reset.max(combat::cooldown_reset_ticks(TICK_HZ, q(rof)).min(600));
         }
 
         // Phase 124: faction layers and mutation; content-package art.
@@ -2960,6 +3079,23 @@ impl UnitTypeExt {
             }
             out.maint_mass_per_tick =
                 per_tick(econ.and_then(|e| e.get_f64("MaintenanceConsumptionPerSecondMass")).unwrap_or(0.0).max(0.0));
+        }
+        // SEB-9 (Phase 33 leftover): FA `RemoteViewing.lua` scrying. The Eye's
+        // `TargetLocation` button is active; the Seraphim ACU's ships `Active = false`
+        // (its script enabler is commented out in FA) so it parses to nothing.
+        let scry_active =
+            root.get("Abilities").and_then(|a| a.get("TargetLocation")).and_then(|t| t.get_bool("Active"));
+        if scry_active.unwrap_or(true) {
+            let radius = q(i_f("RemoteViewingRadius").max(0.0));
+            if radius > 0 {
+                out.remote_viewing = Some(RemoteViewingSpec {
+                    radius,
+                    initial_drain: q(econ
+                        .and_then(|e| e.get_f64("InitialRemoteViewingEnergyDrain"))
+                        .unwrap_or(0.0)
+                        .max(0.0)),
+                });
+            }
         }
 
         // Phase 89: data-driven abilities.
@@ -3024,7 +3160,10 @@ impl UnitTypeExt {
                             .join("|")
                     })
                     .unwrap_or_default();
-                wt.naval_only = !layers.is_empty() && !layers.contains("Land") && !layers.contains("Air");
+                // SEB-9: keep the `Anti Navy` category (e.g. the Cybran ACU torpedo):
+                // enhancement blocks often carry no layer table.
+                wt.naval_only = (!layers.is_empty() && !layers.contains("Land") && !layers.contains("Air"))
+                    || w.get_str("WeaponCategory") == Some("Anti Navy");
                 wt.bp_slot = u8::try_from(slot).unwrap_or(NO_BP_SLOT);
                 out.enh_weapons.push((enh, wt));
             }
@@ -3047,6 +3186,7 @@ impl UnitTypeExt {
                 build_rate: root.get("Economy").and_then(|e| e.get_f64("BuildRate")).unwrap_or(0.0),
                 vision: vision_radius,
                 omni: out.intel.omni_radius,
+                regen: out.regen_per_sec,
                 primary,
                 radii,
             };
@@ -3411,6 +3551,38 @@ impl Catalog {
     /// Phase 89: reads the missile cost of enhancement launchers from their projectile
     /// blueprints (`projectiles.scd`, `Economy`); launchers keep the FA defaults when the
     /// projectile is missing.
+    /// SEB-9: resolves each weapon's [`WeaponType::torpedo`] from its projectile's real
+    /// categories (`projectiles.scd` `Categories` containing `TORPEDO`). Depth charges,
+    /// cluster shells and Aeon bomber "torpedoes" are not torpedoes, so only the lookup
+    /// is exact; without the files the parse-time heuristic stands.
+    fn fill_torpedo_flags(&mut self, game_dir: &Path) {
+        let scd_path = scd::gamedata_dir(game_dir).join("projectiles.scd");
+        let mut cache: BTreeMap<String, Option<bool>> = BTreeMap::new();
+        for t in self.types.values_mut() {
+            for w in t.weapons.iter_mut().chain(t.ext.enh_weapons.iter_mut().map(|(_, w)| w)) {
+                if w.projectile_id.is_empty() {
+                    continue;
+                }
+                let pid = w.projectile_id.to_ascii_lowercase();
+                let torp = *cache.entry(pid).or_insert_with_key(|key| {
+                    let inner = key.trim_start_matches('/');
+                    let (_, bytes) = scd::read_scd_file_ci(&scd_path, inner).ok()?;
+                    let (_, root) = blueprint::parse_any_blueprint(&String::from_utf8_lossy(&bytes)).ok()?;
+                    Some(
+                        root.get("Categories")
+                            .map(Value::string_list)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|c| c.eq_ignore_ascii_case("TORPEDO")),
+                    )
+                });
+                if let Some(torp) = torp {
+                    w.torpedo = torp;
+                }
+            }
+        }
+    }
+
     fn fill_missile_costs(&mut self, game_dir: &Path) {
         let scd_path = scd::gamedata_dir(game_dir).join("projectiles.scd");
         let mut cache: BTreeMap<String, Option<Value>> = BTreeMap::new();
@@ -3796,6 +3968,16 @@ impl Catalog {
                 self.types.insert(id.clone(), UnitType::from_blueprint(&id, Role::Engineer, root));
             }
         }
+        // SEB-9: shoulder-pod drones are spawned by enhancements, never built: load them too.
+        let enh_pods: Vec<String> = abilities::FA_POD_SPAWN.iter().map(|(_, _, p)| p.to_string()).collect();
+        for id in enh_pods {
+            if !self.types.contains_key(&id)
+                && let Some(root) = roots.get(&id)
+            {
+                let role = roster::infer_role(&infos[&id]).unwrap_or(Role::Engineer);
+                self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, root));
+            }
+        }
         self.roster = Arc::new(r);
     }
 
@@ -3938,6 +4120,7 @@ impl Catalog {
         }
         cat.fill_missile_costs(game_dir);
         cat.fill_weapon_assets(game_dir, roots);
+        cat.fill_torpedo_flags(game_dir);
         cat.apply_mechanics();
         Ok(cat)
     }
@@ -4449,6 +4632,8 @@ pub struct WeaponState {
     pub naval_only: bool,
     /// Phase 97: fires at submarines only.
     pub sub_only: bool,
+    /// SEB-9: copied from [`WeaponType`]: fires a `TORPEDO`-category projectile.
+    pub torpedo: bool,
     /// Phase 97: fire cycle and the index of the next fire event within it.
     pub burst: Burst,
     pub shot_idx: u16,
@@ -4498,6 +4683,7 @@ impl WeaponState {
             heading_range_mrad: w.heading_range_mrad,
             naval_only: w.naval_only,
             sub_only: w.sub_only,
+            torpedo: w.torpedo,
             burst: w.burst,
             shot_idx: 0,
             yaw: 0,
@@ -4588,6 +4774,8 @@ pub struct Unit {
     pub can_fire_surface: bool,
     pub vision_radius: i64,
     pub radar_radius: i64,
+    /// SEB-9: sonar coverage (naval targets only), from [`UnitType::sonar_radius`].
+    pub sonar_radius: i64,
     pub shield_hp: i64,
     pub shield_max_hp: i64,
     pub shield_radius: i64,
@@ -4645,6 +4833,8 @@ pub struct Unit {
     pub shield_regen: i64,
     /// Missile defense: ticks until the next interception.
     pub intercept_cd: u32,
+    /// SEB-9: torpedo defense reload (a separate turret from the missile one).
+    pub intercept_torp_cd: u32,
     /// Phase 152: ticks Overcharge stays paused after a shot (FA `PauseOvercharge`).
     pub oc_pause: u32,
     /// Phase 152: ticks this unit's intel stays off after an energy shortfall.
@@ -4668,6 +4858,12 @@ pub struct Unit {
     pub auto_refuel: bool,
     /// Phase 31: the engineering station this pod drone belongs to.
     pub drone_of: Option<UnitId>,
+    /// SEB-9: pod-enhancement slot this drone was spawned from (`LeftPod` / `RightPod` /
+    /// `Pod`); `None` for station pods. FA `NotifyOfPodDeath` uninstalls the slot.
+    pub pod_slot: Option<String>,
+    /// SEB-9: remote-viewing satellite target (Eye of Rhianne). Live while set, the
+    /// unit alive and upkeep paid (`RemoteViewing.lua` resource monitor).
+    pub remote_view: Option<(i64, i64)>,
     /// Phase 31: (station) ticks spent rebuilding a missing pod drone.
     pub pod_timer: u32,
     /// Phase 33: ticks left stunned (no moving, firing or building).
@@ -4868,6 +5064,8 @@ pub struct Projectile {
     /// `target` ground line at the bomber's speed for `total_ticks` (the fall time) and
     /// bursts there; the renderer draws it falling from this height.
     pub drop_alt: i64,
+    /// SEB-9: a `TORPEDO`-category projectile (torpedo defenses intercept these).
+    pub is_torpedo: bool,
 }
 
 /// Phase 193 (rules 35): what an artillery shell or tactical missile carries beyond the
@@ -4885,6 +5083,8 @@ pub struct ShellExtra {
     pub homing: UnitId,
     /// The stun's [`FireModel::stun_tiers`] filter.
     pub stun_tiers: u8,
+    /// SEB-46: the stun's [`FireModel::stun_disallow`] filter.
+    pub stun_disallow: u8,
 }
 
 /// Phase 152: FA `DamageType` of a hit — the keys of `lua/armordefinition.lua`
@@ -5339,6 +5539,9 @@ pub struct Skirmish {
     /// `FiringRandomness` disc), so the Phase 97 fire-cycle rows measure cycle × damage.
     /// Phase 259: a held bomber's strings fall on its target.
     bench_exact_aim: bool,
+    /// SEB-9 (balance-parity DPS/TTK only): no interception, so the rows measure
+    /// cycle × damage (interception has its own sim tests).
+    bench_no_intercept: bool,
     next_id: UnitId,
     next_project: u64,
     next_projectile_id: u32,
@@ -5615,6 +5818,7 @@ impl Skirmish {
             seed,
             rng: seed ^ 0x9E37_79B9_7F4A_7C15,
             bench_exact_aim: false,
+            bench_no_intercept: false,
             next_id: 1,
             next_project: 0,
             next_projectile_id: 1,
@@ -6184,16 +6388,31 @@ impl Skirmish {
         let Some(spec) = spec else {
             return false;
         };
+        let type_id = self.units.get(&id).map(|u| u.type_id.clone()).unwrap_or_default();
+        // SEB-9: shoulder-pod drones coexist with everything in their slot.
+        let is_pod = |n: &str| abilities::is_pod_enh(&type_id, n);
         if let Some(u) = self.units.get_mut(&id) {
             if spec.is_removal() {
-                u.enh.installed.retain(|(s, _)| *s != spec.slot);
+                // FA `RemoveEnhancements` drops exactly the listed enhancements.
+                u.enh.installed.retain(|(_, n)| !spec.removes.contains(n));
+            } else if is_pod(&spec.name) {
+                u.enh.installed.retain(|(_, n)| *n != spec.name);
+                u.enh.installed.push((spec.slot.clone(), spec.name.clone()));
             } else {
-                u.enh.installed.retain(|(s, _)| *s != spec.slot);
+                u.enh.installed.retain(|(s, n)| *s != spec.slot || is_pod(n));
                 u.enh.installed.push((spec.slot.clone(), spec.name.clone()));
             }
             u.enh.installed.sort();
         }
         self.refresh_abilities(id);
+        if !spec.is_removal() {
+            self.spawn_pod_for_enh(id, &type_id, name);
+        } else if spec.removes.iter().any(|n| is_pod(n)) {
+            let linked: Vec<UnitId> = self.pods_of(id);
+            for pid in linked {
+                self.units.get_mut(&pid).unwrap().hp = 0;
+            }
+        }
         true
     }
 
@@ -6363,6 +6582,12 @@ impl Skirmish {
     /// by normal play.
     pub fn bench_exact_aim(&mut self, on: bool) {
         self.bench_exact_aim = on;
+    }
+
+    /// SEB-9 (balance-parity DPS/TTK): no missile or torpedo interception. Never used
+    /// by normal play.
+    pub fn bench_no_intercept(&mut self, on: bool) {
+        self.bench_no_intercept = on;
     }
 
     /// Phase 207 (nuke look bench): launches a strategic missile of `army` from `from` at `to`
@@ -7239,11 +7464,33 @@ impl Skirmish {
             .map(|(_, id, pos)| (id, pos))
     }
 
+    /// SEB-9: FA `RemoteViewing.OnTargetLocation` — point the Eye's satellite at `pos`.
+    /// Sim-side only: no wire command yet (owner decision). Returns false unless the
+    /// army's stored energy strictly exceeds the activation drain (`have > need`); every
+    /// call (including a relocate) takes the drain.
+    pub fn set_remote_view(&mut self, id: UnitId, pos: (i64, i64)) -> bool {
+        let (army, drain) = match self.units.get(&id).filter(|u| u.alive) {
+            Some(u) => match self.catalog.get(&u.type_id).and_then(|t| t.ext.remote_viewing) {
+                Some(rv) => (u.army, rv.initial_drain),
+                None => return false,
+            },
+            None => return false,
+        };
+        let a = &mut self.armies[army as usize];
+        if a.energy <= drain {
+            return false;
+        }
+        a.energy -= drain;
+        self.units.get_mut(&id).unwrap().remote_view = Some(pos);
+        true
+    }
+
     /// Fog-of-War & Radar classification from `viewer_army`'s perspective (shares allied intel).
     ///
     /// Phase 18 Intel II: omni reveals everything in range; cloaked units are invisible to
     /// vision; radar-stealthed units never show as radar blips; units aboard an enemy
-    /// transport are hidden (the transport itself is what you see).
+    /// transport are hidden (the transport itself is what you see). SEB-9: sonar hears
+    /// naval units (only) as blips.
     pub fn intel_visibility(&self, viewer_army: ArmyId, target: &Unit) -> IntelVisibility {
         if self.are_allies(viewer_army, target.army) {
             return IntelVisibility::Visible;
@@ -7272,9 +7519,28 @@ impl Skirmish {
             if d2 <= vis * vis && !target.cloaked {
                 return IntelVisibility::Visible;
             }
+            // SEB-9: an Eye's satellite sees around its target — plain vision, off while
+            // upkeep stalls (`maint_stalled`, the `DisableResourceMonitor` path).
+            if let Some((rx, ry)) = u.remote_view
+                && !u.maint_stalled
+                && let Some(rv) = self.catalog.get(&u.type_id).and_then(|t| t.ext.remote_viewing)
+            {
+                let sat = (rv.radius + target.radius) as i128;
+                if dist_sq((rx, ry), tp) <= sat * sat && !target.cloaked {
+                    return IntelVisibility::Visible;
+                }
+            }
             if u.radar_radius > 0 && !u.maint_stalled && !target.radar_stealth {
                 let rad = (u.radar_radius + target.radius) as i128;
                 if d2 <= rad * rad {
+                    radar_hit = true;
+                }
+            }
+            // SEB-9: sonar hears naval units (only) as blips — the shore launchers
+            // and sonar stations that carry no radar still see ships.
+            if !target.radar_stealth && !u.maint_stalled && target.domain == NavDomain::Naval && u.sonar_radius > 0 {
+                let son = (u.sonar_radius + target.radius) as i128;
+                if d2 <= son * son {
                     radar_hit = true;
                 }
             }
@@ -7385,16 +7651,27 @@ impl Skirmish {
         let Some(t) = self.catalog.get(&u.type_id) else {
             return Vec::new();
         };
-        t.ext.enhancements.iter().filter(|e| Self::enhancement_allowed(&u.enh, e)).collect()
+        t.ext.enhancements.iter().filter(|e| Self::enhancement_allowed(&u.type_id, &u.enh, e)).collect()
     }
 
     /// Slot rules: a slot holds one enhancement; a new one needs an empty slot (and no
     /// prerequisite) or must directly follow the prerequisite currently installed there.
-    /// Removals need their prerequisite installed.
-    fn enhancement_allowed(state: &EnhancementState, e: &EnhancementSpec) -> bool {
-        let cur = state.installed.iter().find(|(s, _)| *s == e.slot).map(|(_, n)| n.as_str());
+    /// Removals need their prerequisite installed. SEB-9: shoulder-pod drones are
+    /// invisible to slot occupancy.
+    fn enhancement_allowed(type_id: &str, state: &EnhancementState, e: &EnhancementSpec) -> bool {
+        let has = |n: &str| state.installed.iter().any(|(_, m)| m == n);
+        if !e.is_removal() && has(&e.name) {
+            return false;
+        }
+        // SEB-9: shoulder-pod drones are invisible to slot occupancy — FA runs both
+        // ACU pods plus shield/teleporter side by side in one slot.
+        let is_pod = |n: &str| abilities::is_pod_enh(type_id, n);
+        let cur = state.installed.iter().find(|(s, n)| *s == e.slot && !is_pod(n)).map(|(_, n)| n.as_str());
         if e.is_removal() {
-            return e.prerequisite.as_deref().is_some_and(|p| cur == Some(p));
+            return e.prerequisite.as_deref().is_some_and(|p| cur == Some(p) || (is_pod(p) && has(p)));
+        }
+        if is_pod(&e.name) {
+            return e.prerequisite.as_deref().is_none_or(has);
         }
         match (cur, e.prerequisite.as_deref()) {
             (Some(c), _) if c == e.name => false,
@@ -8791,7 +9068,7 @@ impl Skirmish {
                 let Some(spec) = self.catalog.get(&u.type_id).and_then(|t| t.ext.enhancement(&name)) else {
                     return false;
                 };
-                if !Self::enhancement_allowed(&u.enh, spec) {
+                if !Self::enhancement_allowed(&u.type_id, &u.enh, spec) {
                     return false;
                 }
                 self.push_order(unit, UnitOrder::Enhance(name), false);
@@ -8865,7 +9142,15 @@ impl Skirmish {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let weapons: Vec<WeaponState> = t.weapons.iter().map(WeaponState::from_type).collect();
+        // SEB-46: nothing installed at spawn, so script-gated stuns start off.
+        let weapons: Vec<WeaponState> = t
+            .weapons
+            .iter()
+            .map(|w| WeaponState {
+                stun: if w.stun_gated_by.is_some() { None } else { w.stun },
+                ..WeaponState::from_type(w)
+            })
+            .collect();
         if weapons.iter().any(|w| w.energy_debt > 0) {
             self.weapon_charge_active = true;
         }
@@ -8909,6 +9194,7 @@ impl Skirmish {
                 can_fire_surface: can_surf,
                 vision_radius: t.vision_radius,
                 radar_radius: init_radar,
+                sonar_radius: t.sonar_radius,
                 shield_hp: shield_init,
                 shield_max_hp: t.shield_max_hp,
                 shield_radius: t.shield_radius,
@@ -8954,6 +9240,7 @@ impl Skirmish {
                 shield_upkeep: t.shield_energy_upkeep,
                 shield_regen: t.shield_regen_per_tick,
                 intercept_cd: 0,
+                intercept_torp_cd: 0,
                 oc_pause: 0,
                 oc_debt: 0,
                 intel_off: 0,
@@ -8970,6 +9257,8 @@ impl Skirmish {
                 fuel: t.ext.fuel_ticks,
                 auto_refuel: t.ext.fuel_ticks > 0,
                 drone_of: None,
+                pod_slot: None,
+                remote_view: None,
                 pod_timer: 0,
                 stunned: 0,
                 untargetable: t.ext.untargetable,
@@ -9018,6 +9307,16 @@ impl Skirmish {
         p.drone_of = Some(station);
         p.auto_refuel = false;
         Some(pid)
+    }
+
+    /// SEB-9: spawns the shoulder-pod drone of enhancement `name` on `id`, if it is
+    /// a pod enhancement.
+    fn spawn_pod_for_enh(&mut self, id: UnitId, type_id: &str, name: &str) {
+        if let Some(pod) = abilities::pod_spawn_for(type_id, name)
+            && let Some(pid) = self.spawn_pod(id, pod)
+        {
+            self.units.get_mut(&pid).unwrap().pod_slot = Some(name.to_string());
+        }
     }
 
     /// Phase 31: live pod drones of station `sid`.
@@ -9533,6 +9832,9 @@ impl Skirmish {
                 let t = self.catalog.get(&u.type_id);
                 let intel = u.radar_radius > 0
                     || u.omni_radius > 0
+                    || u.sonar_radius > 0
+                    // SEB-9: a scrying Eye stalls its satellite on shortfall, like radar.
+                    || t.is_some_and(|t| t.ext.remote_viewing.is_some())
                     || t.is_some_and(|t| {
                         let i = &t.ext.intel;
                         i.radar_stealth
@@ -9957,6 +10259,7 @@ impl Skirmish {
         }
         u.vision_radius = new_t.vision_radius;
         u.radar_radius = new_t.radar_radius;
+        u.sonar_radius = new_t.sonar_radius;
         // Phase 125: clamp carried hold to the upgraded type's capacity and keep valid hardpoints.
         let new_hold_cap = new_t.ext.salv.hold_cap.max(u.enh.salv.hold_cap);
         if u.salv.hold > new_hold_cap {
@@ -10011,7 +10314,8 @@ impl Skirmish {
                 }
             }
             u.enh.stalled = u.intel_off > 0;
-            if regen > 0 && u.hp < u.max_hp {
+            // SEB-9: 0 hp is dead in FA — regen never resurrects a unit awaiting cleanup.
+            if regen > 0 && u.hp > 0 && u.hp < u.max_hp {
                 u.hp = (u.hp + regen).min(u.max_hp);
             }
         }
@@ -10226,6 +10530,7 @@ impl Skirmish {
     /// Phase 18: finish enhancement `name` on unit `id` (install or remove), then refold
     /// every installed enhancement's effects into the unit.
     fn complete_enhancement(&mut self, id: UnitId, name: &str) {
+        let type_id = self.units.get(&id).map(|u| u.type_id.clone()).unwrap_or_default();
         let Some(spec) = self
             .units
             .get(&id)
@@ -10235,13 +10540,21 @@ impl Skirmish {
         else {
             return;
         };
+        // SEB-9: shoulder-pod drones coexist with everything in their slot and never
+        // evict — or get evicted by — same-slot occupants.
+        let is_pod = |n: &str| abilities::is_pod_enh(&type_id, n);
         let Some(u) = self.units.get_mut(&id) else {
             return;
         };
         if spec.is_removal() {
-            u.enh.installed.retain(|(s, n)| *s != spec.slot && !spec.removes.contains(n));
+            // FA `RemoveEnhancements` drops exactly the listed enhancements (removing a
+            // drone never takes the shield with it).
+            u.enh.installed.retain(|(_, n)| !spec.removes.contains(n));
+        } else if is_pod(&spec.name) {
+            u.enh.installed.retain(|(_, n)| *n != spec.name);
+            u.enh.installed.push((spec.slot.clone(), spec.name.clone()));
         } else {
-            u.enh.installed.retain(|(s, _)| *s != spec.slot);
+            u.enh.installed.retain(|(s, n)| *s != spec.slot || is_pod(n));
             u.enh.installed.push((spec.slot.clone(), spec.name.clone()));
         }
         u.enh.installed.sort();
@@ -10249,6 +10562,16 @@ impl Skirmish {
         let army = u.army;
         let is_struct = u.role.is_structure();
         self.refresh_abilities(id);
+        // SEB-9: pod install spawns its drone; a pod remove kills every linked drone
+        // (FA kills both ACU drones on either remove).
+        if !spec.is_removal() {
+            self.spawn_pod_for_enh(id, &type_id, name);
+        } else if spec.removes.iter().any(|n| is_pod(n)) {
+            let linked: Vec<UnitId> = self.pods_of(id);
+            for pid in linked {
+                self.units.get_mut(&pid).unwrap().hp = 0;
+            }
+        }
         if is_struct {
             self.adjacency_dirty = true;
         }
@@ -10320,7 +10643,10 @@ impl Skirmish {
         if delta > 0 {
             u.hp += delta;
         }
-        u.hp = u.hp.clamp(1, u.max_hp);
+        // SEB-9: the floor keeps a debuffed unit alive, but never resurrects the dying.
+        if u.hp > 0 {
+            u.hp = u.hp.clamp(1, u.max_hp);
+        }
         st.health_bonus = health_bonus;
         let regen_per_sec = if of(BuffAffect::RegenPercent).next().is_some() {
             // FA `RegenPercent` replaces the regen rate with a share of max health.
@@ -10392,6 +10718,11 @@ impl Skirmish {
                     energy_debt: old_debt.get(i).copied().unwrap_or(0),
                     unpacked: old_unpack.get(i).map_or(0, |u| u.0.min(w.fire.unpack_ticks)),
                     idle_unpacked: old_unpack.get(i).map_or(0, |u| u.1),
+                    // SEB-46: script-gated stuns stay off until the unlock installs.
+                    stun: match &w.stun_gated_by {
+                        Some(e) if !installed(e) => None,
+                        _ => w.stun,
+                    },
                     ..WeaponState::from_type(w)
                 }
             })
@@ -10566,11 +10897,13 @@ impl Skirmish {
                     {
                         p.outer = outer;
                     }
-                    if let Some((ticks, radius)) = missile_stun
+                    if let Some((ticks, radius, tiers, disallow)) = missile_stun
                         && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                     {
                         p.stun_ticks = ticks;
                         p.stun_radius = radius;
+                        p.shell.stun_tiers = tiers;
+                        p.shell.stun_disallow = disallow;
                         if emp_break {
                             p.emp_shield_break = true;
                         }
@@ -10943,7 +11276,8 @@ impl Skirmish {
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                             continue;
                         };
-                        if thp >= tmax {
+                        // SEB-9: repair cannot resurrect — a 0-hp target dies at cleanup.
+                        if thp >= tmax || thp <= 0 {
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                             continue;
                         }
@@ -11019,7 +11353,7 @@ impl Skirmish {
                                 .catalog
                                 .get(&type_id)
                                 .and_then(|t| t.ext.enhancement(&name))
-                                .filter(|s| Self::enhancement_allowed(&self.units[&id].enh, s))
+                                .filter(|s| Self::enhancement_allowed(&type_id, &self.units[&id].enh, s))
                                 .map(|s| (s.cost_mass, s.cost_energy, s.build_work));
                             let Some((cm, ce, work)) = spec else {
                                 self.units.get_mut(&id).unwrap().orders.pop_front();
@@ -12415,7 +12749,10 @@ impl Skirmish {
             }
             let u = self.units.get_mut(&id).unwrap();
             u.fuel = u.fuel.saturating_add(refuel).min(fuel_ticks);
-            u.hp = (u.hp + heal).min(u.max_hp);
+            // SEB-9: servicing never resurrects a 0-hp aircraft.
+            if u.hp > 0 {
+                u.hp = (u.hp + heal).min(u.max_hp);
+            }
             u.speed = base_speed;
             // SEB-8: a serviced aircraft with follow-on orders undocks and resumes
             // them (the auto-refuel loop); with the Dock order last it stays
@@ -13439,6 +13776,7 @@ impl Skirmish {
                 shell: ShellExtra::default(),
                 weapon_slot: NO_BP_SLOT,
                 drop_alt: 0,
+                is_torpedo: false,
             },
         );
     }
@@ -14058,6 +14396,11 @@ impl Skirmish {
                             })
                             .flatten()
                     });
+                    // SEB-46: `OnFire` stun buffs (the Chrono Dampener) go off around
+                    // the firer itself, not at the impact.
+                    if let Some((ticks, radius)) = w.fire.stun_on_fire {
+                        self.apply_stun_tiers(army, pos, radius, ticks, w.fire.stun_tiers, w.fire.stun_disallow);
+                    }
                     if w.kamikaze {
                         // Phase 33: detonate in place — damage enemies around, then die.
                         self.splash_damage(
@@ -14090,7 +14433,9 @@ impl Skirmish {
                             // Phase 55: renderers resolve the shell look from its shooter.
                             p.shooter = id;
                             p.weapon_slot = w.bp_slot;
+                            p.is_torpedo = w.torpedo;
                             p.shell.stun_tiers = w.fire.stun_tiers;
+                            p.shell.stun_disallow = w.fire.stun_disallow;
                             if let Some((ticks, radius)) = stun {
                                 p.stun_ticks = ticks;
                                 p.stun_radius = radius;
@@ -14127,7 +14472,14 @@ impl Skirmish {
                                         self.destroy_props_in_radius(tp, w.splash_radius);
                                     }
                                     if let Some((ticks, radius)) = stun {
-                                        self.apply_stun(army, tp, radius, ticks);
+                                        self.apply_stun_tiers(
+                                            army,
+                                            tp,
+                                            radius,
+                                            ticks,
+                                            w.fire.stun_tiers,
+                                            w.fire.stun_disallow,
+                                        );
                                     }
                                     // Phase 126: chain lightning / Conduit arc lattice bounces.
                                     if let Some((extra_targets, chain_r, chain_stun)) = chain_arc {
@@ -14181,12 +14533,15 @@ impl Skirmish {
                             self.spawn_direct_projectile(army, id, muzzle, centre(aim2), spd, w.damage);
                             if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                                 p.weapon_slot = w.bp_slot;
+                                p.is_torpedo = w.torpedo;
                             }
                             if let Some((ticks, radius)) = stun
                                 && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                             {
                                 p.stun_ticks = ticks;
                                 p.stun_radius = radius;
+                                p.shell.stun_tiers = w.fire.stun_tiers;
+                                p.shell.stun_disallow = w.fire.stun_disallow;
                             }
                         }
                     }
@@ -14339,6 +14694,7 @@ impl Skirmish {
                 if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                     p.shooter = id;
                     p.weapon_slot = w.bp_slot;
+                    p.is_torpedo = w.torpedo;
                 }
             } else if !w.beam {
                 let muzzle =
@@ -14353,6 +14709,7 @@ impl Skirmish {
                 );
                 if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                     p.weapon_slot = w.bp_slot;
+                    p.is_torpedo = w.torpedo;
                 }
             }
         }
@@ -14535,6 +14892,7 @@ impl Skirmish {
             p.arc_height = 0;
             p.drop_alt = d.height;
             p.speed = (isqrt(dist_sq(pos, d.land)) / i64::from(d.fall.max(1))).max(1);
+            p.is_torpedo = w.torpedo;
         }
     }
 
@@ -14549,6 +14907,7 @@ impl Skirmish {
         if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
             p.weapon_slot = w.bp_slot;
             p.shell.stun_tiers = w.fire.stun_tiers;
+            p.shell.stun_disallow = w.fire.stun_disallow;
             if let Some((ticks, radius)) = stun {
                 p.stun_ticks = ticks;
                 p.stun_radius = radius;
@@ -14694,6 +15053,7 @@ impl Skirmish {
                 shell: ShellExtra::default(),
                 weapon_slot: NO_BP_SLOT,
                 drop_alt: 0,
+                is_torpedo: false,
             },
         );
     }
@@ -14702,13 +15062,46 @@ impl Skirmish {
     /// its path this tick — terrain (more than [`LOF_CLEARANCE`] below the ground) or a
     /// non-allied surface unit whose hit box (footprint radius × height) it passes through,
     /// walls included — and otherwise flies on; reaching its aim point without a hit is a miss.
-    fn step_direct_projectile(&mut self, pid: u32, shield_ids: &[UnitId]) {
+    fn step_direct_projectile(
+        &mut self,
+        pid: u32,
+        shield_ids: &[UnitId],
+        torp_sites: &[(UnitId, ArmyId, i64, i64, i64, i64)],
+        torp_used: &mut [bool],
+    ) {
         let Some(p) = self.projectiles.get(&pid).cloned() else { return };
         let tt = p.total_ticks.max(1);
         let t1 = (p.ticks_lived + 1).min(tt);
         let lerp = |a: i64, b: i64| a + ((b - a) as i128 * t1 as i128 / tt as i128) as i64;
         let a = (p.pos.x, p.pos.y, p.z);
         let b = (lerp(p.start.x, p.target.x), lerp(p.start.y, p.target.y), lerp(p.start_z, p.target_z));
+        // SEB-9: an enemy torpedo defense kills the torpedo at its new position (FA
+        // 1-hp torpedo vs 2-damage countermeasure: one shot), outside its `MinRadius`.
+        if p.is_torpedo && !torp_sites.is_empty() {
+            let p_team = self.armies.get(p.army as usize).map(|a| a.team).unwrap_or(p.army);
+            for (si, &(did, darm, dx, dy, drad, dmin)) in torp_sites.iter().enumerate() {
+                if torp_used[si] {
+                    continue;
+                }
+                let d_team = self.armies.get(darm as usize).map(|a| a.team).unwrap_or(darm);
+                let d2 = dist_sq((b.0, b.1), (dx, dy));
+                if d_team != p_team && d2 <= (drad as i128) * (drad as i128) && d2 > (dmin as i128) * (dmin as i128) {
+                    torp_used[si] = true;
+                    self.projectiles.remove(&pid);
+                    let reset = self
+                        .units
+                        .get(&did)
+                        .and_then(|d| self.catalog.get(&d.type_id))
+                        .map(|t| t.ext.intercept_reset)
+                        .unwrap_or(20);
+                    if let Some(d) = self.units.get_mut(&did) {
+                        d.intercept_torp_cd = reset;
+                    }
+                    self.emit_event(SimEvent::MissileIntercepted { pos: (b.0, b.1, SCALE / 2) });
+                    return;
+                }
+            }
+        }
         let last = t1 >= tt;
         let (sx, sy, sz) = ((b.0 - a.0) as i128, (b.1 - a.1) as i128, (b.2 - a.2) as i128);
         let seg2 = sx * sx + sy * sy;
@@ -14774,7 +15167,14 @@ impl Skirmish {
                 }
                 if p.stun_ticks > 0 {
                     let up = self.units.get(&uid).map_or((b.0, b.1), |u| (u.pos.x, u.pos.y));
-                    self.apply_stun(p.army, up, p.stun_radius, p.stun_ticks);
+                    self.apply_stun_tiers(
+                        p.army,
+                        up,
+                        p.stun_radius,
+                        p.stun_ticks,
+                        p.shell.stun_tiers,
+                        p.shell.stun_disallow,
+                    );
                 }
             }
             (_, Some((_, h))) => {
@@ -14800,21 +15200,26 @@ impl Skirmish {
         // Missile Defense interception check for incoming tactical & strategic missiles.
         // Phase 18: TMD only stops tactical missiles, SMD only strategic ones (and spends an
         // interceptor from its ammo); each defense engages one missile per reload.
+        // SEB-9: any unit with the parsed capability engages (cruisers carry TMD), and
+        // torpedo defenses stop `TORPEDO` projectiles on their own reload.
         for u in self.units.values_mut() {
             if u.intercept_cd > 0 {
                 u.intercept_cd -= 1;
             }
+            if u.intercept_torp_cd > 0 {
+                u.intercept_torp_cd -= 1;
+            }
         }
-        let def_sites: Vec<(UnitId, ArmyId, i64, i64, i64, bool, bool)> = self
+        let mut def_sites: Vec<(UnitId, ArmyId, i64, i64, i64, bool, bool)> = self
             .units
             .values()
-            .filter(|u| u.alive && u.role == Role::MissileDefense && u.carried_by.is_none())
+            .filter(|u| u.alive && u.carried_by.is_none())
             .filter_map(|u| {
                 let t = self.catalog.get(&u.type_id)?;
                 let rad = t.intercept_radius;
                 let ammo_ok = t.ext.ammo_cap == 0 || u.silo_missiles > 0;
                 let ready = u.intercept_cd == 0 && ammo_ok;
-                (rad > 0 && ready).then_some((
+                (rad > 0 && ready && (t.ext.intercept_tactical || t.ext.intercept_strategic)).then_some((
                     u.id,
                     u.army,
                     u.pos.x,
@@ -14825,12 +15230,36 @@ impl Skirmish {
                 ))
             })
             .collect();
+        if self.bench_no_intercept {
+            def_sites.clear();
+        }
         let mut site_used = vec![false; def_sites.len()];
+        let mut torp_sites: Vec<(UnitId, ArmyId, i64, i64, i64, i64)> = self
+            .units
+            .values()
+            .filter(|u| u.alive && u.carried_by.is_none())
+            .filter_map(|u| {
+                let t = self.catalog.get(&u.type_id)?;
+                let rad = t.ext.intercept_torp_radius;
+                (rad > 0 && t.ext.intercept_torpedo && u.intercept_torp_cd == 0).then_some((
+                    u.id,
+                    u.army,
+                    u.pos.x,
+                    u.pos.y,
+                    rad,
+                    t.ext.intercept_torp_min,
+                ))
+            })
+            .collect();
+        if self.bench_no_intercept {
+            torp_sites.clear();
+        }
+        let mut torp_used = vec![false; torp_sites.len()];
 
         // Phase 29: direct-fire shells fly and collide on their own.
         let direct: Vec<u32> = self.projectiles.values().filter(|p| p.direct).map(|p| p.id).collect();
         for pid in direct {
-            self.step_direct_projectile(pid, &shield_ids);
+            self.step_direct_projectile(pid, &shield_ids, &torp_sites, &mut torp_used);
         }
         let pids: Vec<u32> = self.projectiles.values().filter(|p| !p.direct).map(|p| p.id).collect();
         // Phase 193: tracking missiles steer onto their target's current position.
@@ -14850,6 +15279,7 @@ impl Skirmish {
         }
         let mut exploded = Vec::new();
         let mut intercepted = Vec::new();
+        let mut intercepted_torp = Vec::new();
         for pid in pids {
             let p = self.projectiles.get_mut(&pid).unwrap();
             p.ticks_lived += 1;
@@ -14885,6 +15315,29 @@ impl Skirmish {
                         }
                     }
                 }
+                // SEB-9: torpedo-bomber drops are intercepted like ship torpedoes.
+                if p.is_torpedo {
+                    let parm = p.army;
+                    let px = p.pos.x;
+                    let py = p.pos.y;
+                    let team_map = &self.armies;
+                    let p_team = team_map.get(parm as usize).map(|a| a.team).unwrap_or(parm);
+                    for (si, &(did, darm, dx, dy, drad, dmin)) in torp_sites.iter().enumerate() {
+                        if torp_used[si] {
+                            continue;
+                        }
+                        let d_team = team_map.get(darm as usize).map(|a| a.team).unwrap_or(darm);
+                        let d2 = dist_sq((px, py), (dx, dy));
+                        if d_team != p_team
+                            && d2 <= (drad as i128) * (drad as i128)
+                            && d2 > (dmin as i128) * (dmin as i128)
+                        {
+                            torp_used[si] = true;
+                            intercepted_torp.push((pid, did, px, py));
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -14903,6 +15356,20 @@ impl Skirmish {
                 }
             }
             self.emit_event(SimEvent::MissileIntercepted { pos: (px, py, 14 * SCALE) });
+        }
+
+        for (pid, did, px, py) in intercepted_torp {
+            self.projectiles.remove(&pid);
+            let reset = self
+                .units
+                .get(&did)
+                .and_then(|d| self.catalog.get(&d.type_id))
+                .map(|t| t.ext.intercept_reset)
+                .unwrap_or(20);
+            if let Some(d) = self.units.get_mut(&did) {
+                d.intercept_torp_cd = reset;
+            }
+            self.emit_event(SimEvent::MissileIntercepted { pos: (px, py, SCALE / 2) });
         }
 
         let mut cand = Vec::new();
@@ -14969,6 +15436,7 @@ impl Skirmish {
                     p.stun_radius,
                     p.stun_ticks,
                     p.shell.stun_tiers,
+                    p.shell.stun_disallow,
                 );
                 // Phase 126: Cascade Silo EMP missile shuts down enemy shields in stun radius.
                 if p.emp_shield_break {
@@ -15014,27 +15482,30 @@ impl Skirmish {
     /// `ticks` (FA `Buffs.Stun`, `TargetAllow = 'MOBILE'`). Phase 126: also disrupts enemy
     /// static field nodes so EMP shuts down their control fields for the stun duration.
     fn apply_stun(&mut self, army: ArmyId, p: (i64, i64), radius: i64, ticks: u32) {
-        self.apply_stun_tiers(army, p, radius, ticks, 0);
+        self.apply_stun_tiers(army, p, radius, ticks, 0, 0);
     }
 
     /// Phase 193: [`Skirmish::apply_stun`] limited to the units the stun buff's `TargetAllow`
     /// names ([`FireModel::stun_tiers`]; 0 = all), e.g. the Medusa's `TECH1,TECH2`.
-    fn apply_stun_tiers(&mut self, army: ArmyId, p: (i64, i64), radius: i64, ticks: u32, tiers: u8) {
+    /// SEB-46: and refusing its `TargetDisallow` (`disallow` mask, same bits).
+    fn apply_stun_tiers(&mut self, army: ArmyId, p: (i64, i64), radius: i64, ticks: u32, tiers: u8, disallow: u8) {
         if ticks == 0 {
             return;
         }
+        let tier_bit = |s: &Self, u: &Unit| {
+            s.catalog.get(&u.type_id).map(|t| {
+                if t.role == Role::Commander {
+                    5
+                } else if t.tier >= 4 {
+                    4
+                } else {
+                    t.tier.max(1)
+                }
+            })
+        };
         let allowed = |s: &Self, u: &Unit| {
-            tiers == 0
-                || s.catalog.get(&u.type_id).is_some_and(|t| {
-                    let bit = if t.role == Role::Commander {
-                        5
-                    } else if t.tier >= 4 {
-                        4
-                    } else {
-                        t.tier.max(1)
-                    };
-                    tiers & (1 << bit) != 0
-                })
+            (tiers == 0 || tier_bit(s, u).is_some_and(|bit| tiers & (1 << bit) != 0))
+                && tier_bit(s, u).is_none_or(|bit| disallow & (1 << bit) == 0)
         };
         let lim = (radius.max(SCALE) as i128).pow(2);
         let has_fields = self.fields().is_some();
@@ -15231,6 +15702,13 @@ impl Skirmish {
         }
         let mut dead_commanders = Vec::new();
         let mut death_fx: Vec<DeathFx> = Vec::new();
+        // SEB-9: FA `NotifyOfPodDeath` — a shoulder drone's death uninstalls its slot.
+        let pod_deaths: Vec<(UnitId, String)> = self
+            .units
+            .values()
+            .filter(|u| u.alive && u.hp <= 0)
+            .filter_map(|u| Some((u.drone_of?, u.pod_slot.clone()?)))
+            .collect();
         // Phase 103: the enemy that last killed one of each army's units this tick (share to killer).
         let mut killed_by: Vec<Option<ArmyId>> = vec![None; self.armies.len()];
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
@@ -15326,6 +15804,7 @@ impl Skirmish {
                 if let Some(ku_id) = killer_unit
                     && let Some(ku) = self.units.get_mut(&ku_id)
                     && ku.alive
+                    && ku.hp > 0
                 {
                     ku.vet_kills += 1;
                     let thresholds =
@@ -15387,6 +15866,20 @@ impl Skirmish {
         }
         self.layers_on_deaths(&layer_deaths);
         self.fields_on_deaths(&field_deaths);
+        // SEB-9: a dead drone's slot uninstalls (rebuildable). FA also re-creates the
+        // left drone when the right one dies with the left alive; that re-entry into
+        // engine `CreateEnhancement` has no defined semantics, so the sim skips it.
+        for (parent, slot) in pod_deaths {
+            let installed = self
+                .units
+                .get(&parent)
+                .filter(|p| p.alive)
+                .is_some_and(|p| p.enh.installed.iter().any(|(_, n)| n == &slot));
+            if installed {
+                self.units.get_mut(&parent).unwrap().enh.installed.retain(|(_, n)| n != &slot);
+                self.refresh_abilities(parent);
+            }
+        }
         // Phase 33: death weapons hit everything around the wreck (chain deaths resolve next
         // tick); on-death EMP stuns enemy mobiles.
         if !death_fx.is_empty() {
@@ -15662,6 +16155,16 @@ impl Skirmish {
             m(&mut h, &u.fuel.to_le_bytes());
             m(&mut h, &[u8::from(u.auto_refuel)]);
             m(&mut h, &u.drone_of.unwrap_or(0).to_le_bytes());
+            // SEB-9: hashed only when set (cf. `production_off`), so games without
+            // shoulder pods hash exactly as before.
+            if let Some(slot) = &u.pod_slot {
+                m(&mut h, slot.as_bytes());
+            }
+            // SEB-9: hashed only when set — a targeted scry changes what the army sees.
+            if let Some((rx, ry)) = u.remote_view {
+                m(&mut h, &rx.to_le_bytes());
+                m(&mut h, &ry.to_le_bytes());
+            }
             m(&mut h, &u.pod_timer.to_le_bytes());
             m(&mut h, &u.stunned.to_le_bytes());
             m(&mut h, &[u.fire_state.code(), u8::from(u.build_paused)]);
@@ -15723,6 +16226,11 @@ impl Skirmish {
                 m(&mut h, b"P197E");
                 m(&mut h, &[u.eco_rank]);
                 m(&mut h, &u.eco_progress.to_le_bytes());
+            }
+            // SEB-9: torpedo-defense reload, mixed only when set.
+            if u.intercept_torp_cd > 0 {
+                m(&mut h, b"SETORP");
+                m(&mut h, &u.intercept_torp_cd.to_le_bytes());
             }
             // Phase 152 Overcharge / stall state, mixed only when set.
             if u.oc_pause > 0 || u.oc_debt > 0 {
@@ -15842,6 +16350,11 @@ impl Skirmish {
             for v in [p.pos.x, p.pos.y, p.damage] {
                 m(&mut h, &v.to_le_bytes());
             }
+            // SEB-9: bound only when set, so torpedo-less worlds keep their hash.
+            if p.is_torpedo {
+                m(&mut h, b"STORP");
+                m(&mut h, &pid.to_le_bytes());
+            }
         }
         match self.result {
             None => m(&mut h, &[0]),
@@ -15898,6 +16411,7 @@ pub(crate) mod synthetic {
                     emp: false,
                     kamikaze: false,
                     stun: None,
+                    stun_gated_by: None,
                     forward_arc_mrad: 0,
                     turret_center_mrad: 0,
                     turret_range_mrad: 0,
@@ -15909,6 +16423,8 @@ pub(crate) mod synthetic {
                     rof_milli: 1000,
                     naval_only: false,
                     sub_only: false,
+                    torpedo: false,
+                    projectile_id: String::new(),
                     burst: Burst::SINGLE,
                     energy_required: 0,
                     energy_drain_per_tick: 0,
@@ -15961,6 +16477,7 @@ pub(crate) mod synthetic {
             },
             vision_radius: 26 * SCALE,
             radar_radius: if role == Role::Radar { 115 * SCALE } else { 0 },
+            sonar_radius: 0,
             shield_max_hp: if role == Role::Shield { 500 * SCALE } else { 0 },
             shield_radius: if role == Role::Shield { 15 * SCALE } else { 0 },
             shield_energy_upkeep: if role == Role::Shield { 10 * SCALE } else { 0 },
@@ -18098,6 +18615,555 @@ pub(crate) mod tests {
         assert_eq!(w.props().count(), 1);
         assert!(w.prop_at((123 * SCALE, 100 * SCALE), PROP_SNAP).is_some());
         assert_eq!(w.props_destroyed(), &[(120 * SCALE, 100 * SCALE)]);
+    }
+
+    /// SEB-9: a torpedo defense kills an enemy torpedo mid-flight (FA: a 1-hp torpedo
+    /// vs a 2-damage countermeasure is one shot) but lets an untagged shell through.
+    #[test]
+    fn torpedo_defense_kills_torpedo_but_not_shell() {
+        let run_with = |torpedo: bool| {
+            let mut w = wall_world();
+            // The test tank is a beam unit; give it a torpedo tube.
+            let rt = w.catalog.types.get_mut("RT").unwrap();
+            rt.weapons[0].beam = false;
+            rt.weapons[0].muzzle_velocity = 14 * SCALE / TICK_HZ as i64;
+            rt.weapons[0].torpedo = torpedo;
+            // A frigate: an unarmed wall with a torpedo-defense mount.
+            let frig = w.catalog.types.get_mut("RWALL").unwrap();
+            frig.ext.intercept_torpedo = true;
+            frig.ext.intercept_torp_radius = 30 * SCALE;
+            frig.ext.intercept_torp_min = 0;
+            frig.ext.intercept_reset = 5;
+            let target = w.spawn_unit(0, "RWALL", (120 * SCALE, 100 * SCALE)).unwrap();
+            let guard = w.spawn_unit(0, "RWALL", (114 * SCALE, 100 * SCALE)).unwrap();
+            let sub = w.spawn_unit(1, "RT", (108 * SCALE, 100 * SCALE)).unwrap();
+            w.issue(1, Command::Attack { units: vec![sub], target, queue: false });
+            w.run(60);
+            assert!(w.shots_fired() >= 1);
+            (w.unit(guard).unwrap().hp, w.unit(target).unwrap().hp)
+        };
+        let full = 4000 * SCALE;
+        assert_eq!(run_with(true), (full, full), "every torpedo intercepted");
+        let (guard_hp, _) = run_with(false);
+        assert!(guard_hp < full, "a plain shell hits the guard");
+    }
+
+    /// SEB-9: the defense cannot engage inside its `MinRadius` (the destroyer's 15 m):
+    /// a torpedo that stays close hits like a normal shell and leaves no reload behind.
+    #[test]
+    fn torpedo_min_radius_lets_close_torpedoes_through() {
+        let mut w = wall_world();
+        let rt = w.catalog.types.get_mut("RT").unwrap();
+        rt.weapons[0].beam = false;
+        rt.weapons[0].muzzle_velocity = 14 * SCALE / TICK_HZ as i64;
+        rt.weapons[0].torpedo = true;
+        let frig = w.catalog.types.get_mut("RWALL").unwrap();
+        frig.ext.intercept_torpedo = true;
+        frig.ext.intercept_torp_radius = 30 * SCALE;
+        frig.ext.intercept_torp_min = 15 * SCALE;
+        frig.ext.intercept_reset = 5;
+        let target = w.spawn_unit(0, "RWALL", (120 * SCALE, 100 * SCALE)).unwrap();
+        let guard = w.spawn_unit(0, "RWALL", (114 * SCALE, 100 * SCALE)).unwrap();
+        let sub = w.spawn_unit(1, "RT", (108 * SCALE, 100 * SCALE)).unwrap();
+        w.issue(1, Command::Attack { units: vec![sub], target, queue: false });
+        w.run(60);
+        assert!(w.shots_fired() >= 1);
+        // The whole 12 m flight stays inside the 15 m minimum: no interception, the
+        // torpedo strikes the guard, and the mount never goes on reload.
+        assert!(w.unit(guard).unwrap().hp < 4000 * SCALE);
+        assert_eq!(w.unit(target).unwrap().hp, 4000 * SCALE);
+        assert_eq!(w.unit(guard).unwrap().intercept_torp_cd, 0);
+    }
+
+    /// SEB-9: a deflector mount stops a tactical missile inside 5 m and goes on
+    /// reload; without the mount the missile lands.
+    #[test]
+    fn deflector_stops_tactical_missile_in_radius() {
+        let run_with = |defend: bool, ticks: u64| {
+            let mut w = wall_world();
+            if defend {
+                let rpd = w.catalog.types.get_mut("RPD").unwrap();
+                rpd.intercept_radius = 5 * SCALE;
+                rpd.ext.intercept_tactical = true;
+                rpd.ext.intercept_reset = 10;
+            }
+            let target = w.spawn_unit(0, "RWALL", (120 * SCALE, 100 * SCALE)).unwrap();
+            let guard = w.spawn_unit(0, "RPD", (100 * SCALE, 100 * SCALE)).unwrap();
+            // A tactical missile in flight, straight through the guard's radius.
+            let pid = w.next_projectile_id;
+            w.next_projectile_id += 1;
+            w.projectiles.insert(
+                pid,
+                Projectile {
+                    id: pid,
+                    army: 1,
+                    start: Vec2 { x: 80 * SCALE, y: 100 * SCALE },
+                    pos: Vec2 { x: 80 * SCALE, y: 100 * SCALE },
+                    target: Vec2 { x: 120 * SCALE, y: 100 * SCALE },
+                    speed: 2 * SCALE,
+                    damage: 25 * SCALE,
+                    splash_radius: 0,
+                    arc_height: 0,
+                    ticks_lived: 0,
+                    total_ticks: 20,
+                    is_overcharge: false,
+                    is_missile: true,
+                    is_nuke: false,
+                    target_air: false,
+                    direct: false,
+                    shooter: 0,
+                    z: 0,
+                    start_z: 0,
+                    target_z: 0,
+                    stun_ticks: 0,
+                    stun_radius: 0,
+                    emp_shield_break: false,
+                    wreck_mass: 0,
+                    kind: DamageKind::Normal,
+                    outer: (0, 0),
+                    shell: ShellExtra::default(),
+                    weapon_slot: NO_BP_SLOT,
+                    drop_alt: 0,
+                    is_torpedo: false,
+                },
+            );
+            w.run(ticks);
+            (w.unit(target).unwrap().hp, w.unit(guard).unwrap().intercept_cd, w.projectiles.is_empty())
+        };
+        let full = 4000 * SCALE;
+        assert_eq!(run_with(true, 12), (full, 6, true), "intercepted at tick 8, reload 10");
+        let (hp, _, _) = run_with(false, 25);
+        assert!(hp < full, "an undefended missile lands");
+    }
+
+    /// SEB-9: a sonar-only station hears a ship as a blip but not a tank at the same
+    /// distance (sonar is naval-only; it carries no radar).
+    #[test]
+    fn sonar_hears_ships_but_not_tanks() {
+        let mut w = wall_world();
+        w.catalog.types.get_mut("RPD").unwrap().sonar_radius = 35 * SCALE;
+        w.catalog.types.get_mut("BT").unwrap().domain = NavDomain::Naval;
+        w.spawn_unit(0, "RPD", (100 * SCALE, 100 * SCALE)).unwrap();
+        let ship = w.spawn_unit(1, "BT", (130 * SCALE, 100 * SCALE)).unwrap();
+        let tank = w.spawn_unit(1, "RT", (100 * SCALE, 130 * SCALE)).unwrap();
+        w.run(1);
+        assert_eq!(w.catalog.types["RPD"].radar_radius, 0, "no radar aboard");
+        assert_eq!(w.intel_visibility(0, w.unit(ship).unwrap()), IntelVisibility::RadarBlip, "ship heard on sonar");
+        assert_eq!(
+            w.intel_visibility(0, w.unit(tank).unwrap()),
+            IntelVisibility::Hidden,
+            "sonar is blind to land units"
+        );
+    }
+
+    /// SEB-46: an `OnFire` stun (Chrono Dampener) novas around the firer when the
+    /// weapon fires — nearby enemies are stunned, the distant impact is not — and
+    /// `TargetDisallow` tiers are refused.
+    #[test]
+    fn onfire_stun_novas_around_the_firer_and_refuses_disallowed_tiers() {
+        let mut w = wall_world();
+        let rt = w.catalog.types.get_mut("RT").unwrap();
+        rt.weapons[0].fire.stun_on_fire = Some((35, 5 * SCALE));
+        rt.weapons[0].fire.stun_disallow = 1 << 1; // TECH1 refused
+        let shooter = w.spawn_unit(0, "RT", (100 * SCALE, 100 * SCALE)).unwrap();
+        let target = w.spawn_unit(1, "RWALL", (112 * SCALE, 100 * SCALE)).unwrap();
+        let t1 = w.spawn_unit(1, "BT", (103 * SCALE, 100 * SCALE)).unwrap();
+        let t2 = w.spawn_unit(1, "BT2", (97 * SCALE, 100 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![shooter], target, queue: false });
+        w.run(20);
+        assert!(w.shots_fired() >= 1);
+        assert_eq!(w.unit(target).unwrap().stunned, 0, "no impact stun");
+        assert_eq!(w.unit(t1).unwrap().stunned, 0, "T1 refused");
+        assert!(w.unit(t2).unwrap().stunned > 0, "T2 stunned by the nova");
+    }
+
+    /// SEB-9: interception is deterministic (same hash twice, 1t == 4t).
+    #[test]
+    fn torpedo_interception_is_deterministic_across_thread_counts() {
+        let run_with = |threads: usize| {
+            let mut w = wall_world();
+            let rt = w.catalog.types.get_mut("RT").unwrap();
+            rt.weapons[0].beam = false;
+            rt.weapons[0].muzzle_velocity = 14 * SCALE / TICK_HZ as i64;
+            rt.weapons[0].torpedo = true;
+            let frig = w.catalog.types.get_mut("RWALL").unwrap();
+            frig.ext.intercept_torpedo = true;
+            frig.ext.intercept_torp_radius = 30 * SCALE;
+            frig.ext.intercept_torp_min = 0;
+            frig.ext.intercept_reset = 5;
+            let target = w.spawn_unit(0, "RWALL", (120 * SCALE, 100 * SCALE)).unwrap();
+            w.spawn_unit(0, "RWALL", (114 * SCALE, 100 * SCALE)).unwrap();
+            let sub = w.spawn_unit(1, "RT", (108 * SCALE, 100 * SCALE)).unwrap();
+            w.issue(1, Command::Attack { units: vec![sub], target, queue: false });
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            w.run(60);
+            assert!(w.shots_fired() >= 1);
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+    }
+
+    /// SEB-9 on FA data: torpedo weapons resolve from their projectile's categories
+    /// (table-less ship torpedoes are torpedoes; depth charges, cluster shells and Aeon
+    /// bomber "torpedoes" are not), and every torpedo defense parses its envelope.
+    #[test]
+    fn fa_torpedo_flags_and_defenses_match_blueprint_data() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let weapon = |id: &str, label: &str| {
+            cat.get(id)
+                .unwrap_or_else(|| panic!("{id} in catalog"))
+                .weapons
+                .iter()
+                .find(|x| x.label == label)
+                .unwrap_or_else(|| panic!("{id} {label}"))
+                .clone()
+        };
+        // Aeon destroyer: table-less torpedo, depth charge, and the defense itself.
+        let torp = weapon("UAS0201", "Torpedo1");
+        assert!(torp.torpedo, "Torpedo1 fires AANTorpedo01 (TORPEDO)");
+        assert!(torp.naval_only, "table-less torpedoes never hit land");
+        let dc = weapon("UAS0201", "DepthCharge");
+        assert!(!dc.torpedo, "depth charges are not TORPEDO-category");
+        assert!(dc.sub_only && dc.naval_only);
+        let dd = cat.get("UAS0201").unwrap();
+        assert!(!dd.weapons.iter().any(|x| x.label == "AntiTorpedo"), "defenses never fire at units");
+        assert!(dd.ext.intercept_torpedo);
+        assert_eq!(dd.ext.intercept_torp_radius, 45 * SCALE);
+        assert_eq!(dd.ext.intercept_torp_min, 15 * SCALE);
+        assert_eq!(dd.ext.intercept_reset, 39, "RoF 0.26/s at 10 Hz");
+        // UEF frigate: the small mount.
+        let frig = cat.get("UES0201").unwrap();
+        assert!(frig.ext.intercept_torpedo);
+        assert_eq!(frig.ext.intercept_torp_radius, 30 * SCALE);
+        assert_eq!(frig.ext.intercept_torp_min, 15 * SCALE);
+        // The lookalikes: CZAR depth charges and the Aeon bombers' shells are Anti Navy
+        // but not torpedoes; UEF/Cybran bomber torpedoes are.
+        assert!(!weapon("UAA0310", "DepthCharge01").torpedo);
+        assert!(!weapon("UAA0204", "Bomb").torpedo, "Aeon T2 bomber drops depth charges");
+        assert!(!weapon("XAA0306", "Bomb").torpedo, "Aeon T3 bomber fires cluster shells");
+        assert!(weapon("UEA0204", "Torpedo").torpedo);
+        assert!(weapon("UEA0204", "Torpedo").naval_only);
+        assert!(weapon("URA0204", "Bomb").torpedo);
+        // Ship tactical defenses engage now (cruisers are not `MissileDefense` roles).
+        let cruiser = cat.get("UAS0202").unwrap();
+        assert!(cruiser.ext.intercept_tactical);
+        assert!(!cruiser.ext.intercept_torpedo);
+        assert_eq!(cruiser.intercept_radius, 30 * SCALE);
+        assert_eq!(cat.get("UAS0302").unwrap().intercept_radius, 50 * SCALE);
+        // SEB-9 deploy check (Phase 33 leftover, closed by Phase 193): mobile
+        // artillery unpacks and locks motion; the Seraphim sniper keeps the ability
+        // string with unpacking disabled in its own blueprint.
+        let mma = weapon("UEL0304", "MainGun");
+        assert!(mma.fire.unpacks && mma.fire.unpack_locks_motion);
+        assert!(weapon("URL0401", "Gun01").fire.unpacks, "Scathis deploys");
+        assert!(
+            !cat.get("XSL0305").unwrap().weapons.iter().any(|x| x.fire.unpacks),
+            "FA disables the Seraphim sniper's unpack"
+        );
+        assert!(!cat.get("UAL0304").unwrap().weapons.iter().any(|x| x.fire.unpacks), "the Aeon MMA has no unpack keys");
+        // Ground batteries unchanged.
+        let tmd = cat.get("UAB4201").unwrap();
+        assert!(tmd.ext.intercept_tactical && !tmd.ext.intercept_strategic && !tmd.ext.intercept_torpedo);
+        assert_eq!(tmd.intercept_radius, 30 * SCALE);
+        let smd = cat.get("UAB4302").unwrap();
+        assert!(smd.ext.intercept_strategic && smd.ext.ammo_cap == 7, "MaxProjectileStorage 7");
+        // SEB-46: `SetRegenRate` enhancements (Nano-Repair and the SCU integrity
+        // systems) land on their absolute value instead of adding to the base.
+        let roots = Catalog::read_blueprints(&game_dir).unwrap();
+        let regen_add = |uid: &str, enh: &str| {
+            let e = roots.get(uid).unwrap().get("Enhancements").unwrap().get(enh).unwrap().clone();
+            let ctx = crate::skirmish::abilities::EnhCtx {
+                unit_id: uid,
+                build_rate: 0.0,
+                vision: 0,
+                omni: 0,
+                regen: cat.get(uid).unwrap().ext.regen_per_sec,
+                primary: None,
+                radii: vec![],
+            };
+            crate::skirmish::abilities::fa_enhancement_buffs(enh, &e, &ctx)
+                .0
+                .iter()
+                .find(|m| m.affect == crate::skirmish::abilities::BuffAffect::Regen)
+                .unwrap()
+                .add
+        };
+        assert_eq!(regen_add("UEL0001", "DamageStablization"), 190 * SCALE, "Nano sets 200 over base 10");
+        assert_eq!(regen_add("UAL0301", "SystemIntegrityCompensator"), 283 * SCALE);
+        assert_eq!(regen_add("URL0301", "SelfRepairSystem"), 375 * SCALE);
+        assert_eq!(regen_add("UEL0001", "AdvancedEngineering"), 20 * SCALE, "buff Adds stay whole");
+        // Sonar parses beside radar (the shore launcher hears ships with no radar).
+        let launcher = cat.get("UEB2109").unwrap();
+        assert_eq!(launcher.radar_radius, 0);
+        assert_eq!(launcher.sonar_radius, 35 * SCALE);
+        assert_eq!(cat.get("UES0201").unwrap().sonar_radius, 37 * SCALE);
+        assert_eq!(cat.get("UES0103").unwrap().sonar_radius, 82 * SCALE);
+        // SEB-46: stun `TargetAllow` / `TargetDisallow` masks across the roster.
+        assert_eq!(weapon("URL0103", "MainGun").fire.stun_tiers, (1 << 1) | (1 << 2), "Medusa stuns T1/T2");
+        assert_eq!(weapon("URA0104", "EMPCannon").fire.stun_disallow, (1 << 3) | (1 << 4) | (1 << 5));
+        assert_eq!(weapon("UAA0103", "Bomb").fire.stun_disallow, (1 << 3) | (1 << 4) | (1 << 5));
+        assert_eq!(weapon("URL0301", "RightDisintegrator").fire.stun_disallow, (1 << 4) | (1 << 5));
+        let sub_nuke = cat.get("URS0304").unwrap().missile_stun.unwrap();
+        assert_eq!((sub_nuke.2, sub_nuke.3), (0, (1 << 3) | (1 << 4) | (1 << 5)), "sub-nuke stun refuses T3+");
+        // Cybran deflector: radius 5 at one redirect per second, tac only.
+        let brick = cat.get("URL0303").unwrap();
+        assert!(brick.ext.intercept_tactical);
+        assert!(!brick.ext.intercept_strategic && !brick.ext.intercept_torpedo);
+        assert_eq!(brick.intercept_radius, 5 * SCALE);
+        assert_eq!(brick.ext.intercept_reset, 10, "one redirect per second");
+        // The full torpedo-defense roster: 18 units carry a `TORPEDO` countermeasure.
+        let mut defended: Vec<&str> =
+            cat.types.values().filter(|t| t.ext.intercept_torpedo).map(|t| t.id.as_str()).collect();
+        defended.sort_unstable();
+        assert_eq!(
+            defended,
+            [
+                "UAS0103", "UAS0201", "UAS0305", "UAS0401", "UES0201", "URS0201", "XAS0204", "XAS0306", "XES0102",
+                "XES0307", "XRL0305", "XRL0403", "XRS0204", "XRS0205", "XSB2205", "XSS0201", "XSS0203", "XSS0304",
+            ],
+            "torpedo-defense roster"
+        );
+    }
+
+    /// SEB-46: the Cybran SCU's disintegrator stun starts disabled in the unit script
+    /// and `EMPCharge` re-enables it (the `DisableBuff`/`ReEnableBuff` pair).
+    #[test]
+    fn fa_emp_charge_unlocks_scu_disintegrator_stun() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let gun = cat.get("URL0301").unwrap().weapons.iter().find(|x| x.label == "RightDisintegrator").unwrap().clone();
+        assert!(gun.stun.is_some(), "the stun buff still parses");
+        assert_eq!(gun.stun_gated_by.as_deref(), Some("EMPCharge"));
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 2, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (236 * SCALE, 20 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 13).unwrap();
+        let scu = w.spawn_unit(0, "URL0301", (100 * SCALE, 100 * SCALE)).unwrap();
+        let live =
+            |w: &Skirmish| w.unit(scu).unwrap().weapons.iter().find(|x| x.bp_slot == gun.bp_slot).unwrap().clone();
+        assert!(live(&w).stun.is_none(), "gated stun starts off");
+        assert!(live(&w).damage > 0, "the gun still shoots ungated");
+        w.complete_enhancement(scu, "EMPCharge");
+        assert!(live(&w).stun.is_some(), "EMPCharge unlocks the stun");
+        w.complete_enhancement(scu, "EMPChargeRemove");
+        assert!(live(&w).stun.is_none(), "removing the charge gates it again");
+    }
+
+    /// SEB-9: the Eye of Rhianne's scry sees around its target, charges per
+    /// retarget, dies with the Eye and stalls with upkeep. The Seraphim ACU parses to
+    /// nothing (its `TargetLocation` button ships inactive in FA).
+    #[test]
+    fn fa_remote_viewing_scry_sees_stalls_and_dies() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let eye = cat.get("XAB3301").unwrap();
+        let rv = eye.ext.remote_viewing.unwrap();
+        assert_eq!((rv.radius, rv.initial_drain), (25 * SCALE, 10_000 * SCALE));
+        assert_eq!(eye.ext.intel.reactivate_ticks, 100, "ReactivateTime 10 s");
+        assert!(cat.get("XSL0001").unwrap().ext.remote_viewing.is_none(), "ACU button inactive");
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 1, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (236 * SCALE, 20 * SCALE), team: 1 },
+        ];
+        let run_with = |threads: usize| {
+            let mut w = Skirmish::new(
+                cat.clone(),
+                PathGrid::new(64, 64, 4 * SCALE),
+                (256 * SCALE, 256 * SCALE),
+                vec![],
+                &setups,
+                15,
+            )
+            .unwrap();
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            let eye = w.spawn_unit(0, "XAB3301", (20 * SCALE, 20 * SCALE)).unwrap();
+            let foe = w.spawn_unit(1, "UEL0202", (200 * SCALE, 200 * SCALE)).unwrap();
+            // A real grid: 3× T3 power (+7500/s over the 5000/s upkeep) and 4× storage.
+            let mut pgens = Vec::new();
+            for i in 0..3 {
+                pgens.push(w.spawn_unit(0, "UAB1301", ((60 + i * 4) * SCALE, 20 * SCALE)).unwrap());
+            }
+            for i in 0..4 {
+                w.spawn_unit(0, "UAB1105", (20 * SCALE, (30 + i * 4) * SCALE)).unwrap();
+            }
+            w.armies[0].energy = 20_000 * SCALE;
+            assert_eq!(w.intel_visibility(0, w.unit(foe).unwrap()), IntelVisibility::Hidden);
+            assert!(w.set_remote_view(eye, (200 * SCALE, 200 * SCALE)));
+            assert_eq!(w.armies[0].energy, 10_000 * SCALE, "activation takes the drain");
+            assert_eq!(w.intel_visibility(0, w.unit(foe).unwrap()), IntelVisibility::Visible);
+            // A relocate re-charges; the old ground goes dark.
+            w.armies[0].energy = 20_000 * SCALE;
+            assert!(w.set_remote_view(eye, (40 * SCALE, 40 * SCALE)));
+            assert_eq!(w.armies[0].energy, 10_000 * SCALE);
+            assert_eq!(w.intel_visibility(0, w.unit(foe).unwrap()), IntelVisibility::Hidden);
+            w.armies[0].energy = 20_000 * SCALE;
+            assert!(w.set_remote_view(eye, (200 * SCALE, 200 * SCALE)));
+            // Strictly-greater funds check, as in FA (`have > need`).
+            w.armies[0].energy = 10_000 * SCALE;
+            assert!(!w.set_remote_view(eye, (40 * SCALE, 40 * SCALE)), "exact funds refuse");
+            w.armies[0].energy = 10_000 * SCALE - 1;
+            assert!(!w.set_remote_view(eye, (40 * SCALE, 40 * SCALE)), "short funds refuse");
+            // Losing the grid blacks the satellite out; rebuilding it brings the scry
+            // back after ReactivateTime.
+            for p in &pgens {
+                w.kill_unit_for_test(*p);
+            }
+            w.armies[0].energy = 0;
+            w.run(6);
+            assert!(w.unit(eye).unwrap().maint_stalled, "the Eye stalls like radar");
+            assert_eq!(w.intel_visibility(0, w.unit(foe).unwrap()), IntelVisibility::Hidden);
+            pgens.clear();
+            for i in 0..3 {
+                pgens.push(w.spawn_unit(0, "UAB1301", ((60 + i * 4) * SCALE, 24 * SCALE)).unwrap());
+            }
+            w.armies[0].energy = 20_000 * SCALE;
+            w.run(110);
+            assert!(!w.unit(eye).unwrap().maint_stalled);
+            assert_eq!(w.intel_visibility(0, w.unit(foe).unwrap()), IntelVisibility::Visible);
+            // Death takes the satellite down.
+            w.kill_unit_for_test(eye);
+            w.run(2);
+            assert_eq!(w.intel_visibility(0, w.unit(foe).unwrap()), IntelVisibility::Hidden);
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+    }
+
+    /// SEB-9: naval-only weapons ignore land targets — a torpedo-only sub holds fire
+    /// with only a tank in range and puts torpedoes in the water for a frigate.
+    #[test]
+    fn fa_naval_only_weapons_ignore_land_targets() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        let sub_t = cat.get("XRS0204").unwrap();
+        assert!(sub_t.weapons.iter().all(|w| !w.anti_surface || w.naval_only), "torpedo-only");
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 2, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (236 * SCALE, 20 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 16).unwrap();
+        let _sub = w.spawn_unit(0, "XRS0204", (100 * SCALE, 150 * SCALE)).unwrap();
+        let tank = w.spawn_unit(1, "UEL0202", (100 * SCALE, 120 * SCALE)).unwrap();
+        let tank_hp = w.unit(tank).unwrap().hp;
+        w.run(100);
+        assert_eq!(w.shots_fired(), 0, "no torpedo for a land target");
+        assert_eq!(w.unit(tank).unwrap().hp, tank_hp, "the tank is untouched");
+        let frig = w.spawn_unit(1, "UES0201", (130 * SCALE, 150 * SCALE)).unwrap();
+        w.units.get_mut(&frig).unwrap().fire_state = FireState::HoldFire;
+        w.run(100);
+        assert!(w.shots_fired() > 0, "torpedoes away at the frigate");
+    }
+
+    /// SEB-9: regen never resurrects — a 0-hp unit dies at cleanup even with a huge
+    /// regen rate (found via the pod parent-death leg: the SCU's 20 hp/s outran the kill).
+    #[test]
+    fn zero_hp_unit_dies_despite_regen() {
+        let mut w = wall_world();
+        let tank = w.spawn_unit(0, "RT", (100 * SCALE, 120 * SCALE)).unwrap();
+        w.units.get_mut(&tank).unwrap().enh.regen_per_tick = 1_000_000;
+        w.kill_unit_for_test(tank);
+        w.run(1);
+        assert!(w.unit(tank).is_none_or(|u| !u.alive), "0 hp is dead");
+    }
+
+    /// SEB-9: UEF shoulder-pod drones spawn on install, coexist with everything in
+    /// their slot, die on remove or with their parent, and uninstall on death.
+    #[test]
+    fn fa_shoulder_pods_spawn_die_and_uninstall() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        assert!(cat.get("UEA0001").is_some() && cat.get("UEA0003").is_some(), "pod drones parse");
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (236 * SCALE, 20 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), vec![], &setups, 14).unwrap();
+        let acu = w.spawn_unit(0, "UEL0001", (100 * SCALE, 100 * SCALE)).unwrap();
+        let names =
+            |w: &Skirmish, id: UnitId| w.available_enhancements(id).iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert!(names(&w, acu).contains(&"LeftPod".to_string()));
+        assert!(!names(&w, acu).contains(&"RightPod".to_string()), "RightPod needs LeftPod");
+        w.complete_enhancement(acu, "LeftPod");
+        assert!(names(&w, acu).contains(&"RightPod".to_string()), "prerequisite chain opens");
+        w.complete_enhancement(acu, "RightPod");
+        // Both pods plus a same-slot shield, as FA runs them.
+        w.complete_enhancement(acu, "Shield");
+        let installed =
+            |w: &Skirmish| w.unit(acu).unwrap().enh.installed.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>();
+        assert!(installed(&w).contains(&"LeftPod".to_string()), "RightPod does not evict LeftPod");
+        assert!(installed(&w).contains(&"RightPod".to_string()));
+        assert!(installed(&w).contains(&"Shield".to_string()), "pods do not block the shield");
+        let pods = w.pods_of(acu);
+        assert_eq!(pods.len(), 2);
+        for p in &pods {
+            assert_eq!(w.unit(*p).unwrap().type_id, "UEA0001");
+            assert!(w.unit(*p).unwrap().alive);
+        }
+        let mut slots: Vec<String> = pods.iter().map(|p| w.unit(*p).unwrap().pod_slot.clone().unwrap()).collect();
+        slots.sort();
+        assert_eq!(slots, ["LeftPod", "RightPod"]);
+        // Either remove kills both drones (FA kills both on either remove).
+        w.complete_enhancement(acu, "LeftPodRemove");
+        w.run(2);
+        assert!(pods.iter().all(|p| w.unit(*p).is_none_or(|u| !u.alive)), "both drones die");
+        assert!(!installed(&w).contains(&"LeftPod".to_string()));
+        assert!(installed(&w).contains(&"Shield".to_string()), "the remove keeps the shield");
+        // The SCU's engineering drone uninstalls when the drone dies.
+        let scu = w.spawn_unit(0, "UEL0301", (120 * SCALE, 100 * SCALE)).unwrap();
+        w.complete_enhancement(scu, "Pod");
+        let drone = w.pods_of(scu);
+        assert_eq!(drone.len(), 1);
+        assert_eq!(w.unit(drone[0]).unwrap().type_id, "UEA0003");
+        assert_eq!(w.unit(drone[0]).unwrap().pod_slot.as_deref(), Some("Pod"));
+        w.kill_unit_for_test(drone[0]);
+        w.run(2);
+        assert!(w.unit(drone[0]).is_none_or(|u| !u.alive));
+        assert!(!w.unit(scu).unwrap().enh.installed.iter().any(|(_, n)| n == "Pod"), "drone death uninstalls the slot");
+        // Drones die with their parent.
+        w.complete_enhancement(scu, "Pod");
+        let drone = w.pods_of(scu);
+        assert_eq!(drone.len(), 1);
+        w.kill_unit_for_test(scu);
+        w.run(3);
+        assert!(w.unit(drone[0]).is_none_or(|u| !u.alive), "orphaned drone dies");
     }
 
     /// SEB-10: a death blast clears props, but air-burst flak spares the ground.

@@ -683,6 +683,7 @@ pub fn synthetic_catalog() -> Catalog {
         storage_energy: if role == Role::Commander { 4000 * SCALE } else { 0 },
         vision_radius: 26 * SCALE,
         radar_radius: if role == Role::Radar { 115 * SCALE } else { 0 },
+        sonar_radius: 0,
         weapons: if dmg > 0 {
             vec![WeaponType {
                 label: "Gun".into(),
@@ -702,6 +703,7 @@ pub fn synthetic_catalog() -> Catalog {
                 emp: false,
                 kamikaze: false,
                 stun: None,
+                stun_gated_by: None,
                 forward_arc_mrad: 0,
                 turret_center_mrad: 0,
                 turret_range_mrad: 0,
@@ -713,6 +715,8 @@ pub fn synthetic_catalog() -> Catalog {
                 rof_milli: 1000,
                 naval_only: false,
                 sub_only: false,
+                torpedo: false,
+                projectile_id: String::new(),
                 burst: Burst::SINGLE,
                 energy_required: 0,
                 energy_drain_per_tick: 0,
