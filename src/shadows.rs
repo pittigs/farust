@@ -459,12 +459,19 @@ fn csm_tap(i: u32, uv: vec2<f32>, depth_ref: f32) -> f32 {
 fn csm_pcf(i: u32, uv: vec2<f32>, depth_ref: f32) -> f32 {
     let d = csm.texel.w;
     if (csm.params.z > 0.5) {
-        var sum = 0.0;
-        for (var y: i32 = -1; y <= 1; y = y + 1) {
-            for (var x: i32 = -1; x <= 1; x = x + 1) {
-                sum += csm_tap(i, uv + vec2<f32>(f32(x), f32(y)) * d, depth_ref);
-            }
-        }
+        // The 3x3 taps written out, row-major like the loop they replace (SEB-118):
+        // naga turns a WGSL loop into MSL `while (true)` with a volatile trip guard,
+        // which Apple's compiler keeps dynamic and evaluates ~15x slower than
+        // straight-line taps in a multisampled pass (85 -> 34 ms on an M2).
+        var sum = csm_tap(i, uv + vec2<f32>(-1.0, -1.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(0.0, -1.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(1.0, -1.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(-1.0, 0.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(0.0, 0.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(1.0, 0.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(-1.0, 1.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(0.0, 1.0) * d, depth_ref);
+        sum += csm_tap(i, uv + vec2<f32>(1.0, 1.0) * d, depth_ref);
         return sum / 9.0;
     }
     var sum = csm_tap(i, uv + vec2<f32>(-0.5, -0.5) * d, depth_ref);
@@ -919,5 +926,40 @@ mod tests {
         assert_eq!(b.max[1], 40.0 + ShadowBounds::HEADROOM);
         assert_eq!(b.min[1], 1.0);
         assert!(ShadowBounds::from_points([].iter()).is_none());
+    }
+
+    /// SEB-118: the 9-tap PCF stays unrolled. A WGSL loop here becomes MSL
+    /// `while (true)` with a volatile trip guard, which Apple's compiler keeps
+    /// dynamic and runs ~15x slower than straight-line taps in a multisampled
+    /// pass. The offsets stay in the old loop's row-major order, so the sum
+    /// rounds bit-identically.
+    #[test]
+    fn csm_pcf_taps9_is_unrolled_row_major() {
+        let pcf = CSM_WGSL
+            .split_once("fn csm_pcf(")
+            .and_then(|(_, s)| s.split_once("\n}\n"))
+            .map(|(s, _)| s)
+            .expect("csm_pcf body");
+        assert!(!pcf.contains("for ("), "taps9 loop reintroduced");
+        assert_eq!(pcf.matches("csm_tap(").count(), 13, "9 taps + 4 taps");
+        let taps9 = pcf
+            .split_once("if (csm.params.z > 0.5) {")
+            .and_then(|(_, s)| s.split_once("return sum / 9.0;"))
+            .map(|(s, _)| s)
+            .expect("taps9 branch");
+        let mut offsets = Vec::new();
+        for (i, _) in taps9.match_indices("vec2<f32>(") {
+            let rest = &taps9[i + "vec2<f32>(".len()..];
+            let pair = rest.split_once(')').expect("offset pair").0;
+            let (x, y) = pair.split_once(',').expect("x, y");
+            offsets.push((x.trim().parse::<f32>().unwrap(), y.trim().parse::<f32>().unwrap()));
+        }
+        let mut want = Vec::new();
+        for y in -1..=1 {
+            for x in -1..=1 {
+                want.push((x as f32, y as f32));
+            }
+        }
+        assert_eq!(offsets, want, "row-major y-outer tap order");
     }
 }
