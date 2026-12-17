@@ -248,9 +248,21 @@ pub fn load_link_style(game_dir: &Path) -> [LinkStyle; 5] {
     if !effects.is_file() {
         return t;
     }
+    // SEB-117: one open for every read (was: one open per file, up to 8). Entries are
+    // matched case-insensitively, as `read_scd_file_ci` did per file.
+    let mut want: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for f in LinkFaction::ALL {
-        if let Ok((_, bytes)) = crate::scd::read_scd_file_ci(&effects, f.fa_node_mesh())
-            && let Ok(mesh) = crate::scm::ScmMesh::parse(&bytes)
+        want.insert(f.fa_node_mesh().to_ascii_lowercase());
+        if let Some(beam) = f.fa_beam() {
+            want.insert(beam.to_ascii_lowercase());
+        }
+    }
+    let files = crate::scd::read_scd_matching(&effects, |n| want.contains(&n.to_ascii_lowercase())).unwrap_or_default();
+    let by_name: std::collections::HashMap<String, Vec<u8>> =
+        files.into_iter().map(|(n, b)| (n.to_ascii_lowercase(), b)).collect();
+    for f in LinkFaction::ALL {
+        if let Some(bytes) = by_name.get(&f.fa_node_mesh().to_ascii_lowercase())
+            && let Ok(mesh) = crate::scm::ScmMesh::parse(bytes)
             && let Some(b) = mesh.bounds
         {
             let h = [b.min[0], b.max[0], b.min[2], b.max[2]].iter().fold(0.0f32, |a, v| a.max(v.abs()));
@@ -261,11 +273,11 @@ pub fn load_link_style(game_dir: &Path) -> [LinkStyle; 5] {
         let Some(path) = f.fa_beam() else {
             continue;
         };
-        let Ok((_, bytes)) = crate::scd::read_scd_file_ci(&effects, path) else {
+        let Some(bytes) = by_name.get(&path.to_ascii_lowercase()) else {
             continue;
         };
         if let Ok(crate::effects::EffectBp::Beam(b)) =
-            crate::effects::parse_effect_blueprint(&String::from_utf8_lossy(&bytes))
+            crate::effects::parse_effect_blueprint(&String::from_utf8_lossy(bytes))
         {
             let c = b.start_color;
             let m = c[0].max(c[1]).max(c[2]);
@@ -290,8 +302,19 @@ pub struct LinkStyle {
 }
 
 fn link_style_table() -> &'static [LinkStyle; 5] {
+    table_cell().get_or_init(|| load_link_style(&crate::scd::default_game_dir()))
+}
+
+fn table_cell() -> &'static OnceLock<[LinkStyle; 5]> {
     static TABLE: OnceLock<[LinkStyle; 5]> = OnceLock::new();
-    TABLE.get_or_init(|| load_link_style(&crate::scd::default_game_dir()))
+    &TABLE
+}
+
+/// SEB-117: builds the link style table now (load time) from the run's game dir, so the
+/// first frame that draws an adjacency link does not stall on install discovery and
+/// `effects.scd` reads inside `render.ui_overlays`. First call wins, like the lazy path.
+pub fn warm_link_style(game_dir: &Path) {
+    table_cell().get_or_init(|| load_link_style(game_dir));
 }
 
 /// Phase 162: everything [`append_link`] needs to know about one pair's look — the receiver's
