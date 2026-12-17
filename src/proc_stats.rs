@@ -1,7 +1,7 @@
 //! Process stats for the perf / soak commands: current RSS, thread count, open file
 //! descriptors and peak RSS of this process.
 //!
-//! One API per platform (SEB-119; SEB-116 tracks Windows):
+//! One API per platform (SEB-119, SEB-116):
 //!
 //! * Linux reads `/proc/self/status` (`VmRSS`, `VmHWM`, `Threads`) and counts
 //!   `/proc/self/fd`.
@@ -11,7 +11,11 @@
 //!   `proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0)` divided by
 //!   `sizeof(proc_fdinfo)`, and peak RSS from `getrusage(RUSAGE_SELF)` (`ru_maxrss`,
 //!   which is bytes on macOS — kilobytes on Linux).
-//! * Everywhere else (Windows until SEB-116) reports unknown: `None` / 0.
+//! * Windows reads the working set and peak working set with `GetProcessMemoryInfo`
+//!   (bytes, reported as KiB like RSS), the thread count with a toolhelp thread
+//!   snapshot filtered to this process, and the handle count with
+//!   `GetProcessHandleCount` (Windows has no fds; handles are the leak signal).
+//! * Everywhere else reports unknown: `None` / 0.
 //!
 //! GPU allocator bytes are NOT here: they come from wgpu's `counters`
 //! (`Gpu::gpu_mem`), which the Metal backend does not fill in (object counts only).
@@ -49,13 +53,55 @@ pub fn proc_status() -> Option<(u64, u64)> {
         let threads = u64::try_from(info.pti_threadnum).ok()?;
         Some((info.pti_resident_size / 1024, threads))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+        };
+        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+        if ok == 0 {
+            return None;
+        }
+        // No single call returns the thread count: snapshot every thread on the
+        // machine and count ours (a handful per sample; the handle is closed).
+        let pid = unsafe { GetCurrentProcessId() };
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut threads = 0u64;
+        if unsafe { Thread32First(snap, &mut entry) } != 0 {
+            loop {
+                if entry.th32OwnerProcessID == pid {
+                    threads += 1;
+                }
+                if unsafe { Thread32Next(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+        if threads == 0 {
+            return None;
+        }
+        Some((pmc.WorkingSetSize as u64 / 1024, threads))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         None
     }
 }
 
-/// Open file descriptors of this process (0 where unknown).
+/// Open file descriptors of this process — the handle count on Windows, which has no
+/// fds (0 where unknown).
 pub fn open_fds() -> u64 {
     #[cfg(target_os = "linux")]
     {
@@ -70,7 +116,18 @@ pub fn open_fds() -> u64 {
         }
         got as u64 / std::mem::size_of::<libc::proc_fdinfo>() as u64
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        let mut count = 0u32;
+        let ok = unsafe {
+            windows_sys::Win32::System::Threading::GetProcessHandleCount(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                &mut count,
+            )
+        };
+        if ok == 0 { 0 } else { u64::from(count) }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         0
     }
@@ -92,7 +149,20 @@ pub fn peak_rss_kib() -> Option<u64> {
         }
         u64::try_from(usage.ru_maxrss).ok().map(|b| b / 1024)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+        if ok == 0 {
+            return None;
+        }
+        Some(pmc.PeakWorkingSetSize as u64 / 1024)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         None
     }
@@ -109,10 +179,10 @@ mod tests {
 
     #[test]
     fn proc_sampling_reads_this_process() {
-        if cfg!(any(target_os = "linux", target_os = "macos")) {
+        if cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows")) {
             let (rss, threads) = proc_status().expect("proc_status on a supported OS");
             assert!(rss > 0 && threads >= 1, "rss={rss} threads={threads}");
-            assert!(open_fds() >= 3, "every process has stdin/out/err");
+            assert!(open_fds() >= 3, "every process has stdin/out/err (handles on Windows)");
             let peak = peak_rss_mib().expect("peak RSS on a supported OS");
             assert!(peak > 0.0, "peak={peak}");
             assert!(peak * 1024.0 >= rss as f64, "peak {peak} MiB < current {rss} KiB");
