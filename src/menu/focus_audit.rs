@@ -390,6 +390,7 @@ fn fixture_data() -> Vec<String> {
         .map(str::to_string),
     );
     v.extend(servers_screen::FIXTURE_TEXT.map(str::to_string));
+    v.extend(tournament_screen::TOURN_FIXTURE_TEXT.map(str::to_string));
     v
 }
 
@@ -488,7 +489,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.mod_browser = mod_browser_screen::ModBrowserPage::new(PathBuf::from("/nonexistent/mods"));
     st.friends = friends_screen::FriendsPage::new();
     st.watch = watch_live_screen::WatchLivePage::new();
-    st.tournaments = tournament_screen::TournamentsPage::new();
+    st.tournaments = tournament_screen::TournamentsPage::fixture();
     st.servers = servers_screen::ServersPage::fixture();
     st.mp_rendezvous = "127.0.0.1:15050".into();
     st.mp_join_addr = String::new();

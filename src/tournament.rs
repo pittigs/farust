@@ -1211,6 +1211,17 @@ impl TournamentView {
     pub fn match_by_id(&self, id: u32) -> Option<&TMatch> {
         self.matches.iter().find(|m| m.id == id)
     }
+
+    /// SEB-65: Swiss standings of the stored state (same rebuild trick as [`Self::describe`]).
+    pub fn standings(&self) -> Vec<Standing> {
+        let mut t = Tournament::new(self.id, self.cfg.clone(), self.organizer.clone());
+        t.phase = self.phase;
+        t.entrants = self.entrants.clone();
+        t.matches = self.matches.clone();
+        t.champion = self.champion.clone();
+        t.checkin_closes = self.checkin_closes;
+        t.standings()
+    }
 }
 
 #[cfg(test)]

@@ -567,6 +567,10 @@ pub(crate) enum FocusField {
     ServerAddr,
     /// Phase 265: search typed in the Options sidebar.
     OptSearch,
+    /// SEB-65: tournament create form (name, maps) and the forfeit/caster name.
+    TournCreateName,
+    TournCreateMaps,
+    TournPlayerName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1700,7 +1704,9 @@ impl MenuState {
                 #[cfg(not(test))]
                 if !self.tournaments.busy() {
                     let rv = settings::effective_rendezvous(Some(&self.settings));
-                    self.tournaments.start_fetch(&rv);
+                    let name = self.settings.player_name.clone();
+                    let key = self.tournaments.key_override.or_else(|| crate::ranked::client_key().ok());
+                    self.tournaments.start_fetch(&rv, &name, key);
                 }
             }
             ScreenId::Profile => {
@@ -4481,6 +4487,9 @@ impl MenuState {
             FocusField::KeySearch => Some(&mut self.keys_search),
             FocusField::ServerAddr => Some(&mut self.servers.addr),
             FocusField::OptSearch => Some(&mut self.options.search),
+            FocusField::TournCreateName => Some(&mut self.tournaments.create_name),
+            FocusField::TournCreateMaps => Some(&mut self.tournaments.create_maps),
+            FocusField::TournPlayerName => Some(&mut self.tournaments.player_name),
             FocusField::None => None,
         }
     }
