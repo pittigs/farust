@@ -1950,7 +1950,25 @@ impl GameAudio {
         if engine.cue_count() == 0 {
             return None;
         }
-        Some(Self {
+        Some(Self::from_engine(engine))
+    }
+
+    /// SEB-14: caption-only audio for installs with no audio content at all —
+    /// event detection, cooldowns and captions run; the library is empty by
+    /// construction (this is only built after `new` found nothing to scan),
+    /// so every line captions silently.
+    pub fn silent() -> Self {
+        println!("audio:    no audio content (captions only) | F3 mute, F4/F5 volume");
+        Self::from_engine(AudioEngine::with_library(CueLibrary::empty(), false, false))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_with_engine(engine: AudioEngine) -> Self {
+        Self::from_engine(engine)
+    }
+
+    fn from_engine(engine: AudioEngine) -> Self {
+        Self {
             engine,
             cues: HashMap::new(),
             dyn_names: HashMap::new(),
@@ -2000,7 +2018,7 @@ impl GameAudio {
             last_select_voice_at: -10.0,
             announced: BTreeMap::new(),
             captions: Vec::new(),
-        })
+        }
     }
 
     /// Configures map-specific ambient loops from `.scmap` biome & water coverage.
@@ -3064,11 +3082,26 @@ impl GameAudio {
                         resolved
                     }
                 };
-                if let Some(cid) = id
-                    && let TriggerOutcome::Played(vid) = engine.trigger(cid, None, 1.0)
-                {
-                    *played.entry(name.clone()).or_insert(0) += 1;
-                    return Some((vid, name.clone()));
+                // SEB-14: with no audio content at all nothing resolves, but the
+                // line was still selected for play — caption it silently.
+                let Some(cid) = id else {
+                    if engine.cue_count() == 0 {
+                        return Some((0, name.clone()));
+                    }
+                    continue;
+                };
+                match engine.trigger(cid, None, 1.0) {
+                    TriggerOutcome::Played(vid) => {
+                        *played.entry(name.clone()).or_insert(0) += 1;
+                        return Some((vid, name.clone()));
+                    }
+                    // SEB-14: muted or voice-volume-zero still captions the line.
+                    // Voice id 0 is never a live voice (ids start at 1), so the
+                    // silent line never blocks later ones.
+                    TriggerOutcome::Muted | TriggerOutcome::Inaudible => {
+                        return Some((0, name.clone()));
+                    }
+                    _ => {}
                 }
             }
             None
@@ -3811,7 +3844,9 @@ pub fn frame(s: &mut PlaySession, scmap: Option<&ScMap>, game_dir: Option<&Path>
                 }
                 SessionAudio::On(Box::new(ga))
             }
-            None => SessionAudio::Off,
+            // SEB-14: no audio content still detects and captions (Off remains
+            // for cloned sessions, which never run this hook).
+            None => SessionAudio::On(Box::new(GameAudio::silent())),
         };
     }
     if let SessionAudio::On(ga) = &mut slot {
@@ -4791,6 +4826,65 @@ mod tests {
         assert!(!q.enqueue(AnnouncerEvent::EnergyStorageEmpty, ["e_empty"], 18.0));
         assert!(q.enqueue(AnnouncerEvent::MassStorageEmpty, ["m_empty"], 18.0));
         assert!(q.enqueue(AnnouncerEvent::EnergyStorageEmpty, ["e_empty"], 51.0));
+    }
+
+    /// SEB-14: hermetic engine with one synthetic cue (no FA data needed).
+    fn caption_test_engine(muted: bool) -> AudioEngine {
+        let mut lib = CueLibrary::empty();
+        lib.insert_clips(
+            "Test_Announcer",
+            vec![crate::xact::PcmClip { sample_rate: 48000, channels: 1, samples: vec![0.5; 4800] }],
+        );
+        AudioEngine::with_library(lib, muted, false)
+    }
+
+    /// SEB-14: muted lines caption exactly like played ones (voice id 0 is
+    /// silent, so a muted line never blocks the next one).
+    #[test]
+    fn muted_announcer_lines_caption_without_blocking() {
+        let mut ga = GameAudio::test_with_engine(caption_test_engine(true));
+        assert!(ga.announcer.enqueue(AnnouncerEvent::BaseUnderAttack, ["Test_Announcer"], 10.0));
+        ga.audio_clock = 10.0;
+        ga.pump_announcer();
+        assert_eq!(ga.captions, vec!["[Base under attack]".to_string()]);
+        assert_eq!(ga.announced.get(&AnnouncerEvent::BaseUnderAttack), Some(&1));
+        assert!(ga.played.is_empty(), "silent lines are not counted as plays");
+        assert_eq!(ga.announcer_voice, Some(0));
+        // The silent line holds no voice: after the end-of-voice pump and the
+        // breath gap, the next event captions too.
+        ga.pump_announcer();
+        assert_eq!(ga.captions.len(), 1);
+        assert!(ga.announcer.enqueue(AnnouncerEvent::ShieldDown, ["Test_Announcer"], 10.0));
+        ga.audio_clock = 12.0;
+        ga.pump_announcer();
+        assert_eq!(ga.captions.len(), 2);
+        assert!(ga.captions[1].contains("Shield down"), "{:?}", ga.captions);
+    }
+
+    /// SEB-14: with no audio content at all, selected lines still caption.
+    #[test]
+    fn silent_audio_captions_without_any_cue() {
+        let mut ga = GameAudio::silent();
+        assert_eq!(ga.engine.cue_count(), 0);
+        assert!(ga.announcer.enqueue(AnnouncerEvent::CommanderUnderAttack, ["XGG_Announcer_Whatever"], 10.0));
+        ga.pump_announcer();
+        assert_eq!(ga.captions, vec!["[Commander under attack]".to_string()]);
+    }
+
+    /// SEB-14: a missing cue with audio present still skips silently (content
+    /// gap), while a resolvable cue plays and captions exactly once.
+    #[test]
+    fn missing_cue_skips_but_resolved_cue_plays_and_captions() {
+        let mut ga = GameAudio::test_with_engine(caption_test_engine(false));
+        assert!(ga.announcer.enqueue(AnnouncerEvent::StructureLost, ["missing_cue"], 10.0));
+        ga.pump_announcer();
+        assert!(ga.captions.is_empty());
+        assert!(ga.announced.is_empty());
+        assert!(ga.announcer.enqueue(AnnouncerEvent::ShieldDown, ["Test_Announcer"], 50.0));
+        ga.audio_clock = 50.0;
+        ga.pump_announcer();
+        assert_eq!(ga.captions, vec!["[Shield down]".to_string()]);
+        assert_eq!(ga.played.get("Test_Announcer"), Some(&1));
     }
 
     #[test]
