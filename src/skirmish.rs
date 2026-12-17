@@ -579,6 +579,10 @@ pub struct UnitTypeExt {
     /// engineers, ACUs, SCUs, Hives and Kennel drones — all but `URA0001`).
     /// Only these units accept `Command::Capture`.
     pub can_capture: bool,
+    /// SEB-8 (Phase 32 leftover): `CANNOTUSEAIRSTAGING` (FA transports, the Mercy
+    /// missile, CZAR, Soul Ripper and Ahwassa). These aircraft can neither dock
+    /// at staging nor enter carrier hangars.
+    pub no_air_staging: bool,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -2761,6 +2765,8 @@ impl UnitTypeExt {
             .and_then(|g| g.get("CommandCaps"))
             .and_then(|c| c.get_bool("RULEUCC_Capture"))
             .unwrap_or(false);
+        // SEB-8 (Phase 32 leftover): FA staging exclusion.
+        out.no_air_staging = has_cat("CANNOTUSEAIRSTAGING");
 
         let transport = root.get("Transport");
         let t_f = |k: &str| transport.and_then(|t| t.get_f64(k));
@@ -2867,8 +2873,15 @@ impl UnitTypeExt {
         if role == Role::AirStaging || has_cat("AIRSTAGINGPLATFORM") {
             let ai = root.get("AI");
             let ai_f = |k: &str, d: f64| ai.and_then(|a| a.get_f64(k)).unwrap_or(d);
+            // SEB-8 (Phase 32 leftover): deck (`DockingSlots`) + hangar
+            // (`Transport.StorageSlots`) capacity in one pool. Carriers have
+            // hangar only (50-150), staging decks only (4). FA's engine-side
+            // deck/hangar distinction is not in the data, hence one pool.
+            let deck = t_f("DockingSlots").unwrap_or(0.0).max(0.0);
+            let hangar = t_f("StorageSlots").unwrap_or(0.0).max(0.0);
+            let slots = if deck + hangar > 0.0 { (deck + hangar).min(255.0) as u8 } else { 4 };
             out.staging = Some(StagingSpec {
-                slots: t_f("DockingSlots").unwrap_or(4.0).clamp(1.0, 32.0) as u8,
+                slots,
                 refuel_multiplier: ai_f("RefuelingMultiplier", 50.0).clamp(1.0, 1000.0).round() as i64,
                 repair_permille: (t_f("RepairRate").unwrap_or(0.1).clamp(0.0, 1.0) * 1000.0).round() as i64,
                 repair_energy: (ai_f("RepairConsumeEnergy", 5.0).max(0.0) * SCALE as f64).round() as i64,
@@ -7680,7 +7693,11 @@ impl Skirmish {
         let mut v: Vec<UnitId> = ids
             .iter()
             .copied()
-            .filter(|id| self.unit(*id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none()))
+            .filter(|id| {
+                self.unit(*id).is_some_and(|u| {
+                    u.army == army && u.speed > 0 && (u.carried_by.is_none() || self.is_staging_docked(u))
+                })
+            })
             .collect();
         v.sort_unstable();
         v.dedup();
@@ -8016,10 +8033,26 @@ impl Skirmish {
         (x.clamp(0, self.size.0), y.clamp(0, self.size.1))
     }
 
+    /// SEB-8 (Phase 32 leftover): aircraft riding a staging platform / carrier
+    /// hangar — as opposed to land cargo inside a transport. Orders launch it.
+    fn is_staging_docked(&self, u: &Unit) -> bool {
+        u.domain == NavDomain::Air
+            && u.carried_by.is_some_and(|sid| {
+                self.units
+                    .get(&sid)
+                    .is_some_and(|s| self.catalog.get(&s.type_id).is_some_and(|t| t.ext.staging.is_some()))
+            })
+    }
+
     fn push_order(&mut self, id: UnitId, order: UnitOrder, queue: bool) {
         let cancel_job = !queue && self.units.get(&id).is_some_and(|u| u.role.is_builder() && u.build.is_some());
         if cancel_job {
             self.cancel_build(id);
+        }
+        // SEB-8: ordering a staging-docked aircraft launches it (FA carrier /
+        // staging launch); a fresh Dock order leaves it docked.
+        if !matches!(order, UnitOrder::Dock(_)) && self.units.get(&id).is_some_and(|u| self.is_staging_docked(u)) {
+            self.units.get_mut(&id).unwrap().carried_by = None;
         }
         if let Some(u) = self.units.get_mut(&id) {
             if !queue {
@@ -8167,8 +8200,11 @@ impl Skirmish {
                     .iter()
                     .copied()
                     .filter(|id| {
-                        self.unit(*id)
-                            .is_some_and(|u| u.army == army && !u.weapons.is_empty() && u.carried_by.is_none())
+                        self.unit(*id).is_some_and(|u| {
+                            u.army == army
+                                && !u.weapons.is_empty()
+                                && (u.carried_by.is_none() || self.is_staging_docked(u))
+                        })
                     })
                     .collect();
                 v.sort_unstable();
@@ -8565,7 +8601,12 @@ impl Skirmish {
                     .copied()
                     .filter(|&id| {
                         self.unit(id).is_some_and(|u| {
-                            u.army == army && u.domain == NavDomain::Air && u.speed > 0 && u.carried_by.is_none()
+                            u.army == army
+                                && u.domain == NavDomain::Air
+                                && u.speed > 0
+                                && u.carried_by.is_none()
+                                // SEB-8: FA `CANNOTUSEAIRSTAGING` (transports etc.).
+                                && self.catalog.get(&u.type_id).is_none_or(|t| !t.ext.no_air_staging)
                         })
                     })
                     .collect();
@@ -8605,7 +8646,11 @@ impl Skirmish {
                     .iter()
                     .copied()
                     .filter(|id| {
-                        self.unit(*id).is_some_and(|u| u.army == army && u.can_fire_surface && u.carried_by.is_none())
+                        self.unit(*id).is_some_and(|u| {
+                            u.army == army
+                                && u.can_fire_surface
+                                && (u.carried_by.is_none() || self.is_staging_docked(u))
+                        })
                     })
                     .collect();
                 v.sort_unstable();
@@ -8624,7 +8669,9 @@ impl Skirmish {
                     .copied()
                     .filter(|&id| {
                         id != target
-                            && self.unit(id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none())
+                            && self.unit(id).is_some_and(|u| {
+                                u.army == army && u.speed > 0 && (u.carried_by.is_none() || self.is_staging_docked(u))
+                            })
                     })
                     .collect();
                 v.sort_unstable();
@@ -12269,10 +12316,13 @@ impl Skirmish {
                 for &id in &ids {
                     let Some(u) = self.units.get(&id).filter(|u| u.domain == NavDomain::Air) else { continue };
                     let fuel_ticks = self.catalog.get(&u.type_id).map_or(0, |t| t.ext.fuel_ticks);
+                    // SEB-8: FA `CANNOTUSEAIRSTAGING` aircraft never auto-dock.
+                    let banned = self.catalog.get(&u.type_id).is_some_and(|t| t.ext.no_air_staging);
                     if !u.alive
                         || !u.auto_refuel
                         || fuel_ticks == 0
                         || u.carried_by.is_some()
+                        || banned
                         || matches!(u.orders.front(), Some(UnitOrder::Dock(_)))
                         || u.fuel as u64 * 5 > fuel_ticks as u64
                     {
@@ -12353,7 +12403,11 @@ impl Skirmish {
             u.fuel = u.fuel.saturating_add(refuel).min(fuel_ticks);
             u.hp = (u.hp + heal).min(u.max_hp);
             u.speed = base_speed;
-            if u.fuel >= fuel_ticks && u.hp >= u.max_hp {
+            // SEB-8: a serviced aircraft with follow-on orders undocks and resumes
+            // them (the auto-refuel loop); with the Dock order last it stays
+            // docked — parked on deck, stored in a carrier hangar — until ordered
+            // (which launches it).
+            if u.fuel >= fuel_ticks && u.hp >= u.max_hp && u.orders.len() > 1 {
                 u.carried_by = None;
                 u.orders.pop_front();
                 u.pos = Vec2 { x: spos.0, y: (spos.1 + sradius + 2 * SCALE).min(self.size.1) };
@@ -17113,17 +17167,24 @@ pub(crate) mod tests {
         let hp1 = w.unit(f).unwrap().hp;
         assert!(hp1 > hp0, "partial payment heals partially (all-or-nothing would heal nothing)");
         assert_eq!(w.unit(f).unwrap().carried_by, Some(st), "still docked");
-        // Affordable again: full heals, then undocks refuelled and repaired.
+        // Affordable again: full heals, then stays docked (stored) until ordered.
         w.armies[0].energy = 10_000 * SCALE;
         for _ in 0..200 {
             w.step();
-            if w.unit(f).unwrap().carried_by.is_none() {
+            let u = w.unit(f).unwrap();
+            if u.hp >= u.max_hp && u.fuel >= 100 {
                 break;
             }
         }
         let u = w.unit(f).unwrap();
         assert_eq!((u.fuel, u.hp), (100, u.max_hp));
-        assert!(u.carried_by.is_none(), "undocked");
+        assert_eq!(u.carried_by, Some(st), "serviced but stored until ordered");
+        // SEB-8: ordering the stored fighter launches it.
+        w.issue(0, Command::Move { units: vec![f], x: 200 * SCALE, y: 200 * SCALE, queue: false });
+        w.run(10);
+        let u = w.unit(f).unwrap();
+        assert!(u.carried_by.is_none(), "launched");
+        assert!(dist_sq((u.pos.x, u.pos.y), (60 * SCALE, 60 * SCALE)) > (5 * SCALE as i128).pow(2), "flying away");
     }
 
     #[test]
@@ -17152,6 +17213,167 @@ pub(crate) mod tests {
             assert!(u.alive && u.carried_by.is_none(), "aircraft released when the platform dies");
             assert!(!matches!(u.orders.front(), Some(UnitOrder::Dock(_))));
         }
+    }
+
+    /// SEB-8 (Phase 32 leftover): hangar capacity is enforced — a 3-slot
+    /// carrier stores 3 aircraft and the 4th waits for room.
+    #[test]
+    fn carrier_hangar_capacity_is_enforced() {
+        let mut w = staging_world();
+        w.catalog.types.get_mut("RSTAGE").unwrap().ext.staging.as_mut().unwrap().slots = 3;
+        let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+        let fs: Vec<UnitId> =
+            (0..4).map(|i| w.spawn_unit(0, "RAIR", (60 * SCALE + i * 2 * SCALE, 70 * SCALE)).unwrap()).collect();
+        w.issue(0, Command::Dock { units: fs.clone(), staging: st, queue: false });
+        for _ in 0..60 {
+            w.step();
+            if w.docked_at(st).len() == 3 {
+                break;
+            }
+        }
+        let docked: Vec<UnitId> = fs.iter().copied().filter(|&f| w.unit(f).unwrap().carried_by == Some(st)).collect();
+        assert_eq!(docked.len(), 3, "hangar holds 3");
+        let waiting: Vec<UnitId> = fs.iter().copied().filter(|&f| w.unit(f).unwrap().carried_by.is_none()).collect();
+        assert_eq!(waiting.len(), 1, "the 4th waits");
+        assert!(matches!(w.unit(waiting[0]).unwrap().orders.front(), Some(UnitOrder::Dock(s)) if *s == st));
+        // Launching one frees its slot for the waiter.
+        w.units.get_mut(&waiting[0]).unwrap().fuel = 100;
+        w.issue(0, Command::Move { units: vec![docked[0]], x: 200 * SCALE, y: 200 * SCALE, queue: false });
+        for _ in 0..60 {
+            w.step();
+            if w.unit(waiting[0]).unwrap().carried_by == Some(st) {
+                break;
+            }
+        }
+        assert!(w.unit(docked[0]).unwrap().carried_by.is_none(), "launched");
+        assert_eq!(w.unit(waiting[0]).unwrap().carried_by, Some(st), "waiter takes the freed slot");
+    }
+
+    /// SEB-8: dock / hold / launch is deterministic (same hash twice, 1t == 4t).
+    #[test]
+    fn staging_dock_hold_launch_is_deterministic_across_thread_counts() {
+        let run_with = |threads: usize| {
+            let mut w = staging_world();
+            let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+            let f = w.spawn_unit(0, "RAIR", (60 * SCALE, 70 * SCALE)).unwrap();
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            w.issue(0, Command::Dock { units: vec![f], staging: st, queue: false });
+            w.run(40);
+            assert_eq!(w.unit(f).unwrap().carried_by, Some(st));
+            w.issue(0, Command::Move { units: vec![f], x: 200 * SCALE, y: 200 * SCALE, queue: false });
+            w.run(20);
+            assert!(w.unit(f).unwrap().carried_by.is_none());
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+    }
+
+    /// SEB-8: `CANNOTUSEAIRSTAGING` aircraft (transports) can neither dock
+    /// manually nor auto-dock for fuel.
+    #[test]
+    fn staging_banned_aircraft_cannot_dock() {
+        let mut w = staging_world();
+        let mut tr = ty("RTR", Role::Mobile, 300, 10, 0, 0);
+        tr.domain = NavDomain::Air;
+        tr.elevation = 8 * SCALE;
+        tr.ext.no_air_staging = true;
+        tr.ext.fuel_ticks = 100;
+        w.catalog.types.insert("RTR".into(), tr);
+        let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+        let t = w.spawn_unit(0, "RTR", (65 * SCALE, 65 * SCALE)).unwrap();
+        assert!(!w.apply_command_direct(0, Command::Dock { units: vec![t], staging: st, queue: false }));
+        // Low fuel and next to the platform: still no auto-dock.
+        w.units.get_mut(&t).unwrap().fuel = 10;
+        w.run(5);
+        assert!(w.unit(t).unwrap().orders.is_empty(), "no auto-dock");
+        assert!(w.unit(t).unwrap().carried_by.is_none());
+    }
+
+    /// SEB-8: an Attack order launches a stored fighter (not just Move).
+    #[test]
+    fn attack_orders_launch_stored_aircraft() {
+        let mut w = staging_world();
+        let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+        let f = w.spawn_unit(0, "RAIR", (60 * SCALE, 70 * SCALE)).unwrap();
+        let foe = w.spawn_unit(1, "BT", (150 * SCALE, 60 * SCALE)).unwrap();
+        w.issue(0, Command::Dock { units: vec![f], staging: st, queue: false });
+        w.run(40);
+        assert_eq!(w.unit(f).unwrap().carried_by, Some(st), "docked");
+        let d0 = dist_sq((60 * SCALE, 60 * SCALE), (150 * SCALE, 60 * SCALE));
+        w.issue(0, Command::Attack { units: vec![f], target: foe, queue: false });
+        w.run(20);
+        let u = w.unit(f).unwrap();
+        assert!(u.carried_by.is_none(), "launched");
+        assert!(dist_sq((u.pos.x, u.pos.y), (150 * SCALE, 60 * SCALE)) < d0, "closing on the target");
+    }
+
+    /// SEB-8: staging capacity parses from deck + hangar slots (carriers hangar
+    /// only), defaulting to 4.
+    #[test]
+    fn staging_capacity_parses_from_deck_and_hangar_slots() {
+        let parse = |src: &str| {
+            let root = blueprint::parse_blueprint(src).unwrap();
+            UnitType::from_blueprint("T", Role::AirStaging, &root)
+        };
+        let t = parse(
+            "UnitBlueprint { Categories = {'UEF','NAVAL','AIRSTAGINGPLATFORM'}, Transport = { StorageSlots = 150 } }",
+        );
+        assert_eq!(t.ext.staging.as_ref().unwrap().slots, 150);
+        let t = parse(
+            "UnitBlueprint { Categories = {'UEF','STRUCTURE','AIRSTAGINGPLATFORM'}, Transport = { DockingSlots = 4, StorageSlots = 0 } }",
+        );
+        assert_eq!(t.ext.staging.as_ref().unwrap().slots, 4);
+        let t = parse("UnitBlueprint { Categories = {'UEF','STRUCTURE','AIRSTAGINGPLATFORM'} }");
+        assert_eq!(t.ext.staging.as_ref().unwrap().slots, 4);
+    }
+
+    /// SEB-8: the staging exclusion parses from categories.
+    #[test]
+    fn staging_exclusion_parses_from_categories() {
+        let parse = |src: &str| {
+            let root = blueprint::parse_blueprint(src).unwrap();
+            UnitType::from_blueprint("T", Role::Mobile, &root)
+        };
+        let t = parse("UnitBlueprint { Categories = {'UEF','AIR','MOBILE','CANNOTUSEAIRSTAGING'} }");
+        assert!(t.ext.no_air_staging);
+        let t = parse("UnitBlueprint { Categories = {'UEF','AIR','MOBILE'} }");
+        assert!(!t.ext.no_air_staging);
+    }
+
+    /// SEB-8 on FA data: carrier hangar slots and the staging exclusion set.
+    #[test]
+    fn fa_carrier_slots_and_staging_exclusions_match_blueprint_data() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+            return;
+        };
+        for (id, slots) in [
+            ("UES0401", 150),
+            ("UAS0303", 60),
+            ("URS0303", 50),
+            ("XSS0303", 60),
+            ("UAA0310", 150),
+            ("UEB5202", 4),
+            ("UEL0401", 4),
+        ] {
+            assert_eq!(cat.get(id).unwrap().ext.staging.as_ref().unwrap().slots, slots, "{id}");
+        }
+        let mut got: Vec<String> =
+            cat.types.iter().filter(|(_, t)| t.ext.no_air_staging).map(|(id, _)| id.clone()).collect();
+        got.sort();
+        let mut want = vec![
+            "DAA0206", "UAA0104", "UAA0107", "UAA0310", "UEA0104", "UEA0107", "URA0104", "URA0107", "URA0401",
+            "XEA0306", "XSA0104", "XSA0107",
+        ];
+        want.sort_unstable();
+        assert_eq!(got, want, "staging-exclusion unit set");
     }
 
     /// Phase 31 fixture: a Hive-like station `RHIVE` (works itself, 15 m radius) and a
