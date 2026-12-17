@@ -4669,6 +4669,9 @@ pub struct Unit {
     pub buffs: Vec<ActiveBuff>,
     /// Phase 89: ticks charged towards the queued teleport.
     pub teleport_progress: u32,
+    /// SEB-54 (Phase 97 leftover): paid-for charge below one tick, in millionths
+    /// (partial teleport payments in a stall accumulate here).
+    pub teleport_frac: i64,
     /// Phase 89: shield timing of the active shield (blueprint or enhancement).
     pub shield_timing: ShieldTiming,
     /// Phase 89: ticks until shield regeneration resumes after a hit.
@@ -8868,6 +8871,7 @@ impl Skirmish {
                 motion: t.motion,
                 buffs: Vec::new(),
                 teleport_progress: 0,
+                teleport_frac: 0,
                 shield_timing: t.ext.shield_timing,
                 shield_regen_wait: 0,
                 shield_refill: false,
@@ -8971,13 +8975,27 @@ impl Skirmish {
                 let pod_type = pods_spec[live.len()].clone();
                 let (work, cm, ce) =
                     self.catalog.get(&pod_type).map_or((1, 0, 0), |p| (p.build_work, p.cost_mass, p.cost_energy));
+                // SEB-54 (Phase 97 leftover): FA `TPodTowerUnit.RebuildingPodState`
+                // pays the pod cost progressively — one tick's share at the army's
+                // efficiency (`GetResourceConsumed()`) per tick — and finishes when
+                // paid, so a stall slows the rebuild instead of gating a lump sum.
+                let work = work.max(1);
+                let step = |total: i64| (total as i128 * rate as i128 / work as i128).max(0) as i64;
+                let (step_m, step_e) = (step(cm), step(ce));
+                let f =
+                    if step_m <= 0 && step_e <= 0 { EFF_FULL } else { self.armies[army as usize].draw(step_m, step_e) };
                 let st = self.units.get_mut(&sid).unwrap();
-                st.pod_timer = st.pod_timer.saturating_add(1);
-                let a = &self.armies[army as usize];
-                if st.pod_timer as i64 * rate >= work && a.mass >= cm && a.energy >= ce {
+                // Pod stations run no other `econ_frac` consumer (no shield, silo,
+                // spawner or teleporter on an FA pod station), so the shared
+                // fraction accumulator is unambiguous here.
+                st.econ_frac += f;
+                if st.econ_frac >= EFF_FULL {
+                    st.econ_frac -= EFF_FULL;
+                    st.pod_timer = st.pod_timer.saturating_add(1);
+                }
+                if st.pod_timer as i64 * rate >= work {
                     st.pod_timer = 0;
-                    self.armies[army as usize].mass -= cm;
-                    self.armies[army as usize].energy -= ce;
+                    st.econ_frac = 0;
                     self.spawn_pod(sid, &pod_type);
                 }
             }
@@ -9924,6 +9942,7 @@ impl Skirmish {
                 let u = self.units.get_mut(&id).unwrap();
                 u.orders.pop_front();
                 u.teleport_progress = 0;
+                u.teleport_frac = 0;
                 continue;
             }
             let (army, p, ticks, tp_cd, is_node) = (
@@ -9934,12 +9953,18 @@ impl Skirmish {
                 self.catalog.get(&u.type_id).is_some_and(|t| fields::field_radius_of(t, u) > 0),
             );
             let cost = spec.energy * (p + 1) / ticks - spec.energy * p / ticks;
-            let a = &mut self.armies[army as usize];
-            if a.energy < cost {
+            // SEB-54 (Phase 97 leftover): FA `InitiateTeleportThread` waits for the
+            // `TeleportDrain` economy event — the charge advances as the drain is
+            // paid, so a stall slows it instead of pausing it all-or-nothing. Own
+            // accumulator: teleporters often recharge a shield meanwhile, and that
+            // uses the shared `econ_frac`.
+            let f = if cost > 0 { self.armies[army as usize].draw(0, cost) } else { EFF_FULL };
+            let u = self.units.get_mut(&id).unwrap();
+            u.teleport_frac += f;
+            if u.teleport_frac < EFF_FULL {
                 continue;
             }
-            a.energy -= cost;
-            let u = self.units.get_mut(&id).unwrap();
+            u.teleport_frac -= EFF_FULL;
             u.teleport_progress += 1;
             if (u.teleport_progress as i64) < ticks {
                 continue;
@@ -9949,6 +9974,7 @@ impl Skirmish {
             let u = self.units.get_mut(&id).unwrap();
             u.orders.pop_front();
             u.teleport_progress = 0;
+            u.teleport_frac = 0;
             u.pos = Vec2 { x: dest.0, y: dest.1 };
             u.path.clear();
             u.path_goal = None;
@@ -10038,6 +10064,7 @@ impl Skirmish {
                 u.buffs.retain(|b| b.expires > tick);
                 if !matches!(u.orders.front(), Some(UnitOrder::Teleport { .. })) {
                     u.teleport_progress = 0;
+                    u.teleport_frac = 0;
                 }
                 if u.buffs.len() != before {
                     refresh.push(id);
@@ -12221,11 +12248,13 @@ impl Skirmish {
             if hp < max_hp {
                 let e = spec.repair_energy / TICK_HZ as i64;
                 let m = spec.repair_mass / TICK_HZ as i64;
-                let a = &mut self.armies[army as usize];
-                if a.energy >= e && a.mass >= m {
-                    a.energy -= e;
-                    a.mass -= m;
-                    heal = (max_hp * spec.repair_permille / 1000 / TICK_HZ as i64).max(1);
+                // SEB-54 (Phase 97 leftover): staging repair pays at the army's
+                // efficiency and heals in proportion (uniform with every other
+                // consumer; FA defines no all-or-nothing repair gate).
+                let full = (max_hp * spec.repair_permille / 1000 / TICK_HZ as i64).max(1);
+                let f = if e <= 0 && m <= 0 { EFF_FULL } else { self.armies[army as usize].draw(m, e) };
+                if f > 0 {
+                    heal = ((full as i128 * f as i128 / EFF_FULL as i128).max(1)) as i64;
                 }
             }
             let u = self.units.get_mut(&id).unwrap();
@@ -15509,13 +15538,18 @@ impl Skirmish {
                 m(&mut h, &u.econ_frac.to_le_bytes());
             }
             // Phase 89 ability state, mixed only when non-default (pre-Phase-89 hashes kept).
-            if !u.buffs.is_empty() || u.teleport_progress > 0 || u.enh.missile.is_some() {
+            // SEB-54: the teleport fraction joins the condition and is mixed only when
+            // non-zero, so full-efficiency teleports hash exactly as before.
+            if !u.buffs.is_empty() || u.teleport_progress > 0 || u.teleport_frac != 0 || u.enh.missile.is_some() {
                 m(&mut h, b"P89U");
                 for b in &u.buffs {
                     m(&mut h, b.def.name.as_bytes());
                     m(&mut h, &b.expires.to_le_bytes());
                 }
                 m(&mut h, &u.teleport_progress.to_le_bytes());
+                if u.teleport_frac != 0 {
+                    m(&mut h, &u.teleport_frac.to_le_bytes());
+                }
                 m(&mut h, &u.silo_progress.to_le_bytes());
             }
             if u.invulnerable || u.no_wreck {
@@ -16956,6 +16990,41 @@ pub(crate) mod tests {
         assert!(matches!(u.orders.front(), Some(UnitOrder::Move { .. })), "resumes its orders: {:?}", u.orders);
     }
 
+    /// SEB-54 (Phase 97 leftover): staging repair pays at the army's efficiency
+    /// and heals in proportion instead of gating full heals on full payment.
+    #[test]
+    fn staging_repair_heals_in_proportion_to_payment() {
+        let mut w = staging_world();
+        // Repair dearer than the commander's trickle: 20000 E/tick vs 2000 income.
+        w.catalog.types.get_mut("RSTAGE").unwrap().ext.staging.as_mut().unwrap().repair_energy = 200 * SCALE;
+        let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+        let f = w.spawn_unit(0, "RAIR", (60 * SCALE, 70 * SCALE)).unwrap();
+        // Damaged, so the fighter stays docked for repair (a pristine one undocks at once).
+        w.units.get_mut(&f).unwrap().hp = 10 * SCALE;
+        w.issue(0, Command::Dock { units: vec![f], staging: st, queue: false });
+        w.run(40);
+        assert_eq!(w.unit(f).unwrap().carried_by, Some(st), "docked");
+        w.units.get_mut(&f).unwrap().hp /= 2;
+        w.armies[0].mass = 0;
+        w.armies[0].energy = 0;
+        let hp0 = w.unit(f).unwrap().hp;
+        w.run(5);
+        let hp1 = w.unit(f).unwrap().hp;
+        assert!(hp1 > hp0, "partial payment heals partially (all-or-nothing would heal nothing)");
+        assert_eq!(w.unit(f).unwrap().carried_by, Some(st), "still docked");
+        // Affordable again: full heals, then undocks refuelled and repaired.
+        w.armies[0].energy = 10_000 * SCALE;
+        for _ in 0..200 {
+            w.step();
+            if w.unit(f).unwrap().carried_by.is_none() {
+                break;
+            }
+        }
+        let u = w.unit(f).unwrap();
+        assert_eq!((u.fuel, u.hp), (100, u.max_hp));
+        assert!(u.carried_by.is_none(), "undocked");
+    }
+
     #[test]
     fn staging_slots_are_limited_and_dead_platforms_release_aircraft() {
         let mut w = staging_world();
@@ -17015,6 +17084,29 @@ pub(crate) mod tests {
         w.armies[0].mass = 5_000 * SCALE;
         w.armies[0].energy = 50_000 * SCALE;
         w
+    }
+
+    /// SEB-54 (Phase 97 leftover): a stalled pod rebuild pays progressively and
+    /// slows down (FA `TPodTowerUnit.RebuildingPodState`) instead of waiting out
+    /// the full time and then gating a lump sum.
+    #[test]
+    fn stalled_pod_rebuild_pays_progressively_and_slows_down() {
+        let mut w = station_world();
+        let ken = w.spawn_unit(0, "RKEN", (100 * SCALE, 100 * SCALE)).unwrap();
+        let pod = w.pods_of(ken)[0];
+        w.units.get_mut(&pod).unwrap().alive = false;
+        w.armies[0].mass = 0;
+        w.armies[0].energy = 0;
+        // Commander trickle (100 M / 2000 E per tick) against 625 M / 6250 E
+        // steps: mass binds at a 0.16 fraction (103 ticks land mid-fraction).
+        w.run(103);
+        assert!(w.pods_of(ken).is_empty(), "still rebuilding");
+        let st = w.unit(ken).unwrap();
+        assert!(st.pod_timer < 40, "progress paced by payment, not time (timer {})", st.pod_timer);
+        assert!(st.econ_frac > 0, "partial payment accumulates");
+        assert!(w.armies[0].mass < 2000, "paid as it comes, not saved for a lump sum");
+        w.run(300);
+        assert_eq!(w.pods_of(ken).len(), 1, "rebuild completes when paid");
     }
 
     /// Ticks until factory `fac` (with `RT` queued) rolls out a new unit.
