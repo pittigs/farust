@@ -1439,7 +1439,7 @@ mod tests {
             }
         };
         let starts: Vec<(String, (i64, i64))> = (0..2).map(|i| (format!("ARMY_{}", i + 1), (1000 * i, 500))).collect();
-        let (hs_host, mut t_host) = launch.into_transport(&starts).unwrap();
+        let (hs_host, mut t_host) = launch.into_transport(&starts, &[]).unwrap();
         let t0 = Instant::now();
         let (hs, mut t_client) = loop {
             assert!(t0.elapsed() < Duration::from_secs(10));

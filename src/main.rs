@@ -264,6 +264,7 @@ pub const USAGE: &[&str] = &[
     "  farust units [FILE.scd] [--limit N] [--search TEXT]",
     "  farust unit <ID> [FILE.scd]",
     "  farust maps [GAME_DIR] [--limit N] [--check]      (stock + user maps, with source)",
+    "  farust maps --prune                               (prune the synced-map cache to its cap)",
     "  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)",
     "  farust factions [GAME_DIR] [--mod DIR|NAME] (Phase 122 faction registry: FA factions + mod factions, roster sizes)",
     "  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)",
@@ -747,6 +748,19 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
 }
 
 fn cmd_maps(args: &[String]) -> Result<(), String> {
+    // SEB-45: prune the synced-map cache to its cap without listing.
+    if has_flag(args, "--prune") {
+        let root = map_pack::synced_maps_dir();
+        let (bytes, slots) = map_pack::prune_synced_maps(&root, map_pack::MAX_SYNCED_CACHE_BYTES);
+        println!(
+            "pruned synced map cache {}: {} slot(s), {:.1} MiB removed (cap {:.0} MiB)",
+            root.display(),
+            slots,
+            bytes as f64 / (1024.0 * 1024.0),
+            map_pack::MAX_SYNCED_CACHE_BYTES as f64 / (1024.0 * 1024.0)
+        );
+        return Ok(());
+    }
     let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);
     let check = has_flag(args, "--check");
     let limit = flag_usize(args, "--limit");

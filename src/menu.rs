@@ -587,6 +587,8 @@ enum Action {
     CampaignBriefing,
     CampaignStart,
     CampaignBack,
+    /// SEB-45: scroll the operation list (rows beyond the visible ones are reachable now).
+    CampaignScroll(i32),
     /// Phase 70: host the briefed operation as a 2-player co-op lobby.
     CampaignHostCoop,
     /// Phase 104: challenge list row, play, watch the scripted solution, retry, back.
@@ -819,6 +821,11 @@ struct MenuState {
     /// Shift held at the last click (Shift+click adds an alternative binding).
     shift_held: bool,
     mp_session: MpSession,
+    /// SEB-45: the host's START handshake + map/mod sync runs on this worker (the room stays
+    /// responsive and shows per-peer progress) instead of blocking the UI thread.
+    host_launch: Option<HostLaunchWork>,
+    /// SEB-45: first visible operation row on the Campaign screen.
+    campaign_scroll: usize,
     mp_host_addr: String,
     mp_rendezvous: String,
     mp_use_code: bool,
@@ -1012,6 +1019,8 @@ impl MenuState {
             keys_conflicts_only: false,
             shift_held: false,
             mp_session: MpSession::None,
+            host_launch: None,
+            campaign_scroll: 0,
             mp_host_addr: "0.0.0.0:15000".to_string(),
             mp_rendezvous: rendezvous,
             mp_use_code: true,
@@ -1396,6 +1405,9 @@ impl MenuState {
 
     fn close_mp_session(&mut self) {
         self.mp_session = MpSession::None;
+        // SEB-45: abandoning a running launch drops its receiver; the worker serves its
+        // peers to the end in the background and its result send fails silently.
+        self.host_launch = None;
         self.mp_chat_input.clear();
         self.focus = FocusField::None;
     }
@@ -3775,6 +3787,7 @@ impl MenuState {
             | Action::CampaignBriefing
             | Action::CampaignStart
             | Action::CampaignHostCoop
+            | Action::CampaignScroll(_)
             | Action::CampaignBack => return self.campaign_click(act),
             Action::ChallengeSelect(_)
             | Action::ChallengePlay
@@ -4924,11 +4937,28 @@ impl ShellApp {
             dirty = true;
         }
         let mut host_launch = None;
+        let mut launch_done: Option<Result<HostLaunchData, String>> = None;
         let mut client_launch = None;
         let mut fail_msg = None;
 
+        // SEB-45: while the launch worker runs, its result is polled instead of the spent
+        // lobby host (which would report Launch again); the room repaints for progress.
+        if let Some(work) = &self.state.host_launch {
+            match work.rx.try_recv() {
+                Ok(r) => {
+                    launch_done = Some(r);
+                    dirty = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => dirty = true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    launch_done = Some(Err("host-launch thread died".into()));
+                    dirty = true;
+                }
+            }
+        }
+
         match &mut self.state.mp_session {
-            MpSession::Host(host) => match host.poll() {
+            MpSession::Host(host) if self.state.host_launch.is_none() => match host.poll() {
                 HostPoll::Idle => {}
                 HostPoll::Changed => dirty = true,
                 HostPoll::Launch(l) => {
@@ -4940,6 +4970,8 @@ impl ShellApp {
                     dirty = true;
                 }
             },
+            // SEB-45: the launch worker runs; the spent host is left alone.
+            MpSession::Host(_) => {}
             MpSession::Client(client) => match client.poll() {
                 // Phase 88: the start handshake's map download progress.
                 ClientPoll::Idle if client.starting && client.map_transfer().is_some() => dirty = true,
@@ -4969,7 +5001,6 @@ impl ShellApp {
             self.state.set_status(msg, true);
         }
         if let Some(launch) = host_launch {
-            self.state.mp_session = MpSession::None;
             // Phase 70: a co-op lobby starts the briefed operation with the seated partners.
             let partners = launch.state.coop_partner_factions();
             let partners: Vec<&str> = partners.iter().map(String::as_str).collect();
@@ -4977,6 +5008,7 @@ impl ShellApp {
                 Some(_) => match self.state.campaign.coop_launch(launch.state.peer_armies().len(), &partners) {
                     Ok(l) => Some(l),
                     Err(e) => {
+                        self.state.mp_session = MpSession::None;
                         self.state.screen = ScreenId::Multiplayer;
                         self.state.set_status(format!("Co-op launch error: {e}"), true);
                         return true;
@@ -4990,11 +5022,28 @@ impl ShellApp {
                 broadcast: self.state.mp_broadcast,
                 min_delay: (secs > 0).then(|| std::time::Duration::from_secs(secs)),
             };
-            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings, bcast) {
+            // SEB-45: the handshake + sync runs on the launch worker; the room stays up with
+            // per-peer progress until it finishes.
+            self.state.host_launch = Some(spawn_host_launch(&self.state.game_dir, launch, coop, bcast));
+            self.state.set_status("Starting match - sending maps and mods...", false);
+            return true;
+        }
+        if let Some(done) = launch_done {
+            let work = self.state.host_launch.take().expect("launch work polled");
+            self.state.mp_session = MpSession::None;
+            let data = match done {
+                Ok(d) => d,
+                Err(e) => {
+                    self.state.screen = ScreenId::Multiplayer;
+                    self.state.set_status(format!("Net launch error: {e}"), true);
+                    return true;
+                }
+            };
+            match start_net_host_match(&self.state.game_dir, data, &self.state.settings, work.bcast) {
                 Ok((sess, map, meshes)) => {
                     self.enter_match(event_loop, sess, map, meshes);
-                    if let Some(l) = coop {
-                        self.begin_coop_match(&l.op_id);
+                    if let Some(op) = work.coop_op {
+                        self.begin_coop_match(&op);
                     }
                 }
                 Err(e) => {
@@ -5007,6 +5056,15 @@ impl ShellApp {
         if let Some((hs, transport, ai_levels)) = client_launch {
             self.state.mp_session = MpSession::None;
             let coop_op = crate::net::handshake_mission(&hs).ok().flatten().map(|m| m.map);
+            // SEB-45: the host's custom mission travels in the handshake; adopt it for the
+            // campaign shell when the partner lacks it, so the briefing, debrief and
+            // progress work. A bad script leaves today's behaviour (no campaign match).
+            if let Some(op_id) = &coop_op
+                && !self.state.campaign.has_op(op_id)
+                && let Some(src) = &hs.mission
+            {
+                let _ = self.state.campaign.adopt_remote_op(src);
+            }
             match start_net_client_match(
                 &self.state.game_dir,
                 hs,
@@ -5307,6 +5365,10 @@ impl ApplicationHandler for ShellApp {
                             let max = self.state.mods_items.len().saturating_sub(8);
                             self.state.mods_scroll =
                                 (self.state.mods_scroll as i64 + d as i64).clamp(0, max as i64) as usize;
+                            redraw = true;
+                        }
+                        ScreenId::Campaign => {
+                            self.state.campaign_scroll_by(d);
                             redraw = true;
                         }
                         _ => {}
@@ -6103,34 +6165,97 @@ struct HostBroadcast {
     min_delay: Option<std::time::Duration>,
 }
 
-fn start_net_host_match(
-    game_dir: &Path,
-    mut launch: crate::net_lobby::NetHostLaunch,
-    coop: Option<&crate::campaign::Launch>,
-    settings: &Settings,
+/// SEB-45: the host's START work that runs off the UI thread (catalog + map load,
+/// handshakes, mod/map sync to every peer): the room stays responsive and shows per-peer
+/// progress instead of freezing for the transfer.
+struct HostLaunchWork {
+    /// `(peer name, serving slot)` for the room's progress lines.
+    progress: Vec<(String, crate::map_pack::HostSyncProgress)>,
+    rx: std::sync::mpsc::Receiver<Result<HostLaunchData, String>>,
+    /// The co-op operation's id (for the campaign shell when the match starts).
+    coop_op: Option<String>,
     bcast: HostBroadcast,
-) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+}
+
+/// What the launch worker hands back to the UI thread.
+struct HostLaunchData {
+    hs: crate::net::Handshake,
+    host: crate::net::LockstepHost,
+    map: MapContext,
+    catalog: Catalog,
+    ai_levels: Vec<(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)>,
+}
+
+/// SEB-45: starts the launch worker (see [`HostLaunchWork`]).
+fn spawn_host_launch(
+    game_dir: &Path,
+    launch: crate::net_lobby::NetHostLaunch,
+    coop: Option<crate::campaign::Launch>,
+    bcast: HostBroadcast,
+) -> HostLaunchWork {
+    // One serving slot per peer (peer-id keyed; the host serves itself nothing).
+    let slots: Vec<(u8, String, crate::map_pack::HostSyncProgress)> = launch
+        .state
+        .peers
+        .iter()
+        .filter(|p| p.id != crate::net_lobby::HOST_ID)
+        .map(|p| (p.id, p.name.clone(), std::sync::Arc::new(std::sync::Mutex::new(None))))
+        .collect();
+    let progress: Vec<(String, crate::map_pack::HostSyncProgress)> =
+        slots.iter().map(|(_, n, s)| (n.clone(), s.clone())).collect();
+    let wire: Vec<(u8, crate::map_pack::HostSyncProgress)> = slots.iter().map(|(id, _, s)| (*id, s.clone())).collect();
+    let game_dir = game_dir.to_path_buf();
+    let coop_op = coop.as_ref().map(|l| l.op_id.clone());
+    let rendezvous = (bcast.rendezvous.clone(), bcast.min_delay);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("host-launch".into())
+        .spawn(move || {
+            let r = host_launch_worker(game_dir, launch, coop, rendezvous, &wire);
+            let _ = tx.send(r);
+        })
+        .expect("host-launch thread spawns");
+    HostLaunchWork { progress, rx, coop_op, bcast }
+}
+
+fn host_launch_worker(
+    game_dir: PathBuf,
+    mut launch: crate::net_lobby::NetHostLaunch,
+    coop: Option<crate::campaign::Launch>,
+    bcast_rendezvous: (String, Option<std::time::Duration>),
+    slots: &[(u8, crate::map_pack::HostSyncProgress)],
+) -> Result<HostLaunchData, String> {
     // Phase 107: the minimum delay is registered before the handshake leaves the host.
-    launch.broadcast_policy = bcast.min_delay.map(|d| (bcast.rendezvous.clone(), d));
+    launch.broadcast_policy = bcast_rendezvous.1.map(|d| (bcast_rendezvous.0.clone(), d));
     // Phase 85: the lobby's voted mods are the match's mods (the catalog loads the active set).
     let voted: Vec<crate::mods::ModIdentity> = launch.mods.iter().map(crate::mods::Mod::identity).collect();
     if voted != crate::mods::active_identities() {
         crate::mods::set_active_mods(launch.mods.clone());
     }
-    let catalog = match coop {
-        Some(l) => crate::mission::Mission::parse(&l.source)?.load_catalog(game_dir)?,
-        None => Catalog::load(game_dir)?,
+    let catalog = match &coop {
+        Some(l) => crate::mission::Mission::parse(&l.source)?.load_catalog(&game_dir)?,
+        None => Catalog::load(&game_dir)?,
     };
-    let map = MapContext::load(game_dir, &launch.state.map_id)?;
+    let map = MapContext::load(&game_dir, &launch.state.map_id)?;
     let ai_levels = launch.state.handshake_ai_levels();
-    let (hs, mut host) = match coop {
+    let (hs, host) = match &coop {
         // Phase 70: the operation's own armies and script; the seats are armies 0..players.
         Some(l) => {
             let seed = launch.state.seed;
-            launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?)?
+            launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?, slots)?
         }
-        None => launch.into_transport_on(&map, &catalog)?,
+        None => launch.into_transport_on(&map, &catalog, slots)?,
     };
+    Ok(HostLaunchData { hs, host, map, catalog, ai_levels })
+}
+
+fn start_net_host_match(
+    game_dir: &Path,
+    data: HostLaunchData,
+    settings: &Settings,
+    bcast: HostBroadcast,
+) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+    let HostLaunchData { hs, mut host, map, catalog, ai_levels } = data;
     // Phase 64: the lobby listener / invite code keep accepting rejoins during the match.
     host.enable_rejoin(None, &hs, std::time::Duration::from_secs(20))?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
@@ -6534,6 +6659,56 @@ mod tests {
             .0
             .center();
         assert!(matches!(st.click(1280.0, 800.0, tx, ty), MenuEvent::StartTutorial));
+    }
+
+    /// SEB-45: the operation list scrolls (UP/DOWN buttons, wheel, clicks): rows below
+    /// the fold — where custom and adopted co-op missions append — stay reachable, and
+    /// over-scrolling never blanks the list.
+    #[test]
+    fn campaign_list_scrolls_to_operations_below_the_fold() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        let ops: Vec<crate::campaign::Operation> = (0..12)
+            .map(|i| {
+                crate::campaign::Operation::from_source(&format!(
+                    "mission \"Op {i:02}\"\nmap OP_{i:02}\narmy 0 faction uef human\n\
+                     army 1 faction aeon ai none\nobjective win primary \"Win\"\n\
+                     briefing \"[HQ]: Go.\" voice X01_HQ\n"
+                ))
+                .unwrap()
+            })
+            .collect();
+        st.campaign = crate::campaign::CampaignFlow::new(ops, None);
+        st.screen = ScreenId::Campaign;
+        let size = (1280.0, 720.0);
+        let rows = |st: &MenuState| {
+            st.widgets(size.0, size.1)
+                .into_iter()
+                .filter_map(|(_, a)| match a {
+                    Action::CampaignSelect(i) => Some(i),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let click = |st: &mut MenuState, act: Action| {
+            let (x, y) = st.widgets(size.0, size.1).into_iter().find(|(_, a)| *a == act).expect("widget").0.center();
+            st.click(size.0, size.1, x, y)
+        };
+        let r0 = rows(&st);
+        assert!(r0.len() < 12, "{r0:?}");
+        assert_eq!(r0[0], 0);
+        let ws = st.widgets(size.0, size.1);
+        assert!(ws.iter().any(|(_, a)| *a == Action::CampaignScroll(-1)), "UP button");
+        assert!(ws.iter().any(|(_, a)| *a == Action::CampaignScroll(1)), "DOWN button");
+        click(&mut st, Action::CampaignScroll(1));
+        assert_eq!(rows(&st)[0], 1);
+        click(&mut st, Action::CampaignScroll(-1));
+        click(&mut st, Action::CampaignScroll(-1));
+        assert_eq!(rows(&st)[0], 0, "clamped at the top");
+        for _ in 0..30 {
+            st.campaign_scroll_by(1);
+        }
+        let r = rows(&st);
+        assert!(!r.is_empty() && *r.last().unwrap() == 11, "clamped at the bottom: {r:?}");
     }
 
     /// Phase 67 exit flow through the real widgets: CAMPAIGN → select X1CA_001 → difficulty →

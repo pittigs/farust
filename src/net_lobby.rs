@@ -1197,10 +1197,17 @@ impl std::fmt::Debug for NetHostLaunch {
 impl NetHostLaunch {
     /// Sends every peer its handshake and returns the host handshake + lockstep transport
     /// (no game mode applied; the menu uses [`Self::into_transport_on`]).
+    ///
+    /// SEB-45: `progress` carries one [`crate::map_pack::HostSyncProgress`] per peer id the
+    /// caller wants serving progress for (the menu passes one per peer; `&[]` stays silent).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn into_transport(self, starts: &[(String, (i64, i64))]) -> Result<(Handshake, LockstepHost), String> {
+    pub fn into_transport(
+        self,
+        starts: &[(String, (i64, i64))],
+        progress: &[(u8, crate::map_pack::HostSyncProgress)],
+    ) -> Result<(Handshake, LockstepHost), String> {
         let (hs, armies) = self.state.build_handshake(starts)?;
-        self.into_transport_with(hs, armies)
+        self.into_transport_with(hs, armies, progress)
     }
 
     /// Phase 103: [`Self::into_transport`] on `map` with the lobby's game mode applied to the
@@ -1209,27 +1216,33 @@ impl NetHostLaunch {
         self,
         map: &crate::skirmish::MapContext,
         catalog: &crate::skirmish::Catalog,
+        progress: &[(u8, crate::map_pack::HostSyncProgress)],
     ) -> Result<(Handshake, LockstepHost), String> {
         let (mut hs, armies) = self.state.build_handshake(&map.starts)?;
         crate::game_mode::prepare_handshake(&mut hs, catalog, map)?;
-        self.into_transport_with(hs, armies)
+        self.into_transport_with(hs, armies, progress)
     }
 
     /// Phase 70: a co-op lobby's match: `hs` is the operation's handshake
     /// ([`crate::net::coop_handshake`]), the peers keep their seat order.
-    pub fn into_coop_transport(self, hs: Handshake) -> Result<(Handshake, LockstepHost), String> {
+    pub fn into_coop_transport(
+        self,
+        hs: Handshake,
+        progress: &[(u8, crate::map_pack::HostSyncProgress)],
+    ) -> Result<(Handshake, LockstepHost), String> {
         self.state.start_check()?;
         let armies = self.state.peer_armies();
         if armies.len() != hs.player_count {
             return Err(format!("{} players seated, the operation needs {}", armies.len(), hs.player_count));
         }
-        self.into_transport_with(hs, armies)
+        self.into_transport_with(hs, armies, progress)
     }
 
     fn into_transport_with(
         self,
         hs: Handshake,
         armies: Vec<(u8, ArmyId)>,
+        progress: &[(u8, crate::map_pack::HostSyncProgress)],
     ) -> Result<(Handshake, LockstepHost), String> {
         if let Some((rv, min)) = &self.broadcast_policy {
             let h = crate::net::encode_handshake(&crate::net::broadcast_handshake(&hs));
@@ -1240,14 +1253,19 @@ impl NetHostLaunch {
         }
         let mut streams = Vec::new();
         let mut peers = self.peers;
+        // SEB-45: peer-id slots become the army-keyed slots the lockstep serve threads use.
+        let mut army_progress = Vec::new();
         for (id, army) in armies {
             if id == HOST_ID {
                 continue;
             }
             let i = peers.iter().position(|(p, _)| *p == id).ok_or_else(|| format!("peer {id} has no connection"))?;
             streams.push((army, peers.swap_remove(i).1.into_peer_stream()));
+            if let Some((_, slot)) = progress.iter().find(|(p, _)| *p == id) {
+                army_progress.push((army, slot.clone()));
+            }
         }
-        let mut host = LockstepHost::from_lobby_streams(streams, &hs, &self.mods)?;
+        let mut host = LockstepHost::from_lobby_streams(streams, &hs, &self.mods, &army_progress)?;
         host.set_rejoin_sources(self.sources);
         Ok((hs, host))
     }
@@ -3004,7 +3022,7 @@ mod tests {
             }
         };
         assert!(a.poll().is_live() && b.poll().is_live());
-        let (hs_host, mut t_host) = launch.into_transport(&starts(4)).unwrap();
+        let (hs_host, mut t_host) = launch.into_transport(&starts(4), &[]).unwrap();
         let mut got = Vec::new();
         for c in [&mut a, &mut b] {
             let t0 = Instant::now();
@@ -3146,7 +3164,7 @@ mod tests {
         let map = crate::mission::test_map_context("TEST_MAP");
         let hs =
             crate::net::coop_handshake(&source, &crate::skirmish::tests::test_catalog(), &map, 4242, 6000).unwrap();
-        let (hs_host, mut t_host) = launch.into_coop_transport(hs).unwrap();
+        let (hs_host, mut t_host) = launch.into_coop_transport(hs, &[]).unwrap();
         let (hs_p, mut t_p) = loop {
             assert!(Instant::now() < deadline);
             match partner.poll() {
@@ -3208,7 +3226,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        let (hs, _t) = launch.into_transport(&starts(2)).unwrap();
+        let (hs, _t) = launch.into_transport(&starts(2), &[]).unwrap();
         let cli_hs = cli.join().unwrap().unwrap();
         assert_eq!(cli_hs.assigned_army, 1);
         assert_eq!(cli_hs.setups, hs.setups);
@@ -3254,7 +3272,7 @@ mod tests {
             }
         };
         assert!(a.poll().is_live() && b.poll().is_live());
-        let (hs_host, mut t_host) = launch.into_transport(&starts(4)).unwrap();
+        let (hs_host, mut t_host) = launch.into_transport(&starts(4), &[]).unwrap();
         let mut got = Vec::new();
         for c in [&mut a, &mut b] {
             let t0 = Instant::now();
@@ -3310,7 +3328,7 @@ mod tests {
                 _ => std::thread::sleep(Duration::from_millis(5)),
             }
         };
-        let (_hs_host, mut t_host) = launch.into_transport(&starts(2)).unwrap();
+        let (_hs_host, mut t_host) = launch.into_transport(&starts(2), &[]).unwrap();
         let mut t_client = loop {
             assert!(t0.elapsed() < Duration::from_secs(30));
             match a.poll() {
@@ -3354,7 +3372,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        let (hs, _t) = launch.into_transport(&starts(2)).unwrap();
+        let (hs, _t) = launch.into_transport(&starts(2), &[]).unwrap();
         let cli_hs = cli.join().unwrap().unwrap();
         assert_eq!(cli_hs.assigned_army, 1);
         assert_eq!(cli_hs.setups, hs.setups);
@@ -3418,7 +3436,7 @@ mod tests {
                 ("ARMY_3".into(), (60 * SCALE, 190 * SCALE)),
                 ("ARMY_4".into(), (190 * SCALE, 60 * SCALE)),
             ];
-            let (hs_host, mut t_host) = launch.into_transport(&map_starts).unwrap();
+            let (hs_host, mut t_host) = launch.into_transport(&map_starts, &[]).unwrap();
             let mut clients = Vec::new();
             for c in [&mut a, &mut b] {
                 let t0 = Instant::now();
@@ -3731,7 +3749,7 @@ mod tests {
         let host_mods = launch.mods.clone();
         // Handshakes (with mod sync) are sent per peer, so the clients must read concurrently.
         let starts = six_starts();
-        let host_t = std::thread::spawn(move || launch.into_transport(&starts).unwrap());
+        let host_t = std::thread::spawn(move || launch.into_transport(&starts, &[]).unwrap());
         let mut peers = Vec::new();
         for c in clients.iter_mut() {
             let (hs, t) = wait_launch(c);
@@ -4017,10 +4035,23 @@ mod tests {
         };
         let host_files = crate::scenario::find_map(&host_game.0, "PACK_88").unwrap();
         let map_host = MapContext::load_files(&host_game.0, &host_files).unwrap();
-        let (hs_host, mut t_host) = launch.into_transport(&map_host.starts).unwrap();
+        // SEB-45: one host-side progress slot per peer id.
+        let host_slots: Vec<(u8, crate::map_pack::HostSyncProgress)> =
+            launch.state.peers.iter().map(|p| (p.id, Arc::new(Mutex::new(None)))).collect();
+        let id_of = |name: &str| launch.state.peers.iter().find(|p| p.name == name).unwrap().id;
+        let (pat_id, kim_id) = (id_of("Pat"), id_of("Kim"));
+        let (hs_host, mut t_host) = launch.into_transport(&map_host.starts, &host_slots).unwrap();
         assert_eq!((hs_host.map_id.as_str(), hs_host.map_hash), ("PACK_88", want.hash));
         let (hs_kim, t_kim) = wait_launch(&mut kim);
         let (hs_pat, t_pat) = wait_launch(&mut pat);
+        // SEB-45: the host reported Pat's map send (Kim needed nothing, so no slot write).
+        let slot_of = |id| host_slots.iter().find(|(a, _)| *a == id).unwrap().1.lock().unwrap().clone();
+        let pat_send = slot_of(pat_id).expect("Pat's send reported");
+        assert_eq!(pat_send.what, "map PACK_88");
+        assert_eq!(pat_send.finished, Some(Ok(())));
+        assert!(pat_send.done == pat_send.total && pat_send.total > 0, "{pat_send:?}");
+        assert!(pat_send.label("Pat").contains("MAP PACK_88 SENT TO PAT"), "{}", pat_send.label("Pat"));
+        assert_eq!(slot_of(kim_id), None);
 
         // Pat received the host's folder into the hash-keyed cache; Kim used her own copy.
         let pat_dir = hs_pat.map_dir.clone().unwrap();

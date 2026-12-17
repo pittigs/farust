@@ -188,6 +188,19 @@ impl MenuState {
     /// Phase 88: the lobby's map sync line (host: who receives the map at START; client:
     /// installed / downloads at START / live download progress).
     pub(super) fn map_sync_line(&self) -> String {
+        // SEB-45: while the launch worker serves peers, the room shows its per-peer progress.
+        if let Some(work) = &self.host_launch {
+            let mut lines = Vec::new();
+            for (name, slot) in &work.progress {
+                if let Some(t) = slot.lock().ok().and_then(|g| g.clone()) {
+                    lines.push(t.label(name));
+                }
+            }
+            if lines.is_empty() {
+                return "STARTING MATCH...".into();
+            }
+            return lines.join("   ");
+        }
         let (st, is_host, _) = match self.room() {
             Some(r) => r,
             None => return String::new(),
@@ -1129,6 +1142,38 @@ mod tests {
             assert!(h.bans.find("birch", 0, None).is_some());
         }
         st.close_mp_session();
+    }
+
+    /// SEB-45: while the host's launch worker serves peers, the room's sync line shows
+    /// its per-peer progress (and STARTING MATCH before the first chunk); leaving the
+    /// session abandons the launch.
+    #[test]
+    fn launching_room_shows_host_send_progress() {
+        use std::sync::{Arc, Mutex};
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        let pat: crate::map_pack::HostSyncProgress = Arc::new(Mutex::new(None));
+        let kim: crate::map_pack::HostSyncProgress = Arc::new(Mutex::new(None));
+        let (_tx, rx) = mpsc::channel();
+        st.host_launch = Some(HostLaunchWork {
+            progress: vec![("Pat".into(), pat.clone()), ("Kim".into(), kim.clone())],
+            rx,
+            coop_op: None,
+            bcast: HostBroadcast { rendezvous: String::new(), broadcast: false, min_delay: None },
+        });
+        assert_eq!(st.map_sync_line(), "STARTING MATCH...");
+        *pat.lock().unwrap() =
+            Some(crate::map_pack::HostTransfer { what: "map PACK_88".into(), done: 512, total: 1024, finished: None });
+        *kim.lock().unwrap() = Some(crate::map_pack::HostTransfer {
+            what: "map PACK_88".into(),
+            done: 1024,
+            total: 1024,
+            finished: Some(Ok(())),
+        });
+        let line = st.map_sync_line();
+        assert!(line.contains("SENDING MAP PACK_88 TO PAT: 50%"), "{line}");
+        assert!(line.contains("MAP PACK_88 SENT TO KIM"), "{line}");
+        st.close_mp_session();
+        assert!(st.host_launch.is_none(), "leaving abandons the launch");
     }
 
     /// Phase 88: the host offers a map only it has; a player can vote for it, and the room

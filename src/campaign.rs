@@ -864,6 +864,27 @@ impl CampaignFlow {
         })
     }
 
+    /// Whether an operation with this id is listed (built-in, custom or adopted).
+    pub fn has_op(&self, op_id: &str) -> bool {
+        self.ops.iter().any(|o| o.id.eq_ignore_ascii_case(op_id))
+    }
+
+    /// SEB-45: adopt a co-op operation the partner doesn't have locally (a custom mission):
+    /// the host's script arrived in the handshake, so the briefing / debrief / progress
+    /// shell works for it. The entry is transient (the list rebuilds from disk on the next
+    /// launch) and marked so the UI shows where it came from. Returns the operation id
+    /// (`mission.map`, like [`Operation::from_source`]).
+    pub fn adopt_remote_op(&mut self, source: &str) -> Result<String, String> {
+        let mut op = Operation::from_source(source)?;
+        if self.has_op(&op.id) {
+            return Ok(op.id);
+        }
+        op.custom = Some("co-op host".to_string());
+        let id = op.id.clone();
+        self.ops.push(op);
+        Ok(id)
+    }
+
     /// Phase 70: a co-op match of `op_id` started (host or partner): select it — a partner
     /// may play an operation still locked for them — and enter the playing stage so the
     /// match end records progress and opens the debrief.
@@ -953,6 +974,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("farust-campaign-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("campaign").join("progress.ini")
+    }
+
+    /// SEB-45: a partner without the host's custom mission adopts the script that
+    /// arrived in the handshake: the operation appears (marked), `begin_coop` works, and
+    /// the win records progress and opens the debrief.
+    #[test]
+    fn partner_adopts_the_hosts_custom_mission_from_the_handshake() {
+        let mut partner = CampaignFlow::new(vec![op("OP_A", "Alpha")], None);
+        let source = "mission \"Desert Raid\"\nmap RAID_01\narmy 0 faction uef human\narmy 1 faction aeon ai none\n\
+             objective win primary \"Win\"\nbriefing \"[HQ]: Go.\" voice X01_HQ\n";
+        assert!(!partner.has_op("RAID_01"));
+        assert!(partner.begin_coop("RAID_01").is_err());
+        assert_eq!(partner.adopt_remote_op(source).unwrap(), "RAID_01");
+        assert!(partner.has_op("raid_01"));
+        assert_eq!(partner.ops.last().unwrap().custom.as_deref(), Some("co-op host"));
+        partner.begin_coop("RAID_01").unwrap();
+        let coop_win = MatchReport { players: 2, ..report(Outcome::Victory, MissionDifficulty::Normal, 500) };
+        let d = partner.finish(coop_win).unwrap();
+        assert!(d.first_completion);
+        assert_eq!((d.op_id.as_str(), d.op_title.as_str()), ("RAID_01", "Desert Raid"));
+        assert_eq!(partner.progress.op("RAID_01").coop_victories, 1);
+        // Adopting again is a no-op returning the id; garbage is refused.
+        assert_eq!(partner.adopt_remote_op(source).unwrap(), "RAID_01");
+        assert_eq!(partner.ops.len(), 2);
+        assert!(partner.adopt_remote_op("not a mission").is_err());
     }
 
     /// Phase 70: co-op completion counts for each player (host and partner files).

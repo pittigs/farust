@@ -203,6 +203,7 @@ impl MenuState {
                     );
                 }
             }
+            Action::CampaignScroll(d) => self.campaign_scroll_by(d),
             Action::CampaignBack => match self.screen {
                 ScreenId::Campaign => self.navigate(ScreenId::Main),
                 _ => self.navigate(ScreenId::Campaign),
@@ -240,6 +241,36 @@ impl MenuState {
             .collect()
     }
 
+    /// SEB-45: rows that fit a content rect of this height at the minimum pitch.
+    fn campaign_rows_visible(content_h: f32) -> usize {
+        (((content_h - 74.0 - 8.0) / 54.0).floor() as usize).max(1)
+    }
+
+    /// SEB-45: scrolls the operation list (loose clamp; [`Self::campaign_rows`] clamps
+    /// precisely against the drawn height, so an over-scrolled value never blanks the list).
+    pub(super) fn campaign_scroll_by(&mut self, d: i32) {
+        let max = self.visible_campaign_indices().len().saturating_sub(1);
+        self.campaign_scroll = (self.campaign_scroll as i64 + d as i64).clamp(0, max as i64) as usize;
+    }
+
+    /// SEB-45: furthest the operation list scrolls for this content height.
+    fn campaign_max_skip(&self, content_h: f32) -> usize {
+        self.visible_campaign_indices().len().saturating_sub(Self::campaign_rows_visible(content_h))
+    }
+
+    /// SEB-45: UP/DOWN buttons for the operation list (`None` when everything fits).
+    fn campaign_scroll_buttons(&self, c: Rect) -> Option<[(Rect, Action); 2]> {
+        let fits = Self::campaign_rows_visible(c.h);
+        if self.visible_campaign_indices().len() <= fits {
+            return None;
+        }
+        let lw = (c.w * 0.42).clamp(320.0, 520.0);
+        Some([
+            (Rect::new(c.x + lw - 140.0, c.y + 4.0, 64.0, 24.0), Action::CampaignScroll(-1)),
+            (Rect::new(c.x + lw - 72.0, c.y + 4.0, 64.0, 24.0), Action::CampaignScroll(1)),
+        ])
+    }
+
     fn campaign_rows(&self, c: Rect) -> Vec<(usize, Rect)> {
         let indices = self.visible_campaign_indices();
         // Phase 69/129: up to six operations per track — rows shrink cleanly before any is cut off.
@@ -247,8 +278,11 @@ impl MenuState {
         let top = c.y + 74.0;
         let pitch = ((c.bottom() - top - 8.0) / n).clamp(54.0, 70.0);
         let rw = (c.w * 0.42).clamp(320.0, 520.0) - 24.0;
+        // SEB-45: the list scrolls past the rows that fit (custom missions append below).
+        let skip = self.campaign_scroll.min(self.campaign_max_skip(c.h));
         indices
             .into_iter()
+            .skip(skip)
             .enumerate()
             .map(|(slot, op_idx)| (op_idx, Rect::new(c.x + 12.0, top + slot as f32 * pitch, rw, pitch - 6.0)))
             .take_while(|(_, r)| r.bottom() <= c.bottom() - 8.0)
@@ -265,6 +299,10 @@ impl MenuState {
         let mut out: Vec<(Rect, Action)> =
             self.campaign_track_tabs(f.content).into_iter().map(|(r, t)| (r, Action::CampaignTrack(t))).collect();
         out.extend(self.campaign_rows(f.content).into_iter().map(|(i, r)| (r, Action::CampaignSelect(i))));
+        // SEB-45: the operation list scrolls when custom missions push rows off the bottom.
+        if let Some(btns) = self.campaign_scroll_buttons(f.content) {
+            out.extend(btns);
+        }
         let d = self.campaign_detail(f.content);
         out.push((
             Rect::new(d.x + 140.0, d.y + 128.0, (d.w - 160.0).clamp(120.0, 260.0), 28.0),
@@ -309,6 +347,16 @@ impl MenuState {
         for (r, t) in self.campaign_track_tabs(cnt) {
             let st = WState { hover: c.is_hover(r), primary: t == self.campaign_track, ..Default::default() };
             c.button(r, &t.tab_label(), st);
+        }
+        if let Some(btns) = self.campaign_scroll_buttons(cnt) {
+            for (r, a) in btns {
+                let up = matches!(a, Action::CampaignScroll(d) if d < 0);
+                let at_end =
+                    if up { self.campaign_scroll == 0 } else { self.campaign_scroll >= self.campaign_max_skip(cnt.h) };
+                let st = WState { hover: c.is_hover(r), disabled: at_end, ..Default::default() };
+                let label = if up { crate::loc::tr("ui.up", "UP") } else { crate::loc::tr("ui.down", "DOWN") };
+                c.button(r, &label, st);
+            }
         }
         for (slot, (i, r)) in self.campaign_rows(cnt).into_iter().enumerate() {
             let op = &self.campaign.ops[i];

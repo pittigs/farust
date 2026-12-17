@@ -100,6 +100,7 @@ List stock, mod and user maps.
 
 ```text
 farust maps [GAME_DIR] [--limit N] [--check]      (stock + user maps, with source)
+farust maps --prune                               (prune the synced-map cache to its cap)
 ```
 
 ## `farust map-lint`

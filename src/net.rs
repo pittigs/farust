@@ -665,10 +665,14 @@ fn decode_mod_sync_ack(data: &[u8]) -> Result<Result<(), String>, String> {
 /// reads the peer's missing-mod request, streams each requested bundle in 512 KiB chunks,
 /// and waits for the peer's verified acknowledgement. Phase 88: a peer without the map gets
 /// the map folder of `hs.map_dir` the same way (chunk index [`MAP_CHUNK_INDEX`]).
+/// SEB-45: where one peer's START sync reports (`None` = the CLI path, silent).
+pub type HostSyncSlot<'a> = Option<&'a crate::map_pack::HostSyncProgress>;
+
 fn host_send_handshake_and_sync(
     stream: &mut PeerStream,
     hs: &Handshake,
     host_mods: &[crate::mods::Mod],
+    slot: HostSyncSlot<'_>,
 ) -> Result<(), String> {
     let mut client_hs = hs.clone();
     client_hs.mods = host_mods.iter().map(crate::mods::Mod::identity).collect();
@@ -684,7 +688,32 @@ fn host_send_handshake_and_sync(
     if missing.is_empty() && !want_map {
         return Ok(());
     }
+    let report = |slot: HostSyncSlot<'_>, what: &str, done: usize, total: usize| {
+        if let Some(s) = slot
+            && let Ok(mut g) = s.lock()
+        {
+            *g = Some(crate::map_pack::HostTransfer {
+                what: what.to_string(),
+                done: done as u64,
+                total: total as u64,
+                finished: None,
+            });
+        }
+    };
+    let finish = |slot: HostSyncSlot<'_>, what: &str, total: usize, r: Result<(), String>| {
+        if let Some(s) = slot
+            && let Ok(mut g) = s.lock()
+        {
+            *g = Some(crate::map_pack::HostTransfer {
+                what: what.to_string(),
+                done: total as u64,
+                total: total as u64,
+                finished: Some(r),
+            });
+        }
+    };
     let mut sent = vec![false; host_mods.len()];
+    let mut last = ("sync".to_string(), 0usize);
     for idx in missing {
         let i = idx as usize;
         if i >= host_mods.len() {
@@ -695,7 +724,9 @@ fn host_send_handshake_and_sync(
         }
         sent[i] = true;
         let bundle = crate::mods::encode_mod_bundle(&host_mods[i])?;
-        send_chunks(stream, idx, &bundle)?;
+        let what = format!("mod {}", host_mods[i].uid);
+        send_chunks(stream, idx, &bundle, &mut |done, total| report(slot, &what, done, total))?;
+        last = (what, bundle.len());
     }
     if want_map {
         let (Some(dir), Some(want)) = (hs.map_dir.as_deref(), hs.map_identity()) else {
@@ -706,12 +737,23 @@ fn host_send_handshake_and_sync(
         // something the peer will reject anyway.
         let check = crate::map_pack::decode_map_bundle(&bundle, &want).map_err(|e| format!("host map: {e}"))?;
         drop(check);
-        send_chunks(stream, MAP_CHUNK_INDEX, &bundle)?;
+        let what = format!("map {}", want.id);
+        send_chunks(stream, MAP_CHUNK_INDEX, &bundle, &mut |done, total| report(slot, &what, done, total))?;
+        last = (what, bundle.len());
     }
     let ack_raw = stream.read_frame().map_err(|e| format!("mod sync ack read failed: {e}"))?;
+    // The slot keeps the last bundle sent (usually the map, else the last mod).
+    let (what, total) = last;
     match decode_mod_sync_ack(&ack_raw)? {
-        Ok(()) => Ok(()),
-        Err(reason) => Err(format!("peer rejected mod sync: {reason}")),
+        Ok(()) => {
+            finish(slot, &what, total, Ok(()));
+            Ok(())
+        }
+        Err(reason) => {
+            let e = format!("peer rejected mod sync: {reason}");
+            finish(slot, &what, total, Err(e.clone()));
+            Err(e)
+        }
     }
 }
 
@@ -724,7 +766,7 @@ fn host_handshake_or_turn_away(
     host_mods: &[crate::mods::Mod],
     peer: SocketAddr,
 ) -> Result<bool, String> {
-    match host_send_handshake_and_sync(stream, hs, host_mods) {
+    match host_send_handshake_and_sync(stream, hs, host_mods, None) {
         Ok(()) => Ok(true),
         Err(e) => match peer_refusal(&e) {
             Some(reason) => {
@@ -737,13 +779,21 @@ fn host_handshake_or_turn_away(
     }
 }
 
-fn send_chunks(stream: &mut PeerStream, idx: u32, bundle: &[u8]) -> Result<(), String> {
+fn send_chunks(
+    stream: &mut PeerStream,
+    idx: u32,
+    bundle: &[u8],
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<(), String> {
     let total = u32::try_from(bundle.len()).map_err(|_| "bundle exceeds u32 length".to_string())?;
     let mut offset = 0usize;
+    // SEB-45: report before the first chunk too, so a small bundle still shows up.
+    progress(0, bundle.len());
     while offset < bundle.len() {
         let end = (offset + MOD_CHUNK_BYTES).min(bundle.len());
         stream.write_frame(&encode_mod_chunk(idx, total, offset as u32, &bundle[offset..end]))?;
         offset = end;
+        progress(offset, bundle.len());
     }
     Ok(())
 }
@@ -2492,43 +2542,74 @@ impl LockstepHost {
     /// (`assigned_army` filled in) and streams any missing host mods on the already-open stream.
     #[allow(dead_code)]
     pub fn from_lobby(peers: Vec<(ArmyId, TcpStream)>, hs: &Handshake) -> Result<Self, String> {
-        Self::from_lobby_with_mods(peers, hs, &crate::mods::active()?)
+        Self::from_lobby_with_mods(peers, hs, &crate::mods::active()?, &[])
     }
 
     /// Phase 85: [`Self::from_lobby`] with the match's mods given explicitly (the lobby's
     /// voted set); their identities replace `hs.mods` on the wire.
+    ///
+    /// SEB-45: every peer is served on its own thread (one map transfer for all peers, not
+    /// one after another; the bytes per connection are unchanged) and reports into its
+    /// `progress` slot when the caller passed one for its army. Failures of several peers
+    /// come back combined (`army 1: …; army 2: …`); a single failure reads as before.
     pub fn from_lobby_with_mods(
         peers: Vec<(ArmyId, TcpStream)>,
         hs: &Handshake,
         host_mods: &[crate::mods::Mod],
+        progress: &[(ArmyId, crate::map_pack::HostSyncProgress)],
     ) -> Result<Self, String> {
         for (_, s) in &peers {
             let _ = s.set_nodelay(true);
         }
         let peers = peers.into_iter().map(|(a, s)| (a, PeerStream::Tcp(s))).collect();
-        Self::from_lobby_streams(peers, hs, host_mods)
+        Self::from_lobby_streams(peers, hs, host_mods, progress)
     }
 
     /// SEB-15: [`Self::from_lobby_with_mods`] for lobbies whose pre-game handshake ran
     /// over UDP (or a mix): the already-open peer streams become the lockstep links.
+    ///
+    /// SEB-45: peers are served on one thread each (see [`Self::from_lobby_with_mods`]);
+    /// `progress` carries the army-keyed [`HostSyncProgress`](crate::map_pack::HostSyncProgress) slots.
     pub fn from_lobby_streams(
         peers: Vec<(ArmyId, PeerStream)>,
         hs: &Handshake,
         host_mods: &[crate::mods::Mod],
+        progress: &[(ArmyId, crate::map_pack::HostSyncProgress)],
     ) -> Result<Self, String> {
         let n = hs.player_count;
         if !(2..=8).contains(&n) || peers.len() + 1 != n {
             return Err(format!("lobby start with {} peers for {n} players", peers.len()));
         }
         let mut clients = Vec::with_capacity(peers.len());
-        for (army, stream) in peers {
-            let mut ps = stream;
-            ps.set_read_timeout(Some(NET_TIMEOUT));
-            ps.set_write_timeout(Some(NET_TIMEOUT));
-            let mut client_hs = hs.clone();
-            client_hs.assigned_army = army;
-            host_send_handshake_and_sync(&mut ps, &client_hs, host_mods).map_err(|e| format!("army {army}: {e}"))?;
-            clients.push((army, ps));
+        let mut errors: Vec<(ArmyId, String)> = Vec::new();
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(peers.len());
+            for (army, stream) in peers {
+                let slot = progress.iter().find(|(a, _)| *a == army).map(|(_, p)| p);
+                handles.push((
+                    army,
+                    s.spawn(move || {
+                        let mut ps = stream;
+                        ps.set_read_timeout(Some(NET_TIMEOUT));
+                        ps.set_write_timeout(Some(NET_TIMEOUT));
+                        let mut client_hs = hs.clone();
+                        client_hs.assigned_army = army;
+                        host_send_handshake_and_sync(&mut ps, &client_hs, host_mods, slot).map(|()| ps)
+                    }),
+                ));
+            }
+            for (army, h) in handles {
+                match h.join() {
+                    Ok(Ok(ps)) => clients.push((army, ps)),
+                    Ok(Err(e)) => errors.push((army, e)),
+                    Err(_) => errors.push((army, "serve thread panicked".to_string())),
+                }
+            }
+        });
+        if !errors.is_empty() {
+            errors.sort_by_key(|(a, _)| *a);
+            let msg = errors.iter().map(|(a, e)| format!("army {a}: {e}")).collect::<Vec<_>>().join("; ");
+            return Err(msg);
         }
         clients.sort_by_key(|(a, _)| *a);
         Ok(Self {
@@ -6092,7 +6173,7 @@ pub(crate) mod tests {
         let host_t = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut ps = PeerStream::Tcp(stream);
-            host_send_handshake_and_sync(&mut ps, &hs_host, &[])
+            host_send_handshake_and_sync(&mut ps, &hs_host, &[], None)
         });
         let _ = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg(&bad_game.0));
         let host_err = host_t.join().unwrap().unwrap_err();

@@ -342,6 +342,8 @@ pub fn install_synced_map(b: &MapBundle, cache_root: &Path) -> Result<PathBuf, S
         let _ = std::fs::remove_dir_all(&dest);
         return Err(format!("synced map '{}' failed verification after write (#{:016x})", b.id, d.hash));
     }
+    // SEB-45: the install succeeded; prune the cache back to its cap (best-effort).
+    prune_synced_maps(cache_root, MAX_SYNCED_CACHE_BYTES);
     Ok(dest)
 }
 
@@ -353,6 +355,104 @@ fn unique() -> u64 {
 // ---------------------------------------------------------------------------
 // Directories, lookup and sync configuration
 // ---------------------------------------------------------------------------
+
+/// SEB-45: the synced-map cache is pruned to this size after every install (and by
+/// `farust maps --prune`).
+pub const MAX_SYNCED_CACHE_BYTES: u64 = 512 << 20;
+
+/// Crash-leftover install temps older than this are swept by a prune (an active install
+/// writes for seconds; a day is safely beyond it).
+const STALE_TMP_MS: u64 = 24 * 3600 * 1000;
+
+/// File time in milliseconds (whole seconds would collapse the install order of maps
+/// synced moments apart).
+fn mtime_ms(m: &std::fs::Metadata) -> u64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+/// A crashed install's leftover: an install temp dir (`.<id>.tmp-*`) older than a day.
+/// `now` is injected so tests don't depend on the wall clock.
+fn tmp_is_stale(p: &Path, now_ms: u64) -> bool {
+    p.is_dir()
+        && p.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy();
+            n.starts_with('.') && n.contains(".tmp-")
+        })
+        && std::fs::metadata(p).is_ok_and(|m| now_ms.saturating_sub(mtime_ms(&m)) > STALE_TMP_MS)
+}
+
+/// SEB-45: prunes `root/<hash>/` slots, oldest install first, until the cache holds at most
+/// `max_bytes`. The newest slot is always kept (a fresh map is never pruned by its own
+/// install); stale install temps (`.<id>.tmp-*` older than a day: a crashed install's
+/// leftovers, never valid content) are swept regardless of the cap. Returns `(bytes
+/// removed, slots removed)`. Only whole slots under `root` go; root-level files and
+/// anything that fails to delete are left alone. Best-effort and infallible, so an install
+/// never fails because the prune did.
+pub fn prune_synced_maps(root: &Path, max_bytes: u64) -> (u64, usize) {
+    let mut removed = (0u64, 0usize);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(u64::MAX);
+    let Ok(slots) = std::fs::read_dir(root) else {
+        return removed;
+    };
+    let mut sizes: Vec<(u64, u64, PathBuf)> = Vec::new();
+    for e in slots.flatten() {
+        let slot = e.path();
+        if !slot.is_dir() {
+            continue;
+        }
+        // Sweep stale install temps inside the slot first, so their bytes don't count.
+        if let Ok(kids) = std::fs::read_dir(&slot) {
+            for k in kids.flatten() {
+                if tmp_is_stale(&k.path(), now) {
+                    let _ = std::fs::remove_dir_all(k.path());
+                }
+            }
+        }
+        let (mut bytes, mut newest) = (0u64, 0u64);
+        let mut stack = vec![slot.clone()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for f in rd.flatten() {
+                let fp = f.path();
+                if fp.is_dir() {
+                    stack.push(fp);
+                    continue;
+                }
+                if let Ok(m) = f.metadata() {
+                    bytes += m.len();
+                    newest = newest.max(mtime_ms(&m));
+                }
+            }
+        }
+        if let Ok(m) = std::fs::metadata(&slot) {
+            newest = newest.max(mtime_ms(&m));
+        }
+        sizes.push((newest, bytes, slot));
+    }
+    sizes.sort();
+    let mut total: u64 = sizes.iter().map(|(_, b, _)| *b).sum();
+    for (i, (_, bytes, slot)) in sizes.iter().enumerate() {
+        // Oldest first; the newest slot (last) is never removed.
+        if total <= max_bytes || i + 1 >= sizes.len() {
+            break;
+        }
+        if std::fs::remove_dir_all(slot).is_ok() {
+            total -= *bytes;
+            removed.0 += *bytes;
+            removed.1 += 1;
+        }
+    }
+    removed
+}
 
 /// Cache of maps downloaded from lobby hosts: `$FARUST_MAPS_CACHE_DIR`, else
 /// `<cache>/farust/synced-maps` (per-OS cache base; never the game install).
@@ -425,6 +525,42 @@ impl Transfer {
 
 /// Shared progress slot (the lobby client thread writes, the menu reads).
 pub type SyncProgress = Arc<Mutex<Option<Transfer>>>;
+
+/// SEB-45: one bundle the host streams to one peer at START (a missing mod or the map).
+/// The serving thread writes, the menu reads (see [`HostSyncProgress`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostTransfer {
+    /// What travels (`mod <uid>` or `map <id>`).
+    pub what: String,
+    pub done: u64,
+    pub total: u64,
+    /// Set when the peer acknowledged (verified on its side) or the transfer failed.
+    pub finished: Option<Result<(), String>>,
+}
+
+impl HostTransfer {
+    pub fn label(&self, peer: &str) -> String {
+        let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+        let who = peer.to_uppercase();
+        match &self.finished {
+            Some(Ok(())) => {
+                format!("{} SENT TO {} ({:.1} MIB, VERIFIED)", self.what.to_uppercase(), who, mb(self.total))
+            }
+            Some(Err(e)) => format!("{} TO {} FAILED: {e}", self.what.to_uppercase(), who),
+            None => format!(
+                "SENDING {} TO {}: {}% ({:.1}/{:.1} MIB)",
+                self.what.to_uppercase(),
+                who,
+                (self.done * 100).checked_div(self.total).unwrap_or(0),
+                mb(self.done),
+                mb(self.total)
+            ),
+        }
+    }
+}
+
+/// Shared host-side progress slot (one per peer at START).
+pub type HostSyncProgress = Arc<Mutex<Option<HostTransfer>>>;
 
 /// Where a client looks for the host's map and where it caches a download.
 #[derive(Debug, Clone)]
@@ -782,5 +918,53 @@ mod tests {
         let listed = crate::scenario::list_maps_in(&roots[0], &root.0, crate::scenario::MapSource::Mod, None).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "DESERT_01");
+    }
+
+    /// SEB-45: the prune evicts the oldest slots first, always keeps the newest (even over
+    /// the cap), leaves root-level files alone, and never sweeps a fresh install temp.
+    #[test]
+    fn prune_evicts_oldest_first_and_keeps_the_newest() {
+        let cache = TempDir::new("prune");
+        for (i, id) in ["MAP_A", "MAP_B", "MAP_C"].iter().enumerate() {
+            let d = cache.0.join(format!("000000000000000{i}")).join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("f.bin"), vec![i as u8; 100]).unwrap();
+            if *id == "MAP_B" {
+                // An install in flight inside MAP_B's slot (written before MAP_C exists).
+                let tmp = cache.0.join("0000000000000001").join(".MAP_B.tmp-999-0");
+                std::fs::create_dir_all(&tmp).unwrap();
+                std::fs::write(tmp.join("part"), vec![0u8; 50]).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::write(cache.0.join("note.txt"), b"root file").unwrap();
+        // 350 bytes live here (MAP_B counts its temp); the cap takes MAP_A only.
+        let (bytes, slots) = prune_synced_maps(&cache.0, 250);
+        assert_eq!((bytes, slots), (100, 1));
+        assert!(!cache.0.join("0000000000000000").exists());
+        assert!(cache.0.join("0000000000000002").join("MAP_C").is_dir());
+        assert!(cache.0.join("0000000000000001").join(".MAP_B.tmp-999-0").is_dir(), "fresh temp survives");
+        assert!(cache.0.join("note.txt").is_file());
+        // A cap below every slot still keeps the newest (MAP_B, with its temp, goes).
+        let (_, slots) = prune_synced_maps(&cache.0, 1);
+        assert_eq!(slots, 1);
+        assert!(!cache.0.join("0000000000000001").exists());
+        assert!(cache.0.join("0000000000000002").is_dir());
+        // Nothing to do on a missing root.
+        assert_eq!(prune_synced_maps(&cache.0.join("nope"), 1), (0, 0));
+    }
+
+    /// SEB-45: only `.tmp-` dirs older than a day count as stale (the clock is injected).
+    #[test]
+    fn stale_tmp_detection_needs_the_name_and_the_age() {
+        let d = TempDir::new("tmpname");
+        let t = d.0.join(".MAP.tmp-1-2");
+        std::fs::create_dir(&t).unwrap();
+        let m = mtime_ms(&std::fs::metadata(&t).unwrap());
+        assert!(!tmp_is_stale(&t, m), "fresh temp: an install in flight");
+        assert!(!tmp_is_stale(&t, m + STALE_TMP_MS), "exactly a day: not stale");
+        assert!(tmp_is_stale(&t, m + STALE_TMP_MS + 1));
+        assert!(!tmp_is_stale(&d.0.join("MAP"), m + 99 * STALE_TMP_MS), "plain map dir, however old");
+        assert!(!tmp_is_stale(&d.0.join(".MAP.tmp-9-9"), m + 99 * STALE_TMP_MS), "missing dir");
     }
 }
