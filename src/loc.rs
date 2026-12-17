@@ -1627,6 +1627,8 @@ const BUILTIN_DE: &[(&str, &str)] = &[
     ("order.toggle_shield.help", "Schaltet die Schilde der ausgewählten Einheiten ein oder aus."),
     ("order.toggle_repeat.title", "Wiederholen"),
     ("order.toggle_repeat.help", "Wiederholt die Bauwarteschlange der Fabrik endlos."),
+    ("order.toggle_refuel.title", "Auto-Auftanken umschalten"),
+    ("order.toggle_refuel.help", "Schaltet das automatische Auftanken der ausgewählten Flugzeuge ein oder aus."),
     ("order.pause.title", "Pause"),
     ("order.pause.help", "Pausiert oder setzt die Gefechtssimulation fort."),
     ("order.fog.title", "Kriegsnebel"),
