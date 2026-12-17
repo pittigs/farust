@@ -5389,7 +5389,13 @@ pub struct Skirmish {
     /// Phase 34: reclaimable map props still standing (key = index in the map's list).
     props: BTreeMap<u32, MapProp>,
     /// Phase 34: `.scmap` position bits of props reclaimed so far (render hides them).
+    /// SEB-10: weapon-destroyed props join the list too (their instances hide; the
+    /// render fells / burns the trees among them from `props_destroyed`).
     props_gone: Vec<(u32, u32)>,
+    /// SEB-10 (Phase 34 leftover): sim positions of props destroyed by weapons, in
+    /// destruction order (render fells / burns the trees there; the instances hide
+    /// via `props_gone` like reclaimed ones).
+    props_destroyed: Vec<(i64, i64)>,
     /// Phase 48: running mission script (triggers evaluated after every tick's cleanup).
     mission: Option<Box<crate::mission::MissionRuntime>>,
     /// Phase 67: mission playable area `(x0, z0, x1, z1)` (`None` = whole map; hashed when set).
@@ -5639,6 +5645,7 @@ impl Skirmish {
             terrain: Arc::new(HeightField::flat()),
             props: BTreeMap::new(),
             props_gone: Vec::new(),
+            props_destroyed: Vec::new(),
             mission: None,
             mode: None,
             map_script: None,
@@ -6530,15 +6537,22 @@ impl Skirmish {
     pub fn set_props(&mut self, props: Vec<MapProp>) {
         self.props = props.into_iter().enumerate().map(|(i, p)| (i as u32, p)).collect();
         self.props_gone.clear();
+        self.props_destroyed.clear();
     }
 
     pub fn props(&self) -> impl Iterator<Item = &MapProp> {
         self.props.values()
     }
 
-    /// Phase 34: `.scmap` position bits of every reclaimed prop, in reclaim order.
+    /// Phase 34: `.scmap` position bits of every reclaimed prop, in reclaim order
+    /// (SEB-10: weapon-destroyed props included, for hiding).
     pub fn props_gone(&self) -> &[(u32, u32)] {
         &self.props_gone
+    }
+
+    /// SEB-10: sim positions of every weapon-destroyed prop, in destruction order.
+    pub fn props_destroyed(&self) -> &[(i64, i64)] {
+        &self.props_destroyed
     }
 
     /// Phase 34: nearest standing prop to `p` within `max_dist` (ties by index).
@@ -14108,6 +14122,10 @@ impl Skirmish {
                                 Some(_) => {}
                                 None => {
                                     self.apply_shield_and_damage(tid, w.damage, army, Some(id), &shield_ids);
+                                    if w.damage > 0 {
+                                        // SEB-10: the beam impact churns its immediate spot.
+                                        self.destroy_props_in_radius(tp, w.splash_radius);
+                                    }
                                     if let Some((ticks, radius)) = stun {
                                         self.apply_stun(army, tp, radius, ticks);
                                     }
@@ -14749,13 +14767,21 @@ impl Skirmish {
                 self.projectiles.remove(&pid);
                 let shooter = self.units.contains_key(&p.shooter).then_some(p.shooter);
                 self.apply_shield_and_damage(uid, p.damage, p.army, shooter, shield_ids);
+                if p.damage > 0 {
+                    // SEB-10: the impact churns its immediate spot.
+                    let up = self.units.get(&uid).map_or((b.0, b.1), |u| (u.pos.x, u.pos.y));
+                    self.destroy_props_in_radius(up, p.splash_radius);
+                }
                 if p.stun_ticks > 0 {
                     let up = self.units.get(&uid).map_or((b.0, b.1), |u| (u.pos.x, u.pos.y));
                     self.apply_stun(p.army, up, p.stun_radius, p.stun_ticks);
                 }
             }
-            (_, Some(_)) => {
+            (_, Some((_, h))) => {
                 self.projectiles.remove(&pid);
+                if p.damage > 0 {
+                    self.destroy_props_in_radius((h.0, h.1), p.splash_radius);
+                }
             }
             _ if last => {
                 self.projectiles.remove(&pid);
@@ -14894,6 +14920,11 @@ impl Skirmish {
                     layer,
                 });
                 let r = p.splash_radius.max(SCALE);
+                // SEB-10: a damaging surface impact clears props (trees, rocks) in
+                // the blast; air-burst flak leaves the ground alone.
+                if (p.damage > 0 || p.outer.0 > 0) && !(p.target_air && !p.is_nuke) {
+                    self.destroy_props_in_radius(at, r.max(p.outer.1));
+                }
                 cand.clear();
                 self.spatial.for_each_in_radius(at.0, at.1, r.max(p.outer.1) + 4 * SCALE, |idx| {
                     cand.push(self.spatial_snap[idx as usize].id);
@@ -15053,6 +15084,24 @@ impl Skirmish {
         self.splash_damage_kind(army, p, radius, damage, attacker, friendly_fire, DamageKind::Normal, shield_ids);
     }
 
+    /// SEB-10 (Phase 34 leftover): a damaging surface blast clears the
+    /// reclaimable props (trees, rocks) within `radius` (floored at 1 m, like the
+    /// impact itself). FA props have no HP — a blast just clears them — and give
+    /// no resources when destroyed (only reclaim pays).
+    fn destroy_props_in_radius(&mut self, p: (i64, i64), radius: i64) {
+        if self.props.is_empty() {
+            return;
+        }
+        let lim = (radius.max(SCALE) as i128).pow(2);
+        let dead: Vec<u32> = self.props.iter().filter(|(_, pr)| dist_sq(p, pr.pos) <= lim).map(|(id, _)| *id).collect();
+        for id in dead {
+            if let Some(pr) = self.props.remove(&id) {
+                self.props_gone.push(pr.src_xz);
+                self.props_destroyed.push(pr.pos);
+            }
+        }
+    }
+
     /// [`Self::splash_damage`] with an FA damage type (armour scales it).
     #[allow(clippy::too_many_arguments)]
     fn splash_damage_kind(
@@ -15066,6 +15115,10 @@ impl Skirmish {
         kind: DamageKind,
         shield_ids: &[UnitId],
     ) {
+        // SEB-10: the blast clears props (trees, rocks) too.
+        if damage > 0 {
+            self.destroy_props_in_radius(p, radius);
+        }
         let hits: Vec<UnitId> = self
             .units
             .values()
@@ -18001,6 +18054,108 @@ pub(crate) mod tests {
             matches!(w.unit(arty).unwrap().orders.front(), Some(UnitOrder::AttackGround { .. })),
             "ground fire persists"
         );
+    }
+
+    /// SEB-10 (Phase 34 leftover): an artillery blast clears the props in its
+    /// radius and pays nothing for them (only reclaim pays).
+    #[test]
+    fn artillery_blast_clears_props_without_paying() {
+        let mut w = wall_world();
+        w.set_props(vec![
+            MapProp { pos: (120 * SCALE, 100 * SCALE), mass: 20 * SCALE, energy: 0, src_xz: (1, 1) },
+            MapProp { pos: (121 * SCALE, 100 * SCALE), mass: 20 * SCALE, energy: 0, src_xz: (2, 2) },
+            MapProp { pos: (125 * SCALE, 100 * SCALE), mass: 20 * SCALE, energy: 0, src_xz: (3, 3) },
+        ]);
+        let arty = w.spawn_unit(0, "RA", (100 * SCALE, 100 * SCALE)).unwrap();
+        w.armies[0].mass = 0;
+        w.issue(0, Command::AttackGround { units: vec![arty], x: 120 * SCALE, y: 100 * SCALE, queue: false });
+        w.run(60);
+        assert!(w.shots_fired() >= 1);
+        assert_eq!(w.props().count(), 1, "blast props gone, distant one stands");
+        assert!(w.prop_at((125 * SCALE, 100 * SCALE), PROP_SNAP).is_some());
+        assert_eq!(w.props_destroyed(), &[(120 * SCALE, 100 * SCALE), (121 * SCALE, 100 * SCALE)]);
+        assert_eq!(w.props_gone(), &[(1, 1), (2, 2)], "destroyed instances hide");
+        assert!(w.armies[0].mass < 20 * SCALE, "no payout for destruction");
+    }
+
+    /// SEB-10: a direct shell churns its immediate spot (1 m floor).
+    #[test]
+    fn direct_shell_churns_its_immediate_spot() {
+        let mut w = wall_world();
+        // The test tank is a beam unit; give it a shell so the direct-fire path runs.
+        let rt = w.catalog.types.get_mut("RT").unwrap();
+        rt.weapons[0].beam = false;
+        rt.weapons[0].muzzle_velocity = 14 * SCALE / TICK_HZ as i64;
+        w.set_props(vec![
+            MapProp { pos: (120 * SCALE, 100 * SCALE), mass: 4 * SCALE, energy: 0, src_xz: (1, 1) },
+            MapProp { pos: (123 * SCALE, 100 * SCALE), mass: 4 * SCALE, energy: 0, src_xz: (2, 2) },
+        ]);
+        let wall = w.spawn_unit(1, "RWALL", (120 * SCALE, 100 * SCALE)).unwrap();
+        let tank = w.spawn_unit(0, "RT", (108 * SCALE, 100 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![tank], target: wall, queue: false });
+        w.run(60);
+        assert!(w.shots_fired() >= 1);
+        assert_eq!(w.props().count(), 1);
+        assert!(w.prop_at((123 * SCALE, 100 * SCALE), PROP_SNAP).is_some());
+        assert_eq!(w.props_destroyed(), &[(120 * SCALE, 100 * SCALE)]);
+    }
+
+    /// SEB-10: a death blast clears props, but air-burst flak spares the ground.
+    #[test]
+    fn death_blast_clears_props_but_flak_spares_them() {
+        let mut w = wall_world();
+        w.set_props(vec![
+            MapProp { pos: (100 * SCALE, 101 * SCALE), mass: 4 * SCALE, energy: 0, src_xz: (1, 1) },
+            MapProp { pos: (150 * SCALE, 150 * SCALE), mass: 4 * SCALE, energy: 0, src_xz: (2, 2) },
+        ]);
+        let mut boom_t = ty("RBOOM", Role::Generator, 100, 0, 0, 0);
+        boom_t.ext.death_damage = 100 * SCALE;
+        boom_t.ext.death_radius = 6 * SCALE;
+        w.catalog.types.insert("RBOOM".into(), boom_t);
+        let boom = w.spawn_unit(0, "RBOOM", (100 * SCALE, 100 * SCALE)).unwrap();
+        w.units.get_mut(&boom).unwrap().hp = 0;
+        w.step();
+        assert_eq!(w.props().count(), 1, "death blast cleared its prop");
+        assert_eq!(w.props_destroyed(), &[(100 * SCALE, 101 * SCALE)]);
+        // An air-burst flak shell above the survivor leaves it standing.
+        w.spawn_projectile_full(
+            0,
+            Vec2 { x: 150 * SCALE, y: 150 * SCALE },
+            Vec2 { x: 150 * SCALE, y: 150 * SCALE },
+            SCALE,
+            50 * SCALE,
+            3 * SCALE,
+            false,
+            false,
+            false,
+            true,
+        );
+        w.run(10);
+        assert_eq!(w.props().count(), 1, "flak spares the ground");
+        assert!(w.prop_at((150 * SCALE, 150 * SCALE), PROP_SNAP).is_some());
+    }
+
+    /// SEB-10: prop destruction is deterministic (same hash twice, 1t == 4t).
+    #[test]
+    fn prop_destruction_is_deterministic_across_thread_counts() {
+        let run_with = |threads: usize| {
+            let mut w = test_world(99);
+            w.set_props(vec![
+                MapProp { pos: (120 * SCALE, 100 * SCALE), mass: 20 * SCALE, energy: 0, src_xz: (1, 1) },
+                MapProp { pos: (125 * SCALE, 100 * SCALE), mass: 20 * SCALE, energy: 0, src_xz: (2, 2) },
+            ]);
+            let arty = w.spawn_unit(0, "RA", (100 * SCALE, 100 * SCALE)).unwrap();
+            if threads > 1 {
+                w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+            }
+            w.issue(0, Command::AttackGround { units: vec![arty], x: 120 * SCALE, y: 100 * SCALE, queue: false });
+            w.run(60);
+            assert_eq!(w.props().count(), 1);
+            w.hash_hex()
+        };
+        let h1 = run_with(1);
+        assert_eq!(h1, run_with(1), "same hash twice");
+        assert_eq!(h1, run_with(4), "1 thread == 4 threads");
     }
 
     #[test]

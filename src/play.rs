@@ -3382,6 +3382,7 @@ pub(crate) fn upload_frame_resources(
     }
     {
         // Phase 153: trees knocked over / set on fire by what the world shows (render only).
+        // SEB-10: sim-destroyed props fell exactly (the echo still covers decorative trees).
         let _p = crate::profiler::scope("render.trees");
         let sites = resources.tree_sites();
         if !sites.is_empty() {
