@@ -1048,6 +1048,23 @@ impl PlaySession {
         self.speed = target;
     }
 
+    /// SEB-67: what a score-table REPORT chip does (same as the lobby REPORT
+    /// button): the score screen closes and the chat input becomes the report
+    /// form (`/report NAME`, category + note, Enter).
+    pub fn start_player_report(&mut self, army: crate::skirmish::ArmyId) {
+        let name = self.world.army(army).map(|a| a.name.clone()).unwrap_or_else(|| format!("ARMY {army}"));
+        self.menu = hud::MatchMenu::None;
+        self.chat.open(false);
+        if let Some(inp) = &mut self.chat.input {
+            inp.text = format!("/report {name} ");
+        }
+        let hint = crate::loc::tr(
+            "ui.lobby.report_hint",
+            "Report {name}: add a category (harassment, cheating, offensive-name, spam, griefing, other) and a note, then Enter. /block {name} hides their chat and stops their invites.",
+        );
+        self.chat.system(&hint.replace("{name}", &name));
+    }
+
     /// Sends queued chat lines: over the network when connected, else echoed locally.
     pub fn flush_local_chat(&mut self) {
         if self.net.is_some() {
@@ -4660,6 +4677,7 @@ impl PlayApp {
                     p.typed = Some(String::new());
                 }
             }
+            hud::MatchMenuAction::ReportArmy(army) => self.session.start_player_report(army),
             hud::MatchMenuAction::QuitToMenu => self.leave_match(event_loop, PlayExit::ToMenu),
             hud::MatchMenuAction::QuitGame => self.leave_match(event_loop, PlayExit::Quit),
         }
@@ -5398,6 +5416,9 @@ impl ApplicationHandler for PlayApp {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
+        // SEB-67: `/report` / `/block` typed on the post-game score screen (the
+        // lockstep pump is stopped, so nothing else drains them; no-op otherwise).
+        crate::net::drain_postgame_moderation(&mut self.session);
         // Phase 23: animated map pings keep redrawing until they expire.
         if !self.session.chat.pings.is_empty() {
             self.session.chat.prune_pings(now);
@@ -6673,6 +6694,21 @@ impl ApplicationHandler for PlayApp {
 
 #[cfg(test)]
 mod tests {
+
+    /// SEB-67: a REPORT chip closes the score screen and turns chat into the report form.
+    #[test]
+    fn start_player_report_prefills_chat_like_the_lobby_button() {
+        let w = crate::skirmish::tests::test_world(3);
+        let name = w.army(1).map(|a| a.name.clone()).unwrap();
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        sess.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
+        sess.start_player_report(1);
+        assert!(matches!(sess.menu, hud::MatchMenu::None));
+        let inp = sess.chat.input.as_ref().expect("chat input opens");
+        assert_eq!(inp.text, format!("/report {name} "));
+        assert!(!inp.allies);
+        assert!(sess.chat.lines.iter().any(|l| l.text.contains(&name)), "hint names the player");
+    }
 
     #[test]
     fn reclaimed_props_become_dead_records_and_come_back() {

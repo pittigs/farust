@@ -3376,6 +3376,40 @@ fn army_label(world: &Skirmish, army: ArmyId) -> String {
     world.army(army).map(|a| a.name.clone()).unwrap_or_else(|| format!("ARMY {army}"))
 }
 
+/// SEB-67: after the match ends the lockstep pump stops, so `/report` and `/block`
+/// typed on the score screen would sit in the chat outbox forever. Drain just those
+/// (local-only rendezvous calls, never sent to peers) plus any pending moderation
+/// notices. No-op while the sim runs (the pump owns the outbox there) and in solo
+/// matches. Ordinary chat still needs the pump, as before.
+pub fn drain_postgame_moderation(s: &mut PlaySession) {
+    if s.world.result().is_none() || s.net.is_none() {
+        return;
+    }
+    for notice in crate::moderation::take_notices() {
+        s.chat.system(&notice);
+    }
+    drain_moderation_commands(s, crate::rendezvous::ReportContext::PostGame);
+}
+
+/// Runs queued moderation chat commands locally, leaving ordinary chat queued.
+/// `pub(crate)` for tests; the pump (mid-match) and [`drain_postgame_moderation`]
+/// (post-game) own the two call sites.
+pub(crate) fn drain_moderation_commands(s: &mut PlaySession, context: crate::rendezvous::ReportContext) {
+    let mut rest = Vec::new();
+    for (allies, text) in std::mem::take(&mut s.chat.outbox) {
+        match crate::moderation::parse_chat_command(&text) {
+            Some(Ok(cmd)) => {
+                let me = army_label(&s.world, s.human_army);
+                let excerpt: Vec<String> = s.chat.lines.iter().map(|l| format!("{}: {}", l.name, l.text)).collect();
+                crate::moderation::run_chat_command_notice(cmd, me, context, excerpt, 0);
+            }
+            Some(Err(usage)) => s.chat.system(&usage),
+            None => rest.push((allies, text)),
+        }
+    }
+    s.chat.outbox = rest;
+}
+
 impl NetHandle {
     /// Primes the first `input_delay` turns and starts the worker.
     pub fn start(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>) -> Result<Self, String> {
@@ -4146,6 +4180,21 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// SEB-67: the post-game drain answers usage errors synchronously and leaves
+    /// ordinary chat queued for the pump.
+    #[test]
+    fn postgame_drain_runs_moderation_and_keeps_chat() {
+        let _ = crate::moderation::take_notices();
+        let w = crate::skirmish::tests::test_world(3);
+        let mut sess = crate::play::PlaySession::new(w, 0, false, 1);
+        sess.chat.outbox.push((false, "hello all".to_string()));
+        sess.chat.outbox.push((false, "/report".to_string()));
+        drain_moderation_commands(&mut sess, crate::rendezvous::ReportContext::PostGame);
+        assert_eq!(sess.chat.outbox, vec![(false, "hello all".to_string())]);
+        assert!(sess.chat.lines.iter().any(|l| l.text.contains("usage: /report")), "usage error shown");
+        let _ = crate::moderation::take_notices();
+    }
 
     /// Phase 95: a frame header announcing the maximum size reserves nothing up front.
     #[test]
