@@ -1083,6 +1083,8 @@ enum HudScenario {
     EcoRank,
     /// Phase 248: the owner's sign-off panel (a decision row of `farust signoff play`).
     Signoff,
+    /// SEB-50: the in-match options panel (live rows editable, the rest disabled).
+    Options,
     /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
     PadRadial,
     /// Phase 111: the gamepad controls overlay (opt-in).
@@ -1090,7 +1092,7 @@ enum HudScenario {
 }
 
 impl HudScenario {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -1111,6 +1113,7 @@ impl HudScenario {
         Self::AllyPopover,
         Self::EcoRank,
         Self::Signoff,
+        Self::Options,
     ];
 
     /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
@@ -1140,6 +1143,7 @@ impl HudScenario {
             Self::AllyPopover => "AllyPopover",
             Self::EcoRank => "EcoRank",
             Self::Signoff => "Signoff",
+            Self::Options => "Options",
         }
     }
 }
@@ -1282,6 +1286,10 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
         HudScenario::Pause => {
             s.paused = true;
             s.menu = MatchMenu::Pause;
+        }
+        HudScenario::Options => {
+            s.paused = true;
+            s.open_options();
         }
         HudScenario::Score => {
             if let Some((enemy_acu, pos)) = s.world.commander_of(1).map(|u| (u.id, (u.pos.x, u.pos.y))) {
@@ -2072,7 +2080,7 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "noto");
-        assert_eq!(rep1.states.len(), 40, "20 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 42, "21 scenarios x 2 themes: {:?}", rep1.states);
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Upgrades"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
@@ -2084,12 +2092,13 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Options"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShare"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/TeamShareObserver"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TeamShareBadge"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Signoff"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Signoff"));
-        assert_eq!(rep1.drawn, 40 * 2 * 4, "40 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.drawn, 42 * 2 * 4, "42 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);

@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::camera::OrbitCamera;
 use crate::clean_tokens as ct;
 use crate::command_card::{CardModel, CardSource, EnhRow, EnhState, OrderKind, QueueEntry};
+use crate::options_rows::{OptRow, OptTab, RowKind, in_match_enabled, in_match_marker, slider_at, slider_frac};
 use crate::play::{PlaySession, army_rgb};
 use crate::savegame::SaveEntry;
 use crate::sim::{SCALE, TICK_HZ};
@@ -713,6 +714,19 @@ pub enum MatchMenu {
     },
     /// Phase 195: team resource sharing panel (does not pause the match).
     TeamShare(crate::team_share_ui::SharePanel),
+    /// SEB-50: the Options screen in a match (live rows work, the rest is disabled).
+    /// Boxed: two settings copies dwarf the other variants.
+    Options(Box<MatchOptions>),
+}
+
+/// SEB-50: in-match options state: `draft` is published live on every edit, BACK
+/// restores `snapshot` unless saved (`dirty` tracks whether anything changed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchOptions {
+    pub tab: OptTab,
+    pub draft: crate::settings::Settings,
+    pub snapshot: crate::settings::Settings,
+    pub dirty: bool,
 }
 
 impl MatchMenu {
@@ -726,7 +740,7 @@ impl MatchMenu {
     }
 
     pub fn blocks_sim(&self) -> bool {
-        matches!(self, MatchMenu::Pause | MatchMenu::LoadList { .. })
+        matches!(self, MatchMenu::Pause | MatchMenu::LoadList { .. } | MatchMenu::Options(_))
     }
 }
 
@@ -768,6 +782,13 @@ pub enum MatchMenuAction {
     /// SEB-67: score-table REPORT chip for `army` (networked matches, other humans
     /// only): starts `/report NAME` in the chat input, like the lobby button.
     ReportArmy(crate::skirmish::ArmyId),
+    /// SEB-50: the in-match options screen.
+    OpenOptions,
+    OptionsTab(OptTab),
+    OptionsActivate(OptRow),
+    OptionsSlider(OptRow, u16),
+    OptionsSave,
+    OptionsBack,
     ContinueWatching,
     QuitToMenu,
     QuitGame,
@@ -805,6 +826,78 @@ pub struct MatchMenuLayout {
     pub graph: Option<[f32; 4]>,
     /// Phase 195: team-share cells (slider, value box, buttons) in panel order.
     pub share: Vec<crate::team_share_ui::ShareCellLayout>,
+    /// SEB-50: in-match option slider rows (label + track + value, drawn separately).
+    pub opt_sliders: Vec<OptSliderRow>,
+}
+
+/// SEB-50: one slider row of the in-match options panel: label on the left, click-to-set
+/// track in the middle, value readout on the right.
+#[derive(Debug, Clone)]
+pub struct OptSliderRow {
+    pub row: OptRow,
+    pub label: String,
+    pub value: String,
+    pub row_rect: [f32; 4],
+    pub track: [f32; 4],
+    pub value_x: f32,
+    pub frac: f32,
+    pub disabled: bool,
+}
+
+/// SEB-50: truncate a label to a char budget (the menu fits with font metrics; the HUD
+/// layout has none, so the budget keeps long labels inside the audit bounds).
+fn opt_trunc(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+    t.push('…');
+    t
+}
+
+/// SEB-50: value text of an in-match option row, same strings as the menu control.
+/// Buttons show their label only (they always open menu-only screens).
+fn opt_value_text(row: OptRow, d: &crate::settings::Settings, lang: &str, phys_w: u32, phys_h: u32) -> Option<String> {
+    match row.kind() {
+        RowKind::Toggle => {
+            let on = crate::options_rows::toggle_value(row, d);
+            let (k, fb) = if on { ("ui.on", "On") } else { ("ui.off", "Off") };
+            Some(crate::loc::tr_lang(lang, k, fb))
+        }
+        RowKind::Cycle => Some(crate::options_rows::cycle_text(row, d, lang, phys_w, phys_h)),
+        RowKind::Slider(..) => Some(crate::options_rows::slider_text(row, d)),
+        RowKind::Text(_) => {
+            let v = crate::options_rows::text_value(row, d).unwrap_or("");
+            Some(if v.is_empty() { crate::options_rows::text_placeholder(row, lang) } else { v.to_string() })
+        }
+        RowKind::Button => None,
+    }
+}
+
+/// SEB-50: row title: the catalogue label, truncated to the audit budget.
+fn opt_row_title(row: OptRow, lang: &str, max: usize) -> String {
+    let (k, fb) = row.label_key();
+    opt_trunc(&crate::loc::tr_lang(lang, k, fb), max)
+}
+
+/// SEB-50: the " [marker]" suffix (`""` when the row works in a match): the same
+/// menu-only / environment marker the menu tags non-live rows with.
+fn opt_marker_suffix(row: OptRow, lang: &str) -> String {
+    match in_match_marker(row, lang) {
+        Some(m) => format!(" [{m}]"),
+        None => String::new(),
+    }
+}
+
+/// SEB-50: full button label: "{title}: {value} [{marker}]" (buttons: "{title} [{marker}]").
+fn opt_row_label(row: OptRow, d: &crate::settings::Settings, lang: &str, phys_w: u32, phys_h: u32) -> String {
+    let mut label = opt_row_title(row, lang, 52);
+    if let Some(v) = opt_value_text(row, d, lang, phys_w, phys_h) {
+        label.push_str(": ");
+        label.push_str(&opt_trunc(&v, 30));
+    }
+    label.push_str(&opt_marker_suffix(row, lang));
+    label
 }
 
 impl MatchMenuLayout {
@@ -822,22 +915,23 @@ impl MatchMenuLayout {
         }
         let w = (width as f32 / scale).max(480.0);
         let h = (height as f32 / scale).max(360.0);
-        let mut out = Self::compute_logical(session, w, h)?;
+        let mut out = Self::compute_logical(session, w, h, (width, height))?;
         out.scale = scale;
         Some(out)
     }
 
-    fn compute_logical(session: &PlaySession, w: f32, h: f32) -> Option<Self> {
+    fn compute_logical(session: &PlaySession, w: f32, h: f32, phys: (u32, u32)) -> Option<Self> {
         match &session.menu {
             MatchMenu::None => None,
             MatchMenu::Pause => {
                 let pw = 340.0;
-                let ph = 326.0;
+                let ph = 346.0;
                 let px = (w - pw) * 0.5;
                 let py = (h - ph) * 0.5;
                 let bw = pw - 40.0;
-                let bh = 36.0;
-                let gap = 8.0;
+                // SEB-50: seven buttons fit the 360 px logical minimum.
+                let bh = 34.0;
+                let gap = 6.0;
                 let bx = px + 20.0;
                 let mut by = py + 52.0;
                 let is_net = session.net.is_some();
@@ -862,6 +956,7 @@ impl MatchMenuLayout {
                         false,
                         false,
                     ),
+                    (crate::loc::tr("hud.pause.options", "Options"), MatchMenuAction::OpenOptions, false, false),
                     (
                         crate::loc::tr("hud.pause.quit_menu", "Quit to main menu"),
                         MatchMenuAction::QuitToMenu,
@@ -882,6 +977,7 @@ impl MatchMenuLayout {
                     load_rows: Vec::new(),
                     graph: None,
                     share: Vec::new(),
+                    opt_sliders: Vec::new(),
                 })
             }
             MatchMenu::LoadList { entries, selected } => {
@@ -922,7 +1018,15 @@ impl MatchMenuLayout {
                         disabled: true,
                     });
                 }
-                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None, share: Vec::new() })
+                Some(Self {
+                    scale: 1.0,
+                    panel: [px, py, pw, ph],
+                    buttons,
+                    load_rows,
+                    graph: None,
+                    share: Vec::new(),
+                    opt_sliders: Vec::new(),
+                })
             }
             MatchMenu::Score { series } => {
                 // Phase 142 (H-08/H-30): during normal play the score is the
@@ -1017,8 +1121,12 @@ impl MatchMenuLayout {
                     load_rows: Vec::new(),
                     graph,
                     share: Vec::new(),
+                    opt_sliders: Vec::new(),
                 })
             }
+            // SEB-50: the menu options screen, in-match form: live rows editable, the
+            // rest shown disabled with the menu-only marker.
+            MatchMenu::Options(o) => Self::options_layout(o.tab, &o.draft, w, h, phys),
             MatchMenu::TeamShare(_) => {
                 // Phase 195: sliders, value boxes, quick / step buttons and CLOSE.
                 let view = crate::team_share_ui::ShareView::compute(&session.world, share_viewer(session));
@@ -1089,9 +1197,116 @@ impl MatchMenuLayout {
                     active: true,
                     disabled: false,
                 });
-                Some(Self { scale: 1.0, panel, buttons, load_rows: Vec::new(), graph: None, share })
+                Some(Self {
+                    scale: 1.0,
+                    panel,
+                    buttons,
+                    load_rows: Vec::new(),
+                    graph: None,
+                    share,
+                    opt_sliders: Vec::new(),
+                })
             }
         }
+    }
+
+    /// SEB-50: in-match options panel: tab strip, one full-width row per setting of
+    /// the tab (sliders get a label + click-to-set track + readout), BACK left and
+    /// SAVE & APPLY right in the footer.
+    fn options_layout(
+        tab: OptTab,
+        draft: &crate::settings::Settings,
+        w: f32,
+        h: f32,
+        phys: (u32, u32),
+    ) -> Option<Self> {
+        // Same language priority as the menu options screen: thread override (tests),
+        // FARUST_LANG, then the draft (changed language previews live in the panel).
+        let lang = crate::loc::thread_language().unwrap_or_else(|| {
+            std::env::var("FARUST_LANG")
+                .ok()
+                .and_then(|v| crate::settings::validate_language(&v).ok())
+                .unwrap_or_else(|| draft.language.clone())
+        });
+        let rows = tab.rows();
+        let n = rows.len().max(1) as f32;
+        let pw = (w - 24.0).min(680.0);
+        let pitch = ((h - 32.0 - 146.0) / n).clamp(16.0, 28.0);
+        let rows_h = n * pitch;
+        let ph = rows_h + 146.0;
+        let px = (w - pw) * 0.5;
+        let py = ((h - ph) * 0.5).max(8.0);
+        let mut buttons = Vec::new();
+        let mut sliders = Vec::new();
+        // Tab strip.
+        let tabs_y = py + 48.0;
+        let bw = (pw - 36.0 - 6.0 * 6.0) / 7.0;
+        for (k, t) in OptTab::IN_MATCH.iter().enumerate() {
+            let (tk, tfb) = t.label_key();
+            buttons.push(MatchMenuButton {
+                rect: [px + 18.0 + k as f32 * (bw + 6.0), tabs_y, bw, 28.0],
+                label: opt_trunc(&crate::loc::tr_lang(&lang, tk, tfb), 14),
+                action: MatchMenuAction::OptionsTab(*t),
+                active: *t == tab,
+                disabled: false,
+            });
+        }
+        // Rows.
+        let rows_y = tabs_y + 38.0;
+        for (i, row) in rows.iter().enumerate() {
+            let ry = rows_y + i as f32 * pitch;
+            let rh = pitch - 4.0;
+            let rect = [px + 18.0, ry, pw - 36.0, rh];
+            let enabled = in_match_enabled(*row);
+            if matches!(row.kind(), RowKind::Slider(..)) {
+                let value = opt_value_text(*row, draft, &lang, phys.0, phys.1).unwrap_or_default();
+                let value_x = rect[0] + rect[2] - 100.0;
+                let track = [value_x - 200.0, ry + (rh - 10.0) * 0.5, 190.0, 10.0];
+                sliders.push(OptSliderRow {
+                    row: *row,
+                    label: format!("{}{}", opt_row_title(*row, &lang, 40), opt_marker_suffix(*row, &lang)),
+                    value: opt_trunc(&value, 12),
+                    row_rect: rect,
+                    track,
+                    value_x,
+                    frac: slider_frac(*row, draft),
+                    disabled: !enabled,
+                });
+            } else {
+                buttons.push(MatchMenuButton {
+                    rect,
+                    label: opt_row_label(*row, draft, &lang, phys.0, phys.1),
+                    action: MatchMenuAction::OptionsActivate(*row),
+                    active: false,
+                    disabled: !enabled,
+                });
+            }
+        }
+        // Footer: BACK left, SAVE & APPLY right.
+        let fy = rows_y + rows_h + 10.0;
+        buttons.push(MatchMenuButton {
+            rect: [px + 18.0, fy, 140.0, 32.0],
+            label: crate::loc::tr_lang(&lang, "ui.back", "BACK"),
+            action: MatchMenuAction::OptionsBack,
+            active: false,
+            disabled: false,
+        });
+        buttons.push(MatchMenuButton {
+            rect: [px + pw - 158.0, fy, 140.0, 32.0],
+            label: crate::loc::tr_lang(&lang, "ui.save_apply", "SAVE & APPLY"),
+            action: MatchMenuAction::OptionsSave,
+            active: true,
+            disabled: false,
+        });
+        Some(Self {
+            scale: 1.0,
+            panel: [px, py, pw, ph],
+            buttons,
+            load_rows: Vec::new(),
+            graph: None,
+            share: Vec::new(),
+            opt_sliders: sliders,
+        })
     }
 
     /// Hit test at physical window pixels.
@@ -1100,6 +1315,16 @@ impl MatchMenuLayout {
         for &(r, idx) in &self.load_rows {
             if rect_hit(r, px, py) {
                 return Some(MatchMenuAction::SelectLoad(idx));
+            }
+        }
+        for s in &self.opt_sliders {
+            // SEB-50: the track is thin; its hit box spans the row height.
+            let hit_box = [s.track[0], s.row_rect[1], s.track[2], s.row_rect[3]];
+            if !s.disabled
+                && rect_hit(hit_box, px, py)
+                && let Some(v) = slider_at(s.row, s.track[0], s.track[2], px)
+            {
+                return Some(MatchMenuAction::OptionsSlider(s.row, v));
             }
         }
         for (k, c) in self.share.iter().enumerate() {
@@ -3128,6 +3353,7 @@ fn build_hud_geometry_layers(
                 None => crate::loc::tr("hud.score.title", "Match statistics"),
             },
             MatchMenu::TeamShare(_) => crate::loc::tr("share.title", "Team resource sharing"),
+            MatchMenu::Options(_) => crate::loc::tr("ui.options", "OPTIONS"),
             MatchMenu::None => String::new(),
         };
         hud_audit_set_bounds(Some(Rect::new(px + 16.0, py, (pw - 32.0).max(4.0), 34.0)));
@@ -3383,6 +3609,59 @@ fn build_hud_geometry_layers(
                 ty,
                 1.45,
                 &b.label,
+                col,
+                w,
+                h,
+            );
+        }
+        // SEB-50: in-match option sliders: label left, click-to-set track, readout right.
+        for s in &ml.opt_sliders {
+            let r = s.row_rect;
+            let col = if s.disabled { ct::TEXT_FAINT } else { ct::TEXT };
+            let ty = r[1] + (r[3] - 7.5) * 0.5;
+            let label_w = (s.track[0] - r[0] - 20.0).max(4.0);
+            hud_audit_set_bounds(Some(Rect::new(r[0] + 10.0, r[1], label_w, r[3])));
+            if s.disabled {
+                hud_audit_set_disabled(true);
+            }
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                r[0] + 10.0,
+                ty,
+                1.45,
+                &s.label,
+                col,
+                w,
+                h,
+            );
+            let t = s.track;
+            let track_bg = if s.disabled { ct::with_alpha(ct::PANEL, 0.85) } else { ct::with_alpha(ct::RAISED, 0.95) };
+            let fill = if s.disabled { ct::TEXT_FAINT } else { ct::ACCENT };
+            push_rect(&mut fg_v, &mut fg_i, t[0], t[1], t[2], t[3], track_bg, w, h);
+            let brd = if s.disabled { ct::with_alpha(ct::ALLY, 0.9) } else { ct::with_alpha(ct::ALLY, 0.95) };
+            push_rect_outline(&mut fg_v, &mut fg_i, t[0], t[1], t[2], t[3], 1.0, brd, w, h);
+            let fw = (t[2] * s.frac.clamp(0.0, 1.0)).max(2.0);
+            push_rect(&mut fg_v, &mut fg_i, t[0], t[1], fw, t[3], fill, w, h);
+            let kx = (t[0] + fw - 3.0).clamp(t[0], t[0] + t[2] - 6.0);
+            push_rect(&mut fg_v, &mut fg_i, kx, t[1] - 2.0, 6.0, t[3] + 4.0, col, w, h);
+            hud_audit_set_bounds(Some(Rect::new(s.value_x, r[1], 96.0, r[3])));
+            if s.disabled {
+                hud_audit_set_disabled(true);
+            }
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                s.value_x,
+                ty,
+                1.45,
+                &s.value,
                 col,
                 w,
                 h,
@@ -5876,6 +6155,29 @@ pub fn minimap_tooltip() -> Vec<String> {
 }
 
 /// Phase 174: tooltip of a pause / load / score menu button.
+/// SEB-50: tooltip of an in-match option row, same "{label}: {hint}" shape as the menu
+/// (slider rows share it): live rows say they change on click, the rest say when (or
+/// where) they take effect.
+fn options_row_tooltip(row: OptRow) -> String {
+    let tr = crate::loc::tr;
+    let (lk, fb) = row.label_key();
+    let label = tr(lk, fb);
+    if let Some(var) = row.setting_key().and_then(crate::env_vars::overriding) {
+        return format!("{label}: {}: {var}", tr("ui.opt.env_override", "Set by"));
+    }
+    if in_match_enabled(row) {
+        return format!("{label}: {}", tr("tt.opt.click", "Click to change this setting"));
+    }
+    let why = match row.apply() {
+        crate::options_rows::Apply::NextMatch => {
+            tr("ui.opt.status_next_match", "applies from the next match - SAVE & APPLY keeps it")
+        }
+        crate::options_rows::Apply::OnSave => tr("ui.opt.status_on_save", "applies when you click SAVE & APPLY"),
+        crate::options_rows::Apply::Live => tr("tt.mm.opt_menu_only", "Change it in the main menu options"),
+    };
+    format!("{label}: {why}")
+}
+
 pub fn match_menu_tooltip(a: &MatchMenuAction) -> Vec<String> {
     use crate::keymap::Action as KA;
     let tr = crate::loc::tr;
@@ -5920,6 +6222,22 @@ pub fn match_menu_tooltip(a: &MatchMenuAction) -> Vec<String> {
         MatchMenuAction::ReportArmy(_) => (tr("tt.report", "Report this player"), None),
         MatchMenuAction::QuitToMenu => (tr("tt.mm.quit_menu", "Leave the match and return to the main menu"), None),
         MatchMenuAction::QuitGame => (tr("tt.mm.quit_game", "Leave the match and close the game"), None),
+        // SEB-50: in-match options; BACK drops unsaved changes, SAVE keeps them.
+        MatchMenuAction::OpenOptions => (tr("tt.mm.options", "Change settings without leaving the match"), None),
+        MatchMenuAction::OptionsBack => {
+            (tr("tt.mm.opt_back", "Back to the pause menu; unsaved changes are dropped"), None)
+        }
+        MatchMenuAction::OptionsSave => {
+            (tr("tt.mm.opt_save", "Keep these settings and return to the pause menu"), None)
+        }
+        // SEB-50: tabs echo their full label (long ones truncate); rows explain when.
+        MatchMenuAction::OptionsTab(t) => {
+            let (k, fb) = t.label_key();
+            (tr(k, fb), None)
+        }
+        MatchMenuAction::OptionsActivate(row) | MatchMenuAction::OptionsSlider(row, _) => {
+            (options_row_tooltip(*row), None)
+        }
     };
     let mut v = crate::loc::word_wrap(&text, 46);
     v.extend(key.and_then(key_line));
@@ -8205,5 +8523,210 @@ mod tests {
         let (a, b) = clip_segment([0.0, 50.0], [200.0, 50.0], r).unwrap();
         assert_eq!((a, b), ([10.0, 50.0], [110.0, 50.0]));
         assert!(clip_segment([0.0, 0.0], [5.0, 5.0], r).is_none());
+    }
+}
+
+#[cfg(test)]
+mod in_match_options_tests {
+    use super::*;
+    use crate::options_rows::{OptRow, OptTab};
+    use crate::skirmish::tests::test_world;
+
+    fn options_session(tab: OptTab) -> PlaySession {
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        sess.open_options();
+        if let MatchMenu::Options(o) = &mut sess.menu {
+            o.tab = tab;
+        }
+        sess
+    }
+
+    fn inside(panel: [f32; 4], r: [f32; 4]) -> bool {
+        r[0] >= panel[0] - 1.0
+            && r[1] >= panel[1] - 1.0
+            && r[0] + r[2] <= panel[0] + panel[2] + 1.0
+            && r[1] + r[3] <= panel[1] + panel[3] + 1.0
+    }
+
+    /// SEB-50: the pause panel grew an OPTIONS button (seven buttons, all on-panel).
+    #[test]
+    fn pause_panel_has_options_button() {
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        sess.menu = MatchMenu::Pause;
+        let ml = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        let open = ml.buttons.iter().find(|b| b.action == MatchMenuAction::OpenOptions);
+        assert!(open.is_some(), "OPTIONS button");
+        assert!(!open.unwrap().label.is_empty());
+        assert_eq!(ml.buttons.len(), 7);
+        for b in &ml.buttons {
+            assert!(inside(ml.panel, b.rect), "{:?}", b.rect);
+        }
+    }
+
+    /// SEB-50: every in-match tab lists each of its rows exactly once (slider rows as
+    /// track + readout, the rest as buttons), with tab strip and BACK / SAVE footer.
+    #[test]
+    fn options_panel_lists_every_tab_row_once() {
+        for tab in OptTab::IN_MATCH {
+            let sess = options_session(tab);
+            let ml = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+            let mut seen: Vec<OptRow> = ml
+                .buttons
+                .iter()
+                .filter_map(|b| match b.action {
+                    MatchMenuAction::OptionsActivate(r) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            seen.extend(ml.opt_sliders.iter().map(|s| s.row));
+            seen.sort_by_key(|r| *r as usize);
+            let mut expect = tab.rows().to_vec();
+            expect.sort_by_key(|r| *r as usize);
+            assert_eq!(seen, expect, "{tab:?}");
+            let tabs = ml.buttons.iter().filter(|b| matches!(b.action, MatchMenuAction::OptionsTab(_))).count();
+            assert_eq!(tabs, OptTab::IN_MATCH.len(), "{tab:?}");
+            assert!(ml.buttons.iter().any(|b| b.action == MatchMenuAction::OptionsBack), "{tab:?}");
+            assert!(ml.buttons.iter().any(|b| b.action == MatchMenuAction::OptionsSave), "{tab:?}");
+            for b in &ml.buttons {
+                assert!(inside(ml.panel, b.rect), "{tab:?} {b:?}");
+            }
+            for s in &ml.opt_sliders {
+                assert!(inside(ml.panel, s.row_rect), "{tab:?} {:?}", s.row);
+                assert!(inside(ml.panel, s.track), "{tab:?} {:?}", s.row);
+            }
+        }
+    }
+
+    /// SEB-50: disabled rows show their marker; live rows stay editable.
+    #[test]
+    fn options_disabled_rows_carry_markers() {
+        // Next-match toggle: disabled with a marker.
+        let sess = options_session(OptTab::Graphics);
+        let ml = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        let vsync = ml.buttons.iter().find(|b| b.action == MatchMenuAction::OptionsActivate(OptRow::Vsync)).unwrap();
+        assert!(vsync.disabled);
+        assert!(vsync.label.contains('['), "{}", vsync.label);
+        // Live slider: enabled, no marker.
+        let sess = options_session(OptTab::Audio);
+        let ml = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        let master = ml.opt_sliders.iter().find(|s| s.row == OptRow::Master).unwrap();
+        assert!(!master.disabled);
+        assert!(!master.label.contains('['), "{}", master.label);
+        assert!(!master.value.is_empty());
+        // Text row: disabled (menu-only) with a marker.
+        let sess = options_session(OptTab::Network);
+        let ml = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        let name =
+            ml.buttons.iter().find(|b| b.action == MatchMenuAction::OptionsActivate(OptRow::PlayerName)).unwrap();
+        assert!(name.disabled);
+        assert!(name.label.contains('['), "{}", name.label);
+        // Whole matrix: every disabled label carries its marker.
+        for tab in OptTab::IN_MATCH {
+            let sess = options_session(tab);
+            let ml = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+            for b in &ml.buttons {
+                if matches!(b.action, MatchMenuAction::OptionsActivate(_)) && b.disabled {
+                    assert!(b.label.contains('['), "{tab:?} {}", b.label);
+                }
+            }
+            for s in &ml.opt_sliders {
+                if s.disabled {
+                    assert!(s.label.contains('['), "{tab:?} {}", s.label);
+                }
+            }
+        }
+    }
+
+    /// SEB-50: clicking a slider track yields the value under the pointer.
+    #[test]
+    fn options_slider_hit_computes_value() {
+        let sess = options_session(OptTab::Audio);
+        let ml = MatchMenuLayout::compute_scaled(&sess, 1280, 800, 1.0).unwrap();
+        let s = ml.opt_sliders.iter().find(|s| s.row == OptRow::Master).unwrap();
+        assert!(!s.disabled);
+        let left = ml.hit(s.track[0] + 1.0, s.track[1] + 1.0);
+        let right = ml.hit(s.track[0] + s.track[2] - 1.0, s.track[1] + 1.0);
+        match (left, right) {
+            (Some(MatchMenuAction::OptionsSlider(r0, v0)), Some(MatchMenuAction::OptionsSlider(r1, v1))) => {
+                assert_eq!((r0, r1), (OptRow::Master, OptRow::Master));
+                assert!(v0 < v1, "{v0} < {v1}");
+                assert_eq!(v0, crate::options_rows::slider_at(r0, s.track[0], s.track[2], s.track[0] + 1.0).unwrap());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// SEB-50: only live rows change the draft; menu-only rows are refused.
+    #[test]
+    fn options_activate_flips_live_toggle_only() {
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        sess.open_options();
+        sess.options_activate(OptRow::PlayerName);
+        match &sess.menu {
+            MatchMenu::Options(o) => {
+                assert!(!o.dirty);
+                assert_eq!(&o.draft, &o.snapshot);
+            }
+            m => panic!("{m:?}"),
+        }
+        let before = match &sess.menu {
+            MatchMenu::Options(o) => crate::options_rows::toggle_value(OptRow::Subtitles, &o.draft),
+            m => panic!("{m:?}"),
+        };
+        sess.options_activate(OptRow::Subtitles);
+        match &sess.menu {
+            MatchMenu::Options(o) => {
+                assert!(o.dirty);
+                assert_eq!(crate::options_rows::toggle_value(OptRow::Subtitles, &o.draft), !before);
+            }
+            m => panic!("{m:?}"),
+        }
+        sess.options_set_slider(OptRow::Master, 33);
+        match &sess.menu {
+            MatchMenu::Options(o) => {
+                assert_eq!(crate::options_rows::slider_value(OptRow::Master, &o.draft), 33);
+            }
+            m => panic!("{m:?}"),
+        }
+    }
+
+    /// SEB-50: SAVE and BACK both return to the pause panel.
+    #[test]
+    fn options_save_and_cancel_return_to_pause() {
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        sess.open_options();
+        sess.options_activate(OptRow::Subtitles);
+        sess.options_cancel();
+        assert_eq!(sess.menu, MatchMenu::Pause);
+        sess.open_options();
+        sess.options_activate(OptRow::Subtitles);
+        sess.options_save();
+        assert_eq!(sess.menu, MatchMenu::Pause);
+        assert_eq!(sess.status_banner, crate::loc::tr("ui.toast.saved", "Settings saved and applied"));
+    }
+
+    /// SEB-50: the options panel pauses the sim; every option widget has a tooltip
+    /// (the audit probes each button): rows say when they take effect, tabs echo.
+    #[test]
+    fn options_blocks_sim_and_tooltips() {
+        let sess = options_session(OptTab::Graphics);
+        assert!(sess.menu.blocks_sim());
+        for act in [
+            MatchMenuAction::OpenOptions,
+            MatchMenuAction::OptionsTab(OptTab::Audio),
+            MatchMenuAction::OptionsActivate(OptRow::Master),
+            MatchMenuAction::OptionsActivate(OptRow::Vsync),
+            MatchMenuAction::OptionsActivate(OptRow::PlayerName),
+            MatchMenuAction::OptionsSlider(OptRow::Master, 50),
+            MatchMenuAction::OptionsSave,
+            MatchMenuAction::OptionsBack,
+        ] {
+            assert!(!match_menu_tooltip(&act).is_empty(), "{act:?}");
+        }
+        // Live rows invite a click, menu-only rows point at the main menu.
+        let live = match_menu_tooltip(&MatchMenuAction::OptionsActivate(OptRow::Master)).join(" ");
+        assert!(live.contains(&crate::loc::tr("tt.opt.click", "Click to change this setting")), "{live}");
+        let only = match_menu_tooltip(&MatchMenuAction::OptionsActivate(OptRow::PlayerName)).join(" ");
+        assert!(only.contains(&crate::loc::tr("tt.mm.opt_menu_only", "Change it in the main menu options")), "{only}");
     }
 }

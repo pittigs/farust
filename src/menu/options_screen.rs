@@ -2,8 +2,8 @@
 //! accessibility, interface) covering every player-relevant knob, including each
 //! player-relevant `FARUST_*` variable ([`crate::env_vars`]).
 //!
-//! Every row is an [`OptRow`]: its tab, the `settings.ini` key it edits, its widget kind and
-//! when a change takes effect ([`Apply`]). Changes go to the draft and are published at once
+//! Every row is an [`crate::options_rows::OptRow`]: its tab, the `settings.ini` key it edits, its widget kind and
+//! when a change takes effect ([`crate::options_rows::Apply`]). Changes go to the draft and are published at once
 //! as the active settings (live preview: UI scale, theme, language, colour-blind palette,
 //! volumes, camera speeds, ...); SAVE & APPLY writes the file and applies the window
 //! settings, leaving Options without saving restores the saved settings. Rows that cannot
@@ -11,564 +11,9 @@
 //! the [`crate::graphics_bench`] benchmark on a worker thread.
 
 use super::*;
-use crate::first_run::GraphicsPreset;
 use crate::graphics_bench::{BenchReport, BenchRun};
 
-/// Options tabs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OptTab {
-    #[default]
-    Graphics,
-    Audio,
-    Camera,
-    Controls,
-    Network,
-    Accessibility,
-    Interface,
-    /// Phase 169: build, install and setup facts (moved here from the main menu's side panel).
-    About,
-}
-
-impl OptTab {
-    pub const ALL: [OptTab; 8] = [
-        Self::Graphics,
-        Self::Audio,
-        Self::Camera,
-        Self::Controls,
-        Self::Network,
-        Self::Accessibility,
-        Self::Interface,
-        Self::About,
-    ];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Graphics => "graphics",
-            Self::Audio => "audio",
-            Self::Camera => "camera",
-            Self::Controls => "controls",
-            Self::Network => "network",
-            Self::Accessibility => "accessibility",
-            Self::Interface => "interface",
-            Self::About => "about",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.key().eq_ignore_ascii_case(s.trim()))
-    }
-
-    /// `(loc key, English fallback)` of the tab label.
-    pub fn label_key(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Graphics => ("ui.opt.tab_graphics", "GRAPHICS"),
-            Self::Audio => ("ui.opt.tab_audio", "AUDIO"),
-            Self::Camera => ("ui.opt.tab_camera", "CAMERA"),
-            Self::Controls => ("ui.opt.tab_controls", "CONTROLS"),
-            Self::Network => ("ui.opt.tab_network", "NETWORK"),
-            Self::Accessibility => ("ui.opt.tab_accessibility", "ACCESSIBILITY"),
-            Self::Interface => ("ui.opt.tab_interface", "INTERFACE"),
-            Self::About => ("ui.opt.tab_about", "ABOUT"),
-        }
-    }
-
-    pub fn rows(self) -> &'static [OptRow] {
-        use OptRow as R;
-        match self {
-            Self::Graphics => &[
-                R::Preset,
-                R::Detect,
-                R::Resolution,
-                R::Fullscreen,
-                R::Vsync,
-                R::Shadows,
-                R::Water,
-                R::Aa,
-                R::Bloom,
-                R::Gamma,
-                R::EffectDensity,
-                R::LodDetail,
-                R::RenderScale,
-                R::LowEnd,
-                R::BatteryCap,
-                R::PerfOverlay,
-            ],
-            Self::Audio => &[
-                R::Master,
-                R::Music,
-                R::Sfx,
-                R::Voice,
-                R::Ambient,
-                R::UiSound,
-                R::NotifAsk,
-                R::NotifGift,
-                R::NotifAttack,
-                R::NotifCommander,
-                R::NotifBuild,
-                R::NotifNetwork,
-            ],
-            Self::Camera => &[R::ScrollSpeed, R::ZoomSpeed, R::EdgeScroll],
-            Self::Controls => &[
-                R::KeyBindings,
-                R::CardHotkeys,
-                R::Gamepad,
-                R::PadDeadzone,
-                R::PadSpeed,
-                R::PadInvert,
-                R::FafSmartSelect,
-                R::FafAllQueues,
-                R::FafReclaimLabels,
-                R::FafAreaOrders,
-                R::FafCopyPaste,
-                R::FafOrderFeedback,
-            ],
-            Self::Network => &[
-                R::PlayerName,
-                R::LastHost,
-                R::Rendezvous,
-                R::ForceRelay,
-                R::SteamAppId,
-                R::ChatFilter,
-                R::Telemetry,
-                R::TelemetryUrl,
-                R::TelemetryShow,
-                R::TelemetryClear,
-                R::CrashReports,
-            ],
-            Self::Accessibility => {
-                &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap, R::ReducedMotion]
-            }
-            Self::Interface => &[
-                R::PanelSymbols,
-                R::BattlefieldSymbols,
-                R::UiTheme,
-                R::HudFinish,
-                R::UiFont,
-                R::MenuBackdrop,
-                R::Language,
-                R::DefaultFaction,
-                R::RecordReplays,
-                R::Hints,
-                R::ResetHints,
-                R::UpdateCheck,
-                R::PatchNotes,
-                R::MapsDir,
-                R::ModsDir,
-                R::ModManager,
-                R::SetupWizard,
-            ],
-            Self::About => &[],
-        }
-    }
-}
-
-/// Most rows on one tab (the row pitch is the same on every tab).
-pub const MAX_ROWS: usize = 17;
-
-/// One Options row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptRow {
-    Preset,
-    Detect,
-    Resolution,
-    Fullscreen,
-    Vsync,
-    Shadows,
-    Water,
-    Aa,
-    Bloom,
-    Gamma,
-    EffectDensity,
-    LodDetail,
-    /// Phase 94: internal 3D resolution / dynamic resolution, low-end mode, battery cap.
-    RenderScale,
-    LowEnd,
-    BatteryCap,
-    PerfOverlay,
-    Master,
-    Music,
-    Sfx,
-    Voice,
-    Ambient,
-    UiSound,
-    /// Phase 267: per-kind notification sounds.
-    NotifAsk,
-    NotifGift,
-    NotifAttack,
-    NotifCommander,
-    NotifBuild,
-    NotifNetwork,
-    ScrollSpeed,
-    ZoomSpeed,
-    EdgeScroll,
-    KeyBindings,
-    CardHotkeys,
-    /// Phase 173 FAF-era interaction toggles (default off = FA behaviour).
-    FafSmartSelect,
-    FafAllQueues,
-    FafReclaimLabels,
-    FafAreaOrders,
-    FafCopyPaste,
-    FafOrderFeedback,
-    Gamepad,
-    PadDeadzone,
-    PadSpeed,
-    PadInvert,
-    PlayerName,
-    LastHost,
-    Rendezvous,
-    ForceRelay,
-    /// Phase 86: Steam App ID of `steam` builds (480 / off / a custom id from the file).
-    SteamAppId,
-    /// Phase 110: opt-in chat word filter.
-    ChatFilter,
-    /// Phase 117: opt-in anonymous perf/crash telemetry, configurable endpoint, inspect & clear.
-    Telemetry,
-    TelemetryUrl,
-    TelemetryShow,
-    TelemetryClear,
-    Colorblind,
-    /// Phase 149: symbols in the panels / on the battlefield.
-    PanelSymbols,
-    BattlefieldSymbols,
-    /// Phase 140: team-coloured rim on units.
-    UnitOutline,
-    Subtitles,
-    UiScale,
-    MouseSwap,
-    /// Phase 169: no menu transitions / backdrop drift; the main-menu backdrop scene.
-    ReducedMotion,
-    MenuBackdrop,
-    UiTheme,
-    /// Phase 261: Modern HUD surface finish.
-    HudFinish,
-    /// Interface typeface (Noto Sans or the FA fonts).
-    UiFont,
-    Language,
-    DefaultFaction,
-    RecordReplays,
-    CrashReports,
-    /// Phase 96: opt-in update check and the patch-notes screen.
-    UpdateCheck,
-    /// Phase 174: contextual first-time hints on / off and "show them again".
-    Hints,
-    ResetHints,
-    PatchNotes,
-    MapsDir,
-    ModsDir,
-    ModManager,
-    SetupWizard,
-}
-
-/// Widget of a row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowKind {
-    Toggle,
-    Cycle,
-    /// `(min, max, step)` of the edited value.
-    Slider(u16, u16, u16),
-    Text(FocusField),
-    Button,
-}
-
-/// When a change takes effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Apply {
-    /// At once (menu and in-match code read the active settings).
-    Live,
-    /// When the next match starts (the match renderer / audio / input are built then).
-    NextMatch,
-    /// On SAVE & APPLY (window mode, folders rescanned).
-    OnSave,
-}
-
-impl OptRow {
-    /// The `settings.ini` key the row edits.
-    pub fn setting_key(self) -> Option<&'static str> {
-        use OptRow as R;
-        Some(match self {
-            R::Preset
-            | R::Detect
-            | R::KeyBindings
-            | R::SetupWizard
-            | R::PatchNotes
-            | R::TelemetryShow
-            | R::TelemetryClear => return None,
-            R::Resolution => "resolution",
-            R::Fullscreen => "fullscreen",
-            R::Vsync => "vsync",
-            R::Shadows => "shadow_quality",
-            R::Water => "water_quality",
-            R::Aa => "aa",
-            R::Bloom => "bloom",
-            R::Gamma => "gamma",
-            R::EffectDensity => "effect_density",
-            R::LodDetail => "lod_detail",
-            R::RenderScale => "render_scale",
-            R::LowEnd => "low_end",
-            R::BatteryCap => "battery_fps_cap",
-            R::PerfOverlay => "perf_overlay",
-            R::Master => "master_volume",
-            R::Music => "music_volume",
-            R::Sfx => "sfx_volume",
-            R::Voice => "voice_volume",
-            R::Ambient => "ambient_volume",
-            R::UiSound => "ui_volume",
-            R::NotifAsk => "notif_sound_ask",
-            R::NotifGift => "notif_sound_gift",
-            R::NotifAttack => "notif_sound_attack",
-            R::NotifCommander => "notif_sound_commander",
-            R::NotifBuild => "notif_sound_build",
-            R::NotifNetwork => "notif_sound_network",
-            R::ScrollSpeed => "scroll_speed",
-            R::ZoomSpeed => "zoom_speed",
-            R::EdgeScroll => "edge_scroll",
-            R::CardHotkeys => "card_hotkeys",
-            R::FafSmartSelect => "faf_smart_select",
-            R::FafAllQueues => "faf_all_queues_shift",
-            R::FafReclaimLabels => "faf_reclaim_labels",
-            R::FafAreaOrders => "faf_area_orders",
-            R::FafCopyPaste => "faf_copy_paste",
-            R::FafOrderFeedback => "faf_order_feedback",
-            R::Gamepad => "gamepad",
-            R::PadDeadzone => "pad_deadzone",
-            R::PadSpeed => "pad_speed",
-            R::PadInvert => "pad_invert_y",
-            R::PlayerName => "player_name",
-            R::LastHost => "last_host",
-            R::Rendezvous => "rendezvous_server",
-            R::ForceRelay => "force_relay",
-            R::SteamAppId => "steam_app_id",
-            R::ChatFilter => "chat_filter",
-            R::Telemetry => "telemetry",
-            R::TelemetryUrl => "telemetry_url",
-            R::Colorblind => "colorblind",
-            R::UnitOutline => "unit_outline",
-            R::PanelSymbols => "panel_symbols",
-            R::BattlefieldSymbols => "battlefield_symbols",
-            R::Subtitles => "subtitles",
-            R::UiScale => "ui_scale",
-            R::MouseSwap => "mouse_swap",
-            R::ReducedMotion => "reduced_motion",
-            R::MenuBackdrop => "menu_backdrop",
-            R::UiTheme => "ui_theme",
-            R::HudFinish => "hud_finish",
-            R::UiFont => "ui_font",
-            R::Language => "language",
-            R::DefaultFaction => "default_faction",
-            R::RecordReplays => "record_replays",
-            R::CrashReports => "crash_reports",
-            R::UpdateCheck => "update_check",
-            R::Hints => "hints",
-            R::ResetHints => "hints_seen",
-            R::MapsDir => "maps_dir",
-            R::ModsDir => "mods_dir",
-            R::ModManager => "mods",
-        })
-    }
-
-    pub fn kind(self) -> RowKind {
-        use OptRow as R;
-        use settings::{CAMERA_SPEED_RANGE as CS, EFFECT_DENSITY_RANGE as ED, LOD_DETAIL_RANGE as LD};
-        match self {
-            R::Fullscreen
-            | R::Vsync
-            | R::Bloom
-            | R::LowEnd
-            | R::PerfOverlay
-            | R::EdgeScroll
-            | R::CardHotkeys
-            | R::FafSmartSelect
-            | R::FafAllQueues
-            | R::FafReclaimLabels
-            | R::FafAreaOrders
-            | R::FafCopyPaste
-            | R::FafOrderFeedback
-            | R::Gamepad
-            | R::PadInvert
-            | R::ForceRelay
-            | R::ChatFilter
-            | R::Telemetry
-            | R::Colorblind
-            | R::UnitOutline
-            | R::PanelSymbols
-            | R::BattlefieldSymbols
-            | R::Subtitles
-            | R::MouseSwap
-            | R::ReducedMotion
-            | R::RecordReplays
-            | R::CrashReports
-            | R::Hints
-            | R::NotifAsk
-            | R::NotifGift
-            | R::NotifAttack
-            | R::NotifCommander
-            | R::NotifBuild
-            | R::NotifNetwork
-            | R::UpdateCheck => RowKind::Toggle,
-            R::Preset
-            | R::Resolution
-            | R::Shadows
-            | R::Water
-            | R::Aa
-            | R::RenderScale
-            | R::BatteryCap
-            | R::SteamAppId
-            | R::UiScale
-            | R::UiTheme
-            | R::HudFinish
-            | R::UiFont
-            | R::MenuBackdrop
-            | R::Language
-            | R::DefaultFaction => RowKind::Cycle,
-            R::Gamma => RowKind::Slider(settings::GAMMA_MIN_X100, settings::GAMMA_MAX_X100, 1),
-            R::EffectDensity => RowKind::Slider(ED.0, ED.1, 5),
-            R::LodDetail => RowKind::Slider(LD.0, LD.1, 5),
-            R::Master | R::Music | R::Sfx | R::Voice | R::Ambient | R::UiSound => RowKind::Slider(0, 100, 1),
-            R::ScrollSpeed | R::ZoomSpeed => RowKind::Slider(CS.0, CS.1, 5),
-            R::PadDeadzone => RowKind::Slider(0, u16::from(settings::PAD_DEADZONE_MAX), 1),
-            R::PadSpeed => RowKind::Slider(settings::PAD_SPEED_MIN, settings::PAD_SPEED_MAX, 5),
-            R::PlayerName => RowKind::Text(FocusField::OptPlayerName),
-            R::LastHost => RowKind::Text(FocusField::OptLastHost),
-            R::Rendezvous => RowKind::Text(FocusField::OptRendezvous),
-            R::TelemetryUrl => RowKind::Text(FocusField::OptTelemetryUrl),
-            R::MapsDir => RowKind::Text(FocusField::OptMapsDir),
-            R::ModsDir => RowKind::Text(FocusField::OptModsDir),
-            R::Detect
-            | R::KeyBindings
-            | R::ModManager
-            | R::SetupWizard
-            | R::PatchNotes
-            | R::ResetHints
-            | R::TelemetryShow
-            | R::TelemetryClear => RowKind::Button,
-        }
-    }
-
-    pub fn apply(self) -> Apply {
-        use OptRow as R;
-        match self {
-            R::Resolution
-            | R::Fullscreen
-            | R::Vsync
-            | R::MapsDir
-            | R::ModsDir
-            | R::UpdateCheck
-            | R::SteamAppId
-            | R::Telemetry
-            | R::TelemetryUrl => Apply::OnSave,
-            R::Preset
-            | R::Shadows
-            | R::Water
-            | R::Aa
-            | R::Bloom
-            | R::Gamma
-            | R::EffectDensity
-            | R::LodDetail
-            | R::RenderScale
-            | R::LowEnd
-            | R::PerfOverlay
-            | R::RecordReplays => Apply::NextMatch,
-            _ => Apply::Live,
-        }
-    }
-
-    /// `(loc key, English fallback)` of the row label.
-    pub fn label_key(self) -> (&'static str, &'static str) {
-        use OptRow as R;
-        match self {
-            R::Preset => ("ui.opt.preset", "Graphics Preset"),
-            R::Detect => ("ui.opt.detect", "Auto-Detect"),
-            R::Resolution => ("ui.resolution", "Resolution"),
-            R::Fullscreen => ("ui.fullscreen", "Fullscreen"),
-            R::Vsync => ("ui.vsync", "VSync"),
-            R::Shadows => ("ui.shadows", "Shadows"),
-            R::Water => ("ui.water", "Water"),
-            R::Aa => ("ui.aa", "Anti-Aliasing"),
-            R::Bloom => ("ui.bloom", "Bloom"),
-            R::Gamma => ("ui.gamma", "Gamma"),
-            R::EffectDensity => ("ui.opt.effect_density", "Effect Density"),
-            R::LodDetail => ("ui.opt.lod_detail", "Detail Distance"),
-            R::RenderScale => ("ui.opt.render_scale", "Render Scale"),
-            R::LowEnd => ("ui.opt.low_end", "Low-End Mode"),
-            R::BatteryCap => ("ui.opt.battery_cap", "Battery Frame Cap"),
-            R::PerfOverlay => ("ui.opt.perf_overlay", "Performance Overlay"),
-            R::Master => ("ui.master_volume", "Master Volume"),
-            R::Music => ("ui.music_volume", "Music Volume"),
-            R::Sfx => ("ui.sfx_volume", "SFX Volume"),
-            R::Voice => ("ui.opt.voice_volume", "Voice Volume"),
-            R::Ambient => ("ui.opt.ambient_volume", "Ambience Volume"),
-            R::UiSound => ("ui.opt.ui_volume", "Interface Volume"),
-            R::NotifAsk => ("notif.opt.ask", "Ask sound"),
-            R::NotifGift => ("notif.opt.gift", "Gift sound"),
-            R::NotifAttack => ("notif.opt.attack", "Attack sound"),
-            R::NotifCommander => ("notif.opt.commander", "Commander sound"),
-            R::NotifBuild => ("notif.opt.build", "Build done sound"),
-            R::NotifNetwork => ("notif.opt.network", "Network sound"),
-            R::ScrollSpeed => ("ui.opt.scroll_speed", "Scroll Speed"),
-            R::ZoomSpeed => ("ui.opt.zoom_speed", "Zoom Speed"),
-            R::EdgeScroll => ("ui.edge_scroll", "Edge Scroll"),
-            R::KeyBindings => ("ui.key_bindings", "Key Bindings"),
-            R::CardHotkeys => ("ui.card_hotkeys", "Card Grid Keys"),
-            R::FafSmartSelect => ("ui.opt.faf_smart", "FAF Smart Selection"),
-            R::FafAllQueues => ("ui.opt.faf_queues", "FAF All Queues on Shift"),
-            R::FafReclaimLabels => ("ui.opt.faf_reclaim", "FAF Reclaim Value Labels"),
-            R::FafAreaOrders => ("ui.opt.faf_area", "FAF Area Orders"),
-            R::FafCopyPaste => ("ui.opt.faf_copy", "FAF Queue Copy/Paste"),
-            R::FafOrderFeedback => ("ui.opt.faf_feedback", "FAF Order Sounds"),
-            R::Gamepad => ("ui.gamepad", "Gamepad"),
-            R::PadDeadzone => ("ui.pad_deadzone", "Stick Deadzone"),
-            R::PadSpeed => ("ui.pad_speed", "Gamepad Speed"),
-            R::PadInvert => ("ui.pad_invert", "Invert Stick Y"),
-            R::PlayerName => ("ui.player_name", "Player Name"),
-            R::LastHost => ("ui.default_host", "Default Host"),
-            R::Rendezvous => ("ui.opt.rendezvous", "Rendezvous Server"),
-            R::ForceRelay => ("ui.opt.force_relay", "Always Use Relay"),
-            R::SteamAppId => ("ui.opt.steam_app_id", "Steam App ID"),
-            R::ChatFilter => ("ui.opt.chat_filter", "Chat Word Filter"),
-            R::Telemetry => ("ui.opt.telemetry", "Anonymous Telemetry"),
-            R::TelemetryUrl => ("ui.opt.telemetry_url", "Telemetry Server"),
-            R::TelemetryShow => ("ui.opt.telemetry_payload", "Telemetry Payload"),
-            R::TelemetryClear => ("ui.opt.telemetry_queue", "Telemetry Queue"),
-            R::Colorblind => ("ui.colorblind", "Colour-blind Mode"),
-            R::UnitOutline => ("ui.opt.unit_outline", "Unit Outline"),
-            R::PanelSymbols => ("ui.opt.panel_symbols", "Symbols instead of unit pictures"),
-            R::BattlefieldSymbols => ("ui.opt.battlefield_symbols", "Unit symbols on the battlefield"),
-            R::Subtitles => ("ui.subtitles", "Subtitles"),
-            R::UiScale => ("ui.ui_scale", "UI Scale"),
-            R::MouseSwap => ("ui.mouse_swap", "Swap Mouse Buttons"),
-            R::ReducedMotion => ("ui.opt.reduced_motion", "Reduced Motion"),
-            R::MenuBackdrop => ("ui.opt.menu_backdrop", "Menu Backdrop"),
-            R::UiTheme => ("ui.ui_theme", "UI Theme"),
-            R::HudFinish => ("ui.hud_finish", "HUD Finish"),
-            R::UiFont => ("ui.ui_font", "Font"),
-            R::Language => ("ui.language", "Language"),
-            R::DefaultFaction => ("ui.default_faction", "Default Faction"),
-            R::RecordReplays => ("ui.opt.record_replays", "Record Replays"),
-            R::CrashReports => ("ui.opt.crash_reports", "Crash Reports"),
-            R::UpdateCheck => ("ui.opt.update_check", "Check for Updates"),
-            R::PatchNotes => ("ui.patch_notes", "Patch Notes"),
-            R::Hints => ("ui.opt.hints", "First-Time Hints"),
-            R::ResetHints => ("ui.opt.reset_hints", "Hints Already Shown"),
-            R::MapsDir => ("ui.opt.maps_dir", "Extra Maps Folder"),
-            R::ModsDir => ("ui.opt.mods_dir", "Mods Folder"),
-            R::ModManager => ("ui.opt.mod_manager", "Mods"),
-            R::SetupWizard => ("ui.fr.run_setup", "Setup Wizard"),
-        }
-    }
-
-    /// The tab holding the row.
-    #[cfg(test)]
-    pub fn tab(self) -> OptTab {
-        OptTab::ALL.into_iter().find(|t| t.rows().contains(&self)).unwrap_or_default()
-    }
-}
-
-/// Setting keys some Options row edits (the env-var inventory test checks against it).
-#[cfg(test)]
-pub fn rows_by_setting_key() -> Vec<&'static str> {
-    OptTab::ALL.iter().flat_map(|t| t.rows()).filter_map(|r| r.setting_key()).collect()
-}
+pub use crate::options_rows::{Apply, MAX_ROWS, OptRow, OptTab, RowKind, TextFieldId};
 
 /// Which screen started a benchmark run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,7 +118,7 @@ impl MenuState {
     /// The action a row's widget carries.
     fn opt_action(row: OptRow) -> Action {
         match row.kind() {
-            RowKind::Text(f) => Action::Focus(f),
+            RowKind::Text(id) => Action::Focus(Self::focus_of_text_field(id)),
             _ if row == OptRow::SetupWizard => Action::RunFirstRun,
             _ => Action::Opt(row),
         }
@@ -727,60 +172,54 @@ impl MenuState {
         out
     }
 
+    /// Text row behind a menu focus field, if any.
+    fn text_field_of_focus(f: FocusField) -> Option<TextFieldId> {
+        Some(match f {
+            FocusField::OptPlayerName => TextFieldId::PlayerName,
+            FocusField::OptLastHost => TextFieldId::LastHost,
+            FocusField::OptRendezvous => TextFieldId::Rendezvous,
+            FocusField::OptTelemetryUrl => TextFieldId::TelemetryUrl,
+            FocusField::OptMapsDir => TextFieldId::MapsDir,
+            FocusField::OptModsDir => TextFieldId::ModsDir,
+            _ => return None,
+        })
+    }
+
+    /// Menu focus field behind a text row.
+    fn focus_of_text_field(id: TextFieldId) -> FocusField {
+        match id {
+            TextFieldId::PlayerName => FocusField::OptPlayerName,
+            TextFieldId::LastHost => FocusField::OptLastHost,
+            TextFieldId::Rendezvous => FocusField::OptRendezvous,
+            TextFieldId::TelemetryUrl => FocusField::OptTelemetryUrl,
+            TextFieldId::MapsDir => FocusField::OptMapsDir,
+            TextFieldId::ModsDir => FocusField::OptModsDir,
+        }
+    }
+
     /// Row of an Options widget action.
     pub(super) fn row_of(act: Action) -> Option<OptRow> {
         match act {
             Action::Opt(r) => Some(r),
             Action::RunFirstRun => Some(OptRow::SetupWizard),
-            Action::Focus(f) => OptTab::ALL
-                .iter()
-                .flat_map(|t| t.rows())
-                .copied()
-                .find(|r| matches!(r.kind(), RowKind::Text(ff) if ff == f)),
+            Action::Focus(f) => Self::text_field_of_focus(f).and_then(|id| {
+                OptTab::ALL
+                    .iter()
+                    .flat_map(|t| t.rows())
+                    .copied()
+                    .find(|r| matches!(r.kind(), RowKind::Text(tid) if tid == id))
+            }),
             _ => None,
         }
     }
 
     /// Current value of a slider row.
     fn slider_value(&self, row: OptRow) -> u16 {
-        let d = &self.draft;
-        match row {
-            OptRow::Gamma => d.gamma_x100,
-            OptRow::EffectDensity => d.effect_density,
-            OptRow::LodDetail => d.lod_detail,
-            OptRow::Master => d.master_volume.into(),
-            OptRow::Music => d.music_volume.into(),
-            OptRow::Sfx => d.sfx_volume.into(),
-            OptRow::Voice => d.voice_volume.into(),
-            OptRow::Ambient => d.ambient_volume.into(),
-            OptRow::UiSound => d.ui_volume.into(),
-            OptRow::ScrollSpeed => d.scroll_speed,
-            OptRow::ZoomSpeed => d.zoom_speed,
-            OptRow::PadDeadzone => d.pad_deadzone.into(),
-            OptRow::PadSpeed => d.pad_speed,
-            _ => 0,
-        }
+        crate::options_rows::slider_value(row, &self.draft)
     }
 
     fn set_slider_value(&mut self, row: OptRow, v: u16) {
-        let d = &mut self.draft;
-        let pct = |v: u16| v.min(100) as u8;
-        match row {
-            OptRow::Gamma => d.gamma_x100 = v,
-            OptRow::EffectDensity => d.effect_density = v,
-            OptRow::LodDetail => d.lod_detail = v,
-            OptRow::Master => d.master_volume = pct(v),
-            OptRow::Music => d.music_volume = pct(v),
-            OptRow::Sfx => d.sfx_volume = pct(v),
-            OptRow::Voice => d.voice_volume = pct(v),
-            OptRow::Ambient => d.ambient_volume = pct(v),
-            OptRow::UiSound => d.ui_volume = pct(v),
-            OptRow::ScrollSpeed => d.scroll_speed = v,
-            OptRow::ZoomSpeed => d.zoom_speed = v,
-            OptRow::PadDeadzone => d.pad_deadzone = v.min(u16::from(settings::PAD_DEADZONE_MAX)) as u8,
-            OptRow::PadSpeed => d.pad_speed = v,
-            _ => {}
-        }
+        crate::options_rows::set_slider_value(row, &mut self.draft, v);
     }
 
     /// Phase 168: keyboard step on a focused slider row (`dir` -1 / +1, a twentieth of the
@@ -807,21 +246,12 @@ impl MenuState {
 
     /// Slider value at pointer `px` over the row widget `r` (snapped to the row's step).
     fn slider_at(row: OptRow, r: Rect, px: f32) -> Option<u16> {
-        let RowKind::Slider(lo, hi, step) = row.kind() else { return None };
-        let track_w = (r.w - 64.0).max(20.0);
-        let frac = ((px - r.x) / track_w).clamp(0.0, 1.0);
-        let raw = f32::from(lo) + frac * f32::from(hi - lo);
-        let snapped = ((raw / f32::from(step)).round() * f32::from(step)) as u16;
-        Some(snapped.clamp(lo, hi))
+        crate::options_rows::slider_at(row, r.x, (r.w - 64.0).max(20.0), px)
     }
 
     /// Text shown on a slider.
     fn slider_text(&self, row: OptRow) -> String {
-        let v = self.slider_value(row);
-        match row {
-            OptRow::Gamma => settings::format_gamma_x100(v),
-            _ => format!("{v}%"),
-        }
+        crate::options_rows::slider_text(row, &self.draft)
     }
 
     /// Click on an Options row.
@@ -849,27 +279,7 @@ impl MenuState {
 
     /// Toggles / cycles / presses a non-slider row. `Some(event)` = handled, no live publish.
     fn option_activate(&mut self, row: OptRow) -> Option<MenuEvent> {
-        let d = &mut self.draft;
         match row {
-            OptRow::Fullscreen => d.fullscreen = !d.fullscreen,
-            OptRow::Vsync => d.vsync = !d.vsync,
-            OptRow::Bloom => d.bloom = !d.bloom,
-            OptRow::PerfOverlay => d.perf_overlay = !d.perf_overlay,
-            OptRow::LowEnd => d.low_end = !d.low_end,
-            OptRow::RenderScale => d.render_scale = d.render_scale.next_preset(),
-            OptRow::BatteryCap => {
-                let caps = settings::BATTERY_CAPS;
-                let i = caps.iter().position(|c| *c == d.battery_fps_cap).map_or(0, |i| i + 1);
-                d.battery_fps_cap = caps[i % caps.len()];
-            }
-            OptRow::EdgeScroll => d.edge_scroll = !d.edge_scroll,
-            OptRow::CardHotkeys => d.card_hotkeys = !d.card_hotkeys,
-            OptRow::Gamepad => d.gamepad = !d.gamepad,
-            OptRow::PadInvert => d.pad_invert_y = !d.pad_invert_y,
-            OptRow::ForceRelay => d.force_relay = !d.force_relay,
-            OptRow::SteamAppId => d.steam_app_id = crate::steam_net::next_app_id_choice(d.steam_app_id),
-            OptRow::ChatFilter => d.chat_filter = !d.chat_filter,
-            OptRow::Telemetry => d.telemetry = !d.telemetry,
             OptRow::TelemetryShow => {
                 self.open_telemetry_payload_dialog();
                 return Some(MenuEvent::None);
@@ -878,71 +288,6 @@ impl MenuState {
                 self.clear_telemetry_queue_action();
                 return Some(MenuEvent::None);
             }
-            OptRow::Colorblind => d.colorblind = !d.colorblind,
-            OptRow::UnitOutline => d.unit_outline = !d.unit_outline,
-            OptRow::PanelSymbols => d.panel_symbols = !d.panel_symbols,
-            OptRow::BattlefieldSymbols => d.battlefield_symbols = !d.battlefield_symbols,
-            OptRow::Subtitles => d.subtitles = !d.subtitles,
-            OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
-            OptRow::ReducedMotion => d.reduced_motion = !d.reduced_motion,
-            OptRow::NotifAsk => d.notif_sound_ask = !d.notif_sound_ask,
-            OptRow::NotifGift => d.notif_sound_gift = !d.notif_sound_gift,
-            OptRow::NotifAttack => d.notif_sound_attack = !d.notif_sound_attack,
-            OptRow::NotifCommander => d.notif_sound_commander = !d.notif_sound_commander,
-            OptRow::NotifBuild => d.notif_sound_build = !d.notif_sound_build,
-            OptRow::NotifNetwork => d.notif_sound_network = !d.notif_sound_network,
-            OptRow::MenuBackdrop => {
-                let all = settings::MenuBackdrop::ALL;
-                let i = all.iter().position(|b| *b == d.menu_backdrop).unwrap_or(0);
-                d.menu_backdrop = all[(i + 1) % all.len()];
-            }
-            OptRow::RecordReplays => d.record_replays = !d.record_replays,
-            OptRow::CrashReports => d.crash_reports = !d.crash_reports,
-            OptRow::UpdateCheck => d.update_check = !d.update_check,
-            OptRow::Hints => d.hints = !d.hints,
-            OptRow::ResetHints => {
-                d.hints = true;
-                d.hints_seen.clear();
-            }
-            OptRow::Preset => {
-                let next = GraphicsPreset::matching(d).map_or(GraphicsPreset::Low, GraphicsPreset::next);
-                next.apply(d);
-            }
-            OptRow::Resolution => {
-                let i = RESOLUTIONS.iter().position(|r| *r == d.resolution).unwrap_or(0);
-                d.resolution = RESOLUTIONS[(i + 1) % RESOLUTIONS.len()];
-            }
-            OptRow::Shadows => {
-                let i = ShadowQuality::ALL.iter().position(|q| *q == d.shadow_quality).unwrap_or(0);
-                d.shadow_quality = ShadowQuality::ALL[(i + 1) % ShadowQuality::ALL.len()];
-            }
-            OptRow::Water => {
-                let i = WaterQuality::ALL.iter().position(|q| *q == d.water_quality).unwrap_or(0);
-                d.water_quality = WaterQuality::ALL[(i + 1) % WaterQuality::ALL.len()];
-            }
-            OptRow::Aa => {
-                let i = settings::AaMode::ALL.iter().position(|m| *m == d.aa).unwrap_or(0);
-                d.aa = settings::AaMode::ALL[(i + 1) % settings::AaMode::ALL.len()];
-            }
-            OptRow::UiScale => d.ui_scale = d.ui_scale.next_preset(),
-            OptRow::UiTheme => {
-                let i = UiTheme::ALL.iter().position(|t| *t == d.ui_theme).unwrap_or(0);
-                d.ui_theme = UiTheme::ALL[(i + 1) % UiTheme::ALL.len()];
-            }
-            OptRow::HudFinish => {
-                let i = settings::HudFinish::ALL.iter().position(|t| *t == d.hud_finish).unwrap_or(0);
-                d.hud_finish = settings::HudFinish::ALL[(i + 1) % settings::HudFinish::ALL.len()];
-            }
-            OptRow::UiFont => {
-                let i = settings::UiFont::ALL.iter().position(|t| *t == d.ui_font).unwrap_or(0);
-                d.ui_font = settings::UiFont::ALL[(i + 1) % settings::UiFont::ALL.len()];
-            }
-            OptRow::Language => {
-                let langs = crate::loc::available_languages();
-                let i = langs.iter().position(|(c, _)| c == &d.language).unwrap_or(0);
-                d.language = langs[(i + 1) % langs.len()].0.clone();
-            }
-            OptRow::DefaultFaction => d.default_faction = (d.default_faction + 1) % FACTIONS.len(),
             OptRow::Detect => {
                 self.start_bench(BenchFor::Options);
                 return Some(MenuEvent::None);
@@ -959,9 +304,9 @@ impl MenuState {
                 self.navigate(ScreenId::PatchNotes);
                 return Some(MenuEvent::None);
             }
-            _ => return Some(MenuEvent::None),
+            _ => {}
         }
-        None
+        if crate::options_rows::activate(row, &mut self.draft) { None } else { Some(MenuEvent::None) }
     }
 
     /// After a draft change: live preview and a status line saying when it takes effect.
@@ -1188,38 +533,7 @@ impl MenuState {
     fn draw_row(&self, c: &mut Canvas, row: OptRow, r: Rect, st: WState, lang: &str) {
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(lang, k, fb);
         let d = &self.draft;
-        let toggle = |row: OptRow| match row {
-            OptRow::Fullscreen => d.fullscreen,
-            OptRow::Vsync => d.vsync,
-            OptRow::Bloom => d.bloom,
-            OptRow::PerfOverlay => d.perf_overlay,
-            OptRow::LowEnd => d.low_end,
-            OptRow::EdgeScroll => d.edge_scroll,
-            OptRow::CardHotkeys => d.card_hotkeys,
-            OptRow::Gamepad => d.gamepad,
-            OptRow::PadInvert => d.pad_invert_y,
-            OptRow::ForceRelay => d.force_relay,
-            OptRow::ChatFilter => d.chat_filter,
-            OptRow::Telemetry => d.telemetry,
-            OptRow::Colorblind => d.colorblind,
-            OptRow::UnitOutline => d.unit_outline,
-            OptRow::PanelSymbols => d.panel_symbols,
-            OptRow::BattlefieldSymbols => d.battlefield_symbols,
-            OptRow::Subtitles => d.subtitles,
-            OptRow::MouseSwap => d.mouse_swap,
-            OptRow::ReducedMotion => d.reduced_motion,
-            OptRow::RecordReplays => d.record_replays,
-            OptRow::CrashReports => d.crash_reports,
-            OptRow::UpdateCheck => d.update_check,
-            OptRow::Hints => d.hints,
-            OptRow::NotifAsk => d.notif_sound_ask,
-            OptRow::NotifGift => d.notif_sound_gift,
-            OptRow::NotifAttack => d.notif_sound_attack,
-            OptRow::NotifCommander => d.notif_sound_commander,
-            OptRow::NotifBuild => d.notif_sound_build,
-            OptRow::NotifNetwork => d.notif_sound_network,
-            _ => false,
-        };
+        let toggle = |row: OptRow| crate::options_rows::toggle_value(row, d);
         match row.kind() {
             RowKind::Toggle => c.toggle(r, toggle(row), st),
             RowKind::Slider(lo, hi, _) => {
@@ -1229,74 +543,13 @@ impl MenuState {
                 c.slider_entry(r, frac.clamp(0.0, 1.0), &self.slider_text(row), entry, st);
             }
             RowKind::Cycle => {
-                let quality = |k: &str| match k {
-                    "off" => tr("ui.off", "OFF"),
-                    "low" => tr("ui.fr.preset_low", "LOW"),
-                    _ => tr("ui.fr.preset_high", "HIGH"),
-                };
-                let txt = match row {
-                    OptRow::Preset => match GraphicsPreset::matching(d) {
-                        Some(p) => p.label(lang),
-                        None => tr("ui.opt.custom", "CUSTOM"),
-                    },
-                    OptRow::Resolution => format!("{}x{}", d.resolution.0, d.resolution.1),
-                    OptRow::Shadows => quality(d.shadow_quality.key()),
-                    OptRow::Water => quality(d.water_quality.key()),
-                    OptRow::Aa => match d.aa {
-                        settings::AaMode::Off => tr("ui.off", "OFF"),
-                        a => a.label().to_string(),
-                    },
-                    OptRow::RenderScale => match d.render_scale {
-                        settings::RenderScale::Auto => tr("ui.opt.render_scale_auto", "AUTO (DYNAMIC)"),
-                        p => p.label(),
-                    },
-                    OptRow::BatteryCap => match d.battery_fps_cap {
-                        0 => tr("ui.off", "OFF"),
-                        c => format!("{c} FPS"),
-                    },
-                    OptRow::SteamAppId => match d.steam_app_id {
-                        0 => tr("ui.off", "OFF"),
-                        crate::steam_net::DEFAULT_APP_ID => {
-                            format!("480 ({})", tr("ui.opt.steam_test_app", "SPACEWAR TEST APP"))
-                        }
-                        id => id.to_string(),
-                    },
-                    OptRow::UiTheme => match d.ui_theme {
-                        settings::UiTheme::Modern => tr("ui.opt.theme_modern", "MODERN"),
-                        settings::UiTheme::Classic => tr("ui.opt.theme_classic", "CLASSIC"),
-                    },
-                    OptRow::HudFinish => match d.hud_finish {
-                        settings::HudFinish::Solid => tr("ui.opt.finish_solid", "SOLID"),
-                        settings::HudFinish::LiquidGlass => tr("ui.opt.finish_glass", "LIQUID GLASS"),
-                        settings::HudFinish::FrostedIce => tr("ui.opt.finish_frost", "FROSTED ICE"),
-                        settings::HudFinish::Clean => tr("ui.opt.finish_clean", "CLEAN"),
-                    },
-                    OptRow::UiFont => match d.ui_font {
-                        settings::UiFont::Noto => tr("ui.opt.font_noto", "Noto Sans"),
-                        settings::UiFont::Fa => tr("ui.opt.font_fa", "Fa fonts"),
-                    },
-                    OptRow::MenuBackdrop => super::shell::backdrop_label(d.menu_backdrop, lang),
-                    OptRow::Language => crate::loc::language_display_name(lang),
-                    OptRow::DefaultFaction => faction_label(d.default_faction),
-                    OptRow::UiScale => {
-                        // The scale `auto` picks for this window (physical size = logical × scale).
-                        let eff = settings::effective_ui_scale(
-                            d.ui_scale,
-                            (c.w * c.scale).round() as u32,
-                            (c.h * c.scale).round() as u32,
-                            settings::ui_dpi(),
-                        );
-                        match d.ui_scale {
-                            settings::UiScale::Auto | settings::UiScale::Handheld => {
-                                tr("ui.opt.scale_effective", "{s} ({p}%)")
-                                    .replace("{s}", &d.ui_scale.label())
-                                    .replace("{p}", &format!("{:.0}", eff * 100.0))
-                            }
-                            p => p.label(),
-                        }
-                    }
-                    _ => String::new(),
-                };
+                let txt = crate::options_rows::cycle_text(
+                    row,
+                    d,
+                    lang,
+                    (c.w * c.scale).round() as u32,
+                    (c.h * c.scale).round() as u32,
+                );
                 // Phase 170: more than three values open a dropdown.
                 if self.option_values(row).is_some() {
                     c.dropdown(r, &txt, self.dropdown_open(Action::Opt(row)), st);
@@ -1308,15 +561,10 @@ impl MenuState {
                     c.cycler(r, &txt, n, st);
                 }
             }
-            RowKind::Text(field) => {
-                let (text, placeholder) = match row {
-                    OptRow::PlayerName => (&d.player_name, "Commander".to_string()),
-                    OptRow::LastHost => (&d.last_host, "127.0.0.1:15000".to_string()),
-                    OptRow::Rendezvous => (&d.rendezvous_server, crate::rendezvous::DEFAULT_ADDR.to_string()),
-                    OptRow::TelemetryUrl => (&d.telemetry_url, tr("ui.opt.telemetry_url_hint", "(none - off)")),
-                    OptRow::MapsDir => (&d.maps_dir, tr("ui.opt.default_folder", "(default)")),
-                    _ => (&d.mods_dir, crate::mods::default_mods_dir().display().to_string()),
-                };
+            RowKind::Text(id) => {
+                let field = Self::focus_of_text_field(id);
+                let text = crate::options_rows::text_value(row, d).unwrap_or("");
+                let placeholder = crate::options_rows::text_placeholder(row, lang);
                 self.field(c, r, text, field, &placeholder, st);
             }
             RowKind::Button => {
@@ -1572,7 +820,7 @@ mod tests {
         }
         // Every settings key a player edits has a row (keys / pads have their own screen;
         // the folder of the game is picked by the setup wizard, `first_run_done` is internal).
-        let rows = rows_by_setting_key();
+        let rows = crate::options_rows::rows_by_setting_key();
         for k in crate::settings::KEYS {
             if [
                 "game_dir",

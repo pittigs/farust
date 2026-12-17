@@ -329,16 +329,6 @@ pub fn transition_alpha(elapsed_ms: u64, reduced_motion: bool) -> f32 {
     0.55 * (1.0 - t) * (1.0 - t)
 }
 
-/// Display name of a backdrop choice (Options → Interface).
-pub fn backdrop_label(b: settings::MenuBackdrop, lang: &str) -> String {
-    let (k, fb) = match b {
-        settings::MenuBackdrop::Horizon => ("ui.opt.backdrop_horizon", "HORIZON"),
-        settings::MenuBackdrop::Emblems => ("ui.opt.backdrop_emblems", "FACTION EMBLEMS"),
-        settings::MenuBackdrop::Battle => ("ui.opt.backdrop_battle", "BATTLE REPLAY"),
-    };
-    crate::loc::tr_lang(lang, k, fb)
-}
-
 /// Main-menu geometry (logical px).
 struct MainLayout {
     root: [Rect; 6],
