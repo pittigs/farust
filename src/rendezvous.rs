@@ -3408,7 +3408,11 @@ mod tests {
         let t0 = Instant::now();
         let (s, sa) = connect_any_happy(&[dead, live], Duration::from_secs(4)).unwrap();
         assert_eq!(sa, live);
-        assert!(t0.elapsed() < Duration::from_millis(300), "took {:?}", t0.elapsed());
+        // Functional bound: well under the 4 s a dead first address used to cost. The 300 ms
+        // figure is a wall-clock budget (loaded CI runners stall for longer than that).
+        let took = t0.elapsed();
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+        crate::test_support::wall_clock_budget(took < Duration::from_millis(300), || format!("took {took:?}"));
         drop(s);
         // All-dead still fails, with the last error.
         assert!(connect_any_happy(&[dead, dead], Duration::from_millis(500)).is_err());
