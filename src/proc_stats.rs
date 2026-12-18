@@ -188,7 +188,8 @@ mod tests {
             assert!(peak * 1024.0 >= rss as f64, "peak {peak} MiB < current {rss} KiB");
             let peak_kib = peak_rss_kib().expect("peak RSS KiB on a supported OS");
             assert!(peak_kib > 0 && peak_kib >= rss, "peak_kib={peak_kib} rss={rss}");
-            assert!((peak_kib as f64 / 1024.0 - peak).abs() < 1e-9);
+            // Two separate reads: the peak may grow between them, never shrink.
+            assert!(peak_kib as f64 / 1024.0 >= peak - 1e-9, "peak_kib={peak_kib} peak={peak}");
         } else {
             assert!(proc_status().is_none());
             assert_eq!(open_fds(), 0);

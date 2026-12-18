@@ -1465,7 +1465,11 @@ impl RendezvousServer {
         let mut last_err = String::new();
         let (listener, udp_sock, local_addr) = {
             let mut bound = None;
-            for _ in 0..5 {
+            // An ephemeral TCP port is not always free for UDP: Windows keeps excluded port
+            // ranges (os error 10013) that can span many consecutive ports, and the failed
+            // listeners are held until the loop ends so each try gets a new port.
+            let mut rejected = Vec::new();
+            for _ in 0..64 {
                 let l = TcpListener::bind(addr).map_err(|e| format!("cannot bind rendezvous server on {addr}: {e}"))?;
                 let la = l.local_addr().map_err(|e| format!("local_addr: {e}"))?;
                 match UdpSocket::bind(la) {
@@ -1479,6 +1483,7 @@ impl RendezvousServer {
                         if !addr.ends_with(":0") {
                             break;
                         }
+                        rejected.push(l);
                     }
                 }
             }

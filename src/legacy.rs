@@ -842,6 +842,17 @@ mod tests {
     fn legacy_table_commits_exist_in_this_clone() {
         use std::io::Write;
         use std::process::Stdio;
+        // A shallow clone (the CI test shards check out depth 1) has no history to look in.
+        let shallow = std::process::Command::new("git")
+            .arg("-C")
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(["rev-parse", "--is-shallow-repository"])
+            .output()
+            .expect("git runs in the test environment");
+        if String::from_utf8_lossy(&shallow.stdout).trim() == "true" {
+            eprintln!("legacy test: shallow clone, commit lookup skipped");
+            return;
+        }
         let mut child = std::process::Command::new("git")
             .arg("-C")
             .arg(env!("CARGO_MANIFEST_DIR"))
