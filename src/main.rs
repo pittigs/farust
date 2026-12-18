@@ -388,7 +388,7 @@ pub const USAGE: &[&str] = &[
     "  farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30] [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]   (Phase 200: loopback round trips vs the turn time of the status line)",
     "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process | --rendezvous ADDR --relay-metrics ADDR] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
     "  farust server-load-check --addr 127.0.0.1:PORT [--pid PID] [--idle N] [--slow N] [--churn N] [--flood N]   (Phase 273: loopback-only load probe; refuses non-loopback targets)",
-    "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
+    "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR] [--temp] | clean-temp | yank|unyank|delete UID[@REQ] [--name NAME] | transfer UID NEWOWNER [--name NAME]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
     "  farust modding-ref [--write | --check] [--out DIR]   (Phase 116: generated modding reference, docs/modding/reference)",

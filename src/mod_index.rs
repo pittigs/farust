@@ -611,6 +611,10 @@ pub struct ModIndexEntry {
     pub published_at: u64,
     /// Downloads of this version (search results: of every version of the uid).
     pub downloads: u32,
+    /// SEB-44: yanked by the owner — kept for installed clients but hidden from search,
+    /// versions and download. Server-side state only (never on the wire: the server
+    /// filters yanked entries out of every reply).
+    pub yanked: bool,
 }
 
 impl ModIndexEntry {
@@ -633,6 +637,7 @@ impl ModIndexEntry {
             conflicts,
             published_at,
             downloads: 0,
+            yanked: false,
         })
     }
 
@@ -936,6 +941,114 @@ pub fn install_dir(mods_dir: &Path, uid: &str) -> PathBuf {
     mods_dir.join(uid)
 }
 
+/// SEB-44: managed root of per-match temp installs (`install --temp`).
+pub fn temp_mods_root() -> PathBuf {
+    crate::savegame::data_dir("temp-mods")
+}
+
+/// SEB-44: temp installs older than this are pruned (best-effort) by a fresh `--temp`
+/// install; `clean-temp` removes everything regardless of age.
+pub const TEMP_MODS_KEEP_SECS: u64 = 7 * 24 * 3600;
+
+fn temp_unique() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn mtime_ms(m: &std::fs::Metadata) -> u64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+/// SEB-44: a fresh temp install dir inside `root` (prunes aged installs first).
+/// The folder is created; installs there never touch the user's mods folder or settings.
+pub fn temp_install_dir_in(root: &Path) -> Result<PathBuf, String> {
+    prune_temp_mods(root, TEMP_MODS_KEEP_SECS);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    for _ in 0..1000 {
+        let d = root.join(format!("{now}-{}-{}", std::process::id(), temp_unique()));
+        if !d.exists() {
+            std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+            return Ok(d);
+        }
+    }
+    Err(format!("cannot pick a temp install dir in {}", root.display()))
+}
+
+/// SEB-44: [`temp_install_dir_in`] under the managed root.
+pub fn temp_install_dir() -> Result<PathBuf, String> {
+    temp_install_dir_in(&temp_mods_root())
+}
+
+/// SEB-44: removes temp installs under `root` older than `keep_secs` (best-effort,
+/// infallible). Returns `(removed, bytes freed)`; only directories go.
+pub fn prune_temp_mods(root: &Path, keep_secs: u64) -> (usize, u64) {
+    let mut out = (0usize, 0u64);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(u64::MAX);
+    let Ok(kids) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for k in kids.flatten() {
+        let p = k.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let age_ms = std::fs::metadata(&p).map(|m| now_ms.saturating_sub(mtime_ms(&m))).unwrap_or(0);
+        if age_ms / 1000 <= keep_secs {
+            continue;
+        }
+        out.1 += dir_bytes(&p);
+        if std::fs::remove_dir_all(&p).is_ok() {
+            out.0 += 1;
+        }
+    }
+    out
+}
+
+/// SEB-44: removes every temp install under `root` (best-effort). Returns `(removed, bytes)`.
+pub fn clean_temp_mods_in(root: &Path) -> (usize, u64) {
+    let mut out = (0usize, 0u64);
+    let Ok(kids) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for k in kids.flatten() {
+        let p = k.path();
+        if !p.is_dir() {
+            continue;
+        }
+        out.1 += dir_bytes(&p);
+        if std::fs::remove_dir_all(&p).is_ok() {
+            out.0 += 1;
+        }
+    }
+    out
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for f in rd.flatten() {
+            let p = f.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(m) = f.metadata() {
+                total += m.len();
+            }
+        }
+    }
+    total
+}
+
 /// The installed copy of `entry` (verified identity).
 fn installed_mod(mods_dir: &Path, entry: &ModIndexEntry) -> Result<Mod, String> {
     let m = crate::mods::discover_in(mods_dir)
@@ -1079,7 +1192,7 @@ pub fn print_entry(e: &ModIndexEntry) {
 
 /// `farust mod <publish DIR | search [TEXT] | info UID | install UID[@REQ]>`.
 pub fn cmd_mod(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust mod check DIR | sandbox DIR UNIT .. | publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]  (all: [--rendezvous ADDR])";
+    let usage = "usage: farust mod check DIR | sandbox DIR UNIT .. | publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR] [--temp] | clean-temp | yank UID[@REQ] [--name NAME] | unyank UID[@REQ] [--name NAME] | delete UID[@REQ] [--name NAME] | transfer UID NEWOWNER [--name NAME]  (all: [--rendezvous ADDR])";
     let sub = args.get(2).map(String::as_str).ok_or(usage)?;
     // Phase 116: local modder tools (no rendezvous).
     match sub {
@@ -1132,7 +1245,20 @@ pub fn cmd_mod(args: &[String]) -> Result<(), String> {
         "install" => {
             let spec = positional.ok_or(usage)?;
             let root = Dependency::parse(&spec)?;
-            let dir = crate::flag_str(args, "--mods-dir").map(PathBuf::from).unwrap_or_else(crate::mods::mods_dir);
+            // SEB-44: a temp install goes to a fresh managed dir (never the mods folder,
+            // never the settings); point one match at it with FARUST_MODS_DIR.
+            let temp = crate::has_flag(args, "--temp");
+            if temp && crate::has_flag(args, "--enable") {
+                return Err("farust mod install --temp cannot --enable (temp mods never touch your settings)".into());
+            }
+            if temp && crate::flag_str(args, "--mods-dir").is_some() {
+                return Err("farust mod install takes --temp or --mods-dir, not both".into());
+            }
+            let dir = if temp {
+                temp_install_dir()?
+            } else {
+                crate::flag_str(args, "--mods-dir").map(PathBuf::from).unwrap_or_else(crate::mods::mods_dir)
+            };
             let plan = plan_install(&rv, &root, &dir)?;
             println!("plan: {}", plan.summary());
             let mods = execute_plan(&rv, &plan, &dir)?;
@@ -1143,13 +1269,50 @@ pub fn cmd_mod(args: &[String]) -> Result<(), String> {
                     m.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default()
                 );
             }
-            if crate::has_flag(args, "--enable") {
+            if temp {
+                println!(
+                    "temp install in {} (pruned after 7 days; `farust mod clean-temp` removes all)",
+                    dir.display()
+                );
+                println!("use it for one match: FARUST_MODS_DIR={} farust host ...", dir.display());
+            } else if crate::has_flag(args, "--enable") {
                 let sp = crate::settings::settings_path().ok_or("cannot determine settings.ini path")?;
                 let enabled = enable_in_order(&plan.uids(), &sp)?;
                 println!("enabled (in order): {}", enabled.join(", "));
             } else {
                 println!("enable with: farust mods enable {}", root.uid);
             }
+            Ok(())
+        }
+        // SEB-44: drop every per-match temp install.
+        "clean-temp" => {
+            let (n, bytes) = clean_temp_mods_in(&temp_mods_root());
+            println!("removed {n} temp install(s), {bytes} bytes");
+            Ok(())
+        }
+        // SEB-44: yank / unyank / delete the owner's versions (`UID[@REQ]`, default all).
+        "yank" | "unyank" | "delete" => {
+            let spec = positional.ok_or(usage)?;
+            let root = Dependency::parse(&spec)?;
+            // The wire takes the raw requirement text ("" = every version).
+            let req = spec.split_once('@').map(|(_, r)| r.trim().to_string()).unwrap_or_default();
+            let name = publisher_arg(args)?;
+            let key = crate::ranked::client_key()?;
+            let done = match sub {
+                "yank" => crate::rendezvous::yank_mod(&rv, &name, key, &root.uid, &req)?,
+                "unyank" => crate::rendezvous::unyank_mod(&rv, &name, key, &root.uid, &req)?,
+                _ => crate::rendezvous::delete_mod(&rv, &name, key, &root.uid, &req)?,
+            };
+            println!("{done}");
+            Ok(())
+        }
+        // SEB-44: hand a uid to another publisher (who must have played here before).
+        "transfer" => {
+            let uid = positional.ok_or(usage)?;
+            let new_owner = args.get(4).filter(|a| !a.starts_with("--")).ok_or(usage)?;
+            let name = publisher_arg(args)?;
+            let key = crate::ranked::client_key()?;
+            println!("{}", crate::rendezvous::transfer_mod(&rv, &name, key, &uid, new_owner)?);
             Ok(())
         }
         _ => Err(usage.into()),
@@ -1587,6 +1750,63 @@ mod tests {
         // An unsatisfiable request explains itself.
         let e = plan_install(&rv, &Dependency::parse("strike-pack@>=2").unwrap(), &b_mods).unwrap_err();
         assert!(e.contains("available: 1.0.0, 1.1.0, 1.1.1"), "{e}");
+        drop(srv);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SEB-44: temp install dirs are unique; the age prune removes only installs older
+    /// than the cutoff and `clean-temp` removes the rest; stray files survive both.
+    #[test]
+    fn temp_install_dirs_are_unique_pruned_by_age_and_cleaned() {
+        let root = std::env::temp_dir().join(format!("farust-modtemp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let d1 = temp_install_dir_in(&root).unwrap();
+        let d2 = temp_install_dir_in(&root).unwrap();
+        assert_ne!(d1, d2);
+        assert!(d1.starts_with(&root) && d1.is_dir());
+        std::fs::write(d1.join("probe.bin"), vec![7u8; 64]).unwrap();
+        std::fs::write(root.join("note.txt"), b"stray").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let d3 = temp_install_dir_in(&root).unwrap();
+        // A zero-second cutoff drops the two aged installs and keeps the fresh one.
+        let (n, bytes) = prune_temp_mods(&root, 0);
+        assert_eq!(n, 2);
+        assert!(bytes >= 64, "{bytes}");
+        assert!(!d1.exists() && !d2.exists() && d3.is_dir());
+        assert!(root.join("note.txt").is_file(), "stray files survive a prune");
+        let (n, _) = clean_temp_mods_in(&root);
+        assert_eq!(n, 1);
+        assert!(!d3.exists());
+        assert!(root.join("note.txt").is_file(), "stray files survive a clean");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SEB-44: a dependency install into a temp dir resolves, verifies and scopes every
+    /// mod (markers included) to that dir — a match can point `FARUST_MODS_DIR` at it.
+    #[test]
+    fn temp_install_resolves_and_scopes_everything_to_its_dir() {
+        let (srv, dir) = crate::rendezvous::test_server("modtemp", |_| {});
+        let rv = srv.local_addr().to_string();
+        let info = |uid: &str, v: &str, dep: &str| {
+            format!("name = '{uid}'\nuid = '{uid}'\nversion = '{v}'\nauthor = 'Ash'\ndescription = 't'\n{dep}\n")
+        };
+        let bp = "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }";
+        let base = write_mod(&dir.join("a-src"), "base", &info("t-base", "1.0.0", ""), bp);
+        let top = write_mod(&dir.join("a-src"), "top", &info("t-top", "1.0.0", "dependencies = { 't-base ^1' }"), bp);
+        crate::rendezvous::publish_mod(&rv, "Ash", 0xA11CE, &base).unwrap();
+        crate::rendezvous::publish_mod(&rv, "Ash", 0xA11CE, &top).unwrap();
+        let tmp = temp_install_dir_in(&dir.join("temproot")).unwrap();
+        let plan = plan_install(&rv, &Dependency::parse("t-top").unwrap(), &tmp).unwrap();
+        assert_eq!(plan.summary(), "t-base 1.0.0 (install), t-top 1.0.0 (install)");
+        let mods = execute_plan(&rv, &plan, &tmp).unwrap();
+        assert_eq!(mods.len(), 2);
+        for m in &mods {
+            let d = m.dir.as_ref().expect("installed on disk");
+            assert!(d.starts_with(&tmp), "{}", d.display());
+            let marker = std::fs::read_to_string(d.join(INSTALL_MARKER)).unwrap();
+            let want = plan.steps.iter().find(|s| s.entry.uid == m.uid).unwrap();
+            assert!(marker.contains(&format!("uid {}", m.uid)) && marker.contains(&want.entry.sha_hex()), "{marker}");
+        }
         drop(srv);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -198,7 +198,10 @@ pub use lobby_list::{ListingHandle, query_lobbies, query_lobbies_versioned};
 /// Phase 87 mod index (child module: same framing; hash-addressed mod bundles).
 #[path = "rendezvous_mods.rs"]
 mod mods_index;
-pub use mods_index::{ModStoreConfig, download_mod_bundle, mod_versions, publish_mod, search_mods};
+pub use mods_index::{
+    ModStoreConfig, delete_mod, download_mod_bundle, mod_versions, publish_mod, search_mods, transfer_mod, unyank_mod,
+    yank_mod,
+};
 
 /// Phase 106 friends, parties and presence (child module: same framing, store next to the
 /// ratings).
@@ -887,6 +890,10 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             RvMsg::Lobby(lobby_list::decode(lobby_list::MSG_LOBBY_LIST_V2, data, &mut pos)?)
         }
         id @ mods_index::MSG_MOD_PUBLISH..=mods_index::MSG_MOD_DATA => {
+            RvMsg::Mods(mods_index::decode(id, data, &mut pos)?)
+        }
+        // SEB-44: yank / unyank / delete / transfer + ack.
+        id @ mods_index::MSG_MOD_YANK..=mods_index::MSG_MOD_MANAGED => {
             RvMsg::Mods(mods_index::decode(id, data, &mut pos)?)
         }
         id @ social::MSG_SOCIAL_HELLO..=social::MSG_PARTY_QUEUE_JOIN => {
@@ -2964,6 +2971,8 @@ mod tests {
         want.extend(MSG_WIRE_HELLO..=lobby_list::MSG_LOBBY_LIST_V2);
         // SEB-40: ranked transport wish (V4 queue join + v2 matched, 116–117).
         want.extend(matchmaking::MSG_QUEUE_JOIN_V4..=matchmaking::MSG_MATCHED_V2);
+        // SEB-44: mod yank / unyank / delete / transfer + ack (118–122).
+        want.extend(mods_index::MSG_MOD_YANK..=mods_index::MSG_MOD_MANAGED);
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);

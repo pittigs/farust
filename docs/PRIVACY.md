@@ -42,6 +42,7 @@ Every record the server writes to disk:
 | `profiles.farust-profiles` | `h` | `name`, `mode`, `time`, `match_id`, `result`, `mu_before`, `sigma_before`, `mu_after`, `sigma_after`, `team`, `map`, `faction`, `teammates`, `opponents` | your recent ranked matches on the profile (last 50 per mode) | until you opt out |
 | `profiles.farust-profiles` | `f` | `name`, `mode`, `faction`, `games`, `wins`, `losses`, `draws` | your record per faction on the profile | until you opt out |
 | `index.farust-mods` | `e` | `sha256`, `publisher`, `published_at`, `downloads` | mods you published, with your name as publisher | kept while the mod is published |
+| `index.farust-mods` | `y` | `sha256`, `publisher`, `published_at`, `downloads` | your yanked (hidden, kept) versions | kept until you unyank or delete them |
 | `social.farust-social` | `o` | `name` | you opted in to friend requests | until you opt out |
 | `social.farust-social` | `f` | `name_a`, `name_b` | a friendship | until either of you removes it, blocks, or opts out |
 | `social.farust-social` | `r` | `from`, `to` | a pending friend request | until it is answered or cancelled |

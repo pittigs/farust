@@ -17,6 +17,13 @@
 //! (`FARMX1` text: one `e SHA256 PUBLISHER UNIX_TIME DOWNLOADS` line per version, publish order)
 //! next to `blobs/`; metadata is re-read from the (re-hashed) blobs on load, so a tampered
 //! blob is dropped instead of served.
+//!
+//! SEB-44: the owner may also yank (hide, reversibly; installed clients keep working),
+//! unyank, delete (blobs go too; refused while another indexed version depends on one) and
+//! transfer a uid (the new owner must have played here before, so a typo cannot strand it).
+//! New message ids `118..=122`; the `53..=59` traffic is byte-identical (yanked entries are
+//! filtered out of replies, never flagged on the wire). A yanked entry's store line is a `y`
+//! line with the same fields; `e` lines load as before.
 
 use super::*;
 use crate::mod_index::{MAX_PER_PAGE, ModIndexEntry, ModPage, ModQuery, ModSort, valid_uid};
@@ -29,6 +36,13 @@ const MSG_MOD_VERSIONS: u8 = 56;
 const MSG_MOD_LIST: u8 = 57;
 const MSG_MOD_DOWNLOAD: u8 = 58;
 pub(super) const MSG_MOD_DATA: u8 = 59;
+// SEB-44: yank / unyank / delete / transfer + ack (118-122; 116/117 are the ranked
+// queue's on a sibling branch, so this range stays disjoint at merge).
+pub(super) const MSG_MOD_YANK: u8 = 118;
+pub(super) const MSG_MOD_UNYANK: u8 = 119;
+pub(super) const MSG_MOD_DELETE: u8 = 120;
+pub(super) const MSG_MOD_TRANSFER: u8 = 121;
+pub(super) const MSG_MOD_MANAGED: u8 = 122;
 
 /// Largest mod bundle the index accepts (one rendezvous frame).
 pub const MAX_INDEX_MOD_BYTES: usize = MAX_REPLAY_UPLOAD_BYTES;
@@ -43,13 +57,54 @@ const INDEX_FILE: &str = "index.farust-mods";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MdMsg {
-    Publish { publisher: String, key: u64, bundle: Vec<u8> },
+    Publish {
+        publisher: String,
+        key: u64,
+        bundle: Vec<u8>,
+    },
     Published(ModIndexEntry),
     Search(ModQuery),
-    Versions { uids: Vec<String> },
+    Versions {
+        uids: Vec<String>,
+    },
     List(ModPage),
-    Download { sha256: [u8; 32] },
-    Data { bundle: Vec<u8> },
+    Download {
+        sha256: [u8; 32],
+    },
+    Data {
+        bundle: Vec<u8>,
+    },
+    /// SEB-44: yank / unyank / delete the owner's versions of `uid` matching `req`
+    /// (empty = every version).
+    Yank {
+        publisher: String,
+        key: u64,
+        uid: String,
+        req: String,
+    },
+    Unyank {
+        publisher: String,
+        key: u64,
+        uid: String,
+        req: String,
+    },
+    Delete {
+        publisher: String,
+        key: u64,
+        uid: String,
+        req: String,
+    },
+    /// SEB-44: hand `uid` to `new_owner`.
+    Transfer {
+        publisher: String,
+        key: u64,
+        uid: String,
+        new_owner: String,
+    },
+    /// SEB-44: a yank / unyank / delete / transfer worked (`message` names what changed).
+    Managed {
+        message: String,
+    },
 }
 
 fn write_list(out: &mut Vec<u8>, l: &[String]) {
@@ -105,6 +160,8 @@ fn read_entry(data: &[u8], pos: &mut usize) -> Result<ModIndexEntry, String> {
         conflicts: read_list(data, pos, 256)?,
         published_at: read_u64(data, pos)?,
         downloads: read_u32(data, pos)?,
+        // SEB-44: the yanked flag never travels (the server filters yanked entries out).
+        yanked: false,
     })
 }
 
@@ -147,6 +204,38 @@ pub(super) fn encode(out: &mut Vec<u8>, m: &MdMsg) {
             out.push(MSG_MOD_DATA);
             write_blob(out, bundle);
         }
+        MdMsg::Yank { publisher, key, uid, req } => {
+            out.push(MSG_MOD_YANK);
+            write_str(out, publisher);
+            out.extend_from_slice(&key.to_le_bytes());
+            write_str(out, uid);
+            write_str(out, req);
+        }
+        MdMsg::Unyank { publisher, key, uid, req } => {
+            out.push(MSG_MOD_UNYANK);
+            write_str(out, publisher);
+            out.extend_from_slice(&key.to_le_bytes());
+            write_str(out, uid);
+            write_str(out, req);
+        }
+        MdMsg::Delete { publisher, key, uid, req } => {
+            out.push(MSG_MOD_DELETE);
+            write_str(out, publisher);
+            out.extend_from_slice(&key.to_le_bytes());
+            write_str(out, uid);
+            write_str(out, req);
+        }
+        MdMsg::Transfer { publisher, key, uid, new_owner } => {
+            out.push(MSG_MOD_TRANSFER);
+            write_str(out, publisher);
+            out.extend_from_slice(&key.to_le_bytes());
+            write_str(out, uid);
+            write_str(out, new_owner);
+        }
+        MdMsg::Managed { message } => {
+            out.push(MSG_MOD_MANAGED);
+            write_str(out, message);
+        }
     }
 }
 
@@ -175,6 +264,31 @@ pub(super) fn decode(id: u8, data: &[u8], pos: &mut usize) -> Result<MdMsg, Stri
         }
         MSG_MOD_DOWNLOAD => MdMsg::Download { sha256: read_sha(data, pos)? },
         MSG_MOD_DATA => MdMsg::Data { bundle: read_blob(data, pos, "mod bundle")? },
+        MSG_MOD_YANK => MdMsg::Yank {
+            publisher: read_str(data, pos)?,
+            key: read_u64(data, pos)?,
+            uid: read_str(data, pos)?,
+            req: read_str(data, pos)?,
+        },
+        MSG_MOD_UNYANK => MdMsg::Unyank {
+            publisher: read_str(data, pos)?,
+            key: read_u64(data, pos)?,
+            uid: read_str(data, pos)?,
+            req: read_str(data, pos)?,
+        },
+        MSG_MOD_DELETE => MdMsg::Delete {
+            publisher: read_str(data, pos)?,
+            key: read_u64(data, pos)?,
+            uid: read_str(data, pos)?,
+            req: read_str(data, pos)?,
+        },
+        MSG_MOD_TRANSFER => MdMsg::Transfer {
+            publisher: read_str(data, pos)?,
+            key: read_u64(data, pos)?,
+            uid: read_str(data, pos)?,
+            new_owner: read_str(data, pos)?,
+        },
+        MSG_MOD_MANAGED => MdMsg::Managed { message: read_str(data, pos)? },
         other => return Err(format!("unknown mod index message {other}")),
     })
 }
@@ -243,9 +357,14 @@ impl ModStore {
         }
         for line in lines.filter(|l| !l.trim().is_empty()) {
             let f: Vec<&str> = line.split_whitespace().collect();
-            let ["e", sha, publisher, at, downloads] = f.as_slice() else {
-                eprintln!("mod index: skipping bad line '{line}'");
-                continue;
+            // SEB-44: a yanked entry is a `y` line (same fields); `e` lines load unyanked.
+            let (sha, publisher, at, downloads, yanked) = match f.as_slice() {
+                ["e", sha, publisher, at, downloads] => (sha, publisher, at, downloads, false),
+                ["y", sha, publisher, at, downloads] => (sha, publisher, at, downloads, true),
+                _ => {
+                    eprintln!("mod index: skipping bad line '{line}'");
+                    continue;
+                }
             };
             let (Some(sha), Ok(at), Ok(downloads)) = (crate::sha256::from_hex(sha), at.parse(), downloads.parse())
             else {
@@ -255,6 +374,7 @@ impl ModStore {
             match self.read_blob_entry(&sha, publisher, at) {
                 Ok(mut e) => {
                     e.downloads = downloads;
+                    e.yanked = yanked;
                     self.total_bytes += e.size as u64;
                     self.entries.push(e);
                 }
@@ -278,7 +398,10 @@ impl ModStore {
     fn save(&self) -> Result<(), String> {
         let mut out = format!("{STORE_MAGIC}\n");
         for e in &self.entries {
-            out.push_str(&format!("e {} {} {} {}\n", e.sha_hex(), e.publisher, e.published_at, e.downloads));
+            // SEB-44: yanked entries are `y` lines (older builds skip them; their `e` lines
+            // are untouched).
+            let tag = if e.yanked { "y" } else { "e" };
+            out.push_str(&format!("{tag} {} {} {} {}\n", e.sha_hex(), e.publisher, e.published_at, e.downloads));
         }
         fs::create_dir_all(&self.cfg.dir).map_err(|e| format!("cannot create {}: {e}", self.cfg.dir.display()))?;
         let path = self.cfg.dir.join(INDEX_FILE);
@@ -290,6 +413,103 @@ impl ModStore {
     /// The name that owns `uid` (publisher of its first version).
     fn owner(&self, uid: &str) -> Option<&str> {
         self.entries.iter().find(|e| e.uid.eq_ignore_ascii_case(uid)).map(|e| e.publisher.as_str())
+    }
+
+    /// SEB-44: only the uid's owner (key already verified by the caller) may change it.
+    fn check_owner(&self, publisher: &str, uid: &str) -> Result<(), String> {
+        match self.owner(uid) {
+            Some(o) if o.eq_ignore_ascii_case(publisher) => Ok(()),
+            Some(o) => Err(format!("mod uid '{uid}' is owned by '{o}'; only they can change it")),
+            None => Err(format!("mod '{uid}' is not on the index")),
+        }
+    }
+
+    /// SEB-44: entries of `uid` matching `req` (empty = every version), oldest first.
+    fn select(&self, uid: &str, req: &str) -> Result<Vec<usize>, String> {
+        let r = if req.trim().is_empty() {
+            crate::mod_index::VersionReq::parse("*").map_err(|e| e.to_string())?
+        } else {
+            crate::mod_index::VersionReq::parse(req).map_err(|e| format!("bad version requirement '{req}': {e}"))?
+        };
+        let hits: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.uid.eq_ignore_ascii_case(uid) && r.matches(e.semver()))
+            .map(|(i, _)| i)
+            .collect();
+        if hits.is_empty() {
+            if self.entries.iter().any(|e| e.uid.eq_ignore_ascii_case(uid)) {
+                return Err(format!("no version of '{uid}' matches '{req}'"));
+            }
+            return Err(format!("mod '{uid}' is not on the index"));
+        }
+        Ok(hits)
+    }
+
+    /// SEB-44: yank (hide, reversibly) or unyank the owner's versions matching `req`.
+    /// Installed clients keep working; new installs never resolve a yanked version.
+    pub(super) fn yank(&mut self, publisher: &str, uid: &str, req: &str, yank: bool) -> Result<String, String> {
+        self.load()?;
+        self.check_owner(publisher, uid)?;
+        let hits = self.select(uid, req)?;
+        let mut names = Vec::new();
+        for i in hits {
+            self.entries[i].yanked = yank;
+            names.push(format!("{} {}", self.entries[i].uid, self.entries[i].version));
+        }
+        self.save()?;
+        Ok(format!("{}: {}", if yank { "yanked" } else { "unyanked" }, names.join(", ")))
+    }
+
+    /// SEB-44: permanently delete the owner's versions matching `req` (blobs go too).
+    /// Refused while another indexed version depends on a deleted one.
+    pub(super) fn delete(&mut self, publisher: &str, uid: &str, req: &str) -> Result<String, String> {
+        self.load()?;
+        self.check_owner(publisher, uid)?;
+        let hits = self.select(uid, req)?;
+        for i in &hits {
+            let victim = &self.entries[*i];
+            for (j, e) in self.entries.iter().enumerate() {
+                if hits.contains(&j) {
+                    continue;
+                }
+                for d in e.dependencies.iter().filter_map(|s| crate::mod_index::Dependency::parse(s).ok()) {
+                    if d.uid.eq_ignore_ascii_case(&victim.uid) && d.req.matches(victim.semver()) {
+                        return Err(format!(
+                            "cannot delete {} {}: {} {} depends on it",
+                            victim.uid, victim.version, e.uid, e.version
+                        ));
+                    }
+                }
+            }
+        }
+        let mut names = Vec::new();
+        let mut freed = 0u64;
+        for i in hits.iter().rev() {
+            let e = self.entries.remove(*i);
+            names.push(format!("{} {}", e.uid, e.version));
+            freed += e.size as u64;
+            let _ = std::fs::remove_file(self.blob_path(&e.sha256));
+        }
+        self.total_bytes = self.total_bytes.saturating_sub(freed);
+        self.save()?;
+        Ok(format!("deleted: {}", names.join(", ")))
+    }
+
+    /// SEB-44: hand `uid` to `new_owner` (all versions; the caller checked the name is
+    /// known, so a typo cannot strand the uid on an unclaimable name).
+    pub(super) fn transfer(&mut self, publisher: &str, uid: &str, new_owner: &str) -> Result<String, String> {
+        self.load()?;
+        self.check_owner(publisher, uid)?;
+        if new_owner.eq_ignore_ascii_case(publisher) {
+            return Err(format!("mod '{uid}' is already owned by '{publisher}'"));
+        }
+        for e in self.entries.iter_mut().filter(|e| e.uid.eq_ignore_ascii_case(uid)) {
+            e.publisher = new_owner.to_string();
+        }
+        self.save()?;
+        Ok(format!("mod '{uid}' is now owned by '{new_owner}'"))
     }
 
     /// Validates and stores one bundle for `publisher` (whose key the caller verified).
@@ -360,7 +580,9 @@ impl ModStore {
 
     fn search(&mut self, q: &ModQuery) -> Result<ModPage, String> {
         self.load()?;
-        Ok(crate::mod_index::search(&self.entries, q))
+        // SEB-44: yanked versions are invisible (a fully yanked uid vanishes from search).
+        let visible: Vec<ModIndexEntry> = self.entries.iter().filter(|e| !e.yanked).cloned().collect();
+        Ok(crate::mod_index::search(&visible, q))
     }
 
     fn versions(&mut self, uids: &[String]) -> Result<Vec<ModIndexEntry>, String> {
@@ -368,7 +590,7 @@ impl ModStore {
         let mut out: Vec<ModIndexEntry> = self
             .entries
             .iter()
-            .filter(|e| uids.iter().any(|u| u.eq_ignore_ascii_case(&e.uid)))
+            .filter(|e| !e.yanked && uids.iter().any(|u| u.eq_ignore_ascii_case(&e.uid)))
             .take(MAX_LIST_ENTRIES)
             .cloned()
             .collect();
@@ -382,6 +604,9 @@ impl ModStore {
         let Some(i) = self.entries.iter().position(|e| e.sha256 == *sha) else {
             return Err(format!("no mod with sha256 {} on the index", crate::sha256::hex(sha)));
         };
+        if self.entries[i].yanked {
+            return Err(format!("{} {} was yanked by its owner", self.entries[i].uid, self.entries[i].version));
+        }
         let bytes = fs::read(self.blob_path(sha)).map_err(|e| format!("mod blob unreadable: {e}"))?;
         if crate::sha256::digest(&bytes) != *sha {
             return Err("stored mod blob is corrupt".into());
@@ -429,9 +654,50 @@ pub(super) fn serve(mut stream: TcpStream, state: &ServerState, m: MdMsg) {
             Ok(bundle) => RvMsg::Mods(MdMsg::Data { bundle }),
             Err(e) => RvMsg::Error(e),
         },
+        MdMsg::Yank { publisher, key, uid, req } => {
+            manage(state, &publisher, key, |s| s.yank(&publisher, &uid, &req, true))
+        }
+        MdMsg::Unyank { publisher, key, uid, req } => {
+            manage(state, &publisher, key, |s| s.yank(&publisher, &uid, &req, false))
+        }
+        MdMsg::Delete { publisher, key, uid, req } => {
+            manage(state, &publisher, key, |s| s.delete(&publisher, &uid, &req))
+        }
+        MdMsg::Transfer { publisher, key, uid, new_owner } => {
+            if !valid_name(&new_owner) {
+                RvMsg::Error(format!("invalid owner name '{new_owner}' (1-24 letters, digits, '_', '-', '.')"))
+            } else if !state.matchmaker.name_known(&new_owner) {
+                RvMsg::Error(format!(
+                    "'{new_owner}' never played here; they must queue or publish once before taking a uid"
+                ))
+            } else {
+                manage(state, &publisher, key, |s| s.transfer(&publisher, &uid, &new_owner))
+            }
+        }
         _ => RvMsg::Error("unexpected mod index request".into()),
     };
     let _ = send_msg(&mut stream, &reply);
+}
+
+/// SEB-44: authenticates a yank / unyank / delete / transfer like a publish (name + key,
+/// moderation), then runs it.
+fn manage(
+    state: &ServerState,
+    publisher: &str,
+    key: u64,
+    op: impl FnOnce(&mut ModStore) -> Result<String, String>,
+) -> RvMsg {
+    if !valid_name(publisher) {
+        return RvMsg::Error(format!("invalid publisher name '{publisher}' (1-24 letters, digits, '_', '-', '.')"));
+    }
+    if let Err(e) = state.moderation.check_name(publisher).and_then(|()| state.matchmaker.claim_name(publisher, key)) {
+        return RvMsg::Error(e);
+    }
+    let mut store = state.mods.lock().unwrap_or_else(|p| p.into_inner());
+    match op(&mut store) {
+        Ok(message) => RvMsg::Mods(MdMsg::Managed { message }),
+        Err(e) => RvMsg::Error(e),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -497,6 +763,37 @@ pub fn download_mod_bundle(rendezvous: &str, sha256: &[u8; 32]) -> Result<Vec<u8
     }
 }
 
+fn manage_request(rendezvous: &str, m: MdMsg) -> Result<String, String> {
+    match request(rendezvous, m)? {
+        MdMsg::Managed { message } => Ok(message),
+        other => Err(format!("unexpected manage reply {other:?}")),
+    }
+}
+
+/// SEB-44: yank (hide, reversibly) the owner's versions of `uid` matching `req`
+/// (empty = every version). Installed clients keep working.
+pub fn yank_mod(rendezvous: &str, publisher: &str, key: u64, uid: &str, req: &str) -> Result<String, String> {
+    manage_request(rendezvous, MdMsg::Yank { publisher: publisher.into(), key, uid: uid.into(), req: req.into() })
+}
+
+/// SEB-44: unyank versions yanked before.
+pub fn unyank_mod(rendezvous: &str, publisher: &str, key: u64, uid: &str, req: &str) -> Result<String, String> {
+    manage_request(rendezvous, MdMsg::Unyank { publisher: publisher.into(), key, uid: uid.into(), req: req.into() })
+}
+
+/// SEB-44: permanently delete the owner's versions of `uid` matching `req`.
+pub fn delete_mod(rendezvous: &str, publisher: &str, key: u64, uid: &str, req: &str) -> Result<String, String> {
+    manage_request(rendezvous, MdMsg::Delete { publisher: publisher.into(), key, uid: uid.into(), req: req.into() })
+}
+
+/// SEB-44: hand `uid` to `new_owner` (who must have played here before).
+pub fn transfer_mod(rendezvous: &str, publisher: &str, key: u64, uid: &str, new_owner: &str) -> Result<String, String> {
+    manage_request(
+        rendezvous,
+        MdMsg::Transfer { publisher: publisher.into(), key, uid: uid.into(), new_owner: new_owner.into() },
+    )
+}
+
 /// Phase 95: one valid message per mod index id (fuzz corpus).
 pub(super) fn fuzz_samples() -> Vec<MdMsg> {
     let info = "name = 'a mod'\nuid = 'a'\nversion = '1.0.0'\nauthor = 'T'\ndependencies = { 'b ^1' }\n";
@@ -513,6 +810,11 @@ pub(super) fn fuzz_samples() -> Vec<MdMsg> {
         MdMsg::List(ModPage { total: 7, entries: vec![e.clone(), e] }),
         MdMsg::Download { sha256: [5; 32] },
         MdMsg::Data { bundle },
+        MdMsg::Yank { publisher: "Ash".into(), key: 9, uid: "a".into(), req: "^1".into() },
+        MdMsg::Unyank { publisher: "Ash".into(), key: 9, uid: "a".into(), req: "".into() },
+        MdMsg::Delete { publisher: "Ash".into(), key: 9, uid: "a".into(), req: "=1.0.0".into() },
+        MdMsg::Transfer { publisher: "Ash".into(), key: 9, uid: "a".into(), new_owner: "Birch".into() },
+        MdMsg::Managed { message: "yanked: a 1.0.0".into() },
     ]
 }
 
@@ -539,6 +841,11 @@ mod tests {
             MdMsg::List(ModPage { total: 7, entries: vec![e.clone(), e] }),
             MdMsg::Download { sha256: [5; 32] },
             MdMsg::Data { bundle },
+            MdMsg::Yank { publisher: "Ash".into(), key: 9, uid: "a".into(), req: "^1".into() },
+            MdMsg::Unyank { publisher: "Ash".into(), key: 9, uid: "a".into(), req: "".into() },
+            MdMsg::Delete { publisher: "Ash".into(), key: 9, uid: "a".into(), req: "".into() },
+            MdMsg::Transfer { publisher: "Ash".into(), key: 9, uid: "a".into(), new_owner: "Birch".into() },
+            MdMsg::Managed { message: "yanked: a 1.0.0".into() },
         ];
         for m in msgs {
             let raw = encode_msg(&RvMsg::Mods(m.clone()));
@@ -546,6 +853,82 @@ mod tests {
         }
         // Earlier phases' ids are unchanged.
         assert_eq!((MSG_REPLAY_UPLOAD, lobby_list::MSG_LOBBY_LIST, MSG_MOD_PUBLISH, MSG_MOD_DATA), (19, 52, 53, 59));
+        assert_eq!(
+            (MSG_MOD_YANK, MSG_MOD_UNYANK, MSG_MOD_DELETE, MSG_MOD_TRANSFER, MSG_MOD_MANAGED),
+            (118, 119, 120, 121, 122)
+        );
+    }
+
+    /// SEB-44: the owner yanks (reversibly hides), unyanks, deletes (blobs go too)
+    /// and transfers a uid over the wire; strangers, wrong keys and unknown names are
+    /// refused; a delete is refused while another indexed version depends on one; yank
+    /// state and ownership survive a restart.
+    #[test]
+    fn owner_manages_uids_yank_delete_transfer() {
+        let (mut srv, dir) = test_server("modyank", |_| {});
+        let rv = srv.local_addr().to_string();
+        let bp = "UnitBlueprint { Merge = true, Defense = { MaxHealth = 300 } }";
+        let b10 = publish_mod(&rv, "Ash", 11, &sample("base", "1.0.0", "", bp)).unwrap();
+        let b11 = publish_mod(&rv, "Ash", 11, &sample("base", "1.1.0", "", bp)).unwrap();
+        let top = publish_mod(&rv, "Birch", 21, &sample("top", "1.0.0", "dependencies = { 'base ^1' }", bp)).unwrap();
+        let versions =
+            |uid: &str| mod_versions(&rv, &[uid.into()]).unwrap().iter().map(|e| e.version.clone()).collect::<Vec<_>>();
+        // Yank one version: it vanishes from versions / search / download, the other stays.
+        assert!(yank_mod(&rv, "Ash", 11, "base", "=1.1.0").unwrap().contains("yanked: base 1.1.0"));
+        assert_eq!(versions("base"), ["1.0.0"]);
+        let page = search_mods(&rv, &ModQuery::default()).unwrap();
+        assert_eq!(page.entries.iter().find(|e| e.uid == "base").unwrap().version, "1.0.0");
+        assert!(download_mod_bundle(&rv, &b11.sha256).unwrap_err().contains("yanked"));
+        assert!(download_mod_bundle(&rv, &b10.sha256).is_ok());
+        // Strangers and wrong keys cannot yank; bad selectors are reported.
+        assert!(yank_mod(&rv, "Mallory", 13, "base", "").unwrap_err().contains("owned by 'Ash'"));
+        assert!(yank_mod(&rv, "Ash", 12, "base", "").unwrap_err().contains("another player key"));
+        assert!(yank_mod(&rv, "Ash", 11, "nope", "").unwrap_err().contains("not on the index"));
+        assert!(yank_mod(&rv, "Ash", 11, "base", ">=99").unwrap_err().contains("no version of 'base' matches"));
+        assert!(yank_mod(&rv, "Ash", 11, "base", "(((").unwrap_err().contains("bad version requirement"));
+        // Yank everything: the uid vanishes; unyank brings back only what matches.
+        yank_mod(&rv, "Ash", 11, "base", "").unwrap();
+        assert!(mod_versions(&rv, &["base".into()]).unwrap().is_empty());
+        assert!(search_mods(&rv, &ModQuery::default()).unwrap().entries.iter().all(|e| e.uid != "base"));
+        assert!(unyank_mod(&rv, "Ash", 11, "base", "=1.0.0").unwrap().contains("unyanked: base 1.0.0"));
+        assert_eq!(versions("base"), ["1.0.0"]);
+        // Delete is refused while `top` depends on base 1.0.0; deleting top first works,
+        // and the blob leaves the disk.
+        assert!(delete_mod(&rv, "Ash", 11, "base", "=1.0.0").unwrap_err().contains("top 1.0.0 depends on it"));
+        assert!(delete_mod(&rv, "Birch", 21, "top", "").unwrap().contains("deleted: top 1.0.0"));
+        assert!(mod_versions(&rv, &["top".into()]).unwrap().is_empty());
+        assert!(!dir.join("mods").join("blobs").join(format!("{}.farmod", top.sha_hex())).exists(), "blob gone");
+        assert!(delete_mod(&rv, "Ash", 11, "base", "=1.0.0").unwrap().contains("deleted: base 1.0.0"));
+        // Transfer: an unknown name is refused (typo guard); Birch takes the uid; Ash loses it.
+        assert!(transfer_mod(&rv, "Ash", 11, "base", "Nobody").unwrap_err().contains("never played here"));
+        assert!(transfer_mod(&rv, "Ash", 11, "base", "Ash").unwrap_err().contains("already owned"));
+        assert!(transfer_mod(&rv, "Mallory", 13, "base", "Birch").unwrap_err().contains("owned by 'Ash'"));
+        assert!(transfer_mod(&rv, "Ash", 11, "base", "Birch").unwrap().contains("now owned by 'Birch'"));
+        assert!(
+            publish_mod(&rv, "Ash", 11, &sample("base", "1.2.0", "", bp)).unwrap_err().contains("owned by 'Birch'")
+        );
+        let b12 = publish_mod(&rv, "Birch", 21, &sample("base", "1.2.0", "", bp)).unwrap();
+        assert_eq!(b12.publisher, "Birch");
+        // Restart: yanked 1.1.0 stays hidden, ownership stays Birch's.
+        srv.shutdown();
+        let index = fs::read_to_string(dir.join("mods").join(INDEX_FILE)).unwrap();
+        assert!(index.lines().any(|l| l.starts_with("y ")), "{index}");
+        let seen = super::super::assert_lines_declared(INDEX_FILE, index.strip_prefix("FARMX1\n").unwrap());
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec!["e", "y"]);
+        let srv2 = RendezvousServer::bind_full(
+            "127.0.0.1:0",
+            ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() },
+            MatchmakingConfig { ratings_dir: dir.clone(), ..MatchmakingConfig::default() },
+            ModStoreConfig { dir: dir.join("mods"), ..ModStoreConfig::default() },
+        )
+        .unwrap();
+        let rv2 = srv2.local_addr().to_string();
+        let v: Vec<String> = mod_versions(&rv2, &["base".into()]).unwrap().iter().map(|e| e.version.clone()).collect();
+        assert_eq!(v, ["1.2.0"]);
+        assert!(download_mod_bundle(&rv2, &b11.sha256).unwrap_err().contains("yanked"));
+        assert!(yank_mod(&rv2, "Ash", 11, "base", "").unwrap_err().contains("owned by 'Birch'"));
+        drop(srv2);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Ownership is bound to the publisher name + per-install key; versions are immutable;
