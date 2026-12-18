@@ -750,6 +750,7 @@ enum Action {
     ProfileMode,
     ProfileOpt,
     ProfileExport,
+    ProfileStats,
     ProfileQueue,
     // Phase 92 first-run wizard
     RunFirstRun,
@@ -3748,6 +3749,7 @@ impl MenuState {
             | Action::ProfileMode
             | Action::ProfileOpt
             | Action::ProfileExport
+            | Action::ProfileStats
             | Action::ProfileQueue => self.profile_click(act),
             Action::MpHostBan(_)
             | Action::MpHostSilence(_)

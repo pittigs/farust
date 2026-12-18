@@ -389,6 +389,7 @@ impl MenuState {
             },
             Action::ProfileOpt => plain(("tt.profile_opt", "Show or hide this on your public profile")),
             Action::ProfileExport => plain(("tt.export", "Export the profile to a file")),
+            Action::ProfileStats => plain(CYCLE),
 
             // First-run wizard
             Action::RunFirstRun => plain(("tt.first_run", "Run the setup wizard again")),

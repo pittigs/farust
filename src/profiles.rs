@@ -49,6 +49,43 @@ pub fn win_pct(wins: u32, games: u32) -> u32 {
     (wins * 100 + games / 2).checked_div(games).unwrap_or(0)
 }
 
+/// SEB-41: games grouped by one key (a map, an opponent): most games first, ties by key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupedStat {
+    pub key: String,
+    pub games: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+}
+
+fn grouped(keys: impl IntoIterator<Item = (String, GameResult)>) -> Vec<GroupedStat> {
+    let mut map: std::collections::BTreeMap<String, GroupedStat> = std::collections::BTreeMap::new();
+    for (key, result) in keys {
+        let e = map.entry(key.clone()).or_insert(GroupedStat { key, games: 0, wins: 0, losses: 0, draws: 0 });
+        e.games += 1;
+        match result {
+            GameResult::Win => e.wins += 1,
+            GameResult::Loss => e.losses += 1,
+            GameResult::Draw => e.draws += 1,
+        }
+    }
+    let mut out: Vec<GroupedStat> = map.into_values().collect();
+    out.sort_by(|a, b| b.games.cmp(&a.games).then_with(|| a.key.cmp(&b.key)));
+    out
+}
+
+/// SEB-41: per-map stats of `mode`, computed from the listed history (Phase 84 leftover).
+pub fn map_stats(p: &Profile, mode: QueueMode) -> Vec<GroupedStat> {
+    grouped(p.history_of(mode).map(|h| (h.map_id.clone(), h.result)))
+}
+
+/// SEB-41: head-to-head record per opponent of `mode` (2v2 games count for each
+/// opponent separately), computed from the listed history (Phase 84 leftover).
+pub fn opponent_stats(p: &Profile, mode: QueueMode) -> Vec<GroupedStat> {
+    grouped(p.history_of(mode).flat_map(|h| h.opponents.iter().map(|o| (o.clone(), h.result))))
+}
+
 /// The whole profile as text (`farust profile NAME`).
 pub fn format_profile(p: &Profile, rendezvous: &str) -> String {
     let mut o = format!("Profile {} on {rendezvous} (public since {} UTC)\n", p.name, format_utc_datetime(p.since));
@@ -172,5 +209,69 @@ pub fn cmd_profile(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rating::Rating;
+
+    fn entry(mode: QueueMode, map: &str, result: GameResult, opponents: &[&str]) -> HistoryEntry {
+        HistoryEntry {
+            mode,
+            time: 1_764_460_800,
+            match_id: 1,
+            result,
+            before: Rating::default(),
+            after: Rating::default(),
+            team: 0,
+            map_id: map.into(),
+            faction: "uef".into(),
+            teammates: Vec::new(),
+            opponents: opponents.iter().map(|o| o.to_string()).collect(),
+        }
+    }
+
+    fn profile() -> Profile {
+        Profile {
+            name: "Ash".into(),
+            since: 0,
+            ratings: Vec::new(),
+            factions: Vec::new(),
+            stored: Vec::new(),
+            history: vec![
+                entry(QueueMode::OneVsOne, "SCMP_001", GameResult::Win, &["Birch"]),
+                entry(QueueMode::OneVsOne, "SCMP_001", GameResult::Loss, &["Birch"]),
+                entry(QueueMode::OneVsOne, "SCMP_002", GameResult::Win, &["Cass"]),
+                entry(QueueMode::TwoVsTwo, "SCMP_001", GameResult::Win, &["Dawn", "Reef"]),
+            ],
+        }
+    }
+
+    /// SEB-41: per-map stats group the mode's history (most games first).
+    #[test]
+    fn map_stats_group_by_map_and_mode() {
+        let p = profile();
+        let maps = map_stats(&p, QueueMode::OneVsOne);
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[0], GroupedStat { key: "SCMP_001".into(), games: 2, wins: 1, losses: 1, draws: 0 });
+        assert_eq!(maps[1].key, "SCMP_002");
+        let team = map_stats(&p, QueueMode::TwoVsTwo);
+        assert_eq!(team.len(), 1);
+        assert_eq!(team[0].games, 1);
+    }
+
+    /// SEB-41: head-to-head counts every opponent separately (2v2 pairs split).
+    #[test]
+    fn opponent_stats_count_each_opponent() {
+        let p = profile();
+        let opps = opponent_stats(&p, QueueMode::OneVsOne);
+        assert_eq!(opps.len(), 2);
+        assert_eq!(opps[0].key, "Birch");
+        assert_eq!((opps[0].games, opps[0].wins, opps[0].losses), (2, 1, 1));
+        let team = opponent_stats(&p, QueueMode::TwoVsTwo);
+        assert_eq!(team.len(), 2);
+        assert!(team.iter().all(|s| s.games == 1 && s.wins == 1));
     }
 }
