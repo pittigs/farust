@@ -86,7 +86,10 @@ jobs:
           - { os: macos-15-intel, shard: 2, shards: 3 }
           - { os: macos-15-intel, shard: 3, shards: 3 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Most shards take 5-12 min. The Intel macOS runner is several times slower on the
+    # full-match AI tests and ran into a 30-minute limit three runs in a row (a job
+    # cancelled by the limit leaves no log), hence the headroom.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@v2
