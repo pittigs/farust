@@ -3024,6 +3024,18 @@ pub(crate) fn append_build_placement_ghost(
             }
         }
     }
+    // SEB-12: template ghost — one placement box per mapped site, exactly what a
+    // click at the cursor would queue (blocked cells draw red, as for one building).
+    if session.build_mode.is_none()
+        && let Some(hover) = session.hover_world.filter(|_| session.ui.template_mode.is_some())
+    {
+        let at = world_f32_to_milli(hover);
+        for (ty, (x, y)) in session.template_preview_sites(at) {
+            if let Some(grid) = world.site_cell_grid(&ty, x, y) {
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, false);
+            }
+        }
+    }
 }
 
 /// Phase 60: terrain-draped rectangular outline for `rect` (subdivided per metre so edges
@@ -7121,6 +7133,61 @@ mod tests {
         sess.hover_world = Some([100.5, 20.0, 100.5]);
         let ring = ghost(&sess);
         assert!(ring.len() > part.len() * 3, "4 ring slot boxes ({} vs single {})", ring.len(), part.len());
+    }
+
+    /// SEB-12: template placement draws one ghost box per site under the cursor.
+    #[test]
+    fn template_ghost_draws_one_box_per_site_under_the_cursor() {
+        let mut cat = crate::skirmish::tests::test_catalog();
+        for id in ["UEB0101", "URB0101"] {
+            let mut t = cat.get("RF").unwrap().clone();
+            t.id = id.into();
+            t.name = id.into();
+            cat.types.insert(id.into(), t);
+        }
+        let w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (60 * SCALE, 60 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            106,
+        )
+        .unwrap();
+        let scmap = test_scmap();
+        let mut sess = PlaySession::new(w, 1, false, 1);
+        sess.ui.templates = Some(vec![crate::templates::BuildTemplate {
+            name: "T".into(),
+            items: vec![("UEB0101".into(), 0, 0), ("RF".into(), 20 * SCALE, 0)],
+        }]);
+        sess.ui.template_mode = Some(0);
+        let ghost = |sess: &PlaySession| {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            append_build_placement_ghost(sess, &scmap, &mut v, &mut i, 1.0);
+            assert!(i.iter().all(|&ix| (ix as usize) < v.len()));
+            v
+        };
+        // No cursor → no ghost.
+        assert!(ghost(&sess).is_empty());
+        // Cursor down: two boxes 20 m apart, one per site.
+        sess.hover_world = Some([200.0, 20.0, 200.0]);
+        let g = ghost(&sess);
+        assert!(!g.is_empty(), "template ghost emitted");
+        let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for vx in &g {
+            x0 = x0.min(vx.position[0]);
+            x1 = x1.max(vx.position[0]);
+            z0 = z0.min(vx.position[2]);
+            z1 = z1.max(vx.position[2]);
+        }
+        assert!(x1 - x0 > 15.0, "ghost spans both sites (x {x0:.1}..{x1:.1})");
+        assert!(z1 - z0 < 9.0, "sites sit side by side (z {z0:.1}..{z1:.1})");
+        // Leaving template mode clears the ghost.
+        sess.ui.template_mode = None;
+        assert!(ghost(&sess).is_empty());
     }
 
     #[test]
