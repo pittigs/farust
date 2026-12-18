@@ -446,7 +446,7 @@ def validate_homebrew(
 
     if expected_artifacts is not None:
         pairs = set(zip(urls, shas))
-        for art_key in ("darwin_arm64_tar", "darwin_x86_64_tar", "linux_aarch64_tar", "linux_x86_64_tar"):
+        for art_key in ("darwin_arm64_tar", "linux_aarch64_tar", "linux_x86_64_tar"):
             if art_key in expected_artifacts:
                 want = (expected_artifacts[art_key]["url"], expected_artifacts[art_key]["sha256"].lower())
                 if want not in pairs:

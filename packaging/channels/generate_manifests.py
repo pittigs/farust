@@ -55,7 +55,6 @@ ARTIFACT_PATTERNS: dict[str, str] = {
     "linux_aarch64_tar": "frontier-rift-{version}-linux-aarch64.tar.gz",
     "linux_x86_64_appimage": "Frontier_Rift-{version}-x86_64.AppImage",
     "darwin_arm64_tar": "frontier-rift-{version}-darwin-arm64.tar.gz",
-    "darwin_x86_64_tar": "frontier-rift-{version}-darwin-x86_64.tar.gz",
     "windows_x86_64_zip": "frontier-rift-{version}-windows-x86_64.zip",
     "windows_aarch64_zip": "frontier-rift-{version}-windows-aarch64.zip",
     "windows_x64_msi": "frontier-rift-{version}-windows-x64.msi",
@@ -634,15 +633,15 @@ def generate_homebrew(
     require_all_arches: bool,
 ) -> list[Path]:
     darwin_arm = artifacts.get("darwin_arm64_tar")
-    darwin_x64 = artifacts.get("darwin_x86_64_tar")
+    # Intel Macs are not supported: there is no darwin x86_64 archive.
     linux_arm = artifacts.get("linux_aarch64_tar")
     linux_x64 = artifacts.get("linux_x86_64_tar")
 
-    if not any((darwin_arm, darwin_x64, linux_arm, linux_x64)):
+    if not any((darwin_arm, linux_arm, linux_x64)):
         raise ValueError("Homebrew channel requires at least one darwin or linux tarball")
-    if require_all_arches and not all((darwin_arm, darwin_x64, linux_arm, linux_x64)):
+    if require_all_arches and not all((darwin_arm, linux_arm, linux_x64)):
         raise ValueError(
-            "Homebrew channel requires darwin_arm64_tar, darwin_x86_64_tar, "
+            "Homebrew channel requires darwin_arm64_tar, "
             "linux_aarch64_tar, and linux_x86_64_tar (--require-all-arches)"
         )
 
@@ -662,20 +661,13 @@ def generate_homebrew(
         "",
     ]
 
-    if darwin_arm or darwin_x64:
+    if darwin_arm:
         lines.append("  on_macos do")
         if darwin_arm:
             lines.extend([
                 "    on_arm do",
                 f'      url "{darwin_arm.url}"',
                 f'      sha256 "{darwin_arm.sha256}"',
-                "    end",
-            ])
-        if darwin_x64:
-            lines.extend([
-                "    on_intel do",
-                f'      url "{darwin_x64.url}"',
-                f'      sha256 "{darwin_x64.sha256}"',
                 "    end",
             ])
         lines.append("  end")

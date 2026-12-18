@@ -74,8 +74,8 @@ keeps the Windows downloads as build artifacts). None of them contains Forged Al
   the same game plus the command line).
 - **Linux:** `Frontier_Rift-<version>-x86_64.AppImage`, or
   `frontier-rift-<version>-linux-<arch>.tar.gz` (x86_64, aarch64).
-- **macOS:** `frontier-rift-<version>-darwin-arm64.tar.gz` (Apple Silicon) or
-  `…-darwin-x86_64.tar.gz` (Intel).
+- **macOS:** `frontier-rift-<version>-darwin-arm64.tar.gz` (Apple Silicon). Intel Macs are
+  not supported.
 
 ## Getting the game data in
 

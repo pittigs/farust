@@ -90,7 +90,7 @@ class ChannelManifestTests(unittest.TestCase):
         self.assertIn(artifacts["source_tar"]["sha256"], src_pkgbuild)
 
         formula = (out_dir / "homebrew" / "Formula" / "frontier-rift.rb").read_text(encoding="utf-8")
-        for key in ("darwin_arm64_tar", "darwin_x86_64_tar", "linux_aarch64_tar", "linux_x86_64_tar"):
+        for key in ("darwin_arm64_tar", "linux_aarch64_tar", "linux_x86_64_tar"):
             self.assertIn(artifacts[key]["url"], formula)
             self.assertIn(artifacts[key]["sha256"], formula)
 

@@ -11,7 +11,7 @@
 #                          Bloom / Lattice / Rustborn content factions), 9000 ticks each; every
 #                          peer must agree live. Uploads the command streams (.farust-replay)
 #                          and the per-turn hash trails.
-#   platform-matrix (x6)   Linux x86_64 + ARM64, Windows x86_64 + ARM64, macOS ARM64 + x86_64:
+#   platform-matrix (x5)   Linux x86_64 + ARM64, Windows x86_64 + ARM64, macOS ARM64:
 #                            1) `platform-proof run`: 7 deterministic headless scenarios (Phase 4
 #                               self-test, both golden AI matches, a synthetic AI skirmish played
 #                               to its result, an 18000-tick 3-faction content AI match, the
@@ -22,7 +22,7 @@
 #                          This is replay-equivalence (each platform would have stayed in sync as
 #                          a client in that match), not a live cross-OS match: runners cannot
 #                          reach each other. The live check is the owner's (Phase 157).
-#   verify-all-platforms   Fails unless all six platforms produced identical hashes at every
+#   verify-all-platforms   Fails unless all five platforms produced identical hashes at every
 #                          checkpoint and every recorded turn, and the golden scenarios match
 #                          tests/golden-hashes.txt (read at run time, never copied here).
 #   linux-display          Independent of the verdict above: HiDPI / multi-monitor layout tests
@@ -94,7 +94,6 @@ jobs:
           - { label: windows-x86_64, os: windows-latest }
           - { label: windows-arm64, os: windows-11-arm }
           - { label: macos-arm64, os: macos-latest }
-          - { label: macos-x86_64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -239,7 +238,7 @@ jobs:
           retention-days: 7
 
   verify-all-platforms:
-    name: verify all 6 platforms agree & match golden-hashes.txt
+    name: verify all 5 platforms agree & match golden-hashes.txt
     needs: [record-lockstep, platform-matrix]
     if: always() && needs.record-lockstep.result == 'success'
     runs-on: ubuntu-latest
@@ -260,7 +259,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x target/release/farust
-          expected=(linux-x86_64 linux-arm64 windows-x86_64 windows-arm64 macos-arm64 macos-x86_64)
+          expected=(linux-x86_64 linux-arm64 windows-x86_64 windows-arm64 macos-arm64)
           proof_args=()
           match_args=()
           missing=0

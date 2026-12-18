@@ -13,7 +13,8 @@
 #
 # History: Phase 58 clippy denies warnings; Phase 86 adds the steam-feature clippy; Phase 91
 # adds the perf gate (head ticks/s within 10 % of the base, both built in the same job).
-# macos-13 is retired; macos-15-intel is the x86_64 macOS runner. Phase 166 adds Windows on ARM
+# Intel Macs are not supported (owner decision 2026-12-18): macOS is built and tested on Apple
+# Silicon only. Phase 166 adds Windows on ARM
 # (windows-11-arm: native aarch64-pc-windows-msvc build and tests).
 name: CI
 
@@ -39,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -78,21 +79,12 @@ jobs:
           - { os: windows-11-arm, shard: 1, shards: 3 }
           - { os: windows-11-arm, shard: 2, shards: 3 }
           - { os: windows-11-arm, shard: 3, shards: 3 }
-          # macOS runners have a concurrency limit of 5: the fast arm64 runner takes two
-          # shards, the slow Intel runner three.
-          # The Intel runner also runs two tests at a time (see the test step): at the
-          # default width its full-match AI tests starve each other (one shard was cancelled
-          # at 30 min three times, then lost the runner at 48 min, each time without a log).
+          # The fast arm64 macOS runner needs only two shards.
           - { os: macos-latest, shard: 1, shards: 2 }
           - { os: macos-latest, shard: 2, shards: 2 }
-          - { os: macos-15-intel, shard: 1, shards: 3 }
-          - { os: macos-15-intel, shard: 2, shards: 3 }
-          - { os: macos-15-intel, shard: 3, shards: 3 }
     runs-on: ${{ matrix.os }}
-    # Most shards take 5-12 min. The Intel macOS runner is several times slower on the
-    # full-match AI tests and ran into a 30-minute limit three runs in a row (a job
-    # cancelled by the limit leaves no log), hence the headroom.
-    timeout-minutes: 60
+    # Shards take 5-12 min.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@v2
@@ -105,7 +97,6 @@ jobs:
         run: >-
           cargo nextest run --profile ci --archive-file tests.tar.zst --workspace-remap .
           --partition count:${{ matrix.shard }}/${{ matrix.shards }}
-          ${{ matrix.os == 'macos-15-intel' && '--test-threads 2' || '' }}
 
   fmt:
     runs-on: ubuntu-latest
@@ -132,7 +123,6 @@ jobs:
           # Cross-target clippy type-checks the Windows / macOS code paths and their tests.
           - { name: x86_64-pc-windows-gnu, target: x86_64-pc-windows-gnu, args: "--target x86_64-pc-windows-gnu" }
           - { name: aarch64-apple-darwin, target: aarch64-apple-darwin, args: "--target aarch64-apple-darwin" }
-          - { name: x86_64-apple-darwin, target: x86_64-apple-darwin, args: "--target x86_64-apple-darwin" }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

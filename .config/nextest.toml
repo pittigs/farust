@@ -12,9 +12,8 @@ fail-fast = false
 # slow accepts): a failing test gets two more tries, and one that then passes is reported
 # as flaky in the summary instead of failing the shard.
 retries = 2
-# The slow Intel macOS runner needs over 4 min for single full-match AI tests (a 4-min kill
-# timed out seven of them there), so the kill stays at 10 periods; the shard job limit in
-# ci.yml is sized for that.
+# Single full-match AI tests can take minutes on a slow shared runner, so a test is only
+# killed as hung after 10 periods.
 slow-timeout = { period = "60s", terminate-after = 10 }
 failure-output = "immediate-final"
 status-level = "slow"
