@@ -10934,31 +10934,53 @@ impl Skirmish {
             if let Some(UnitOrder::Upgrade(target_type)) = head.as_ref()
                 && !role.is_builder()
             {
-                let own_upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15);
-                let assist = assist_bonus.get(&id).copied().unwrap_or(0);
-                let upg_rate = own_upg_rate + assist;
-                if self.units[&id].build.is_none() {
-                    let job = self.new_job(army, upg_rate, target_type, pos.0, pos.1, None);
-                    self.units.get_mut(&id).unwrap().build = job;
-                }
-                if let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() {
-                    if Self::progress_job_with_adj(
-                        &mut self.armies,
-                        army,
-                        &mut job,
-                        own_upg_rate,
-                        assist,
-                        adj.mass_build_ppm,
-                        adj.energy_build_ppm,
-                    ) {
-                        let done_tid = job.unit_type.clone();
-                        self.units.get_mut(&id).unwrap().orders.pop_front();
-                        self.complete_upgrade(id, &done_tid);
-                    } else {
-                        self.units.get_mut(&id).unwrap().build = Some(job);
+                // SEB-136: only an actual upgrade job may complete as one. A factory
+                // mid-production finishes its current unit first via the normal
+                // production path below (which starts nothing new while Upgrade heads
+                // the orders); completing the adopted production job as the upgrade
+                // used to morph the factory into the produced unit.
+                let foreign = self.units[&id].build.as_ref().is_some_and(|j| j.unit_type != *target_type);
+                let producer = role.is_factory() || self.catalog.get(&type_id).is_some_and(|t| t.ext.mobile_factory);
+                if foreign && producer {
+                    // Fall through to the factory branch: the current item finishes and
+                    // rolls out, queued items wait, the upgrade starts from zero after.
+                } else {
+                    if foreign {
+                        // A non-producer's stale job (e.g. a superseded enhancement)
+                        // can never become this upgrade: drop it like a builder's
+                        // cancelled job rather than adopt it.
+                        self.cancel_build(id);
                     }
+                    let own_upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15);
+                    let assist = assist_bonus.get(&id).copied().unwrap_or(0);
+                    let upg_rate = own_upg_rate + assist;
+                    if self.units[&id].build.is_none() {
+                        let job = self.new_job(army, upg_rate, target_type, pos.0, pos.1, None);
+                        self.units.get_mut(&id).unwrap().build = job;
+                    }
+                    if let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() {
+                        if Self::progress_job_with_adj(
+                            &mut self.armies,
+                            army,
+                            &mut job,
+                            own_upg_rate,
+                            assist,
+                            adj.mass_build_ppm,
+                            adj.energy_build_ppm,
+                        ) {
+                            debug_assert_eq!(
+                                job.unit_type, *target_type,
+                                "only the upgrade job completes as an upgrade"
+                            );
+                            let done_tid = job.unit_type.clone();
+                            self.units.get_mut(&id).unwrap().orders.pop_front();
+                            self.complete_upgrade(id, &done_tid);
+                        } else {
+                            self.units.get_mut(&id).unwrap().build = Some(job);
+                        }
+                    }
+                    continue;
                 }
-                continue;
             }
 
             let Some((build_rate, build_range)) = rate else {
@@ -11002,7 +11024,11 @@ impl Skirmish {
                 }
             }
             if role.is_factory() || mobile_factory {
-                if self.units[&id].build.is_none() && !capped(&cap_counts, army) {
+                // SEB-136: while an Upgrade order heads the queue the current item
+                // finishes, but nothing new starts (FA: the queue waits out the
+                // upgrade and resumes on the upgraded factory).
+                let upgrading = matches!(head, Some(UnitOrder::Upgrade(_)));
+                if self.units[&id].build.is_none() && !capped(&cap_counts, army) && !upgrading {
                     let next = self.units.get_mut(&id).unwrap().production.pop_front();
                     if let Some(tid) = next {
                         let job = self.new_job(army, build_rate, &tid, pos.0, pos.1, None);
@@ -16727,6 +16753,122 @@ pub(crate) mod tests {
         let upg = w.unit(defender).unwrap();
         assert_eq!(upg.type_id, "RF2");
         assert_eq!(upg.tier, 2);
+    }
+
+    /// SEB-136: a factory told to upgrade mid-production finishes its current unit
+    /// first, then upgrades in the upgrade's own time — it never "completes" the
+    /// upgrade as the produced unit, and the queued unit still rolls out.
+    #[test]
+    fn upgrading_factory_finishes_current_unit_then_upgrades_in_full_time() {
+        let mut w = test_world(7);
+        let fac = w.spawn_unit(0, "RF", (100 * SCALE, 100 * SCALE)).unwrap();
+        let pos = w.unit(fac).unwrap().pos;
+        w.issue(0, Command::Produce { factory: fac, unit_type: "RT".into(), count: 2 });
+        w.run(5);
+        assert!(w.unit(fac).unwrap().build.is_some(), "production underway");
+        let t0 = w.tick();
+        w.issue(0, Command::Upgrade { unit: fac, target_type: "RF2".into() });
+        let mut changed_at = None;
+        for _ in 0..3000 {
+            w.step();
+            if w.unit(fac).unwrap().type_id != "RF" {
+                changed_at = Some(w.tick());
+                break;
+            }
+        }
+        let changed_at = changed_at.expect("factory type changes within 3000 ticks");
+        let f = w.unit(fac).unwrap();
+        assert_eq!(f.type_id, "RF2", "upgrades to the next-tier factory, not the produced unit");
+        assert!(f.role.is_structure() && f.role.is_factory(), "still a factory");
+        assert_eq!(f.pos, pos, "same position");
+        let rt_count =
+            |w: &Skirmish| w.units().filter(|u| u.army == 0 && u.type_id == "RT" && u.role == Role::Mobile).count();
+        assert!(rt_count(&w) >= 1, "the in-production unit rolled out before the upgrade");
+        // The queued second unit waits out the upgrade and resumes after it.
+        for _ in 0..1500 {
+            if rt_count(&w) >= 2 {
+                break;
+            }
+            w.step();
+        }
+        assert_eq!(rt_count(&w), 2, "queued production resumes on the upgraded factory");
+        // No faster than a clean upgrade (same seed, no production in the way).
+        let mut clean = test_world(7);
+        let cfac = clean.spawn_unit(0, "RF", (100 * SCALE, 100 * SCALE)).unwrap();
+        clean.issue(0, Command::Upgrade { unit: cfac, target_type: "RF2".into() });
+        let ct0 = clean.tick();
+        let mut clean_at = None;
+        for _ in 0..3000 {
+            clean.step();
+            if clean.unit(cfac).unwrap().type_id == "RF2" {
+                clean_at = Some(clean.tick());
+                break;
+            }
+        }
+        let clean_at = clean_at.expect("clean upgrade completes");
+        assert!(
+            changed_at - t0 >= clean_at - ct0,
+            "upgrade takes its full time ({} ticks vs clean {})",
+            changed_at - t0,
+            clean_at - ct0
+        );
+    }
+
+    /// SEB-136: engineers assisting an upgrading factory speed the upgrade (and
+    /// keep assisting across the morph, since assist orders target the unit id).
+    #[test]
+    fn assisted_upgrade_finishes_before_unassisted() {
+        fn ticks_to_rf2(assist: bool) -> u64 {
+            let mut w = test_world(7);
+            let fac = w.spawn_unit(0, "RF", (100 * SCALE, 100 * SCALE)).unwrap();
+            if assist {
+                let eng = w.spawn_unit(0, "RENG", (108 * SCALE, 100 * SCALE)).unwrap();
+                w.issue(0, Command::Assist { units: vec![eng], target: fac, queue: false });
+            }
+            w.issue(0, Command::Upgrade { unit: fac, target_type: "RF2".into() });
+            let t0 = w.tick();
+            for _ in 0..3000 {
+                w.step();
+                if w.unit(fac).unwrap().type_id == "RF2" {
+                    return w.tick() - t0;
+                }
+            }
+            panic!("upgrade completes");
+        }
+        let (helped, solo) = (ticks_to_rf2(true), ticks_to_rf2(false));
+        assert!(helped < solo, "assisted ({helped}) beats solo ({solo})");
+    }
+
+    /// SEB-136: a non-producer told to upgrade while holding a stale foreign job
+    /// (e.g. a superseded enhancement) drops the job and upgrades as its target
+    /// type — it never adopts the foreign job as the upgrade.
+    #[test]
+    fn upgrading_structure_drops_stale_foreign_job() {
+        let mut w = test_world(7);
+        // Fixtures only ship RF→RF2: teach the extractor an upgrade target in-test.
+        let mut rm2 = w.catalog.types["RM"].clone();
+        rm2.id = "RM2".into();
+        rm2.tier = 2;
+        w.catalog.types.insert("RM2".into(), rm2);
+        w.catalog.types.get_mut("RM").unwrap().upgrades_to = Some("RM2".into());
+        let mex = w.spawn_unit(0, "RM", (60 * SCALE, 40 * SCALE)).unwrap();
+        let pos = w.unit(mex).unwrap().pos;
+        // Plant the stale job directly: it must never complete as the upgrade.
+        let pn = w.next_project;
+        w.next_project += 1;
+        w.units.get_mut(&mex).unwrap().build = Some(BuildJob {
+            unit_type: "RT".into(),
+            x: pos.x,
+            y: pos.y,
+            project: crate::economy::ConstructionProject::new(pn, 50 * SCALE, 250 * SCALE, 200, 20),
+            mass_point: None,
+        });
+        w.issue(0, Command::Upgrade { unit: mex, target_type: "RM2".into() });
+        w.run(600);
+        let m = w.unit(mex).unwrap();
+        assert_eq!(m.type_id, "RM2", "upgrades as its target, not the stale job");
+        assert!(m.role.is_structure(), "still a structure");
+        assert_eq!(m.pos, pos, "same position");
     }
 
     #[test]

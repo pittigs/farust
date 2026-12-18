@@ -10,15 +10,16 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v51 — current (protocol v35, replay header v11, save v3, settings schema 21)
 
-- **Sim-leftovers batch** (SEB-5/7/8/9/10/11/33/46/54/56/60; rules bump; replays of rules 50
-  play in the archived build `3e123023`). Turrets respect their yaw limits and fixed weapons
-  their hull facing; units prefer the targets their blueprints name; tanks hold still to
-  shoot and aircraft dive and hover as in FA; fabricators toggle production; stalling
-  consumers slow down instead of cutting out; stations reclaim and capture; carriers store
-  and launch aircraft; weapons flatten trees and rocks; torpedo defences, sonar, the
-  deflector, Chrono Dampener, EMP Burst, shoulder drones and the Eye of Rhianne all work;
-  King of the Hill takes several and rotating hills; co-op partners share the starting
-  army. Details in `docs/PLAN.md`.
+- **Sim-leftovers batch** (SEB-5/7/8/9/10/11/33/46/54/56/60/136; rules bump; replays of
+  rules 50 play in the archived build `b74d88b2`). Turrets respect their yaw limits and
+  fixed weapons their hull facing; units prefer the targets their blueprints name; tanks
+  hold still to shoot and aircraft dive and hover as in FA; fabricators toggle production;
+  stalling consumers slow down instead of cutting out; stations reclaim and capture;
+  carriers store and launch aircraft; weapons flatten trees and rocks; torpedo defences,
+  sonar, the deflector, Chrono Dampener, EMP Burst, shoulder drones and the Eye of Rhianne
+  all work; King of the Hill takes several and rotating hills; co-op partners share the
+  starting army; a factory ordered to upgrade finishes its current unit first instead of
+  morphing into it. Details in `docs/PLAN.md`.
 
 ### rules v50 (protocol v35, replay header v11, save v3, settings schema 21)
 

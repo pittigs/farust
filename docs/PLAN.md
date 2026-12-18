@@ -21527,7 +21527,7 @@ takes 50 splash damage), `aa_flak_bursts_leave_no_ground_scorch`,
 **Open.** T2 units still share T1 meshes, clips and icons (signoff checklist); own T2 art
 needs an art batch and the owner's visual sign-off.
 
-## Batch SEB-5/7/8/9/10/11/33/46/54/56/60 — old simulation leftovers (done 2026-12-17; rules 51, no protocol change)
+## Batch SEB-5/7/8/9/10/11/33/46/54/56/60/136 — old simulation leftovers (done 2026-12-17; rules 51, no protocol change)
 
 One branch (`t3/sim-leftovers-rules-51`), one commit per issue, one rules bump for the
 batch. Every behaviour below is read from FA's own data (`FA_PATH` blueprints, projectiles
@@ -21589,10 +21589,18 @@ first), gating at their own starts; structures stay with the host (they are the 
 layout), as do extra commanders. Open: whether structures should ever transfer in place as
 an income share.
 
+**SEB-136 (owner bug report, rode the branch to avoid its own bump).** A factory told to
+upgrade mid-production adopted the production job and "completed" the upgrade as the
+produced unit (then vanished). Now the current unit finishes first, nothing new starts
+while Upgrade heads the orders, and the upgrade runs its own cost and time from zero;
+queued items resume on the upgraded factory, assist keeps applying throughout, and
+non-producer upgraders drop a stale foreign job instead of adopting it. Golden pins
+unchanged.
+
 **Golden hashes.** No pin moved, rules line 50 -> 51: `sim.selftest_10k` 35db8f2bd7a6faf2,
 `ai.hard52_vs_normal_4242` fa842a497dbf766b, `ai.hard_vs_normal_4242` b4758fb1c94397fa.
-Legacy entry for rules 50: `3e123023` (main tip at bump time; refresh if main advances
-before the merge). Balance samples re-based to rules 51: the pipeline re-validates clean
+Legacy entry for rules 50: `b74d88b2` (main tip after the rebase; was `3e123023` at bump
+time). Balance samples re-based to rules 51: the pipeline re-validates clean
 except a tuner noise excursion on the non-shipped sample (uef vs cybran 41.7% → 25.0%,
 16.7 points over a 15-point hard cap but inside 2 standard errors at 24 games; the sample
 may want re-tuning for rules 51, owner's call). No protocol change: the new command tags
