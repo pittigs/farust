@@ -80,6 +80,9 @@ jobs:
           - { os: windows-11-arm, shard: 3, shards: 3 }
           # macOS runners have a concurrency limit of 5: the fast arm64 runner takes two
           # shards, the slow Intel runner three.
+          # The Intel runner also runs two tests at a time (see the test step): at the
+          # default width its full-match AI tests starve each other (one shard was cancelled
+          # at 30 min three times, then lost the runner at 48 min, each time without a log).
           - { os: macos-latest, shard: 1, shards: 2 }
           - { os: macos-latest, shard: 2, shards: 2 }
           - { os: macos-15-intel, shard: 1, shards: 3 }
@@ -102,6 +105,7 @@ jobs:
         run: >-
           cargo nextest run --profile ci --archive-file tests.tar.zst --workspace-remap .
           --partition count:${{ matrix.shard }}/${{ matrix.shards }}
+          ${{ matrix.os == 'macos-15-intel' && '--test-threads 2' || '' }}
 
   fmt:
     runs-on: ubuntu-latest
