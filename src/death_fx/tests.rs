@@ -282,3 +282,32 @@ fn hundred_deaths_stay_in_the_particle_budget_on_fa_data() {
     assert_eq!(evicted, 0, "peak {peak}");
     assert!(peak < crate::vfx::PoolBudgets::GPU.0[0] as usize, "peak {peak}");
 }
+
+/// A mesh-less unit reuses its blueprint LOD0 `MeshName` source's mesh for the render
+/// asset (UEA0003 ships no mesh; its `MeshName` names UEA0001's), so it gets death FX
+/// like its source; units with own art keep it (XRL0403's `MeshName` names xrl0404's
+/// mesh, but its own LOD0 wins).
+#[test]
+fn meshless_unit_reuses_meshname_source_for_its_death_asset() {
+    let Some(dir) = fa_dir() else {
+        return;
+    };
+    let cat = crate::skirmish::Catalog::load(&dir).unwrap();
+    let living = crate::render_prep::LivingBattlefield::load(Some(&dir), &cat);
+    let spec = living.death_spec("UEA0003").expect("UEA0003 death asset");
+    assert_eq!(spec.bp.class, crate::death_fx::DeathClass::Mobile);
+    assert_eq!(spec.bp.size, [1.0, 0.5, 1.0]);
+    let audit: std::collections::BTreeMap<String, crate::render_prep::UnitLodAudit> =
+        living.lod_audit().into_iter().map(|a| (a.id.clone(), a)).collect();
+    // Same mesh as the source: identical LOD0 triangle count.
+    assert_eq!(audit["UEA0003"].triangles[0], audit["UEA0001"].triangles[0], "shared mesh");
+    // Own art wins over `MeshName`: the Megalith rigs its own LOD0, not xrl0404's.
+    let units_scd = crate::scd::gamedata_dir(&dir).join("units.scd");
+    let tris = |p: &str| {
+        let b = crate::scd::read_scd_matching(&units_scd, |n| n.eq_ignore_ascii_case(p)).unwrap();
+        crate::scm::ScmMesh::parse(&b[0].1).unwrap().indices.len() / 3
+    };
+    let (own, other) = (tris("units/xrl0403/xrl0403_lod0.scm"), tris("units/xrl0404/xrl0404_lod0.scm"));
+    assert_ne!(own, other, "meshes must differ for this pin");
+    assert_eq!(audit["XRL0403"].triangles[0], own, "Megalith keeps own rig");
+}
