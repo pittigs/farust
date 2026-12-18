@@ -900,7 +900,10 @@ impl LocDb {
 fn selectable_builtin_languages() -> Vec<&'static str> {
     FA_LANGUAGES
         .into_iter()
-        .filter(|l| farust_table(l).is_some_and(|t| t.entries.values().all(|v| renderable(v))))
+        // Glyph coverage is proven at test time (`renderable == covered` for all eleven in
+        // the roster test below). Checking it here parses the bundled CJK font while the menu
+        // loads (+25 ms on the perf-budget `menu_shell` load span).
+        .filter(|l| farust_table(l).is_some())
         .collect()
 }
 

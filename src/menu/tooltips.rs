@@ -389,6 +389,7 @@ impl MenuState {
             },
             Action::ProfileOpt => plain(("tt.profile_opt", "Show or hide this on your public profile")),
             Action::ProfileExport => plain(("tt.export", "Export the profile to a file")),
+            Action::ProfileQueue => plain(("tt.profile_queue", "Join the ranked queue for the shown mode")),
             Action::ProfileStats => plain(CYCLE),
 
             // First-run wizard

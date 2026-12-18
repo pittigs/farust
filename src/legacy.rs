@@ -711,9 +711,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `farust` binary next to this test harness, built on demand (`cargo test` alone
-    /// does not produce it). Honors `CARGO_BUILD_JOBS` like cargo does.
-    fn built_binary() -> PathBuf {
+    /// The `farust` binary next to this test harness, built or refreshed on demand (`cargo test`
+    /// alone does not produce it); `None` where it cannot exist (a nextest archive). Honors `CARGO_BUILD_JOBS` like cargo does.
+    fn built_binary() -> Option<PathBuf> {
         let bin = match option_env!("CARGO_BIN_EXE_farust") {
             Some(p) => PathBuf::from(p),
             None => {
@@ -721,9 +721,14 @@ mod tests {
                 exe.parent().and_then(|d| d.parent()).expect("target dir").join(exe_name())
             }
         };
-        if bin.is_file() {
-            return bin;
+        // A nextest archive (the CI test shards) carries only the test harness: there is no
+        // `farust` binary next to it and no build tree to make one, so the test is skipped there.
+        if !bin.is_file() && std::env::var_os("NEXTEST").is_some() {
+            eprintln!("legacy test: no {} in a nextest archive, skipped", bin.display());
+            return None;
         }
+        // Always ask cargo (a no-op when fresh): an existing binary may be stale, built from
+        // another checkout state with a different RULES_VERSION.
         eprintln!("legacy test: building {} ...", bin.display());
         let mut cmd = std::process::Command::new("cargo");
         cmd.arg("build")
@@ -742,7 +747,7 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(bin.is_file(), "{} was not built", bin.display());
-        bin
+        Some(bin)
     }
 
     /// SEB-53: the release-asset path end to end with a real binary. A loopback server answers
@@ -754,7 +759,9 @@ mod tests {
     #[test]
     fn release_asset_path_downloads_and_self_reports_a_real_binary() {
         use crate::http_fetch::mock;
-        let bin = built_binary();
+        let Some(bin) = built_binary() else {
+            return;
+        };
         let asset_bytes = std::fs::read(&bin).unwrap();
         let name = asset_name(RULES_VERSION);
         // A second, other-platform asset proves the lookup matches the exact file name.
