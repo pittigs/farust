@@ -27,7 +27,7 @@
 //! WATCH REPLAY become "(LEGACY BUILD)" actions running on a worker thread.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::replay::Replay;
@@ -419,10 +419,90 @@ pub struct LegacyVerify {
     pub output: String,
 }
 
-fn legacy_command(bin: &Path, root: &Path, rules: u32) -> Command {
+/// SEB-81: the repo's own content mod (uid + tree path). A replay that lists it needs the
+/// ERA's content: today's content carries faction fields the old build rejects.
+pub const CONTENT_UID: &str = "farust-content";
+const CONTENT_TREE_PATH: &str = "content/farust-content";
+
+/// SEB-81: the era content dir for `rules` (checked out from the table commit on demand
+/// into the cache). `None` when the repo is unavailable or the commit predates content/ —
+/// the old binary then falls back to ambient mods and errors clearly if it truly needs them.
+pub fn ensure_era_content(root: &Path, rules: u32, repo: Option<&Path>) -> Option<PathBuf> {
+    let base = rules_dir(root, rules);
+    let dir = base.join("content").join(CONTENT_UID);
+    if dir.join("mod_info.lua").is_file() {
+        return Some(dir);
+    }
+    let repo = repo?;
+    let commit = LEGACY_BUILDS.iter().find(|b| b.rules == rules)?.commit;
+    // The archive carries the `content/farust-content/...` paths, so it extracts into the
+    // rules dir itself.
+    std::fs::create_dir_all(&base).ok()?;
+    let out = base;
+    // git archive <commit> content/farust-content | tar -x -C <out>
+    let mut git = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .arg("archive")
+        .arg(commit)
+        .arg(CONTENT_TREE_PATH)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = git.stdout.take()?;
+    match Command::new("tar").arg("-x").arg("-C").arg(&out).stdin(stdout).output() {
+        Ok(o) if o.status.success() => {}
+        _ => {
+            let _ = git.kill();
+            let _ = git.wait();
+            let _ = std::fs::remove_dir_all(&dir);
+            return None;
+        }
+    }
+    let _ = git.wait();
+    if !dir.join("mod_info.lua").is_file() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    }
+    Some(dir)
+}
+
+/// SEB-81: the `FARUST_MODS` value for an old build playing a replay with `header_mods`:
+/// the era content dir for the content uid, other uids as-is (the old binary resolves them
+/// against the shared mods dir). `None` when the replay needs no content (ambient mods,
+/// today's behaviour) or no era content is cached — the old binary then errors clearly.
+fn legacy_mods_env(header_mods: &[crate::mods::ModIdentity], era_content: Option<&Path>) -> Option<String> {
+    if !header_mods.iter().any(|m| m.uid == CONTENT_UID) {
+        return None;
+    }
+    let era = era_content?;
+    let mut specs = vec![era.display().to_string()];
+    specs.extend(header_mods.iter().filter(|m| m.uid != CONTENT_UID).map(|m| m.uid.clone()));
+    Some(specs.join(","))
+}
+
+fn legacy_command(
+    bin: &Path,
+    root: &Path,
+    rules: u32,
+    header_mods: &[crate::mods::ModIdentity],
+    repo: Option<&Path>,
+) -> Command {
     let mut c = Command::new(bin);
     // The old build keeps its own data dir (desync dumps, crash reports) under the cache.
     c.env("FARUST_DATA_DIR", rules_dir(root, rules).join("data"));
+    // SEB-81: pin the era's content mod (today's would break the old build).
+    if header_mods.iter().any(|m| m.uid == CONTENT_UID) {
+        match ensure_era_content(root, rules, repo) {
+            Some(dir) => {
+                if let Some(v) = legacy_mods_env(header_mods, Some(&dir)) {
+                    c.env("FARUST_MODS", v);
+                }
+            }
+            None => eprintln!("legacy: no era content for rules v{rules} (no repo); the old build uses ambient mods"),
+        }
+    }
     c
 }
 
@@ -431,10 +511,17 @@ fn absolute(p: &Path) -> PathBuf {
 }
 
 /// Verifies `replay_path` with the archived build `bin`: every checkpoint and the recorded
-/// final hash.
-pub fn verify_with(bin: &Path, root: &Path, replay_path: &Path, game_dir: &Path) -> Result<LegacyVerify, String> {
+/// final hash. `repo` (a farust checkout) lets a content replay check out its era's content
+/// mod; `None` leaves the old build on ambient mods.
+pub fn verify_with(
+    bin: &Path,
+    root: &Path,
+    replay_path: &Path,
+    game_dir: &Path,
+    repo: Option<&Path>,
+) -> Result<LegacyVerify, String> {
     let rep = Replay::load(replay_path)?;
-    let out = legacy_command(bin, root, rep.header.rules)
+    let out = legacy_command(bin, root, rep.header.rules, &rep.header.mods, repo)
         .args(["replay", "verify"])
         .arg(absolute(replay_path))
         .arg(absolute(game_dir))
@@ -458,15 +545,17 @@ pub fn verify_with(bin: &Path, root: &Path, replay_path: &Path, game_dir: &Path)
 }
 
 /// Opens the replay in the archived build's viewer window (returns once it started).
+/// `repo` pins the era content mod like [`verify_with`] does.
 pub fn play_with(
     bin: &Path,
     root: &Path,
     replay_path: &Path,
     game_dir: &Path,
     extra: &[String],
+    repo: Option<&Path>,
 ) -> Result<std::process::Child, String> {
     let rep = Replay::load(replay_path)?;
-    legacy_command(bin, root, rep.header.rules)
+    legacy_command(bin, root, rep.header.rules, &rep.header.mods, repo)
         .args(["replay", "play"])
         .arg(absolute(replay_path))
         .arg(absolute(game_dir))
@@ -482,11 +571,12 @@ pub fn menu_run(replay_path: &Path, game_dir: &Path, watch: bool) -> Result<Stri
     let root = cache_root();
     let opts = EnsureOptions { allow_source_build: find_repo().is_some(), jobs: 4, ..Default::default() };
     let bin = ensure(&root, rules, &opts, &mut |_| {})?;
+    let repo = find_repo();
     if watch {
-        play_with(&bin, &root, replay_path, game_dir, &[])?;
+        play_with(&bin, &root, replay_path, game_dir, &[], repo.as_deref())?;
         Ok(format!("Opened in the archived rules v{rules} build"))
     } else {
-        let v = verify_with(&bin, &root, replay_path, game_dir)?;
+        let v = verify_with(&bin, &root, replay_path, game_dir, repo.as_deref())?;
         Ok(format!("VERIFIED OK with the rules v{rules} build: {} ticks, hash {:016x}", v.ticks, v.final_hash))
     }
 }
@@ -576,11 +666,11 @@ pub fn cmd_legacy(args: &[String]) -> Result<(), String> {
             let rules = rep.header.rules;
             let bin = ensure(&root, rules, &opts, &mut log)?;
             if sub == "play" {
-                let mut child = play_with(&bin, &root, &p, &game_dir(), &extra)?;
+                let mut child = play_with(&bin, &root, &p, &game_dir(), &extra, opts.repo.as_deref())?;
                 let st = child.wait().map_err(|e| e.to_string())?;
                 return if st.success() { Ok(()) } else { Err(format!("rules v{rules} viewer exited with {st}")) };
             }
-            let v = verify_with(&bin, &root, &p, &game_dir())?;
+            let v = verify_with(&bin, &root, &p, &game_dir(), opts.repo.as_deref())?;
             println!(
                 "legacy replay verified: {} | rules v{} via {} | ticks={} | hash={:016x} (recorded {:016x})",
                 p.display(),
@@ -898,6 +988,59 @@ mod tests {
         assert!(rep.header.check_rules("x").is_err());
     }
 
+    /// SEB-81: the rules-26 content-faction fixture, recorded by a build of the table's
+    /// rules-26 commit (`3b6b925e`) with the era's content mod enabled:
+    /// `FARUST_MODS=<era>/content/farust-content farust skirmish SCMP_001
+    /// --factions rustborn,uef --max-ticks 1200 --record ...` (rustborn vs UEF, AI vs AI).
+    pub const FIXTURE26: &str = "tests/fixtures/replays/rules26_content_scmp001.farust-replay";
+    pub const FIXTURE26_FINAL_HASH: u64 = 0x5f49_53e4_cc8b_1c23;
+
+    #[test]
+    fn rules26_content_fixture_dispatches_to_the_archived_build() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE26);
+        let rep = Replay::load(&p).unwrap();
+        assert_eq!(rep.header.rules, 26);
+        assert_eq!(rep.final_hash, FIXTURE26_FINAL_HASH);
+        assert_eq!(rep.final_tick, 1200);
+        assert!(rep.header.mods.iter().any(|m| m.uid == CONTENT_UID), "the content mod is recorded");
+        assert!(matches!(dispatch(rep.header.rules), Dispatch::Legacy(b) if b.rules == 26));
+        assert!(rep.header.check_rules("x").is_err());
+    }
+
+    /// SEB-81: a stock replay inherits ambient mods; a content replay pins the era content
+    /// dir first and keeps the replay's other uids for the old binary to resolve.
+    #[test]
+    fn legacy_mods_env_pins_era_content_for_content_replays() {
+        use crate::mods::ModIdentity;
+        let id = |uid: &str| ModIdentity { name: uid.into(), uid: uid.into(), version: "1".into(), hash: 0 };
+        assert_eq!(legacy_mods_env(&[], Some(Path::new("/era"))), None);
+        assert_eq!(legacy_mods_env(&[id("other-pack")], Some(Path::new("/era"))), None);
+        assert_eq!(legacy_mods_env(&[id(CONTENT_UID)], Some(Path::new("/era"))).as_deref(), Some("/era"));
+        assert_eq!(
+            legacy_mods_env(&[id(CONTENT_UID), id("other-pack")], Some(Path::new("/era"))).as_deref(),
+            Some("/era,other-pack")
+        );
+        assert_eq!(legacy_mods_env(&[id(CONTENT_UID)], None), None, "no era content: inherit");
+    }
+
+    /// SEB-81: the era content mod materializes from this clone for rules 26 (and not for
+    /// rules 13, whose commit predates content/).
+    #[test]
+    fn era_content_materializes_from_this_clone() {
+        let root = std::env::temp_dir().join(format!("farust-era-content-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = ensure_era_content(&root, 26, Some(repo)).expect("rules-26 content checks out");
+        assert!(dir.join("mod_info.lua").is_file());
+        assert!(dir.join("factions").join("rustborn").is_dir());
+        // Cached: the second call does not shell out (a bogus repo still hits the cache).
+        let again = ensure_era_content(&root, 26, Some(Path::new("/nonexistent"))).unwrap();
+        assert_eq!(again, dir);
+        assert_eq!(ensure_era_content(&root, 13, Some(repo)), None, "rules 13 predates content/");
+        assert_eq!(ensure_era_content(&root, 26, None), Some(dir), "cache hit needs no repo");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Phase 96 exit (ignored: needs the FA data and builds an old commit, ~minutes):
     /// `cargo test --release legacy_exit -- --ignored --nocapture`.
     /// The current build refuses each fixture, obtains the archived build through the legacy
@@ -927,8 +1070,34 @@ mod tests {
         let root = cache_root();
         let opts = EnsureOptions { allow_source_build: true, jobs: 4, ..Default::default() };
         let bin = ensure(&root, rules, &opts, &mut |m| eprintln!("legacy: {m}")).unwrap();
-        let v = verify_with(&bin, &root, &p, &game_dir).unwrap();
+        // Both legs are stock replays: no era-content checkout, ambient mods for the old build.
+        let v = verify_with(&bin, &root, &p, &game_dir, None).unwrap();
         assert_eq!((v.rules, v.ticks, v.final_hash), (rules, ticks, hash));
         eprintln!("legacy exit: rules v{rules} replay verified at hash {:016x} via {}", v.final_hash, bin.display());
+    }
+
+    /// SEB-81 exit (ignored: needs the FA data and builds an old commit, ~minutes):
+    /// the rules-26 content-faction fixture plays through the legacy dispatcher to its
+    /// recorded hash, with the era's content mod pinned automatically.
+    #[test]
+    #[ignore = "slow: needs FA data and builds an old commit (minutes)"]
+    fn legacy_exit_rules26_content_replay_plays_to_its_recorded_hash() {
+        let game_dir = crate::scd::default_game_dir();
+        if !game_dir.join("gamedata").is_dir() {
+            eprintln!("skipped: no FA data at {}", game_dir.display());
+            return;
+        }
+        let Some(repo) = find_repo() else {
+            eprintln!("skipped: no farust checkout for the era content");
+            return;
+        };
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE26);
+        assert!(refusal(&p, Replay::load(&p).unwrap().header.rules).is_some());
+        let root = cache_root();
+        let opts = EnsureOptions { allow_source_build: true, jobs: 4, ..Default::default() };
+        let bin = ensure(&root, 26, &opts, &mut |m| eprintln!("legacy: {m}")).unwrap();
+        let v = verify_with(&bin, &root, &p, &game_dir, Some(&repo)).unwrap();
+        assert_eq!((v.rules, v.ticks, v.final_hash), (26, 1200, FIXTURE26_FINAL_HASH));
+        eprintln!("legacy exit: rules v26 content replay verified at hash {:016x} via {}", v.final_hash, bin.display());
     }
 }
