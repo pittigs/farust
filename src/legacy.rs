@@ -926,20 +926,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A shallow clone (the CI test shards check out depth 1) has no history: the legacy
+    /// table's commits and their content are not there to look up or archive.
+    fn shallow_clone() -> bool {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(["rev-parse", "--is-shallow-repository"])
+            .output()
+            .expect("git runs in the test environment");
+        String::from_utf8_lossy(&out.stdout).trim() == "true"
+    }
+
     /// SEB-53: every commit the legacy table names must exist in the clone the test runs from,
     /// else the source fallback would fail for that rules version. (One `git cat-file` call.)
     #[test]
     fn legacy_table_commits_exist_in_this_clone() {
         use std::io::Write;
         use std::process::Stdio;
-        // A shallow clone (the CI test shards check out depth 1) has no history to look in.
-        let shallow = std::process::Command::new("git")
-            .arg("-C")
-            .arg(env!("CARGO_MANIFEST_DIR"))
-            .args(["rev-parse", "--is-shallow-repository"])
-            .output()
-            .expect("git runs in the test environment");
-        if String::from_utf8_lossy(&shallow.stdout).trim() == "true" {
+        if shallow_clone() {
             eprintln!("legacy test: shallow clone, commit lookup skipped");
             return;
         }
@@ -1027,6 +1032,10 @@ mod tests {
     /// rules 13, whose commit predates content/).
     #[test]
     fn era_content_materializes_from_this_clone() {
+        if shallow_clone() {
+            eprintln!("legacy test: shallow clone, era content checkout skipped");
+            return;
+        }
         let root = std::env::temp_dir().join(format!("farust-era-content-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
