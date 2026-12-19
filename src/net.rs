@@ -4699,9 +4699,12 @@ pub(crate) mod tests {
             assert_eq!(report.outcome, crate::campaign::Outcome::Victory, "army {army}");
             assert_eq!(report.text.as_deref(), Some("[HQ]: Linked up."));
             // Army 0's first tank now belongs to army 1 and followed army 1's order.
+            // (SEB-33: the script's 2 tanks split 1/1 at install, then army 0 lends its
+            // last one, so army 0 ends with none and army 1 with the shared plus lent tank.)
             let lent = w.units().find(|u| u.type_id == "RT" && u.army == 1).expect("a lent tank");
             assert!(lent.pos.x > 80 * SCALE, "army 1 moved it ({})", lent.pos.x);
-            assert_eq!(w.units().filter(|u| u.type_id == "RT" && u.army == 0).count(), 1);
+            assert_eq!(w.units().filter(|u| u.type_id == "RT" && u.army == 0).count(), 0);
+            assert_eq!(w.units().filter(|u| u.type_id == "RT" && u.army == 1).count(), 2);
             assert!(w.pings().any(|p| p.1 == 1 && p.2 == 1), "army 1's ping reached army {army}");
             // Phase 195: both peers' share settings and delivered totals are identical (the
             // commanders' storage is full in this operation, so the shares stay with the givers).

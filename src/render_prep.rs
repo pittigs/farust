@@ -5516,11 +5516,24 @@ impl LivingBattlefield {
             let fa_idle = idle_rx.recv().unwrap_or_default();
             let built: Vec<Option<UnitRenderAssets>> = par_map_ordered(&ids, threads, |i, id| {
                 let utype = catalog.types.get(id)?;
-                // Same candidate order as `play::UnitMeshCache` so vertex bone indices line up.
-                let (used_lod0, scm) =
-                    [("_lod0.scm", true), ("_lod1.scm", false)].into_iter().find_map(|(suf, is0)| {
+                // Same candidate order as `play::UnitMeshCache` so vertex bone indices line up,
+                // plus the blueprint LOD0 `MeshName` as a last resort: a mesh-less unit like
+                // UEA0003 reuses its source unit's mesh (own art wins, so XRL0403 keeps the
+                // rig the mesh audits pin).
+                let spec0 = infos[i].as_ref().and_then(|inf| inf.lods.first());
+                let mesh_path = spec0.map(|s| unit_lod_paths(id, 0, Some(s)).0);
+                let l = id.to_ascii_lowercase();
+                let own0 = format!("units/{l}/{l}_lod0.scm");
+                let (used_lod0, scm) = [("_lod0.scm", true), ("_lod1.scm", false)]
+                    .into_iter()
+                    .find_map(|(suf, is0)| {
                         let m = ScmMesh::parse(file(id, suf)?).ok()?;
                         (!m.vertices.is_empty() && !m.indices.is_empty() && m.bounds.is_some()).then_some((is0, m))
+                    })
+                    .or_else(|| {
+                        let p = mesh_path.filter(|p| p.as_str() != own0.as_str())?;
+                        let m = ScmMesh::parse(files.get(&p)?).ok()?;
+                        (!m.vertices.is_empty() && !m.indices.is_empty() && m.bounds.is_some()).then_some((true, m))
                     })?;
                 let b = scm.bounds?;
                 let span_raw = raw_mesh_span(b.min, b.max);
@@ -11803,6 +11816,7 @@ mod tests {
             shell: crate::skirmish::ShellExtra::default(),
             weapon_slot: crate::skirmish::NO_BP_SLOT,
             drop_alt: 0,
+            is_torpedo: false,
         };
         for uid in ["UEL0201", "URL0107", "XSL0201"] {
             for poly in &lib.unit_weapon_fx(uid).unwrap().poly_trails {

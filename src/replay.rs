@@ -642,6 +642,22 @@ pub(crate) fn encode_command(out: &mut Vec<u8>, cmd: &Command) {
             out.extend_from_slice(&[40, *resource]);
             out.extend_from_slice(&amount.to_le_bytes());
         }
+        // SEB-56 (Phase 100 leftover): production toggle. Tag allocated; the
+        // command is sim-side only so far (no UI/AI issues it, protocol stays
+        // v35) — wiring it up is the owner's decision.
+        Command::ToggleProduction { units, enabled } => {
+            out.push(41);
+            write_ids(out, units);
+            out.push(u8::from(*enabled));
+        }
+        // SEB-7 (Phase 31 leftover): capture. Same deal: tag allocated, sim-side
+        // only, protocol stays v35 until the owner wires it up.
+        Command::Capture { units, target, queue } => {
+            out.push(42);
+            write_ids(out, units);
+            out.extend_from_slice(&target.to_le_bytes());
+            out.push(u8::from(*queue));
+        }
     }
 }
 
@@ -780,6 +796,12 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
         }
         39 => Ok(Command::Gift { to: read_u8(data, pos)?, mass: read_i64(data, pos)?, energy: read_i64(data, pos)? }),
         40 => Ok(Command::Ask { resource: read_u8(data, pos)?, amount: read_i64(data, pos)? }),
+        41 => Ok(Command::ToggleProduction { units: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
+        42 => Ok(Command::Capture {
+            units: read_ids(data, pos)?,
+            target: read_u32(data, pos)?,
+            queue: read_u8(data, pos)? != 0,
+        }),
         31 => Ok(Command::Teleport { units: read_ids(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         18 => Ok(Command::Enhance { unit: read_u32(data, pos)?, name: read_str(data, pos)? }),
         19 => Ok(Command::SetRepeat { factories: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
@@ -1191,6 +1213,8 @@ mod tests {
             Command::SetShare { to: 2, resource: 1, pct: 25 },
             Command::SetShare { to: 0, resource: 0, pct: 100 },
             Command::Gift { to: 3, mass: 1_500_000, energy: 0 },
+            Command::ToggleProduction { units: vec![11, 12], enabled: false },
+            Command::Capture { units: vec![3], target: 7, queue: true },
             Command::Ask { resource: 1, amount: 2_500_000 },
             Command::Ask { resource: 0, amount: 0 },
         ];

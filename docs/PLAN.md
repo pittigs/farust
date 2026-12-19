@@ -21526,3 +21526,87 @@ takes 50 splash damage), `aa_flak_bursts_leave_no_ground_scorch`,
 
 **Open.** T2 units still share T1 meshes, clips and icons (signoff checklist); own T2 art
 needs an art batch and the owner's visual sign-off.
+
+## Batch SEB-5/7/8/9/10/11/33/46/54/56/60/136 — old simulation leftovers (done 2026-12-17; rules 51, no protocol change)
+
+One branch (`t3/sim-leftovers-rules-51`), one commit per issue, one rules bump for the
+batch. Every behaviour below is read from FA's own data (`FA_PATH` blueprints, projectiles
+and Lua); invented numbers stay out. Balance parity holds 121/122 through every item
+(804 ok, 105 engine approximations, 0 suspected bugs).
+
+**SEB-5 (Phase 29).** Turret yaw range limits and hull-facing fixed weapons gate firing in
+the sim (the renderer already clamped; the sim did not). `TurretYawRange` / slave arcs parse
+from blueprints; winged-aircraft forward cones stay.
+
+**SEB-11 (Phase 35).** Blueprint `TargetPriorities` order acquisition (mobiles before
+defences where FA says so); stop-and-shoot holds still tanks; winged air dives and hovers
+per FA data. Each only as far as FA data defines it.
+
+**SEB-56 (Phase 100).** Mass-fabricator production toggles as sim commands (sim-side;
+**unwired**: needs a wire tag + `PROTOCOL_VERSION` bump, owner's decision). Resource gifts
+ride the existing share mechanism.
+
+**SEB-54 (Phase 97).** FA's proportional stall model for every consumer (fraction-scaled
+draws replace all-or-nothing cutoffs). The FAF-balance-mod half of the issue is out of scope.
+
+**SEB-7 (Phase 31).** Engineering-station reclaim verified against FA data; engineer
+capture as a sim command (**unwired**: needs a wire tag, owner's decision).
+
+**SEB-8 (Phase 32).** Carrier aircraft storage (`StorageSlots`) with the staging fit gate,
+plus launch and hold. Kennel-style station pods were already complete.
+
+**SEB-10 (Phase 34).** Weapons destroy props in the sim (splash, direct hits, beams; no
+reclaim payout; 1 m floor; flak spares the ground); the Phase 153 fall/burn visuals now
+follow the sim instead of echoing it.
+
+**SEB-9 + SEB-46 (Phases 33, 89).** The remaining abilities, most common units first:
+anti-torpedo interception (torpedo-ness from projectile `Categories`, TMD-style one-shot
+kills honouring `MinRadius`; ship TMD enabled as a drive-by); deploy pinned as already done;
+the Cybran deflector as radius-5 tac interception (sim destroys where FA redirects);
+naval-only sonar blips; Nano-Repair `SetRegenRate` semantics; Chrono Dampener stun as OnFire
+around the firer with `TargetAllow`/`TargetDisallow` tier masks; the EMP-charge stun gate on
+the Cybran SCU; UEF shoulder-pod drones (spawn/kill/uninstall/die-with-parent, invisible to
+slot occupancy); Eye of Rhianne remote viewing (sim-side `set_remote_view`, **unwired**);
+naval-only acquisition pinned by test. Manual Overcharge was already wired. Sacrifice is
+skipped (the mass sink is engine-side, semantics unknown), crushing is skipped (no blueprint
+keys), dive-layer items need the Dive wire command plus a naval layer (owner's decision).
+Drive-by: 0 hp is dead — regen, repair, staging, the refresh floor and veterancy no longer
+resurrect units awaiting cleanup. Roster: 31 modelled / 5 partial / 1 not modelled.
+
+**SEB-55 (Phase 98).** Skipped with reason: FA blueprints carry no separation parameters
+(collision resolution is entirely engine-side, so "harder collision" would be invented
+numbers), and the formation presets (`lua/formations.lua`, ~40 block tables plus builders)
+are a 6–10 hour port — far past the leftover budget. The Phase 98 ranked blocks stand.
+
+**SEB-60 (Phase 103).** KOTH takes several hills (`hill` lines repeat; each scores its sole
+holder, the combined score races to the target) and rotation (`hill_rotate m:ss`: only hill
+`(tick / period) % N` scores). AI gather and the HUD follow the active hill. Proven
+bump-neutral for existing games: the Phase 103 exit match hashes `31ecf04c58d9c90c` at tick
+14970 with scores {0: 177, 1: 300} both before and after.
+
+**SEB-33 (Phase 70).** Co-op partners share the scripted starting mobiles round-robin (host
+first), gating at their own starts; structures stay with the host (they are the base
+layout), as do extra commanders. Open: whether structures should ever transfer in place as
+an income share.
+
+**SEB-136 (owner bug report, rode the branch to avoid its own bump).** A factory told to
+upgrade mid-production adopted the production job and "completed" the upgrade as the
+produced unit (then vanished). Now the current unit finishes first, nothing new starts
+while Upgrade heads the orders, and the upgrade runs its own cost and time from zero;
+queued items resume on the upgraded factory, assist keeps applying throughout, and
+non-producer upgraders drop a stale foreign job instead of adopting it. Golden pins
+unchanged.
+
+**Golden hashes.** No pin moved, rules line 50 -> 51: `sim.selftest_10k` 35db8f2bd7a6faf2,
+`ai.hard52_vs_normal_4242` fa842a497dbf766b, `ai.hard_vs_normal_4242` b4758fb1c94397fa.
+Legacy entry for rules 50: `b74d88b2` (main tip after the rebase; was `3e123023` at bump
+time). Balance samples re-based to rules 51: the pipeline re-validates clean
+except a tuner noise excursion on the non-shipped sample (uef vs cybran 41.7% → 25.0%,
+16.7 points over a 15-point hard cap but inside 2 standard errors at 24 games; the sample
+may want re-tuning for rules 51, owner's call). No protocol change: the new command tags
+are allocated but never emitted, so old and new builds interoperate.
+
+**Tests.** One FA-data or synthetic test per mechanic (see the commits), the determinism
+suites (1 thread == N threads, same hash twice), the parity harness at 121/122 after every
+item, and the full suite (`FA_PATH=/nonexistent` plus the FA-data groups), fmt and clippy
+before the push.

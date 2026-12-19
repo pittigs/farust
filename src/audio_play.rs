@@ -517,11 +517,13 @@ fn order_cue(cmd: &Command) -> &'static str {
         | Command::Reclaim { .. }
         | Command::Repair { .. }
         | Command::Assist { .. }
+        | Command::Capture { .. }
         | Command::Upgrade { .. } => UI_ORDER_BUILD,
         Command::Produce { .. } => UI_ORDER_PRODUCE,
         Command::Stop { .. } | Command::ToggleShield { .. } => UI_ORDER_STOP,
         Command::Load { .. } | Command::Unload { .. } | Command::Dock { .. } => UI_ORDER_MOVE,
         Command::SetAutoRefuel { .. } | Command::SetFireState { .. } | Command::SetBuildPaused { .. } => UI_ORDER_STOP,
+        Command::ToggleProduction { .. } => UI_ORDER_STOP,
         Command::AttackGround { .. } => UI_ORDER_ATTACK,
         Command::Guard { .. } | Command::MoveWaypoint { .. } | Command::Ferry { .. } | Command::Ping { .. } => {
             UI_ORDER_MOVE

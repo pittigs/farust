@@ -1772,7 +1772,32 @@ impl Mission {
                 }
             }
             for st in &resolved.starts {
-                spawn_batch(w, st.army, &st.unit_type, st.count, st.at.as_pos(), st.hp_pct, st.goal.as_ref());
+                // SEB-33 (Phase 70 leftover): the human army's scripted starting mobiles
+                // split round-robin across the co-op group (host first); partners' shares
+                // gate in at their own starts. Structures stay with the host (they are the
+                // base layout), as do extra commanders (one per army).
+                let share = resolved.coop_group.len() > 1
+                    && Some(st.army) == resolved.coop_group.first().copied()
+                    && w.catalog()
+                        .get(&st.unit_type)
+                        .is_some_and(|t| !t.role.is_structure() && t.role != crate::skirmish::Role::Commander);
+                if !share {
+                    spawn_batch(w, st.army, &st.unit_type, st.count, st.at.as_pos(), st.hp_pct, st.goal.as_ref());
+                    continue;
+                }
+                let g = resolved.coop_group.len() as u32;
+                for (j, member) in resolved.coop_group.iter().enumerate() {
+                    let n = st.count / g + u32::from((j as u32) < st.count % g);
+                    if n == 0 {
+                        continue;
+                    }
+                    let at = if j == 0 {
+                        st.at.as_pos()
+                    } else {
+                        w.army(*member).map(|a| a.start).unwrap_or_else(|| st.at.as_pos())
+                    };
+                    spawn_batch(w, *member, &st.unit_type, n, at, st.hp_pct, st.goal.as_ref());
+                }
             }
             w.finalize_mission_start();
         }
@@ -2947,6 +2972,45 @@ when dead commander 0 do objective hold fail; lose 0
         assert!(matches!(a.1, ObjectiveState::Complete | ObjectiveState::Failed), "objective resolved: {a:?}");
         assert!(a.0.is_some(), "the script ended the game");
         assert_eq!(run(), a, "mission runs are deterministic");
+    }
+
+    /// SEB-33: co-op partners share the scripted starting mobiles round-robin (host
+    /// first), gating at their own starts; structures and extra commanders stay.
+    #[test]
+    fn coop_partners_share_the_scripted_starting_mobiles() {
+        let m = Mission::parse(
+            "mission \"Share\"\nmap TESTMAP\narmy 0 faction red human\narmy 1 faction blue ai none\n\
+             start 0 RENG x4 at 60,60\nstart 0 RT x3 at 70,70\nstart 0 RF x1 at 80,80\nstart 0 RC x2 at 90,90\n\
+             when at 1:00 do win 0\ncoop 2\n",
+        )
+        .unwrap();
+        assert_eq!(m.coop_group, vec![0, 1]);
+        let mut w = crate::skirmish::tests::test_world(7);
+        m.install(&mut w, &test_map_context("TESTMAP")).unwrap();
+        let count = |army: u8, ty: &str| w.units().filter(|u| u.army == army && u.type_id == ty).count();
+        assert_eq!((count(0, "RENG"), count(1, "RENG")), (2, 2), "4 engineers split 2/2");
+        assert_eq!((count(0, "RT"), count(1, "RT")), (2, 1), "3 tanks split 2/1, host first");
+        assert_eq!(count(0, "RF"), 1, "the factory stays with the host");
+        assert_eq!(count(1, "RF"), 0);
+        assert_eq!((count(0, "RC"), count(1, "RC")), (3, 0), "extra commanders stay (1 fixture + 2 scripted)");
+        // Partners' shares gate at the partner start, far from the host base.
+        let p1 = w.units().find(|u| u.army == 1 && u.type_id == "RENG").unwrap().pos;
+        let d_start = (p1.x - 200 * SCALE, p1.y - 200 * SCALE);
+        let d2_start = d_start.0 as i128 * d_start.0 as i128 + d_start.1 as i128 * d_start.1 as i128;
+        assert!(d2_start <= (20 * SCALE) as i128 * (20 * SCALE) as i128);
+        let d_host = (p1.x - 60 * SCALE, p1.y - 60 * SCALE);
+        let d2_host = d_host.0 as i128 * d_host.0 as i128 + d_host.1 as i128 * d_host.1 as i128;
+        assert!(d2_host > (100 * SCALE) as i128 * (100 * SCALE) as i128);
+        // Single player keeps everything.
+        let solo = Mission::parse(
+            "mission \"Solo\"\nmap TESTMAP\narmy 0 faction red human\narmy 1 faction blue ai none\n\
+             start 0 RENG x4 at 60,60\nwhen at 1:00 do win 0\n",
+        )
+        .unwrap();
+        let mut w2 = crate::skirmish::tests::test_world(7);
+        solo.install(&mut w2, &test_map_context("TESTMAP")).unwrap();
+        assert_eq!(w2.units().filter(|u| u.type_id == "RENG").count(), 4);
+        assert!(w2.units().filter(|u| u.type_id == "RENG").all(|u| u.army == 0));
     }
 
     const V2: &str = r#"

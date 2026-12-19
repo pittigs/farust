@@ -147,6 +147,8 @@ fn audit_unit(cat: &Catalog, t: &UnitType, game_dir: Option<&Path>) -> Vec<Row> 
             }
         }
         // --- slot conflict: another root enhancement in the same slot blocks it ---
+        // (SEB-9: shoulder-pod drones coexist with everything in their slot).
+        let pod = |n: &str| crate::skirmish::abilities::is_pod_enh(&t.id, n);
         if let Some(other) = t.ext.enhancements.iter().find(|o| {
             !o.is_removal()
                 && o.slot == spec.slot
@@ -154,6 +156,8 @@ fn audit_unit(cat: &Catalog, t: &UnitType, game_dir: Option<&Path>) -> Vec<Row> 
                 && o.prerequisite.is_none()
                 && spec.prerequisite.as_deref() != Some(o.name.as_str())
                 && !chain_of(t, spec).contains(&o.name)
+                && !pod(&o.name)
+                && !pod(&spec.name)
         }) {
             let (mut w, id) = fresh(cat, t);
             w.script_apply_enhancement(id, &other.name);
@@ -220,7 +224,13 @@ fn audit_unit(cat: &Catalog, t: &UnitType, game_dir: Option<&Path>) -> Vec<Row> 
         }
         if let Some(r) = f("NewRegenRate") {
             let d = (u.enh.regen_per_tick - base.enh.regen_per_tick) * TICK_HZ as i64;
-            check((d - q(r)).abs() <= TICK_HZ as i64, format!("regen {:+} hp/s", d / SCALE), &mut gaps);
+            // SEB-46: `SetRegenRate` enhancements land on their absolute value.
+            let want = if crate::skirmish::abilities::FA_SET_REGEN.contains(&(t.id.as_str(), spec.name.as_str())) {
+                q(r) - base.enh.regen_per_tick * TICK_HZ as i64
+            } else {
+                q(r)
+            };
+            check((d - want).abs() <= TICK_HZ as i64, format!("regen {:+} hp/s", d / SCALE), &mut gaps);
         }
         if let Some(sh) = f("ShieldMaxHealth") {
             check(u.shield_max_hp == q(sh), format!("shield {}", u.shield_max_hp / SCALE), &mut gaps);
@@ -233,6 +243,9 @@ fn audit_unit(cat: &Catalog, t: &UnitType, game_dir: Option<&Path>) -> Vec<Row> 
         }
         if t.ext.enh_weapons.iter().any(|(n, _)| *n == spec.name) {
             check(u.weapons.len() > base.weapons.len(), format!("weapon ({} total)", u.weapons.len()), &mut gaps);
+        }
+        if crate::skirmish::abilities::is_pod_enh(&t.id, &spec.name) {
+            check(!w.pods_of(id).is_empty(), "shoulder drone".into(), &mut gaps);
         }
         if let Some(r) = f("NewMaxRadius") {
             check(u.weapons.iter().any(|x| x.range_sq == (q(r) as i128).pow(2)), format!("range {r}"), &mut gaps);

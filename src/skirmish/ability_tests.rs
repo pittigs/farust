@@ -214,6 +214,34 @@ fn mod_adds_a_new_ability_combination_via_blueprint_only() {
     assert_eq!(run_scenario(), run_scenario(), "same inputs, same hash");
 }
 
+/// SEB-54 (Phase 97 leftover): the teleport charge pays at the army's efficiency and
+/// slows in a stall (FA `InitiateTeleportThread` waits for the `TeleportDrain` economy
+/// event) instead of pausing all-or-nothing. Same hash twice, 1 thread == 4 threads.
+#[test]
+fn teleport_charge_slows_in_a_stall_instead_of_pausing() {
+    let run_with = |threads: usize| {
+        let mut w = world(modded_catalog());
+        let hero = w.spawn_unit(0, "ZZL0001", (100 * SCALE, 100 * SCALE)).unwrap();
+        install(&mut w, hero, "Phase");
+        // Commander trickle (2000 E/tick) against 250000 E steps: all-or-nothing
+        // would never advance; proportional charging creeps forward.
+        w.armies[0].energy = 0;
+        assert!(w.apply_command_direct(0, Command::Teleport { units: vec![hero], x: 40 * SCALE, y: 40 * SCALE }));
+        if threads > 1 {
+            w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
+        }
+        w.run(400);
+        let u = &w.units[&hero];
+        assert_eq!(u.pos.x, 100 * SCALE, "not warped yet");
+        assert!(u.teleport_progress > 0 && u.teleport_progress < 40, "slowly charging");
+        assert!(u.teleport_frac > 0, "partial payment accumulates");
+        w.hash_hex()
+    };
+    let h1 = run_with(1);
+    assert_eq!(h1, run_with(1), "same hash twice");
+    assert_eq!(h1, run_with(4), "1 thread == 4 threads");
+}
+
 #[test]
 fn buff_stacking_rules_and_expiry() {
     let mut w = world(modded_catalog());
@@ -331,8 +359,14 @@ fn fa_acu_enhancements_enable_weapons_launchers_and_teleport() {
     assert_eq!(regen.auras.len(), 1);
     assert_eq!(regen.auras[0].radius, 15 * SCALE);
     // Aeon: Chrono Dampener enabled by its enhancement; shields carry FA timing.
+    // SEB-46: the stun is `OnFire` (around the ACU, refusing experimentals and
+    // commanders), not at the impact.
     let aeon = w.catalog.get("UAL0001").unwrap();
-    assert!(aeon.ext.enh_weapons.iter().any(|(e, w)| e == "ChronoDampener" && w.stun == Some((35, 22 * SCALE))));
+    let damp = &aeon.ext.enh_weapons.iter().find(|(e, _)| *e == "ChronoDampener").unwrap().1;
+    assert_eq!(damp.stun, None, "no impact stun");
+    assert_eq!(damp.fire.stun_on_fire, Some((35, 22 * SCALE)));
+    assert_eq!(damp.fire.stun_tiers, 0, "MOBILE is unfiltered");
+    assert_eq!(damp.fire.stun_disallow, (1 << 4) | (1 << 5), "not experimentals/commanders");
     let heavy = aeon.ext.enhancement("ShieldHeavy").unwrap().shield.clone().unwrap();
     assert_eq!((heavy.max_hp, heavy.personal, heavy.timing.recharge_ticks), (44_000 * SCALE, true, 2000));
 }

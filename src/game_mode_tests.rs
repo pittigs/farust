@@ -147,7 +147,8 @@ fn builtin_modes_parse_with_rules_only_where_expected() {
     }
     assert_eq!(builtin("supremacy").victory, VictoryCondition::Supremacy);
     let h = builtin("koth").hill.unwrap();
-    assert_eq!((h.at.clone(), h.radius, h.points, h.target, h.time_limit), (ModePlace::Center, 40 * U, 1, 300, 15_000));
+    assert_eq!(h.spots, vec![HillSpot { at: ModePlace::Center, radius: 40 * U }]);
+    assert_eq!((h.points, h.target, h.time_limit, h.rotate_ticks), (1, 300, 15_000, 0));
     let s = builtin("survival").survival.unwrap();
     assert_eq!(
         (s.waves.len(), s.allied, s.per_player, s.survive_waves, s.survive_ticks),
@@ -425,6 +426,128 @@ fn phase103_exit_king_of_the_hill() {
     assert!(rt.scores.values().filter(|s| **s > 0).count() >= 1);
     assert!(r.world.armies().iter().any(|a| a.team != team && !a.defeated), "the losing team is still alive");
     verify_run(&mode, &r, &armies, &[0, 1, 2, 3], ShareCondition::FullShare, 16_000);
+}
+
+/// SEB-60: two hills score their holders independently in the same second.
+#[test]
+fn two_hills_score_independently() {
+    let mode = GameMode::parse(
+        "mode twohills \"Two Hills\"\nvictory assassination\nhill 150,256 radius 20\nhill 362,256 radius 20\n\
+         hill_points 2\nhill_target 1000\ntime_limit 5:00\n",
+    )
+    .unwrap();
+    assert_eq!(mode.hill.as_ref().unwrap().spots.len(), 2);
+    let map = synth_map();
+    let mut options = GameOptions::default();
+    mode.apply_options(&mut options);
+    let mut w =
+        build_world(synth_catalog(), &map, setups(&map, &[(0, 0, 0), (1, 1, 1)]), 60, options, Some(&mode)).unwrap();
+    let rt = w.mode().unwrap();
+    assert_eq!(rt.hills.len(), 2);
+    assert_eq!(rt.hill(w.tick()), Some((150 * U, 256 * U, 20 * U)), "no rotation: hill 0");
+    let t0 = w.faction(0).unwrap().land_units[0].clone();
+    let t1 = w.faction(1).unwrap().land_units[0].clone();
+    w.spawn_unit(0, &t0, (150 * U, 256 * U));
+    w.spawn_unit(1, &t1, (362 * U, 256 * U));
+    for _ in 0..100 {
+        w.step();
+    }
+    let rt = w.mode().unwrap();
+    assert_eq!(rt.scores.get(&0), rt.scores.get(&1), "both teams score together: {:?}", rt.scores);
+    assert!(rt.scores.get(&0).copied().unwrap_or(0) > 0);
+    assert_eq!(rt.hill_states, vec![(Some(0), false), (Some(1), false)]);
+    assert_eq!(rt.hill_state(w.tick()), (Some(0), false), "HUD shows the first hill");
+    assert!(rt.outcome.is_none());
+    assert!(rt.status_line(&w).contains("T1 "));
+}
+
+/// SEB-60: under rotation only the active hill scores, round-robin by tick.
+#[test]
+fn rotating_hills_score_only_the_active_one() {
+    let src = |rotate: &str| {
+        format!(
+            "mode rothills \"Rotating Hills\"\nvictory assassination\nhill 150,256 radius 20\nhill 362,256 radius 20\n\
+             hill_points 3\nhill_target 1000\ntime_limit 5:00\n{rotate}"
+        )
+    };
+    let mode = GameMode::parse(&src("hill_rotate 0:05\n")).unwrap();
+    assert_eq!(mode.hill.as_ref().unwrap().rotate_ticks, 50);
+    let map = synth_map();
+    let play = |mode: &GameMode| {
+        let mut options = GameOptions::default();
+        mode.apply_options(&mut options);
+        let mut w =
+            build_world(synth_catalog(), &map, setups(&map, &[(0, 0, 0), (1, 1, 1)]), 61, options, Some(mode)).unwrap();
+        let t0 = w.faction(0).unwrap().land_units[0].clone();
+        w.spawn_unit(0, &t0, (150 * U, 256 * U));
+        w.spawn_unit(0, &t0, (362 * U, 256 * U));
+        for _ in 0..100 {
+            w.step();
+        }
+        w.mode().unwrap().scores.get(&0).copied().unwrap_or(0)
+    };
+    let rotating = play(&mode);
+    // Same hills held without rotation score twice as much in the same window.
+    let plain = GameMode::parse(&src("")).unwrap();
+    assert_eq!(play(&plain), rotating * 2, "one hill scores at a time, not both");
+    assert!(rotating > 0);
+    // The active hill is a pure function of the tick.
+    let mut options = GameOptions::default();
+    mode.apply_options(&mut options);
+    let w =
+        build_world(synth_catalog(), &map, setups(&map, &[(0, 0, 0), (1, 1, 1)]), 62, options, Some(&mode)).unwrap();
+    let rt = w.mode().unwrap();
+    assert_eq!(rt.active_hill(0), Some(0));
+    assert_eq!(rt.active_hill(49), Some(0));
+    assert_eq!(rt.active_hill(50), Some(1));
+    assert_eq!(rt.active_hill(100), Some(0));
+    assert_eq!(rt.hill(60), Some((362 * U, 256 * U, 20 * U)), "AI/HUD follow the active hill");
+}
+
+/// SEB-60: the combined score races to a shared target across hills.
+#[test]
+fn multi_hill_target_wins_on_the_combined_score() {
+    let mode = GameMode::parse(
+        "mode blitzhills \"Blitz Hills\"\nvictory assassination\nhill 150,256 radius 20\nhill 362,256 radius 20\n\
+         hill_points 2\nhill_target 5\ntime_limit 5:00\n",
+    )
+    .unwrap();
+    let map = synth_map();
+    let mut options = GameOptions::default();
+    mode.apply_options(&mut options);
+    let mut w =
+        build_world(synth_catalog(), &map, setups(&map, &[(0, 0, 0), (1, 1, 1)]), 63, options, Some(&mode)).unwrap();
+    let t0 = w.faction(0).unwrap().land_units[0].clone();
+    w.spawn_unit(0, &t0, (150 * U, 256 * U));
+    w.spawn_unit(0, &t0, (362 * U, 256 * U));
+    while w.mode().unwrap().outcome.is_none() {
+        w.step();
+        assert!(w.tick() < 1000, "never reached the target");
+    }
+    assert!(w.tick() <= 20, "two hills at 2 points/s reach 5 fast (tick {})", w.tick());
+    assert_eq!(w.mode().unwrap().outcome, Some(GameResult::Victory(0)));
+}
+
+/// SEB-60: rotation syntax errors and the one-hill warning.
+#[test]
+fn hill_rotate_validation() {
+    let bad = GameMode::parse(
+        "mode bad \"Bad\"\nvictory assassination\nhill center radius 40\nhill_points 1\nhill_target 10\ntime_limit 5:00\n\
+         hill_rotate 0:00\n",
+    );
+    assert!(bad.unwrap_err().contains("positive period"));
+    let lonely = GameMode::parse(
+        "mode lonely \"Lonely\"\nvictory assassination\nhill_points 1\nhill_target 10\ntime_limit 5:00\n\
+         hill_rotate 1:00\n",
+    );
+    assert!(lonely.unwrap_err().contains("need a `hill` line"));
+    let one = GameMode::parse(
+        "mode one \"One\"\nvictory assassination\nhill center radius 40\nhill_points 1\nhill_target 10\n\
+         time_limit 5:00\nhill_rotate 1:00\n",
+    )
+    .unwrap();
+    let (_, warnings) = lint(&one.source, None, None);
+    assert!(warnings.iter().any(|x| x.contains("never rotates")), "{warnings:?}");
 }
 
 #[test]

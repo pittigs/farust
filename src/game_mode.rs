@@ -9,7 +9,8 @@
 //! mode koth "King of the Hill"          # id (a-z 0-9 _ -) and display name
 //! describe "Hold the hill ..."          # lobby tooltip
 //! victory assassination                 # base defeat rule (assassination|supremacy|annihilation|sandbox)
-//! hill center radius 40                 # hill: `center`, `X,Z` or a map marker; radius in units
+//! hill center radius 40                 # hill: `center`, `X,Z` or a map marker; radius in units (repeatable)
+//! hill_rotate 2:00                      # with several hills, only one scores at a time, round-robin (else all score)
 //! hill_points 1                         # points per second while one team alone holds it
 //! hill_target 300                       # first team to this many points wins (0 = none)
 //! time_limit 25:00                      # most points then wins (tie = draw)
@@ -66,17 +67,26 @@ pub enum ModePlace {
     Marker(String),
 }
 
+/// SEB-60: one hill's geometry (`hill PLACE radius R`, repeatable).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HillRule {
+pub struct HillSpot {
     pub at: ModePlace,
     /// Radius in milli-units.
     pub radius: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HillRule {
+    pub spots: Vec<HillSpot>,
     /// Points per second for the sole holder.
     pub points: u32,
     /// First team to this score wins (0 = only the time limit decides).
     pub target: u32,
     /// Ticks; at this tick the best score wins (0 = no limit).
     pub time_limit: u64,
+    /// SEB-60: rotation period in ticks (0 = every hill scores at once). With rotation
+    /// only hill `(tick / period) % spots.len()` is active and scores.
+    pub rotate_ticks: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,8 +244,8 @@ impl GameMode {
         let mut name = String::new();
         let mut describe = String::new();
         let mut victory = None;
-        let mut hill: Option<HillRule> = None;
-        let (mut points, mut target, mut limit) = (None, None, None);
+        let mut spots: Vec<HillSpot> = Vec::new();
+        let (mut points, mut target, mut limit, mut rotate) = (None, None, None, None);
         let mut allied = false;
         let mut wave_army: Option<(String, String)> = None;
         let mut spawns: Option<SpawnRule> = None;
@@ -289,7 +299,16 @@ impl GameMode {
                         if !(5..=500).contains(&r) {
                             return Err(format!("hill radius {r} out of range (5..=500)"));
                         }
-                        hill = Some(HillRule { at, radius: r * SCALE, points: 1, target: 0, time_limit: 0 });
+                        spots.push(HillSpot { at, radius: r * SCALE });
+                    }
+                    // SEB-60: with rotation only one hill scores at a time, advancing
+                    // round-robin every period.
+                    "hill_rotate" => {
+                        let ticks = parse_time(arg(1)?)?;
+                        if ticks == 0 {
+                            return Err("hill_rotate needs a positive period".into());
+                        }
+                        rotate = Some(ticks);
                     }
                     "hill_points" => {
                         let p: u32 = arg(1)?.parse().map_err(|_| format!("bad points '{}'", t[1]))?;
@@ -383,15 +402,24 @@ impl GameMode {
             errors.push(e.clone());
             Err(e)
         };
-        if let Some(h) = &mut hill {
-            h.points = points.unwrap_or(1);
-            h.target = target.unwrap_or(0);
-            h.time_limit = limit.unwrap_or(0);
+        let mut hill: Option<HillRule> = None;
+        if !spots.is_empty() {
+            let h = HillRule {
+                spots,
+                points: points.unwrap_or(1),
+                target: target.unwrap_or(0),
+                time_limit: limit.unwrap_or(0),
+                rotate_ticks: rotate.unwrap_or(0),
+            };
             if h.target == 0 && h.time_limit == 0 {
                 return (whole("a hill needs `hill_target` or `time_limit` (else it never ends)".into()), errors);
             }
-        } else if points.is_some() || target.is_some() || limit.is_some() {
-            return (whole("`hill_points` / `hill_target` / `time_limit` need a `hill` line".into()), errors);
+            hill = Some(h);
+        } else if points.is_some() || target.is_some() || limit.is_some() || rotate.is_some() {
+            return (
+                whole("`hill_points` / `hill_target` / `time_limit` / `hill_rotate` need a `hill` line".into()),
+                errors,
+            );
         }
         let survival = match wave_army {
             Some((army_name, faction)) => {
@@ -786,13 +814,13 @@ fn resolve_token_ex(catalog: &Catalog, faction: usize, token: &str) -> Option<(S
 #[derive(Debug, Clone)]
 pub struct ModeRuntime {
     pub mode: GameMode,
-    /// Resolved hill `(x, z, radius)`.
-    pub hill: Option<(i64, i64, i64)>,
+    /// SEB-60: resolved hills `(x, z, radius)`, in mode-file order.
+    pub hills: Vec<(i64, i64, i64)>,
     /// Hill score per team.
     pub scores: BTreeMap<u8, u32>,
-    /// Team that alone held the hill at the last scoring second.
-    pub holder: Option<u8>,
-    pub contested: bool,
+    /// SEB-60: `(holder, contested)` per hill at the last scoring second. One hill
+    /// mixes into the digest exactly as the old `holder` / `contested` did.
+    pub hill_states: Vec<(Option<u8>, bool)>,
     pub wave_army: Option<ArmyId>,
     pub spawns: Vec<(i64, i64)>,
     /// Resolved waves `(tick, [(blueprint, count)])`.
@@ -809,10 +837,9 @@ impl ModeRuntime {
     pub fn install(mode: &GameMode, w: &mut Skirmish, map: Option<&MapContext>) -> Result<(), String> {
         let mut rt = ModeRuntime {
             mode: mode.clone(),
-            hill: None,
+            hills: Vec::new(),
             scores: BTreeMap::new(),
-            holder: None,
-            contested: false,
+            hill_states: Vec::new(),
             wave_army: None,
             spawns: Vec::new(),
             waves: Vec::new(),
@@ -821,8 +848,11 @@ impl ModeRuntime {
             outcome: None,
         };
         if let Some(h) = &mode.hill {
-            let p = resolve_place(&h.at, w.size(), w.playable_area(), map)?;
-            rt.hill = Some((p.0, p.1, h.radius));
+            for spot in &h.spots {
+                let p = resolve_place(&spot.at, w.size(), w.playable_area(), map)?;
+                rt.hills.push((p.0, p.1, spot.radius));
+                rt.hill_states.push((None, false));
+            }
         }
         if let Some(s) = &mode.survival {
             let wa = w
@@ -856,9 +886,26 @@ impl ModeRuntime {
         Ok(())
     }
 
-    /// The hill centre and radius (KOTH), for the AI and the HUD.
-    pub fn hill(&self) -> Option<(i64, i64, i64)> {
-        self.hill
+    /// SEB-60: index of the scoring hill at `tick` (round-robin under rotation).
+    pub fn active_hill(&self, tick: u64) -> Option<usize> {
+        if self.hills.is_empty() {
+            return None;
+        }
+        match self.mode.hill.as_ref().map(|h| h.rotate_ticks).unwrap_or(0) {
+            0 => Some(0),
+            period => Some(((tick / period) as usize) % self.hills.len()),
+        }
+    }
+
+    /// The hill centre and radius (KOTH) at `tick`, for the AI and the HUD: the
+    /// active hill under rotation, else the first.
+    pub fn hill(&self, tick: u64) -> Option<(i64, i64, i64)> {
+        self.active_hill(tick).and_then(|i| self.hills.get(i).copied())
+    }
+
+    /// `(holder, contested)` of the hill [`Self::hill`] returns at `tick`.
+    pub fn hill_state(&self, tick: u64) -> (Option<u8>, bool) {
+        self.active_hill(tick).and_then(|i| self.hill_states.get(i).copied()).unwrap_or((None, false))
     }
 
     /// Whether `army` is driven by the mode (the survival wave army: no AI, no defeat check).
@@ -880,7 +927,10 @@ impl ModeRuntime {
             mix(&[*t]);
             mix(&s.to_le_bytes());
         }
-        mix(&[self.holder.unwrap_or(255), u8::from(self.contested)]);
+        // SEB-60: every hill's state, in order — one hill mixes exactly the old bytes.
+        for (holder, contested) in &self.hill_states {
+            mix(&[holder.unwrap_or(255), u8::from(*contested)]);
+        }
         mix(&(self.next_wave as u32).to_le_bytes());
         mix(&self.spawned.to_le_bytes());
         match self.outcome {
@@ -896,7 +946,7 @@ impl ModeRuntime {
         if self.outcome.is_some() {
             return;
         }
-        if self.hill.is_some() {
+        if !self.hills.is_empty() {
             self.step_hill(w);
         }
         if self.wave_army.is_some() {
@@ -910,34 +960,45 @@ impl ModeRuntime {
     }
 
     fn step_hill(&mut self, w: &Skirmish) {
-        let Some((hx, hz, r)) = self.hill else { return };
         let Some(rule) = self.mode.hill.clone() else { return };
+        if self.hills.is_empty() {
+            return;
+        }
         let tick = w.tick();
         if tick.is_multiple_of(HILL_PERIOD) {
-            let r2 = (r as i128) * (r as i128);
-            let mut present: BTreeSet<u8> = BTreeSet::new();
-            for u in w.units() {
-                if !u.alive
-                    || u.domain == NavDomain::Air
-                    || u.role.is_structure()
-                    || u.carried_by.is_some()
-                    || self.is_scripted(u.army)
-                    || d2((u.pos.x, u.pos.y), (hx, hz)) > r2
-                {
-                    continue;
+            // SEB-60: every hill scores at once, or only the active one under rotation.
+            let scoring: Vec<usize> = if rule.rotate_ticks == 0 {
+                (0..self.hills.len()).collect()
+            } else {
+                self.active_hill(tick).into_iter().collect()
+            };
+            for i in scoring {
+                let (hx, hz, r) = self.hills[i];
+                let r2 = (r as i128) * (r as i128);
+                let mut present: BTreeSet<u8> = BTreeSet::new();
+                for u in w.units() {
+                    if !u.alive
+                        || u.domain == NavDomain::Air
+                        || u.role.is_structure()
+                        || u.carried_by.is_some()
+                        || self.is_scripted(u.army)
+                        || d2((u.pos.x, u.pos.y), (hx, hz)) > r2
+                    {
+                        continue;
+                    }
+                    if let Some(a) = w.army(u.army).filter(|a| !a.defeated) {
+                        present.insert(a.team);
+                    }
                 }
-                if let Some(a) = w.army(u.army).filter(|a| !a.defeated) {
-                    present.insert(a.team);
-                }
-            }
-            self.contested = present.len() > 1;
-            self.holder = if present.len() == 1 { present.first().copied() } else { None };
-            if let Some(t) = self.holder {
-                let s = self.scores.entry(t).or_insert(0);
-                *s = s.saturating_add(rule.points);
-                if rule.target > 0 && *s >= rule.target {
-                    self.outcome = Self::team_winner(w, t).map(GameResult::Victory);
-                    return;
+                self.hill_states[i] =
+                    (if present.len() == 1 { present.first().copied() } else { None }, present.len() > 1);
+                if let Some(t) = self.hill_states[i].0 {
+                    let s = self.scores.entry(t).or_insert(0);
+                    *s = s.saturating_add(rule.points);
+                    if rule.target > 0 && *s >= rule.target {
+                        self.outcome = Self::team_winner(w, t).map(GameResult::Victory);
+                        return;
+                    }
                 }
             }
         }
@@ -1038,13 +1099,13 @@ impl ModeRuntime {
     /// One-line HUD status (`HILL ...` / `WAVE ...`).
     pub fn status_line(&self, w: &Skirmish) -> String {
         let tick = w.tick();
-        if let (Some(rule), Some(_)) = (&self.mode.hill, self.hill) {
+        if let (Some(rule), Some(_)) = (&self.mode.hill, self.hill(tick)) {
             let mut teams: Vec<u8> = w.armies().iter().filter(|a| !self.is_scripted(a.id)).map(|a| a.team).collect();
             teams.sort_unstable();
             teams.dedup();
             let parts: Vec<String> =
                 teams.iter().map(|t| format!("T{} {}", t + 1, self.scores.get(t).copied().unwrap_or(0))).collect();
-            let state = match (self.holder, self.contested) {
+            let state = match self.hill_state(tick) {
                 (_, true) => crate::loc::tr("mode.hud.contested", "CONTESTED"),
                 (Some(t), _) => crate::loc::tr("mode.hud.held", "HELD BY T{t}").replace("{t}", &(t + 1).to_string()),
                 _ => crate::loc::tr("mode.hud.free", "FREE"),
@@ -1215,13 +1276,21 @@ pub fn lint(source: &str, catalog: Option<&Catalog>, map: Option<&MapContext>) -
             warnings.push("the last wave spawns after the survive time".into());
         }
     }
-    if let (Some(h), Some(map)) = (&m.hill, map) {
-        match resolve_place(&h.at, map.size, None, Some(map)) {
-            Ok(p) if p.0 < 0 || p.1 < 0 || p.0 > map.size.0 || p.1 > map.size.1 => {
-                errors.push("the hill is off the map".into())
+    if let Some(h) = &m.hill {
+        if h.rotate_ticks > 0 && h.spots.len() < 2 {
+            warnings.push("hill_rotate with one hill never rotates".into());
+        }
+        if let Some(map) = map {
+            for (i, spot) in h.spots.iter().enumerate() {
+                let tag = if h.spots.len() > 1 { format!("hill {} ", i + 1) } else { String::new() };
+                match resolve_place(&spot.at, map.size, None, Some(map)) {
+                    Ok(p) if p.0 < 0 || p.1 < 0 || p.0 > map.size.0 || p.1 > map.size.1 => {
+                        errors.push(format!("the {tag}hill is off the map"))
+                    }
+                    Ok(_) => {}
+                    Err(e) => errors.push(e),
+                }
             }
-            Ok(_) => {}
-            Err(e) => errors.push(e),
         }
     }
     (errors, warnings)

@@ -9,7 +9,8 @@ A game mode is a line-based file `*.farust-mode` (`#` comments) in a mod's `mode
 | `mode` | `mode ID "NAME"` | Required, first. ID: `a-z 0-9 _ -`, at most 32 characters; ids already taken (built-ins, earlier mods) are skipped with a warning. | `mode koth_small "Small Hill"` |
 | `describe` | `describe "TOOLTIP"` | Lobby tooltip text. | `describe "Hold the centre."` |
 | `victory` | `victory VICTORY` | Engine victory condition that also applies (default `assassination`). | `victory supremacy` |
-| `hill` | `hill center\|X,Z\|MARKER radius R` | King of the hill: the hill (radius 5–500). Every second, the live non-air, non-structure units inside count per team; a team alone on it scores. | `hill center radius 40` |
+| `hill` | `hill center\|X,Z\|MARKER radius R` | King of the hill: the hill (radius 5–500). Repeat the line for several hills (every hill scores its holder at once unless `hill_rotate` is set). Every second, the live non-air, non-structure units inside count per team; a team alone on it scores. | `hill center radius 40` |
+| `hill_rotate` | `hill_rotate m:ss` | With several hills, only one scores at a time, advancing round-robin every period. | `hill_rotate 2:00` |
 | `hill_points` | `hill_points P` | Points per second for holding the hill (1–1000, default 1). | `hill_points 2` |
 | `hill_target` | `hill_target N` | First team to N points wins. | `hill_target 300` |
 | `time_limit` | `time_limit m:ss` | At this time the team with most hill points wins (a tie is a draw). A hill needs `hill_target` and/or `time_limit`. | `time_limit 25:00` |

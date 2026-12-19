@@ -159,6 +159,8 @@ pub struct TreeFx {
     started: bool,
     shells: BTreeMap<u32, (f32, f32, f32)>,
     wrecks_seen: BTreeSet<UnitId>,
+    /// SEB-10: entries of `Skirmish::props_destroyed` consumed so far.
+    destroyed_seen: usize,
     cmdr_last: BTreeMap<crate::skirmish::ArmyId, (f32, f32)>,
     /// Fire / smoke emission points of the last observed tick (taken by the renderer).
     fires: Vec<([f32; 3], f32)>,
@@ -296,6 +298,17 @@ impl TreeFx {
             }
         }
 
+        // SEB-10: props the sim destroyed by weapons fell exactly where the sim
+        // says. This also covers beams and other impacts the shell echo misses;
+        // reclaimed props hide instead and never land here.
+        if !sites.is_empty() {
+            let destroyed = w.props_destroyed();
+            for &(x, z) in &destroyed[self.destroyed_seen.min(destroyed.len())..] {
+                changed |= self.blast(sites, x as f32 / s, z as f32 / s, 1.0, 0.75, tick);
+            }
+            self.destroyed_seen = destroyed.len();
+        }
+
         // Fire and smoke from the burning trees (one emission per tree per tick).
         let now_f = tick as f32;
         for (key, f) in &self.felled {
@@ -398,6 +411,31 @@ mod tests {
         assert_eq!(near.len(), 5, "centre + 4 neighbours");
         assert!(sites.within(500.0, 500.0, 10.0).is_empty());
         assert_eq!(sites.get((42, 0)).map(|s| (s.x, s.z)), Some((10.0, 20.0)));
+    }
+
+    /// SEB-10: the render follows the sim — a sim-destroyed prop fells its tree.
+    #[test]
+    fn observe_fells_sim_destroyed_props() {
+        let s = crate::sim::SCALE;
+        let mut w = crate::skirmish::tests::test_world(1);
+        w.set_props(vec![crate::skirmish::MapProp {
+            pos: (100 * s, 100 * s),
+            mass: 10 * s,
+            energy: 0,
+            src_xz: (7, 7),
+        }]);
+        let arty = w.spawn_unit(0, "RA", (100 * s, 80 * s)).unwrap();
+        w.issue(0, crate::skirmish::Command::AttackGround { units: vec![arty], x: 100 * s, y: 100 * s, queue: false });
+        w.run(80);
+        assert_eq!(w.props_destroyed(), &[(100 * s, 100 * s)]);
+        let sites = TreeSites::new(vec![TreeSite { x: 100.0, y: 0.0, z: 100.0, key: (7, 7), height: 10.0 }]);
+        let mut fx = TreeFx::default();
+        fx.observe(&w, &sites);
+        assert!(fx.felled.contains_key(&(7, 7)), "sim-destroyed tree felled");
+        // Second observe consumes nothing new (and reclaimed props never land here).
+        let n = fx.felled.len();
+        fx.observe(&w, &sites);
+        assert_eq!(fx.felled.len(), n);
     }
 
     #[test]
