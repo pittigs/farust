@@ -5,7 +5,7 @@
 #
 # Layout (each box is a parallel job; target wall time <= 15 min, see docs/PLAN.md Phase 119):
 #   build (6 OS)  --nextest archive-->  test shards (3 each; macos-latest: 2)
-#   fmt           clippy x5 (host, --features steam, windows-gnu, macOS arm64, macOS x86_64)
+#   fmt           clippy x4 (host, --features steam, windows-gnu, macOS arm64)
 #   cli + perf gate (CLI sim golden, parser fuzzers, loc-lint + ui-audit baseline, ticks/s vs base)
 #   docs          (Phase 116: mdBook site over docs/modding; any mdBook warning fails it)
 #   msi (2 OS)    (Phase 167: Windows x64 + arm64 zip and MSI, silent install/upgrade/uninstall)
