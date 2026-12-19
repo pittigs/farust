@@ -67,19 +67,24 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
 - [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS
       (`farust host 0.0.0.0:15000 SCMP_001 --players 3 --headless-ticks 6000`, then
       `farust join HOST:15000` on each): all peers print the same final hash.
-- [ ] With game data: `farust skirmish SCMP_001` → `hash: 9e04e8ecad30693b` (rules v30;
-      re-measured 2026-12-10 on Linux x86_64 and on Windows 11 ARM64 with an x64 build — the
-      Phase 57 value `0fe934990406d829` predates later rules versions), or a documented new
-      golden after an intentional rules change, with `RULES_VERSION` and `PROTOCOL_VERSION`
+- [ ] With game data: `farust skirmish SCMP_001` → `hash: 8304eee79e2ea383` (rules 51,
+      measured 2026-12-19: macOS arm64 on the server data set `~/fa-server` (install-check
+      passes); Linux x86_64 on a folder that install-check rejects (`fa-unpack`), same hash.
+      The old `9e04e8ecad30693b` was rules 30. Still to confirm on Windows 11 ARM64 and on a
+      full Forged Alliance install. The older value
+      `0fe934990406d829` (Phase 57) predates later rules versions. A new golden needs an
+      intentional rules change, with `RULES_VERSION` and `PROTOCOL_VERSION`
       bumped.
-- [ ] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
-      `Victory(0)`, all six primary objectives complete.
+- [x] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
+      `Victory(0)`, all six primary objectives complete (2026-12-19, Linux, 21021 ticks).
 - [ ] Campaign shell: `farust campaign --op X1CA_001 --human-ai hard --progress /tmp/p.ini`
       → briefing → `Victory(0)` → debrief, `/tmp/p.ini` records `completed`.
-- [ ] Reconnect: kill a client mid-match and `join … --rejoin N`; the final hash equals
-      an uninterrupted run (Phase 45).
-- [ ] Mod sync: host with `--mod examples/mods/heavy_strikers`, client without it;
-      both finish on the same hash (Phase 51).
+- [x] Reconnect: kill a client mid-match and `join … --rejoin N`; the final hash equals
+      an uninterrupted run (Phase 45). 2026-12-19, loopback on Linux (`two-machines.sh local
+      rejoin`); not yet across two machines.
+- [x] Mod sync: host with `--mod examples/mods/heavy_strikers`, client without it;
+      both finish on the same hash (Phase 51). 2026-12-19, loopback on Linux: client synced
+      "Heavy Strikers v1", both at `4de0adc408a7a8fa` after 3000 ticks.
 - [ ] Performance: `farust bench-render SCMP_001 --units 10000` p50 ≤ 16.6 ms on the
       reference GPU; `farust bench-scale` ≥ 60 ticks/s at 10k units.
 - [ ] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt`.
