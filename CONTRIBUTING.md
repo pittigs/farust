@@ -91,7 +91,7 @@ exit that needs game data). Formatting uses the repository's
 `rustfmt.toml` (120 columns) — run `cargo fmt` rather than formatting by hand.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds the test binary once per
-platform (Linux x86_64 and aarch64, Windows, macOS arm64 and x86_64) and runs it in parallel
+platform (Linux x86_64 and aarch64, Windows, macOS arm64 only) and runs it in parallel
 shards with [cargo-nextest](https://nexte.st) (`--partition count:K/N`; `cargo install
 cargo-nextest --locked` if you want the same locally). Alongside: `cargo fmt --check`,
 clippy for the host, `--features steam` and the Windows / macOS targets, the CLI sim golden

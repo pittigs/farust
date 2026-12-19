@@ -94,7 +94,6 @@ jobs:
           - { label: windows-x86_64, os: windows-latest }
           - { label: windows-arm64, os: windows-11-arm }
           - { label: macos-arm64, os: macos-latest }
-          - { label: macos-x86_64, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -260,7 +259,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x target/release/farust
-          expected=(linux-x86_64 linux-arm64 windows-x86_64 windows-arm64 macos-arm64 macos-x86_64)
+          expected=(linux-x86_64 linux-arm64 windows-x86_64 windows-arm64 macos-arm64)
           proof_args=()
           match_args=()
           missing=0

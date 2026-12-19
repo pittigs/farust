@@ -640,9 +640,9 @@ def generate_homebrew(
 
     if not any((darwin_arm, darwin_x64, linux_arm, linux_x64)):
         raise ValueError("Homebrew channel requires at least one darwin or linux tarball")
-    if require_all_arches and not all((darwin_arm, darwin_x64, linux_arm, linux_x64)):
+    if require_all_arches and not all((darwin_arm, linux_arm, linux_x64)):  # no Intel macOS: darwin_x86_64_tar is optional
         raise ValueError(
-            "Homebrew channel requires darwin_arm64_tar, darwin_x86_64_tar, "
+            "Homebrew channel requires darwin_arm64_tar, "
             "linux_aarch64_tar, and linux_x86_64_tar (--require-all-arches)"
         )
 

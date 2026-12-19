@@ -52,7 +52,7 @@ Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect roug
 
 - An installed **Supreme Commander: Forged Alliance** (Steam, GOG or retail). Frontier Rift
   only reads it.
-- Linux, Windows or macOS (x86_64 or arm64) with a GPU that supports Vulkan, Metal,
+- Linux or Windows (x86_64 or arm64), or macOS on Apple Silicon (arm64; no Intel Macs) with a GPU that supports Vulkan, Metal,
   DirectX 12 or OpenGL.
 - To build from source: **Rust stable 1.88 or newer** ([rustup](https://rustup.rs)) and git.
   No other libraries are needed to build.
@@ -74,8 +74,7 @@ keeps the Windows downloads as build artifacts). None of them contains Forged Al
   the same game plus the command line).
 - **Linux:** `Frontier_Rift-<version>-x86_64.AppImage`, or
   `frontier-rift-<version>-linux-<arch>.tar.gz` (x86_64, aarch64).
-- **macOS:** `frontier-rift-<version>-darwin-arm64.tar.gz` (Apple Silicon) or
-  `…-darwin-x86_64.tar.gz` (Intel).
+- **macOS:** `frontier-rift-<version>-darwin-arm64.tar.gz` (Apple Silicon only; there is no Intel Mac build).
 
 ## Getting the game data in
 
