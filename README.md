@@ -52,7 +52,7 @@ Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect roug
 
 - An installed **Supreme Commander: Forged Alliance** (Steam, GOG or retail). Frontier Rift
   only reads it.
-- Linux, Windows or macOS (x86_64 or arm64) with a GPU that supports Vulkan, Metal,
+- Linux, Windows or macOS (on macOS: Apple Silicon only) with a GPU that supports Vulkan, Metal,
   DirectX 12 or OpenGL.
 - To build from source: **Rust stable 1.88 or newer** ([rustup](https://rustup.rs)) and git.
   No other libraries are needed to build.
