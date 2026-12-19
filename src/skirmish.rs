@@ -9454,6 +9454,8 @@ impl Skirmish {
         let mut snaps = Vec::with_capacity(self.units.len());
         for u in self.units.values().filter(|u| u.alive && u.carried_by.is_none()) {
             let team = self.armies.get(u.army as usize).map(|a| a.team).unwrap_or(u.army);
+            // One catalog lookup per unit (it feeds type_idx and tpl), not one per field.
+            let ct = self.catalog.get(&u.type_id);
             snaps.push(UnitSpatialSnap {
                 id: u.id,
                 army: u.army,
@@ -9479,8 +9481,8 @@ impl Skirmish {
                 omni_mask: u.omni_mask,
                 moving: u.moving,
                 vel: u.vel,
-                type_idx: self.catalog.get(&u.type_id).map(|t| t.type_idx).unwrap_or(u32::MAX),
-                tpl: self.catalog.get(&u.type_id).map(|t| t.target_priority_list).unwrap_or(u32::MAX),
+                type_idx: ct.map(|t| t.type_idx).unwrap_or(u32::MAX),
+                tpl: ct.map(|t| t.target_priority_list).unwrap_or(u32::MAX),
             });
         }
         let spatial = Arc::make_mut(&mut self.spatial);
