@@ -170,7 +170,7 @@ OS build).
 ## 8. What CI already proves (Phase 114) and what it does not
 
 `.github/workflows/platform-proof.yml` records two lockstep matches over loopback on Linux.
-Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 each replay them and check
+Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64 (Apple Silicon only) each replay them and check
 every per-turn hash. It is **replay-equivalence**: every OS build computes the same game
 from the same commands. It is **not** a live match between machines: transport, NAT,
 timing, reconnect and real input are only covered by the runbook above. The same check can
