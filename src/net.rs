@@ -138,7 +138,10 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// (`MSG_NET_PINGS` 42) after a bundle about once per second. UI only: nothing enters the sim,
 /// the bundles or the hashes; sim rules unchanged (v38).
 /// v35 (Phase 260): `Command::Gift` (tag 39) and `Command::Ask` (tag 40); sim rules v43.
-pub const PROTOCOL_VERSION: u32 = 35;
+/// v36 (Phase 277): the handshake and the lobby state carry the mass and energy income
+/// multipliers (`GameOptions::mass_income_mult` / `energy_income_mult`, 1..=4) after the
+/// economy-rank option; sim rules unchanged.
+pub const PROTOCOL_VERSION: u32 = 36;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -185,6 +188,7 @@ pub fn handshake_refused(err: &str) -> bool {
     err.contains(crate::sim_data::REFUSAL_HEAD)
         || err.starts_with("lockstep protocol mismatch")
         || err.starts_with("AI profile mismatch")
+        || err.starts_with("income multiplier mismatch")
 }
 
 /// Phase 45: `--rejoin observer` request byte.
@@ -487,6 +491,9 @@ pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     out.push(h.options.share.code());
     // Protocol v33 (Phase 197): economy-rank option.
     out.push(h.options.eco_ranks as u8);
+    // Protocol v36 (Phase 277): income multipliers.
+    out.push(h.options.mass_income_mult);
+    out.push(h.options.energy_income_mult);
     match &h.game_mode {
         Some(src) => {
             out.push(1);
@@ -551,7 +558,16 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let share =
         crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("unknown share condition {sc}"))?;
     let eco_ranks = read_u8(data, &mut pos)? != 0;
-    let options = crate::skirmish::GameOptions { victory, unit_cap, share, eco_ranks };
+    let mass_income_mult = read_u8(data, &mut pos)?;
+    let energy_income_mult = read_u8(data, &mut pos)?;
+    let range = crate::skirmish::INCOME_MULT_MIN..=crate::skirmish::INCOME_MULT_MAX;
+    if !range.contains(&mass_income_mult) || !range.contains(&energy_income_mult) {
+        return Err(format!(
+            "income multiplier mismatch: host mass x{mass_income_mult} energy x{energy_income_mult} (allowed 1..=4)"
+        ));
+    }
+    let options =
+        crate::skirmish::GameOptions { victory, unit_cap, share, eco_ranks, mass_income_mult, energy_income_mult };
     let game_mode = match read_u8(data, &mut pos)? {
         0 => None,
         _ => Some(read_str(data, &mut pos)?),
@@ -5158,6 +5174,66 @@ pub(crate) mod tests {
         let mut hs = handshake(2, 2, 1, 0);
         hs.join_turn = 123;
         assert_eq!(decode_handshake(&encode_handshake(&hs)).unwrap().join_turn, 123);
+    }
+
+    /// Phase 277: a host and a client with non-default income multipliers stay in lockstep;
+    /// the client takes the values from the handshake. The multiplier changes the hash.
+    #[test]
+    fn loopback_income_multipliers_match_hashes_and_differ_from_default() {
+        let run = |opts: crate::skirmish::GameOptions| -> (u64, u64) {
+            let mut hs = handshake(2, 2, 4242, 300);
+            hs.options = opts;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let hs_host = hs.clone();
+            let host = std::thread::spawn(move || {
+                let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+                let mut w = world(&hs_host.setups, hs_host.seed);
+                w.set_options(hs_host.options);
+                let mut core = LockstepCore::from_handshake(&w, &hs_host);
+                run_headless(&mut t, &mut core, &mut w, hs_host.tick_limit).unwrap()
+            });
+            let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+            assert_eq!(hs.options, opts, "client sees the host's options");
+            let mut w = world(&hs.setups, hs.seed);
+            w.set_options(hs.options);
+            let mut core = LockstepCore::from_handshake(&w, &hs);
+            let ch = run_headless(&mut c, &mut core, &mut w, hs.tick_limit).unwrap();
+            (host.join().unwrap(), ch)
+        };
+        let boosted = crate::skirmish::GameOptions { mass_income_mult: 2, energy_income_mult: 3, ..Default::default() };
+        let (h, c) = run(boosted);
+        assert_eq!(h, c, "host and client hashes equal");
+        let (dh, dc) = run(crate::skirmish::GameOptions::default());
+        assert_eq!(dh, dc);
+        assert_ne!(h, dh, "multipliers change the sim");
+    }
+
+    /// Phase 277: the handshake carries the multipliers; out-of-range values are refused
+    /// as a final handshake error. A peer that ignores the host's values desyncs.
+    #[test]
+    fn income_multiplier_mismatch_is_refused_at_the_handshake() {
+        let mut hs = handshake(2, 2, 7, 30);
+        hs.options.mass_income_mult = 2;
+        hs.options.energy_income_mult = 4;
+        let back = decode_handshake(&encode_handshake(&hs)).unwrap();
+        assert_eq!((back.options.mass_income_mult, back.options.energy_income_mult), (2, 4));
+        for (m, e) in [(0u8, 1u8), (1, 5), (9, 9)] {
+            let mut bad = hs.clone();
+            bad.options.mass_income_mult = m;
+            bad.options.energy_income_mult = e;
+            let err = decode_handshake(&encode_handshake(&bad)).unwrap_err();
+            assert!(handshake_refused(&err), "{err}");
+        }
+        // A peer simulating different values than the host's credits another income (and so
+        // diverges as soon as resources are spent), which is why the host's values rule.
+        let income = |m: u8| {
+            let mut w = world(&hs.setups, hs.seed);
+            w.set_options(crate::skirmish::GameOptions { mass_income_mult: m, energy_income_mult: m, ..hs.options });
+            w.run(30);
+            (w.armies()[0].income_mass, w.armies()[0].income_energy)
+        };
+        assert_ne!(income(2), income(1));
     }
 
     #[test]

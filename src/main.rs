@@ -339,7 +339,7 @@ pub const USAGE: &[&str] = &[
     "  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]",
     "  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]",
     "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B] [--net-transport tcp|udp|both] [--netem SPEC]",
-    "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
+    "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
     "  farust team-share-bench [GAME_DIR] --teams 1-4 --share off|on|team0 [--pre260 | --pre260-team 0|1] [--ask-probe] [--maps M1,M2] [--seeds 1-100] [--max-ticks N] [--threads K] [--out FILE.json]  (Phase 195; Phase 260 probe)",
     "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--eco-ranks on|off] [--eco-curve FILE] [--threads K] [--json [FILE]]",
     "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick] [--gameplay] [--artillery]   (Phase 193: --artillery = shell flight, spread, lead, MinRadius, unpack table)",
@@ -365,7 +365,7 @@ pub const USAGE: &[&str] = &[
     "  farust fortress-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--subjects fortress,hard] [--opponents hard,normal,nemesis] [--factions uef,cybran,..] [--max-ticks N] [--threads K] [--team] [--synthetic] [--base-report] [--pre206] [--mix] [--json FILE]  (Phase 199: Fortress AI character and win-rate report; --pre206: every AI without the Phase 206 scouting layer; --mix: defences over time, mass split, kills by class, answers to threats and game enders (Phase 206b); contestants LEVEL, pre206:LEVEL, pre206b:LEVEL (first-pass Fortress), script:air|navy|land|arty|tml|turtle)",
     "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
     "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)",
-    "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--camera-army N] [--camera-pitch RAD] [--ai-pre204] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
+    "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--camera-army N] [--camera-pitch RAD] [--ai-pre204] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
     "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]",
     "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)",
     "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)",
@@ -378,7 +378,7 @@ pub const USAGE: &[&str] = &[
     "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)",
     "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
-    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
@@ -1882,6 +1882,8 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--mode"
             || a == "--share"
             || a == "--eco-ranks"
+            || a == "--mass-income-mult"
+            || a == "--energy-income-mult"
             || a == "--unit-cap"
             || a == "--max-ticks"
             || a == "--speed"
@@ -2047,6 +2049,18 @@ fn parse_game_options(args: &[String]) -> Result<skirmish::GameOptions, String> 
             "off" | "false" | "0" => false,
             _ => return Err(format!("unknown --eco-ranks '{s}' (on, off)")),
         };
+    }
+    // Phase 277: income multipliers (1..=4, default 1 = off).
+    for (flag, slot) in
+        [("--mass-income-mult", &mut opts.mass_income_mult), ("--energy-income-mult", &mut opts.energy_income_mult)]
+    {
+        if let Some(s) = flag_str(args, flag) {
+            let n: u8 = s.trim().parse().map_err(|_| format!("invalid {flag} '{s}' (1 to 4)"))?;
+            if !(skirmish::INCOME_MULT_MIN..=skirmish::INCOME_MULT_MAX).contains(&n) {
+                return Err(format!("invalid {flag} '{s}' (1 to 4)"));
+            }
+            *slot = n;
+        }
     }
     Ok(opts)
 }
