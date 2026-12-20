@@ -200,7 +200,9 @@ impl MatchSpec {
 
         let format = req_int(top, "format", "match spec")?;
         if format != i64::from(SPEC_FORMAT) {
-            return Err(format!("match spec format {format} is not supported (this farust reads format {SPEC_FORMAT})"));
+            return Err(format!(
+                "match spec format {format} is not supported (this farust reads format {SPEC_FORMAT})"
+            ));
         }
         let protocol = req_int(top, "protocol", "match spec")?;
         check_protocol(protocol)?;
@@ -350,7 +352,9 @@ impl MatchSpec {
         Ok(())
     }
 
-    /// The spec as TOML. Refuses a spec that would not parse back.
+    /// The spec as TOML. Refuses a spec that would not parse back. The launcher writes specs
+    /// (phase 3); the runner only reads them.
+    #[allow(dead_code)]
     pub fn to_toml(&self) -> Result<String, String> {
         self.validate()?;
         let mut o = String::new();
@@ -405,7 +409,8 @@ impl MatchSpec {
 
     /// Reads and validates a spec file.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read match spec {}: {e}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("cannot read match spec {}: {e}", path.display()))?;
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
@@ -442,11 +447,12 @@ fn parse_endpoint(t: Option<&TomlTable>) -> Result<Endpoint, String> {
     }
 }
 
+/// The top-level table, `[endpoint]` (if any), the `[[army]]` tables and the `[[player]]` tables.
+type Sections<'a> = (&'a TomlTable, Option<&'a TomlTable>, Vec<&'a TomlTable>, Vec<&'a TomlTable>);
+
 /// Splits the parsed tables into the top level, `[endpoint]`, `[[army]]` and `[[player]]`.
 /// Any other table is an error that names it.
-fn split_sections(
-    tables: &[TomlTable],
-) -> Result<(&TomlTable, Option<&TomlTable>, Vec<&TomlTable>, Vec<&TomlTable>), String> {
+fn split_sections(tables: &[TomlTable]) -> Result<Sections<'_>, String> {
     let top = tables.first().ok_or("match spec: empty file")?;
     let mut endpoint = None;
     let mut armies = Vec::new();
@@ -495,7 +501,9 @@ fn req_str(t: &TomlTable, key: &str, what: &str) -> Result<String, String> {
 fn opt_str(t: &TomlTable, key: &str, what: &str) -> Result<Option<String>, String> {
     match t.get(key) {
         None => Ok(None),
-        Some(v) => v.as_str().map(|s| Some(s.to_string())).ok_or_else(|| format!("{what}: key '{key}' must be a string")),
+        Some(v) => {
+            v.as_str().map(|s| Some(s.to_string())).ok_or_else(|| format!("{what}: key '{key}' must be a string"))
+        }
     }
 }
 
@@ -530,10 +538,12 @@ pub enum Status {
     Finished,
     /// Written by the launcher when the runner is gone and left no result (a started marker
     /// without a result file). The runner itself never writes this.
+    #[allow(dead_code)] // the launcher writes it (phase 3)
     Killed,
     /// The match could not run or stopped with an error; `exit_reason` says why.
     Error,
-    /// The player left the match before it ended.
+    /// The player left the match before it ended. No headless path can produce it yet.
+    #[allow(dead_code)] // produced once the runner has a window (phase 3)
     Quit,
 }
 
@@ -623,7 +633,7 @@ impl MatchResult {
         }
     }
 
-    /// Parses a result file.
+    /// Parses a result file. The launcher reads results (phase 3); the runner reads its own back.
     pub fn parse(text: &str) -> Result<Self, String> {
         let tables = parse_toml(text).map_err(|e| format!("match result: {e}"))?;
         let top = tables.first().ok_or("match result: empty file")?;
@@ -633,11 +643,11 @@ impl MatchResult {
                 ("outcome", true) => {
                     check_keys(t, OUTCOME_KEYS, "match result [[outcome]]")?;
                     let army = req_u64(t, "army", "match result [[outcome]]")?;
-                    let army = u32::try_from(army).map_err(|_| "match result: outcome 'army' is out of range".to_string())?;
+                    let army =
+                        u32::try_from(army).map_err(|_| "match result: outcome 'army' is out of range".to_string())?;
                     let r = req_str(t, "result", "match result [[outcome]]")?;
-                    let outcome = Outcome::parse(&r).ok_or(format!(
-                        "match result: outcome '{r}' must be victory, defeat, draw or unfinished"
-                    ))?;
+                    let outcome = Outcome::parse(&r)
+                        .ok_or(format!("match result: outcome '{r}' must be victory, defeat, draw or unfinished"))?;
                     outcomes.push(ArmyOutcome { army, outcome });
                 }
                 (h, true) => return Err(format!("match result: unknown table [[{h}]]")),
@@ -655,9 +665,8 @@ impl MatchResult {
         let protocol = req_u64(top, "protocol", "match result")?;
         let protocol = u32::try_from(protocol).map_err(|_| "match result: 'protocol' is out of range".to_string())?;
         let status_s = req_str(top, "status", "match result")?;
-        let status = Status::parse(&status_s).ok_or(format!(
-            "match result: status '{status_s}' must be finished, killed, error or quit"
-        ))?;
+        let status = Status::parse(&status_s)
+            .ok_or(format!("match result: status '{status_s}' must be finished, killed, error or quit"))?;
         let final_hash = match opt_str(top, "final_hash", "match result")? {
             None => None,
             Some(h) => Some(
@@ -685,11 +694,7 @@ impl MatchResult {
         o.push_str(&format!("ticks = {}\n", self.ticks));
         o.push_str(&format!("exit_reason = {}\n", toml_quote(&self.exit_reason)));
         for a in &self.outcomes {
-            o.push_str(&format!(
-                "\n[[outcome]]\narmy = {}\nresult = {}\n",
-                a.army,
-                toml_quote(a.outcome.key())
-            ));
+            o.push_str(&format!("\n[[outcome]]\narmy = {}\nresult = {}\n", a.army, toml_quote(a.outcome.key())));
         }
         o
     }
@@ -852,11 +857,7 @@ mod tests {
     fn match_spec_protocol_mismatch_is_refused() {
         let text = sample_spec().to_toml().unwrap();
         let other = PROTOCOL_VERSION + 1;
-        let bad = text.replacen(
-            &format!("protocol = {PROTOCOL_VERSION}\n"),
-            &format!("protocol = {other}\n"),
-            1,
-        );
+        let bad = text.replacen(&format!("protocol = {PROTOCOL_VERSION}\n"), &format!("protocol = {other}\n"), 1);
         let err = MatchSpec::parse(&bad).unwrap_err();
         assert!(err.contains(&format!("v{other}")), "{err}");
         assert!(err.contains(&format!("v{PROTOCOL_VERSION}")), "{err}");
