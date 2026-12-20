@@ -1090,6 +1090,22 @@ pub fn unit_view_lines(world: &Skirmish, id: UnitId) -> Vec<String> {
 /// Phase 145: what adjacency is worth to `army` right now, per second `(mass, energy)`:
 /// production gained plus drain saved over every unit, against the same units without any
 /// adjacency bonus. Shown next to the economy bar figures (which already include it).
+/// [`crate::ui_parity::army_econ`] and [`army_adj_gain`] of `army` from one pass over its units
+/// (the economy bar shows both). Each sum adds the same terms in the same unit order.
+pub(crate) fn army_econ_and_adj_gain(world: &Skirmish, army: ArmyId) -> (crate::ui_parity::UnitEcon, (f32, f32)) {
+    let mut econ = crate::ui_parity::UnitEcon::default();
+    let (mut gm, mut ge) = (0.0f32, 0.0f32);
+    for u in world.units().filter(|u| u.army == army) {
+        econ.add(&crate::ui_parity::unit_econ(world, u));
+        if !u.adj.is_neutral() {
+            let (dm, de) = econ_gain(world, u, &AdjState::NEUTRAL, &u.adj);
+            gm += dm;
+            ge += de;
+        }
+    }
+    (econ, (gm, ge))
+}
+
 pub fn army_adj_gain(world: &Skirmish, army: ArmyId) -> (f32, f32) {
     let (mut m, mut e) = (0.0f32, 0.0f32);
     for u in world.units().filter(|u| u.army == army && !u.adj.is_neutral()) {
