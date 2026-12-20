@@ -1,7 +1,7 @@
 <#
   Phase 167: installs, checks and removes the Frontier Rift MSI (CI, elevated runner).
 
-    pwsh packaging/windows/smoke-test-msi.ps1 -Msi dist/frontier-rift-0.1.0-windows-x64.msi [-TestUpgrade]
+    pwsh packaging/windows/smoke-test-msi.ps1 -Msi dist/frontier-rift-1.0.0-windows-x64.msi [-TestUpgrade]
 
   1. silent install (msiexec /i /qn, verbose log): files in Program Files\Frontier Rift,
      `farust.exe version` runs, the content package passes `farust.exe asset check`, the

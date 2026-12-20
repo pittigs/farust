@@ -47,6 +47,6 @@
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
   <releases>
-    <release version="1.0.0" date="2026-12-01" type="development"/>
+    <release version="1.0.0" date="2026-12-20" type="stable"/>
   </releases>
 </component>
