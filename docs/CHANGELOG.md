@@ -1,12 +1,12 @@
 # Changelog
 
-Frontier Rift (built on the farust engine) has not published a tagged release yet; everything below ships as **0.1.0**. The
+Frontier Rift (built on the farust engine) ships as **1.0.0**. The
 history is grouped by **sim rules version** — the number replays and saves record. A replay
 recorded under older rules plays in the archived build of its rules version
 (`farust legacy play FILE`, or WATCH / VERIFY (LEGACY BUILD) on the Replays screen). Details
 of every phase are in `docs/PLAN.md`.
 
-## 0.1.0 (unreleased)
+## 1.0.0
 
 ### rules v51 — current (protocol v35, replay header v11, save v3, settings schema 21)
 
