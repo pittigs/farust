@@ -1830,4 +1830,67 @@ mod tests {
         drop(srv);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// Launcher plan phase 4 exit test: two installs (each with its own random key file) add each
+    /// other, one invites the other to its lobby, the friend joins through the invite's code, and
+    /// a third install that takes the same name is refused.
+    #[test]
+    fn two_installs_befriend_invite_and_join_and_the_name_cannot_be_taken() {
+        use std::io::{Read, Write};
+        let (srv, dir) = test_server("social_launcher_gate", |_| {});
+        let rv = srv.local_addr().to_string();
+        let keys = std::env::temp_dir().join(format!("farust_gate_keys_{}_{}", std::process::id(), generate_token()));
+        let install_key = |n: &str| crate::ranked::tests::fresh_install_key(&keys.join(n));
+        let (key_a, key_b, key_x) = (install_key("a"), install_key("b"), install_key("x"));
+        assert!(key_a != key_b && key_b != key_x && key_a != key_x, "installs get different keys");
+
+        let ash = SocialClient::connect(&rv, "Ash", key_a, Presence::Menu, true).unwrap();
+        let birch = SocialClient::connect(&rv, "Birch", key_b, Presence::Menu, true).unwrap();
+        ash.add_friend("Birch").unwrap();
+        birch.wait_until(Duration::from_secs(5), "the request", |s| s.incoming == ["Ash"]).unwrap();
+        birch.add_friend("Ash").unwrap();
+        ash.wait_until(Duration::from_secs(5), "the friendship", |s| s.is_friend("Birch")).unwrap();
+
+        // The impostor: another install, the same name (any case), also for friends and for the queue.
+        for name in ["Ash", "ASH", "ash"] {
+            let e = SocialClient::connect(&rv, name, key_x, Presence::Menu, true).err().unwrap();
+            assert!(e.contains("another player key"), "{e}");
+        }
+        let (queue, _) = QueueSession::join(&rv, QueueMode::OneVsOne, "Birch", key_a, None).err().map_or_else(
+            || panic!("a second install must not queue as Birch"),
+            |e| {
+                assert!(e.contains("another player key"), "{e}");
+                ((), ())
+            },
+        );
+        let _ = queue;
+        // The real owner still gets in (a new session replaces the old one).
+        let ash = SocialClient::connect(&rv, "ash", key_a, Presence::Menu, true).unwrap();
+
+        // Ash opens a lobby and invites Birch; Birch joins through the invite.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let reg = HostRegistration::register(
+            &rv,
+            listener.local_addr().unwrap(),
+            "Ash",
+            "SCMP_001",
+            Duration::from_secs(2),
+            Box::new(|_, _| {}),
+        )
+        .unwrap();
+        ash.game_invite("Birch", &reg.code).unwrap();
+        let s = birch.wait_until(Duration::from_secs(5), "game invite", |s| !s.game_invites.is_empty()).unwrap();
+        let invite = s.game_invites[0].clone();
+        assert_eq!((invite.from.as_str(), invite.code.as_str()), ("Ash", reg.code.as_str()));
+        let (mut joined, _via) =
+            crate::rendezvous::connect_via_code(&rv, &invite.code, false, Duration::from_secs(2)).unwrap();
+        let (mut host_side, _) = listener.accept().unwrap();
+        host_side.write_all(b"hi").unwrap();
+        let mut buf = [0u8; 2];
+        joined.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"hi");
+        drop((ash, birch, reg, srv));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&keys);
+    }
 }
