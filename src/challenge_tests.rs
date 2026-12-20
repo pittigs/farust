@@ -192,7 +192,8 @@ fn replay_v9_carries_session_and_perspective_and_old_headers_default() {
     // condition; a v8 file does not (offset: magic + version + map + seed + setups
     // + victory + cap + share).
     let eco_pos = 8 + 4 + 5 + 8 + 4 + 2 * (4 + 2 + 4 + 8 + 8 + 1) + 1 + 4 + 1;
-    b8.drain(eco_pos..eco_pos + 1);
+    // Header v12 adds the two income-multiplier bytes after it (Phase 277).
+    b8.drain(eco_pos..eco_pos + 3);
     // Header v10 stream ends: session + perspective + nemesis count before
     // the command count; a v8 file has none of the three (6 bytes here).
     let pos = b8.len() - (4 + 4 + 8 + 8) - 6;
