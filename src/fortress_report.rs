@@ -66,6 +66,8 @@ pub struct Side {
     /// Fortress only: defences built / lost / rebuilt, firebases, commander upgrades.
     /// Phase 206: then firebases whose first gun stood and firebases given up before one did.
     pub fort: Option<[u32; 7]>,
+    /// Phase 280, `m28` only: zone answers sent, units sent, zones lost, most zones held.
+    pub zones: Option<[u32; 4]>,
     /// Wall-clock time in `ScriptedAi::think` and the number of AI updates (one per
     /// `think` ticks) — reported only, never fed back into a game.
     pub ai_ns: u128,
@@ -372,6 +374,15 @@ pub fn play_who(mut w: Skirmish, levels: &[Who], max_ticks: u64, team: bool, bas
             e[6] += st.fb_lost_before_guns;
         }
     }
+    for (i, ai) in ais.iter().enumerate() {
+        if let Some(z) = ai.zone_state() {
+            let e = sides[side_of(i as ArmyId)].zones.get_or_insert([0; 4]);
+            e[0] += z.responses;
+            e[1] += z.response_units;
+            e[2] += z.zones_lost;
+            e[3] += z.zones_peak;
+        }
+    }
     let report = base_report
         .then(|| {
             ais.iter().find_map(|a| {
@@ -553,6 +564,10 @@ pub fn render(games: &[Game]) -> String {
                 )
             })
             .unwrap_or_default();
+        let fort = match g.side[0].zones {
+            Some(z) => format!("{fort} zones: answers {} ({} units) lost {} peak {}", z[0], z[1], z[2], z[3]),
+            None => fort,
+        };
         let _ = writeln!(
             s,
             "  {:<9} s{:<3} {:<9} {:<8} vs {:<8} {:<5} {} waves {:?}{fort} hash {}",

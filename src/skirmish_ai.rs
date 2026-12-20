@@ -38,6 +38,7 @@ mod salvage;
 mod stall;
 mod strategic;
 pub mod team_share;
+pub mod zones;
 pub use navy::sea_report;
 
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
@@ -141,6 +142,10 @@ pub enum Difficulty {
     /// check plus counter-attack / tech / bank triggers ([`fortress`]; profile
     /// `data/ai/fortress.profile`).
     Fortress,
+    /// Phase 280: the tuned `hard` with a zone layer — defenders posted in the zones it
+    /// holds, local answers to raids, a rally at the front ([`zones`]). Opt-in: not in
+    /// [`Self::ALL`] (no menu entry); `--ai m28`.
+    M28,
 }
 
 impl Difficulty {
@@ -187,6 +192,7 @@ impl Difficulty {
             Difficulty::StandinStrong => "standin-strong",
             Difficulty::Nemesis => "nemesis",
             Difficulty::Fortress => "fortress",
+            Difficulty::M28 => "m28",
         }
     }
 
@@ -208,6 +214,7 @@ impl Difficulty {
             Difficulty::Fortress => {
                 "fortress builder: layered defence rings, a creeping artillery line and big timed pushes"
             }
+            Difficulty::M28 => "zone play: defenders posted where the extractors are, local answers, a front rally",
         }
     }
 }
@@ -233,8 +240,9 @@ impl FromStr for Difficulty {
             "adaptive" | "auto" => Ok(Difficulty::Adaptive),
             "nemesis" => Ok(Difficulty::Nemesis),
             "fortress" | "turtle-ai" => Ok(Difficulty::Fortress),
+            "m28" | "zones" => Ok(Difficulty::M28),
             other => Err(format!(
-                "unknown AI difficulty '{other}' (easy, normal, hard, adaptive, nemesis, fortress, legacy)"
+                "unknown AI difficulty '{other}' (easy, normal, hard, adaptive, nemesis, fortress, m28, legacy)"
             )),
         }
     }
@@ -853,7 +861,7 @@ impl Profile {
             },
             // Phase 79: hard is data — the self-play tuned profile checked in as
             // `data/ai/hard.profile` (over hard52).
-            Difficulty::Hard | Difficulty::Nemesis => *tuned_hard(),
+            Difficulty::Hard | Difficulty::Nemesis | Difficulty::M28 => *tuned_hard(),
             // Phase 199: the fortress profile over the tuned hard (`data/ai/fortress.profile`).
             Difficulty::Fortress => fortress::profile(),
             Difficulty::StandinWeak => *embedded(0),
@@ -1756,6 +1764,14 @@ impl ScriptedAi {
         }
     }
 
+    /// Phase 280: the zone layer's counters (`None` unless [`Difficulty::M28`]); reports only.
+    pub fn zone_state(&self) -> Option<&zones::Zones> {
+        match &self.brain {
+            Brain::Smart(s) => s.zones.as_deref(),
+            Brain::Legacy(_) => None,
+        }
+    }
+
     /// Phase 199: the fortress layer's state (`None` unless [`Difficulty::Fortress`]); for
     /// reports only, never read by an AI decision.
     pub fn fortress(&self) -> Option<&fortress::Fortress> {
@@ -2511,6 +2527,8 @@ struct Smart {
     share: team_share::ShareBrain,
     /// Phase 199: the fortress layer (`Some` only for [`Difficulty::Fortress`]).
     fort: Option<Box<fortress::Fortress>>,
+    /// Phase 280: the zone layer (`Some` only for [`Difficulty::M28`]).
+    zones: Option<Box<zones::Zones>>,
 }
 
 impl Smart {
@@ -2594,6 +2612,7 @@ impl Smart {
             behaviour: Behaviour::default(),
             share: team_share::ShareBrain::default(),
             fort: (level == Difficulty::Fortress).then(Box::default),
+            zones: (level == Difficulty::M28).then(Box::default),
         }
     }
 
@@ -2821,6 +2840,9 @@ impl Smart {
         if self.fort.is_some() {
             self.fort_update(&mut v, &bt);
         }
+        if self.zones_on() {
+            self.zones_update(&mut v);
+        }
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
         // Phase 195: team shares first (rare, one command per change).
@@ -2836,6 +2858,9 @@ impl Smart {
         self.answer_pings(&v, &mut out);
         if self.fort.is_some() {
             self.fort_push(&v, &bt, &mut out);
+        }
+        if self.zones_on() {
+            self.zones_army(&v, &mut out);
         }
         self.plan_army(&v, &bt, &mut out);
         if p.exps {
@@ -3746,6 +3771,7 @@ impl Smart {
         };
         let guard_target =
             if p.guards == 0 && pred_guards == 0 { 0 } else { p.guards + pred_guards + if attacked { 2 } else { 0 } };
+        let guard_target = guard_target.max(self.zone_guard_target(v.combat.len()));
         let naval_types = &v.f.naval_units;
         for u in &v.combat {
             if self.tasks.contains_key(&u.id) {
@@ -6533,7 +6559,7 @@ impl Smart {
             let ids: Vec<UnitId> =
                 guards.iter().filter(|u| self.needs(u, ip, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, ip, 0, tick);
-        } else {
+        } else if !self.zones_on() {
             let ids: Vec<UnitId> = guards
                 .iter()
                 .filter(|u| {
