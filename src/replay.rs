@@ -41,7 +41,10 @@ pub const REPLAY_VERSION_V9: u32 = 9;
 /// Phase 134: per-army Nemesis setup (model snapshot + bandit plan + seed).
 /// Phase 197: header carries the economy-rank option after the share condition (v11;
 /// older files mean ranks off).
-pub const REPLAY_VERSION: u32 = 11;
+pub const REPLAY_VERSION_V11: u32 = 11;
+/// Phase 277: header carries the mass and energy income multipliers after the economy-rank
+/// option (v12; older files mean 1 / 1).
+pub const REPLAY_VERSION: u32 = 12;
 pub const CHECKPOINT_INTERVAL: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -833,6 +836,8 @@ impl Replay {
         out.extend_from_slice(&self.header.options.unit_cap.to_le_bytes());
         out.push(self.header.options.share.code());
         out.push(self.header.options.eco_ranks as u8);
+        out.push(self.header.options.mass_income_mult);
+        out.push(self.header.options.energy_income_mult);
         crate::mods::encode_identities(&mut out, &self.header.mods);
         out.extend_from_slice(&self.header.rules.to_le_bytes());
         match &self.header.mission {
@@ -913,8 +918,18 @@ impl Replay {
             } else {
                 crate::skirmish::ShareCondition::default()
             };
-            let eco_ranks = if ver >= REPLAY_VERSION { read_u8(data, &mut pos)? != 0 } else { false };
-            GameOptions { victory, unit_cap, share, eco_ranks }
+            let eco_ranks = if ver >= REPLAY_VERSION_V11 { read_u8(data, &mut pos)? != 0 } else { false };
+            let (mass_income_mult, energy_income_mult) = if ver >= REPLAY_VERSION {
+                let (m, e) = (read_u8(data, &mut pos)?, read_u8(data, &mut pos)?);
+                let range = crate::skirmish::INCOME_MULT_MIN..=crate::skirmish::INCOME_MULT_MAX;
+                if !range.contains(&m) || !range.contains(&e) {
+                    return Err(format!("replay income multiplier {m}/{e} out of range"));
+                }
+                (m, e)
+            } else {
+                (1, 1)
+            };
+            GameOptions { victory, unit_cap, share, eco_ranks, mass_income_mult, energy_income_mult }
         } else {
             GameOptions::default()
         };
@@ -942,7 +957,7 @@ impl Replay {
         } else {
             (SessionKind::Unknown, None)
         };
-        let nemesis = if ver >= REPLAY_VERSION {
+        let nemesis = if ver >= REPLAY_VERSION_V11 {
             let n = read_u32(data, &mut pos)? as usize;
             if n > n_armies {
                 return Err(format!("invalid replay nemesis count {n}"));
@@ -1228,6 +1243,25 @@ mod tests {
             assert_eq!(&dec, c);
         }
         assert_eq!(pos, buf.len());
+    }
+
+    /// Phase 277: the income multipliers round-trip through the header; out-of-range values
+    /// are refused.
+    #[test]
+    fn income_multipliers_roundtrip_in_the_replay_header() {
+        let setups = (0..2).map(|i| ArmySetup { name: format!("A{i}"), faction: 0, start: (0, 0), team: i }).collect();
+        let mut rec = ReplayRecorder::new("SCMP_001", 3, setups);
+        rec.header.options.mass_income_mult = 2;
+        rec.header.options.energy_income_mult = 4;
+        let r =
+            Replay { header: rec.header.clone(), commands: vec![], checkpoints: vec![], final_tick: 0, final_hash: 0 };
+        let bytes = r.to_bytes();
+        let back = Replay::from_bytes(&bytes).unwrap();
+        assert_eq!((back.header.options.mass_income_mult, back.header.options.energy_income_mult), (2, 4));
+        assert_eq!(back.header, r.header);
+        let mut bad = r.clone();
+        bad.header.options.mass_income_mult = 5;
+        assert!(Replay::from_bytes(&bad.to_bytes()).is_err());
     }
 
     #[test]

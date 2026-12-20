@@ -156,9 +156,12 @@ impl MenuState {
             Action::CycleAiDiff => {
                 Some((format!("{}: {}", ai_level_label(self.ai_difficulty), self.ai_difficulty.describe()), arrows))
             }
-            a @ (Action::CycleMode | Action::CycleUnitCap | Action::CycleShare | Action::CycleEcoRanks) => {
-                self.skirmish_tooltip(&a).map(|t| (t, arrows))
-            }
+            a @ (Action::CycleMode
+            | Action::CycleUnitCap
+            | Action::CycleShare
+            | Action::CycleEcoRanks
+            | Action::CycleMassIncome
+            | Action::CycleEnergyIncome) => self.skirmish_tooltip(&a).map(|t| (t, arrows)),
 
             // Text fields
             Action::Focus(FocusField::ReplaySearch) => Some((

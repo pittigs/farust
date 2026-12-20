@@ -467,6 +467,10 @@ tt.share.killer="A defeated player's units are given to the player who defeated 
 -- Phase 197: economy ranks.
 ui.eco_ranks="Eco ranks"
 tt.eco_ranks="Economy buildings (power, hydrocarbon, extractors, fabricators) gain up to 5 ranks by producing: +5% output per rank. Off = original rules."
+ui.mass_income="Mass"
+ui.energy_income="Energy"
+tt.mass_income="Multiplies every army's mass production (extractors, fabricators, upgrades). x1 = original rules."
+tt.energy_income="Multiplies every army's energy production (generators, commander, upgrades). x1 = original rules."
 hud.uv.eco_rank="ECO RANK {r}  +{p}%  NEXT {n}%"
 hud.score.rank_bonus="Rank bonus"
 mode.assassination.name="Assassination"
