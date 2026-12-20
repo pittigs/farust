@@ -317,9 +317,7 @@ impl DecalTracker {
         self.shells = now;
 
         // Treads behind moving land units.
-        let mut alive = BTreeSet::new();
         for u in w.units().filter(|u| u.alive && u.moving && u.domain == NavDomain::Land && u.carried_by.is_none()) {
-            alive.insert(u.id);
             let (x, z) = (u.pos.x as f32 / s, u.pos.y as f32 / s);
             match self.tread_last.get(&u.id).copied() {
                 Some((px, pz)) if ((x - px).powi(2) + (z - pz).powi(2)).sqrt() >= TREAD_SPACING => {
@@ -337,7 +335,9 @@ impl DecalTracker {
                 }
             }
         }
-        self.tread_last.retain(|id, _| alive.contains(id) || w.unit(*id).is_some_and(|u| u.alive));
+        // Keep the tread state of every live unit (`w.unit` only yields live units, and every
+        // unit that moved above is one of them).
+        self.tread_last.retain(|id, _| w.unit(*id).is_some());
 
         // Phase 159: no mark under live structures any more. The Phase 41 "footprint" drew FA's
         // `_global/scorch_mark.dds` (a burnt-earth star) at 55 % under every structure; FA's
