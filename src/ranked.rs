@@ -329,18 +329,129 @@ pub fn client_key() -> Result<u64, String> {
         };
         return parsed.ok_or_else(|| format!("invalid FARUST_MM_KEY '{v}'"));
     }
-    let path = crate::savegame::data_dir("matchmaking").join("player.key");
-    if let Ok(text) = std::fs::read_to_string(&path)
+    load_or_create_key_at(&key_file_path())
+}
+
+/// Where this install's key lives: `<data>/matchmaking/player.key`.
+pub fn key_file_path() -> std::path::PathBuf {
+    crate::savegame::data_dir("matchmaking").join("player.key")
+}
+
+fn load_or_create_key_at(path: &std::path::Path) -> Result<u64, String> {
+    if let Ok(text) = std::fs::read_to_string(path)
         && let Ok(k) = u64::from_str_radix(text.trim(), 16)
     {
         return Ok(k);
     }
     let key = crate::rendezvous::generate_token();
+    write_key_file(path, key)?;
+    Ok(key)
+}
+
+/// Writes the key file, readable by this user only where the OS has such a thing.
+fn write_key_file(path: &std::path::Path, key: u64) -> Result<(), String> {
+    use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    std::fs::write(&path, format!("{key:016x}\n")).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(key)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    f.write_all(format!("{key:016x}\n").as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+const RECOVERY_MAGIC: &str = "FARUST-KEY-RECOVERY 1";
+
+/// The text of a recovery file for `key`. Whoever holds this file can play as every name this
+/// install has bound, so it is a secret: keep it offline.
+fn recovery_text(key: u64) -> String {
+    format!(
+        "{RECOVERY_MAGIC}\n# Frontier Rift install key. It proves you own the player names this install registered.\n\
+         # Keep this file private and offline. Restore with: farust key import FILE\nkey={key:016x}\n"
+    )
+}
+
+fn parse_recovery(text: &str) -> Result<u64, String> {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some(RECOVERY_MAGIC) {
+        return Err(format!("not a recovery key file (it must start with '{RECOVERY_MAGIC}')"));
+    }
+    lines
+        .filter_map(|l| l.trim().strip_prefix("key="))
+        .find_map(|h| u64::from_str_radix(h.trim(), 16).ok().filter(|_| h.trim().len() == 16))
+        .ok_or_else(|| "the recovery key file has no 'key=' line with a 16-digit hex key".to_string())
+}
+
+/// Saves this install's key to `dest` (never overwrites a file).
+pub fn export_recovery_key(dest: &std::path::Path) -> Result<(), String> {
+    export_recovery_key_from(&key_file_path(), dest)
+}
+
+fn export_recovery_key_from(key_path: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    let key = load_or_create_key_at(key_path)?;
+    if dest.exists() {
+        return Err(format!("{} already exists; choose a new file name", dest.display()));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    use std::io::Write;
+    opts.open(dest)
+        .and_then(|mut f| f.write_all(recovery_text(key).as_bytes()))
+        .map_err(|e| format!("cannot write {}: {e}", dest.display()))
+}
+
+/// Restores the key from a recovery file. An install that already has a different key keeps it
+/// unless `force` (its bound names would be lost to this install).
+pub fn import_recovery_key(src: &std::path::Path, force: bool) -> Result<(), String> {
+    import_recovery_key_to(src, &key_file_path(), force)
+}
+
+fn import_recovery_key_to(src: &std::path::Path, key_path: &std::path::Path, force: bool) -> Result<(), String> {
+    let text = std::fs::read_to_string(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+    let key = parse_recovery(&text)?;
+    if let Ok(old) = std::fs::read_to_string(key_path)
+        && let Ok(old) = u64::from_str_radix(old.trim(), 16)
+        && old != key
+        && !force
+    {
+        return Err("this install already has a different key; importing replaces it and the names it \
+                    registered. Run again with --force to replace it (export the current key first)"
+            .to_string());
+    }
+    write_key_file(key_path, key)
+}
+
+/// `farust key path | export FILE | import FILE [--force]`.
+pub fn cmd_key(args: &[String]) -> Result<(), String> {
+    match args.get(2).map(String::as_str) {
+        Some("path") => {
+            println!("{}", key_file_path().display());
+            Ok(())
+        }
+        Some("export") => {
+            let dest = args.get(3).ok_or("usage: farust key export FILE")?;
+            export_recovery_key(std::path::Path::new(dest))?;
+            println!("recovery key written to {dest}; keep it private and offline");
+            Ok(())
+        }
+        Some("import") => {
+            let src = args.get(3).ok_or("usage: farust key import FILE [--force]")?;
+            import_recovery_key(std::path::Path::new(src), args.iter().any(|a| a == "--force"))?;
+            println!("key restored from {src}");
+            Ok(())
+        }
+        _ => Err("usage: farust key path | export FILE | import FILE [--force]".into()),
+    }
 }
 
 /// Options shared by `farust queue` and `farust party` (Phase 106).
@@ -606,6 +717,54 @@ pub(crate) mod tests {
         pub(crate) res: MatchResolution,
         /// Faction key of every army, as reported (Phase 84).
         pub(crate) factions: Vec<String>,
+    }
+
+    /// The key of a fresh install whose key file is `<dir>/player.key` (random, as in a real install).
+    pub(crate) fn fresh_install_key(dir: &std::path::Path) -> u64 {
+        load_or_create_key_at(&dir.join("player.key")).unwrap()
+    }
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "farust_keyfile_{tag}_{}_{}",
+            std::process::id(),
+            crate::rendezvous::generate_token()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn recovery_file_restores_the_key_and_never_overwrites() {
+        let d = tmp_dir("recovery");
+        let a = d.join("a/player.key");
+        let key = load_or_create_key_at(&a).unwrap();
+        assert_eq!(load_or_create_key_at(&a).unwrap(), key, "the key is kept");
+        let rec = d.join("recovery.txt");
+        export_recovery_key_from(&a, &rec).unwrap();
+        assert!(export_recovery_key_from(&a, &rec).unwrap_err().contains("already exists"));
+        assert_eq!(parse_recovery(&std::fs::read_to_string(&rec).unwrap()).unwrap(), key);
+        // A new machine: import restores the same key; a different existing key needs --force.
+        let b = d.join("b/player.key");
+        import_recovery_key_to(&rec, &b, false).unwrap();
+        assert_eq!(load_or_create_key_at(&b).unwrap(), key);
+        let c = d.join("c/player.key");
+        let other = load_or_create_key_at(&c).unwrap();
+        assert_ne!(other, key);
+        assert!(import_recovery_key_to(&rec, &c, false).unwrap_err().contains("--force"));
+        assert_eq!(load_or_create_key_at(&c).unwrap(), other, "refused import leaves the key alone");
+        import_recovery_key_to(&rec, &c, true).unwrap();
+        assert_eq!(load_or_create_key_at(&c).unwrap(), key);
+        assert!(parse_recovery("nope").is_err() && parse_recovery("FARUST-KEY-RECOVERY 1\nkey=12\n").is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in [&a, &rec] {
+                assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600, "{}", f.display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The test key of a player name (stable per name).
