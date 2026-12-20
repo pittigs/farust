@@ -1116,7 +1116,7 @@ impl MenuState {
         if opts.snapshot.is_none() {
             // An update the player confirmed last session is applied before anything else.
             if !cfg!(test)
-                && let Some(r) = crate::updater::apply_pending(game_dir)
+                && let Some(r) = crate::launcher::apply_staged_update(game_dir)
             {
                 match r {
                     Ok(m) => st.set_status(m, false),

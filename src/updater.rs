@@ -558,4 +558,31 @@ mod tests {
         assert!(!stage.join(PENDING_FILE).exists() && !stage.join("frontier-rift-9.0.0-windows-x86_64.zip").exists());
         assert!(apply_pending(&game).is_none(), "nothing pending any more");
     }
+
+    #[test]
+    fn a_staged_update_is_applied_on_the_next_start() {
+        use std::io::Write;
+        let game = temp("nextstart");
+        let mut zip_bytes = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+            let o = zip::write::SimpleFileOptions::default();
+            w.start_file("frontier-rift-9/farust.exe", o).unwrap();
+            w.write_all(b"new exe").unwrap();
+            w.finish().unwrap();
+        }
+        std::fs::write(game.join("farust.exe"), b"old exe").unwrap();
+        let name = "frontier-rift-9.0.0-windows-x86_64.zip";
+        let good = sha256::hex(&sha256::digest(&zip_bytes));
+        let (_s, p) = mock_release(name, zip_bytes, Some(format!("{good}  {name}\n")));
+        // Session 1: the player confirmed; the file is staged, nothing is replaced yet.
+        stage_checked(&p, &game.join("update"), true).unwrap();
+        assert_eq!(std::fs::read(game.join("farust.exe")).unwrap(), b"old exe");
+        // Session 2 (next start): the staged update is applied.
+        let r = apply_pending(&game).expect("a pending update").expect("applied");
+        assert!(r.contains("Updated to 9.0.0"), "{r}");
+        assert_eq!(std::fs::read(game.join("farust.exe")).unwrap(), b"new exe");
+        assert_eq!(std::fs::read(game.join("farust.exe.old")).unwrap(), b"old exe");
+        assert!(apply_pending(&game).is_none(), "applied once only");
+    }
 }

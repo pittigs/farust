@@ -109,6 +109,14 @@ impl Launcher {
     }
 }
 
+/// Start-up step of the launcher (phase 5 of the plan): applies the update the player confirmed
+/// and staged in an earlier session, before anything else runs. `None` = nothing was staged;
+/// `Some(Ok(msg))` = installed; `Some(Err(msg))` = refused (wrong checksum, not newer) or failed,
+/// the staged file is dropped. The launcher shows the message as its notice.
+pub fn apply_staged_update(game_dir: &Path) -> Option<Result<String, String>> {
+    crate::updater::apply_pending(game_dir)
+}
+
 /// Turns what a child left behind into a report.
 pub fn read_report(result_path: &Path, marker: &Path, exit: Result<ExitStatus, String>) -> MatchReport {
     let how = match &exit {
@@ -172,6 +180,25 @@ pub fn message_for(r: &MatchResult) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launcher_start_refuses_a_staged_file_with_a_wrong_checksum() {
+        let game = std::env::temp_dir().join(format!("farust-launcher-upd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        let stage = game.join("update");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(game.join("farust.exe"), b"old exe").unwrap();
+        std::fs::write(stage.join("frontier-rift-9.0.0-windows-x86_64.zip"), b"tampered").unwrap();
+        std::fs::write(
+            stage.join("pending.ini"),
+            format!("tag=v9.0.0\nfile=frontier-rift-9.0.0-windows-x86_64.zip\nkind=zip\nsha256={}\n", "1".repeat(64)),
+        )
+        .unwrap();
+        let e = apply_staged_update(&game).unwrap().unwrap_err();
+        assert!(e.contains("checksum"), "{e}");
+        assert_eq!(std::fs::read(game.join("farust.exe")).unwrap(), b"old exe", "nothing replaced");
+        assert!(apply_staged_update(&game).is_none());
+    }
+
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
