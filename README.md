@@ -36,7 +36,8 @@ not affiliated with or endorsed by the owners of Supreme Commander.
   mini-campaign for the content factions; two- to four-player **co-op**.
 - **Multiplayer** over direct TCP/UDP, invite codes with a relay fallback (no port
   forwarding), observers, reconnect, host migration, ranked 1v1 / 2v2 queues, and
-  optional Steam lobbies (`--features steam`).
+  in a source build with `--features steam`, Steam lobbies (the release downloads do not
+  include them; see [docs/STEAM.md](docs/STEAM.md)).
 - **Replays and save games** for every match, a searchable replay vault with bookmarks,
   replay sharing, caster tools, and an AI coach with post-game analysis.
 - **Game modes** (assassination, supremacy, annihilation, sandbox, king of the hill,
@@ -107,8 +108,8 @@ cargo build --release --locked
 
 `cargo run --release --locked -- <command>` works the same as `./target/release/farust <command>`.
 Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) (development happens on the `roadmap-28-57` branch).
-Packaged builds (archives, AppImage, Flatpak manifest) come from `packaging/package.sh` and
-the release workflow; see [docs/RELEASE.md](docs/RELEASE.md).
+Packaged builds (archives and the AppImage) come from `packaging/package.sh` and the release
+workflow; the Flatpak manifest is in `packaging/flatpak/`. See [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Most useful commands
 
