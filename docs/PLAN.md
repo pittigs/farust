@@ -21610,3 +21610,60 @@ are allocated but never emitted, so old and new builds interoperate.
 suites (1 thread == N threads, same hash twice), the parity harness at 121/122 after every
 item, and the full suite (`FA_PATH=/nonexistent` plus the FA-data groups), fmt and clippy
 before the push.
+
+### Phase 280 — The `m28` level: zone play (done 2026-12-20, branch `t3/m28-style-ai` on `origin/main` 0297a831; AI only, no rules or protocol change; awaits the owner's decisions)
+
+**Inspiration, in our words.** The public M28AI mod for Forged Alliance (maudlin27/M28AI,
+CC BY-NC-SA 4.0) thinks of the map as zones and asks every question per zone: what do we
+hold there, what enemy was seen there, what of our army stands there. Its factories,
+engineers and defenders answer the zone's situation rather than one global state. We read
+its README and a few of its source files for that idea only. **No M28AI code or data was
+copied, translated or ported**; everything here was written from the idea (farust is
+GPL-3.0-or-later, M28AI is non-commercial share-alike). The owner should sign off the
+design-only approach.
+
+**What `--ai m28` does** (`src/skirmish_ai/zones.rs`; the tuned `hard` profile plus a layer
+that exists only for this level, so every other level plays bit-identically):
+- Mass points are clustered into zones; the reach is twice the median gap between
+  neighbouring mass points (from the map, no fixed distance).
+- Guards are shared over the held zones by extractors held, each posted at the held
+  extractor nearest the enemy; the guard count follows the extractors held outside the home
+  zone (capped at half the combat units) instead of a fixed number.
+- Enemy power in a held zone (threat map: allied vision and radar, decaying memory) is
+  answered by the nearest guards and, while the army is not on a push, army units, but only
+  by a group that outweighs it by the profile's own `attack_ratio`; a weaker group stays home.
+- The army rallies at the held extractor nearest the enemy where it would beat the remembered
+  threat by that margin, else the next zone toward home.
+- Opt-in: not in `Difficulty::ALL` (no menu entry), `--ai m28`. The profile is `hard`'s
+  (same digest; nothing added to the handshake digest).
+
+**Not built (the rest of what makes M28 strong).** Per-zone factory choice (the need model
+already splits by arm, not by zone), zone-driven engineer tasks (static defence placed where
+a zone was hit), zone-aware scouting, and ACU use as a fighter. The level is a first slice,
+not a port of M28's play.
+
+**Measured** (real data: `~/fa-server` headless data set, `farust install-check` ok; maps
+SCMP_012/013/016/018, seeds 1–6, four faction mirrors = 96 games per cell, 30 000 tick cap;
+`farust fortress-report --subjects m28,hard --opponents hard,normal`; standard error about
+5 points per cell). Left side wins, subject vs opponent:
+
+| subject | vs hard | vs normal | first big push | waves/game | defences d10/d20/d30 | base lost |
+|---|---|---|---|---|---|---|
+| hard | 44 % (mirror) | 78 % | 10.4 / 9.4 min | 5.5 / 4.8 | 3/6/8 · 2/5/3 | 6863 · 4112 |
+| m28 | 52 % | 75 % | 9.1 / 10.6 min | 1.7 / 1.8 | 3/5/9 · 2/5/6 | 4104 · 4464 |
+
+m28 beats hard by 8 points over the hard mirror (1.6 standard errors of the difference),
+and ties hard against normal (−3). It launches far fewer waves (it keeps army units in zone
+answers; zone answers per game run into the hundreds, so the response may thrash between
+zones). Per-game rows carry `zones: answers N (units) lost L peak P`. Nothing was tuned to
+win. **Unverified:** balance (small 1v1 maps only, no large or multi-army maps, no human
+play check), whether the answer thrash costs attack tempo, and the effect of the rally on
+big maps.
+
+**Checks.** `cargo fmt --check` and `clippy --release -D warnings` clean; `cargo test
+--release` 1891 passed, 0 failed, 30 ignored; `sim-run --ticks 10000 --hash` =
+35db8f2bd7a6faf2 before and after; the AI golden pins are unchanged.
+
+**Owner decisions.** Licence sign-off on the design-only approach; whether `m28` gets a menu
+entry; whether to keep growing it toward per-zone production and engineers; a play check on
+real maps.
