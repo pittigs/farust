@@ -2107,6 +2107,13 @@ fn parse_ai_diffs(args: &[String], armies: usize) -> Result<Vec<skirmish_ai::Dif
 }
 
 fn cmd_skirmish(args: &[String]) -> Result<(), String> {
+    // `--help` must not start a match (it would run to the time limit).
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "usage: farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--seed S] [--max-ticks N] [--victory V] [--json]"
+        );
+        return Ok(());
+    }
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001");
     let game_dir = positional_after(args, if map_arg.is_some() { 3 } else { 2 }).unwrap_or_else(scd::default_game_dir);
