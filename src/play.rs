@@ -6895,6 +6895,19 @@ impl ApplicationHandler for PlayApp {
 #[cfg(test)]
 mod tests {
 
+    /// Playtest: edge scrolling reaches 12 px inside the window edge (was 4 px), so a cursor
+    /// a few pixels off the border still pans the camera, and one well inside does not.
+    #[test]
+    fn edge_scroll_margin_reaches_twelve_px_inside_the_window() {
+        use crate::command_card::edge_scroll_dir;
+        assert_eq!(EDGE_SCROLL_MARGIN_PX, 12.0);
+        let m = EDGE_SCROLL_MARGIN_PX;
+        assert_eq!(edge_scroll_dir(10.0, 300.0, 800.0, 600.0, m), (-1.0, 0.0), "10 px in from the left pans left");
+        assert_eq!(edge_scroll_dir(790.0, 300.0, 800.0, 600.0, m), (1.0, 0.0), "10 px in from the right pans right");
+        assert_eq!(edge_scroll_dir(400.0, 590.0, 800.0, 600.0, m), (0.0, -1.0), "10 px above the bottom pans down");
+        assert_eq!(edge_scroll_dir(13.0, 300.0, 800.0, 600.0, m), (0.0, 0.0), "13 px in is outside the reach");
+    }
+
     /// SEB-67: a REPORT chip closes the score screen and turns chat into the report form.
     #[test]
     fn start_player_report_prefills_chat_like_the_lobby_button() {

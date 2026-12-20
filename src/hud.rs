@@ -4103,9 +4103,7 @@ pub(crate) fn build_minimap_units(
         // other structures on the minimap.
         let extractor = u.role == Role::Extractor;
         let dot = (dot_scale
-            * if u.role == Role::Commander {
-                6.0
-            } else if extractor {
+            * if u.role == Role::Commander || extractor {
                 6.0
             } else if u.role.is_structure() {
                 4.0
@@ -4118,18 +4116,7 @@ pub(crate) fn build_minimap_units(
         push_rect(fg_v, fg_i, x0 - 1.0, y0 - 1.0, dot + 2.0, dot + 2.0, ct::with_alpha(ct::BLACK, 0.8), w, h);
         push_rect(fg_v, fg_i, x0, y0, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
         if extractor {
-            push_rect_outline(
-                fg_v,
-                fg_i,
-                x0 - 2.0,
-                y0 - 2.0,
-                dot + 4.0,
-                dot + 4.0,
-                1.0,
-                [0.35, 1.0, 0.75, 0.95],
-                w,
-                h,
-            );
+            push_rect_outline(fg_v, fg_i, x0 - 2.0, y0 - 2.0, dot + 4.0, dot + 4.0, 1.0, [0.35, 1.0, 0.75, 0.95], w, h);
         }
         if session.caster.follow == Some(u.id) {
             let r = 5.0 * dot_scale;
