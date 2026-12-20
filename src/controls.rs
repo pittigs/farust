@@ -404,6 +404,13 @@ pub fn drag_box_sites(
 }
 
 /// Phase 36: build templates, hotbuild, waypoint dragging.
+
+/// Whether `u` is one of `army`'s engineers with no drone role, order or build job (the
+/// idle-engineer rule: [`PlaySession::idle_engineers`] and the HUD's per-army counts).
+pub(crate) fn is_idle_engineer(u: &crate::skirmish::Unit, army: crate::skirmish::ArmyId) -> bool {
+    u.army == army && u.role == Role::Engineer && u.drone_of.is_none() && u.orders.is_empty() && u.build.is_none()
+}
+
 impl PlaySession {
     fn templates_mut(&mut self) -> &mut Vec<crate::templates::BuildTemplate> {
         self.ui.templates.get_or_insert_with(crate::templates::load_all)
@@ -979,17 +986,7 @@ impl PlaySession {
     }
 
     pub fn idle_engineers(&self) -> Vec<UnitId> {
-        self.world
-            .units()
-            .filter(|u| {
-                u.army == self.human_army
-                    && u.role == Role::Engineer
-                    && u.drone_of.is_none()
-                    && u.orders.is_empty()
-                    && u.build.is_none()
-            })
-            .map(|u| u.id)
-            .collect()
+        self.world.units().filter(|u| is_idle_engineer(u, self.human_army)).map(|u| u.id).collect()
     }
 
     /// Selects the next idle engineer; returns its id (caller centers the camera).

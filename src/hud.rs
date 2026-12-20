@@ -6547,17 +6547,14 @@ pub struct HudCache {
     observer: Option<(WorldStamp, Vec<ObserverRow>)>,
     #[cfg(test)]
     own_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
-    own_total_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 100: the army's summed per-unit income / drain (economy bar).
-    army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
+    army_econ_adj: Option<(WorldStamp, crate::skirmish::ArmyId, (crate::ui_parity::UnitEcon, (f32, f32)))>,
     /// Phase 175a: cached energy-maintenance stall flag for `EconPanelView::compute`.
-    any_energy_maint_stalled: Option<(WorldStamp, crate::skirmish::ArmyId, bool)>,
-    idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
-    idle_factories: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    /// Per-army counts of one world stamp (own total, energy stall, idle engineers and factories).
+    army_counts: Option<(WorldStamp, crate::skirmish::ArmyId, ArmyCounts)>,
     /// Phase 145: every live adjacency giver → receiver pair (the always-on link effect).
     adj_pairs: Option<(WorldStamp, crate::adjacency_view::PairList)>,
     /// Phase 145: what adjacency is worth to the army per second `(mass, energy)` (economy bar).
-    adj_gain: Option<(WorldStamp, crate::skirmish::ArmyId, (f32, f32))>,
     dots: Vec<DotLayer>,
     /// Unclaimed mass pad overlay of the 3D frame: `(stamp, zoom boost bits, map)` key.
     mass_pads: Option<(MassPadKey, MassPads)>,
@@ -6567,7 +6564,94 @@ pub struct HudCache {
 pub(crate) type MassPadKey = (WorldStamp, u32, usize);
 type MassPads = (Vec<crate::scene::GpuVertex>, Vec<u32>);
 
+/// Per-army counts the HUD reads each frame. One pass over the units computes all of them; each
+/// count uses the same rule as the scan it replaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ArmyCounts {
+    /// Live units of the army that are not drones.
+    own_total: usize,
+    /// Some live unit of the army is stalled on energy maintenance.
+    any_energy_stalled: bool,
+    /// [`crate::controls::is_idle_engineer`] units.
+    idle_engineers: usize,
+    /// [`crate::hud_alerts::is_idle_factory`] units.
+    idle_factories: usize,
+}
+
+fn army_counts(world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> ArmyCounts {
+    let mut c = ArmyCounts::default();
+    for u in world.units() {
+        if u.army != army {
+            continue;
+        }
+        if u.drone_of.is_none() {
+            c.own_total += 1;
+        }
+        c.any_energy_stalled |= u.maint_stalled || u.enh.stalled;
+        if crate::controls::is_idle_engineer(u, army) {
+            c.idle_engineers += 1;
+        }
+        if crate::hud_alerts::is_idle_factory(u, army) {
+            c.idle_factories += 1;
+        }
+    }
+    c
+}
+
 impl HudCache {
+    /// Phase 100 / 145: the army's summed per-unit income and drain (economy bar) and what
+    /// adjacency is worth to it per second `(mass, energy)`, from one cached pass.
+    pub(crate) fn army_econ_and_adj(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> (crate::ui_parity::UnitEcon, (f32, f32)) {
+        let stamp = WorldStamp::of(world);
+        match self.army_econ_adj {
+            Some((s, a, e)) if s == stamp && a == army => e,
+            _ => {
+                let e = crate::adjacency_view::army_econ_and_adj_gain(world, army);
+                self.army_econ_adj = Some((stamp, army, e));
+                e
+            }
+        }
+    }
+
+    fn army_counts(&mut self, world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> ArmyCounts {
+        let stamp = WorldStamp::of(world);
+        match self.army_counts {
+            Some((s, a, c)) if s == stamp && a == army => c,
+            _ => {
+                let c = army_counts(world, army);
+                self.army_counts = Some((stamp, army, c));
+                c
+            }
+        }
+    }
+
+    fn idle_engineers(&mut self, session: &PlaySession) -> usize {
+        self.army_counts(&session.world, session.human_army).idle_engineers
+    }
+
+    fn idle_factories(&mut self, session: &PlaySession) -> usize {
+        self.army_counts(&session.world, session.human_army).idle_factories
+    }
+
+    pub(crate) fn own_total_units(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> usize {
+        self.army_counts(world, army).own_total
+    }
+
+    pub(crate) fn any_energy_maint_stalled(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> bool {
+        self.army_counts(world, army).any_energy_stalled
+    }
     fn observer_rows(&mut self, world: &crate::skirmish::Skirmish) -> &[ObserverRow] {
         let stamp = WorldStamp::of(world);
         if self.observer.as_ref().is_none_or(|(s, _)| *s != stamp) {
@@ -6584,80 +6668,6 @@ impl HudCache {
         &self.mass_pads.get_or_insert_with(|| (key, build())).1
     }
 
-    fn idle_engineers(&mut self, session: &PlaySession) -> usize {
-        let stamp = WorldStamp::of(&session.world);
-        match self.idle_engineers {
-            Some((s, a, n)) if s == stamp && a == session.human_army => n,
-            _ => {
-                let n = session.idle_engineers().len();
-                self.idle_engineers = Some((stamp, session.human_army, n));
-                n
-            }
-        }
-    }
-
-    fn idle_factories(&mut self, session: &PlaySession) -> usize {
-        let stamp = WorldStamp::of(&session.world);
-        match self.idle_factories {
-            Some((s, a, n)) if s == stamp && a == session.human_army => n,
-            _ => {
-                let n = session.idle_factories().len();
-                self.idle_factories = Some((stamp, session.human_army, n));
-                n
-            }
-        }
-    }
-
-    pub(crate) fn own_total_units(
-        &mut self,
-        world: &crate::skirmish::Skirmish,
-        army: crate::skirmish::ArmyId,
-    ) -> usize {
-        let stamp = WorldStamp::of(world);
-        match self.own_total_units {
-            Some((s, a, n)) if s == stamp && a == army => n,
-            _ => {
-                let n = world.units().filter(|u| u.alive && u.army == army && u.drone_of.is_none()).count();
-                self.own_total_units = Some((stamp, army, n));
-                n
-            }
-        }
-    }
-
-    /// Phase 100: the army's gross income and drain per second (FA's economy bar shows both).
-    pub(crate) fn army_econ(
-        &mut self,
-        world: &crate::skirmish::Skirmish,
-        army: crate::skirmish::ArmyId,
-    ) -> crate::ui_parity::UnitEcon {
-        let stamp = WorldStamp::of(world);
-        match self.army_econ {
-            Some((s, a, e)) if s == stamp && a == army => e,
-            _ => {
-                let e = crate::ui_parity::army_econ(world, army);
-                self.army_econ = Some((stamp, army, e));
-                e
-            }
-        }
-    }
-
-    /// Phase 175a: cached energy-maintenance stall flag for `army`.
-    pub(crate) fn any_energy_maint_stalled(
-        &mut self,
-        world: &crate::skirmish::Skirmish,
-        army: crate::skirmish::ArmyId,
-    ) -> bool {
-        let stamp = WorldStamp::of(world);
-        match self.any_energy_maint_stalled {
-            Some((s, a, v)) if s == stamp && a == army => v,
-            _ => {
-                let v = world.units().any(|u| u.alive && u.army == army && (u.maint_stalled || u.enh.stalled));
-                self.any_energy_maint_stalled = Some((stamp, army, v));
-                v
-            }
-        }
-    }
-
     /// Phase 145: the adjacency pair list, rebuilt when the world stamp moves.
     pub(crate) fn adjacency_pairs(&mut self, world: &crate::skirmish::Skirmish) -> crate::adjacency_view::PairList {
         let stamp = WorldStamp::of(world);
@@ -6667,19 +6677,6 @@ impl HudCache {
                 let p = crate::adjacency_view::build_pair_list(world);
                 self.adj_pairs = Some((stamp, p.clone()));
                 p
-            }
-        }
-    }
-
-    /// Phase 145: adjacency gain of `army` per second `(mass, energy)` for the economy bar.
-    pub(crate) fn adj_gain(&mut self, world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> (f32, f32) {
-        let stamp = WorldStamp::of(world);
-        match self.adj_gain {
-            Some((s, a, g)) if s == stamp && a == army => g,
-            _ => {
-                let g = crate::adjacency_view::army_adj_gain(world, army);
-                self.adj_gain = Some((stamp, army, g));
-                g
             }
         }
     }

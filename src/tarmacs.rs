@@ -405,20 +405,28 @@ impl PadTracker {
         let s = crate::sim::SCALE as f32;
         let mut changed = false;
 
-        // Build sites (FA: `Unit.OnStartBuild`) and in-place upgrades.
+        // Build sites (FA: `Unit.OnStartBuild`) and in-place upgrades; finished structures with a
+        // pad. One pass over the live units (the two maps keep their own unit order).
         let mut sites: BTreeMap<(i64, i64), (&str, bool)> = BTreeMap::new();
-        for u in w.units().filter(|u| u.alive) {
-            let Some(job) = u.build.as_ref() else { continue };
-            if rules.entries(&job.unit_type).is_empty() {
-                continue;
-            }
-            let upgrade = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
-            sites.entry((job.x, job.y)).or_insert((job.unit_type.as_str(), upgrade));
-        }
-        // Finished structures with a pad.
         let mut built: BTreeMap<(i64, i64), &str> = BTreeMap::new();
-        for u in w.units().filter(|u| u.alive) {
-            if !rules.entries(&u.type_id).is_empty() {
+        // Units of one type come in runs, so the last type's pad test is reused.
+        let mut pad_memo: Option<(&str, bool)> = None;
+        for u in w.units() {
+            if let Some(job) = u.build.as_ref()
+                && !rules.entries(&job.unit_type).is_empty()
+            {
+                let upgrade = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
+                sites.entry((job.x, job.y)).or_insert((job.unit_type.as_str(), upgrade));
+            }
+            let has_pad = match pad_memo {
+                Some((t, has)) if t == u.type_id.as_str() => has,
+                _ => {
+                    let has = !rules.entries(&u.type_id).is_empty();
+                    pad_memo = Some((u.type_id.as_str(), has));
+                    has
+                }
+            };
+            if has_pad {
                 built.insert((u.pos.x, u.pos.y), u.type_id.as_str());
             }
         }
