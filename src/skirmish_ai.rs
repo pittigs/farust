@@ -6526,7 +6526,11 @@ impl Smart {
     fn plan_army(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
-        let army = self.task_units(v, Task::Army);
+        let mut army = self.task_units(v, Task::Army);
+        if self.zones_on() {
+            // Units committed to a zone answer stay with it.
+            army.retain(|u| !self.zone_committed(u.id));
+        }
         let guards = self.task_units(v, Task::Guard);
         let power: i64 = army.iter().map(|u| ai_threat::unit_power(u).surface as i64).sum();
 

@@ -46,6 +46,14 @@ pub struct Zone {
     pub post: Option<(i64, i64)>,
 }
 
+/// A group committed to a zone.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Answer {
+    group: BTreeSet<UnitId>,
+    /// The threat the group was sized for.
+    enemy: i64,
+}
+
 /// The zone layer's state.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Zones {
@@ -63,6 +71,8 @@ pub struct Zones {
     pub rally: usize,
     /// Response groups sent (zone, group) — report counters.
     pub responses: u32,
+    /// Standing answers: zone -> the group committed to it.
+    answers: BTreeMap<usize, Answer>,
     pub response_units: u32,
     /// Zones we held and lost.
     pub zones_lost: u32,
@@ -91,6 +101,11 @@ fn typical_gap(pts: &[(i64, i64)]) -> i64 {
 impl Smart {
     pub(super) fn zones_on(&self) -> bool {
         self.zones.is_some()
+    }
+
+    /// Whether a unit stands in an answer group (the army plan leaves it alone).
+    pub(super) fn zone_committed(&self, id: UnitId) -> bool {
+        self.zones.as_ref().is_some_and(|z| z.answers.values().any(|a| a.group.contains(&id)))
     }
 
     /// Guards the zone layer wants (0 without it): one per extractor held outside the home
@@ -221,57 +236,124 @@ impl Smart {
         let army: Vec<&Unit> = self.task_units(v, Task::Army).into_iter().filter(is_ground).collect();
         let on_push = self.phase == Phase::Attack;
 
-        // 1. Response: enemy power in a held zone. Nearest units first, only a group that
-        //    outweighs it by the attack margin goes.
+        // 1. Answers. A group that is sent to a zone stays committed to it until the threat
+        //    there is gone, the zone is lost, the group is gone, or the threat clearly
+        //    outweighs it. It is topped up only when the threat grew by the attack margin, and
+        //    its units are left alone by the army plan, so nothing is re-targeted every think.
         let margin = p.attack_ratio.max(100);
-        let mut taken: BTreeSet<UnitId> = BTreeSet::new();
-        let mut order: Vec<usize> =
-            (0..z.zones.len()).filter(|i| *i != z.home && z.zones[*i].own > 0 && z.zones[*i].enemy > 0).collect();
+        let pool_all: Vec<&Unit> = guards.iter().copied().chain(army.iter().copied()).collect();
+        let power_of = |u: &Unit| ai_threat::unit_power(u).surface as i64;
+        let towards = |u: &Unit, c: (i64, i64), reach: i64| -> bool {
+            let heading = match u.orders.front() {
+                Some(UnitOrder::AttackMove { x, y }) | Some(UnitOrder::Move { x, y }) => d2((*x, *y), c) <= sq(reach),
+                _ => false,
+            };
+            heading || d2(pos(u), c) <= sq(reach)
+        };
+        // 1a. Keep, top up or release the standing answers.
+        let zone_ids: Vec<usize> = z.answers.keys().copied().collect();
+        for i in zone_ids {
+            let (c, e, own) = (z.zones[i].c, z.zones[i].enemy, z.zones[i].own);
+            let reach = z.reach;
+            let Some(mut ans) = z.answers.remove(&i) else { continue };
+            // Members still alive and still on the job (a unit someone else sent away is free).
+            ans.group.retain(|id| {
+                pool_all.iter().any(|u| u.id == *id && (towards(u, c, reach) || self.recent(u.id, tick, p.reorder)))
+            });
+            let gp: i64 = pool_all.iter().filter(|u| ans.group.contains(&u.id)).map(|u| power_of(u)).sum();
+            // Gone only once the group has reached the zone and finds nothing there; a threat
+            // that merely dropped out of sight on the way does not call the group back.
+            let arrived = pool_all.iter().any(|u| ans.group.contains(&u.id) && d2(pos(u), c) <= sq(reach));
+            if ans.group.is_empty() || own == 0 || (e == 0 && arrived) {
+                continue; // lost, or the threat is gone: the units go back to their posts / the rally
+            }
+            if e == 0 {
+                z.answers.insert(i, ans);
+                continue;
+            }
+            if e * margin >= gp * 100 {
+                // Clearly outweighed: pull the group back instead of feeding it.
+                let back: Vec<UnitId> = ans.group.iter().copied().collect();
+                let gather = v.gather;
+                self.push_group(out, back, gather, 1, tick);
+                continue;
+            }
+            if e * 100 >= ans.enemy * margin {
+                // The threat grew: add the nearest free units until the group covers it again.
+                let free =
+                    |u: &&&Unit| !z.answers.values().any(|a| a.group.contains(&u.id)) && !ans.group.contains(&u.id);
+                let mut cand: Vec<&&Unit> = pool_all.iter().filter(free).collect();
+                cand.sort_by_key(|u| (d2(pos(u), c), u.id));
+                let need = e * margin / 100;
+                let (mut acc, mut send) = (gp, Vec::new());
+                for u in cand {
+                    if acc >= need {
+                        break;
+                    }
+                    acc += power_of(u);
+                    if !self.recent(u.id, tick, p.reorder) && !towards(u, c, reach) {
+                        send.push(u.id);
+                    }
+                    ans.group.insert(u.id);
+                }
+                if acc >= need && !send.is_empty() {
+                    let n = send.len() as u32;
+                    if out.push(Command::AttackMove { units: send.clone(), x: c.0, y: c.1, queue: false }) {
+                        self.mark(&send, tick);
+                        z.response_units += n;
+                    }
+                    ans.enemy = e;
+                } else {
+                    // Could not cover it: keep the old group as it was.
+                    ans.group.retain(|id| !send.contains(id));
+                }
+            }
+            z.answers.insert(i, ans);
+        }
+        // 1b. New answers for held zones without one. Nearest units first; only a group that
+        //     outweighs the threat by the attack margin goes.
+        let mut order: Vec<usize> = (0..z.zones.len())
+            .filter(|i| *i != z.home && z.zones[*i].own > 0 && z.zones[*i].enemy > 0 && !z.answers.contains_key(i))
+            .collect();
         order.sort_by_key(|i| (std::cmp::Reverse(z.zones[*i].own), *i));
         for i in order {
             let (c, enemy) = (z.zones[i].c, z.zones[i].enemy);
             let need = enemy * margin / 100;
-            let pool: Vec<&Unit> = guards.iter().copied().chain(army.iter().copied().filter(|_| !on_push)).collect();
-            let mut cand: Vec<&Unit> = pool.into_iter().filter(|u| !taken.contains(&u.id)).collect();
+            let mut cand: Vec<&Unit> = pool_all
+                .iter()
+                .copied()
+                .filter(|u| !on_push || guards.iter().any(|g| g.id == u.id))
+                .filter(|u| !z.answers.values().any(|a| a.group.contains(&u.id)))
+                .collect();
             cand.sort_by_key(|u| (d2(pos(u), c), u.id));
             // Units already in or heading for the zone count without a new order.
             let mut acc = 0i64;
+            let mut group: BTreeSet<UnitId> = BTreeSet::new();
             let mut send: Vec<UnitId> = Vec::new();
             for u in cand {
-                let heading = match u.orders.front() {
-                    Some(UnitOrder::AttackMove { x, y }) | Some(UnitOrder::Move { x, y }) => {
-                        d2((*x, *y), c) <= sq(z.reach)
-                    }
-                    _ => false,
-                };
-                let there = d2(pos(u), c) <= sq(z.reach);
-                acc += ai_threat::unit_power(u).surface as i64;
-                if heading || there {
-                    taken.insert(u.id);
-                    continue;
-                }
-                if !self.recent(u.id, tick, p.reorder) {
+                acc += power_of(u);
+                group.insert(u.id);
+                if !towards(u, c, z.reach) && !self.recent(u.id, tick, p.reorder) {
                     send.push(u.id);
                 }
-                taken.insert(u.id);
-                if acc >= need && !send.is_empty() {
+                if acc >= need {
                     break;
                 }
             }
-            if acc >= need && !send.is_empty() {
-                let n = send.len() as u32;
-                if out.push(Command::AttackMove { units: send.clone(), x: c.0, y: c.1, queue: false }) {
+            if acc >= need && !group.is_empty() {
+                if !send.is_empty() {
+                    let n = send.len() as u32;
+                    if !out.push(Command::AttackMove { units: send.clone(), x: c.0, y: c.1, queue: false }) {
+                        continue;
+                    }
                     self.mark(&send, tick);
-                    z.responses += 1;
                     z.response_units += n;
                 }
-            } else {
-                // Too weak to answer: hold them back out of this zone's fight.
-                for u in guards.iter().chain(army.iter()) {
-                    taken.remove(&u.id);
-                }
+                z.responses += 1;
+                z.answers.insert(i, Answer { group, enemy });
             }
         }
+        let taken: BTreeSet<UnitId> = z.answers.values().flat_map(|a| a.group.iter().copied()).collect();
 
         // 2. Posts: guards are shared over the held zones by extractors held (largest
         //    remainder: the next guard goes to the zone with the highest count per guard
