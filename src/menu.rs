@@ -714,6 +714,9 @@ enum Action {
     // Phase 96 patch notes / update notice
     PatchNotesScroll(i32),
     OpenReleasePage,
+    /// Main-menu update notice: download the newer build (asked for, never automatic) / not now.
+    UpdateInstall,
+    UpdateDismiss,
     // Replays
     SelectReplay(usize),
     VerifyReplay,
@@ -1111,6 +1114,15 @@ impl MenuState {
         st.startup_timings.state_other_ms = t_other.elapsed().as_secs_f64() * 1000.0;
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
+            // An update the player confirmed last session is applied before anything else.
+            if !cfg!(test)
+                && let Some(r) = crate::updater::apply_pending(game_dir)
+            {
+                match r {
+                    Ok(m) => st.set_status(m, false),
+                    Err(e) => st.set_status(e, true),
+                }
+            }
             st.update.start(settings::update_check());
             crate::telemetry::spawn_flush_if_enabled();
         }
@@ -3831,6 +3843,7 @@ impl MenuState {
             | Action::ModBrowserSelect(_)
             | Action::ModBrowserInstall => self.mod_browser_click(act),
             Action::PatchNotesScroll(_) | Action::OpenReleasePage => self.patch_notes_click(act),
+            Action::UpdateInstall | Action::UpdateDismiss => self.update_notice_click(act),
             Action::Nemesis(a) => self.nemesis_click(a, rect, px),
             Action::SteamTogglePublic
             | Action::SteamHost
@@ -7019,6 +7032,37 @@ mod tests {
         let down = ws.iter().find(|(_, a)| matches!(a, Action::PatchNotesScroll(d) if *d > 0)).unwrap().0.center();
         st.click(1280.0, 800.0, down.0, down.1);
         assert!(st.update.scroll > 0);
+    }
+
+    /// The update notice offers UPDATE / LATER; nothing is downloaded before UPDATE is clicked.
+    #[test]
+    fn update_notice_offers_confirm_and_dismiss() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        assert!(st.update_notice_buttons(1280.0).is_empty());
+        let release = crate::update_check::ReleaseInfo {
+            tag: "v9.0.1".into(),
+            assets: vec![("SHA256SUMS.txt".into(), "https://github.com/pittigs/farust/releases/download/v9.0.1/SHA256SUMS.txt".into())],
+            ..Default::default()
+        };
+        st.update.outcome = Some(crate::update_check::Outcome { latest: release, newer: true, cached: false });
+        assert!(st.update.offering() && !st.update.installing());
+        let ws = st.main_widgets(1280.0, 720.0);
+        let btn = |a: Action| ws.iter().find(|(_, x)| *x == a).map(|(r, _)| *r);
+        let (inst, later) = (btn(Action::UpdateInstall).unwrap(), btn(Action::UpdateDismiss).unwrap());
+        let notice = st.update_notice_rect(1280.0).unwrap();
+        assert!(inst.x >= notice.right() && later.x >= inst.right() && later.right() <= 1280.0);
+        let mut c = Canvas::new(1280.0, 720.0, &st.fonts, &st.images, None);
+        c.log = Some(Box::default());
+        st.draw(&mut c);
+        let texts: Vec<String> = c.log.unwrap().texts.iter().map(|t| t.text.clone()).collect();
+        assert!(texts.iter().any(|t| t == "Update 9.0.1 available"), "{texts:?}");
+        // No asset for this platform: the click reports it and starts nothing.
+        st.click(1280.0, 720.0, inst.center().0, inst.center().1);
+        assert!(st.status_err && st.status.contains("Update not installed"), "{}", st.status);
+        assert!(!st.update.installing());
+        // LATER hides the buttons and the click on the line still opens the notes.
+        st.click(1280.0, 720.0, later.center().0, later.center().1);
+        assert!(st.update.dismissed && st.update_notice_buttons(1280.0).is_empty());
     }
 
     #[test]
