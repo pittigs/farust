@@ -185,6 +185,9 @@ pub fn handshake_refused(err: &str) -> bool {
     err.contains(crate::sim_data::REFUSAL_HEAD)
         || err.starts_with("lockstep protocol mismatch")
         || err.starts_with("AI profile mismatch")
+        // A greeting this build cannot read: the host is not a farust of this protocol.
+        || err.starts_with("unexpected lobby message type")
+        || err.starts_with("unexpected greeting")
 }
 
 /// Phase 45: `--rejoin observer` request byte.
@@ -4460,6 +4463,28 @@ pub(crate) mod tests {
         assert_eq!(sess.chat.outbox, vec![(false, "hello all".to_string())]);
         assert!(sess.chat.lines.iter().any(|l| l.text.contains("usage: /report")), "usage error shown");
         let _ = crate::moderation::take_notices();
+    }
+
+    /// A host that greets with a frame this build does not understand (not a handshake, not
+    /// a lobby message of this protocol) is final: the join gives up at once instead of
+    /// knocking again for its whole timeout.
+    #[test]
+    fn connect_retry_gives_up_at_once_on_an_unknown_greeting() {
+        use std::io::Write;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let payload = [0xEEu8; 16];
+                let _ = s.write_all(&(payload.len() as u32).to_le_bytes());
+                let _ = s.write_all(&payload);
+            }
+        });
+        let t0 = Instant::now();
+        let err = LockstepClient::connect_retry(&addr, Duration::from_secs(20)).err().expect("refused");
+        assert!(t0.elapsed() < Duration::from_secs(5), "retried for {:?}: {err}", t0.elapsed());
+        assert!(err.contains("unexpected lobby message type"), "{err}");
     }
 
     /// Phase 95: a frame header announcing the maximum size reserves nothing up front.
