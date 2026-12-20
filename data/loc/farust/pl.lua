@@ -429,6 +429,10 @@ tt.share.killer="Jednostki pokonanego gracza otrzymuje gracz, który go pokonał
 -- Phase 197: economy ranks.
 ui.eco_ranks="Rangi eko"
 tt.eco_ranks="Budynki ekonomiczne (energia, węglowodory, ekstraktory, fabrykatory) zdobywają do 5 rang poprzez produkcję: +5% produkcji za rangę. Wyłączone = oryginalne zasady."
+ui.mass_income="Masa"
+ui.energy_income="Energia"
+tt.mass_income="Mnoży produkcję masy każdej armii (ekstraktory, fabrykatory, ulepszenia). x1 = oryginalne zasady."
+tt.energy_income="Mnoży produkcję energii każdej armii (generatory, dowódca, ulepszenia). x1 = oryginalne zasady."
 hud.uv.eco_rank="RANGA EKO {r}  +{p}%  NASTĘPNA {n}%"
 hud.score.rank_bonus="Bonus rang"
 mode.assassination.name="Zamach"

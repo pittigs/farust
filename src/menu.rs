@@ -2069,7 +2069,12 @@ impl MenuState {
                 out.push((Rect::new(info_x + 126.0 + half + 6.0, cy, half, 26.0), Action::CycleEcoRanks));
                 cy += 30.0;
                 // Phase 277: mass and energy income multipliers on the next row, when it fits.
-                if cy + 26.0 <= seed_y - 4.0 {
+                // `seed_y` above is an estimate; the lobby's real seed bar is the bound.
+                let real_seed_y = out
+                    .iter()
+                    .find(|(_, a)| matches!(a, Action::Skirmish(LobbyAction::SeedDown)))
+                    .map_or(seed_y, |(r, _)| r.y.min(seed_y));
+                if cy + 26.0 <= real_seed_y - 4.0 {
                     out.push((Rect::new(info_x + 126.0, cy, half, 26.0), Action::CycleMassIncome));
                     out.push((Rect::new(info_x + 126.0 + half + 6.0, cy, half, 26.0), Action::CycleEnergyIncome));
                 }

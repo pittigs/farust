@@ -429,6 +429,10 @@ tt.share.killer="Les unités d'un joueur vaincu reviennent au joueur qui l'a vai
 -- Phase 197: economy ranks.
 ui.eco_ranks="Rangs éco"
 tt.eco_ranks="Les bâtiments économiques (énergie, hydrocarbures, extracteurs, fabricateurs) gagnent jusqu'à 5 rangs en produisant : +5 % de production par rang. Désactivé = règles originales."
+ui.mass_income="Masse"
+ui.energy_income="Énergie"
+tt.mass_income="Multiplie la production de masse de chaque armée (extracteurs, fabricateurs, améliorations). x1 = règles originales."
+tt.energy_income="Multiplie la production d'énergie de chaque armée (générateurs, commandant, améliorations). x1 = règles originales."
 hud.uv.eco_rank="RANG ÉCO {r}  +{p}%  SUIVANT {n}%"
 hud.score.rank_bonus="Bonus de rang"
 mode.assassination.name="Assassinat"

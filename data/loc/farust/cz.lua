@@ -429,6 +429,10 @@ tt.share.killer="Jednotky poraženého hráče získá hráč, který ho porazil
 -- Phase 197: economy ranks.
 ui.eco_ranks="Eko hodnosti"
 tt.eco_ranks="Ekonomické budovy (energie, uhlovodíky, extraktory, fabrikátory) získávají produkcí až 5 hodností: +5 % produkce za hodnost. Vypnuto = původní pravidla."
+ui.mass_income="Hmota"
+ui.energy_income="Energie"
+tt.mass_income="Násobí produkci hmoty každé armády (extraktory, fabrikátory, vylepšení). x1 = původní pravidla."
+tt.energy_income="Násobí produkci energie každé armády (generátory, velitel, vylepšení). x1 = původní pravidla."
 hud.uv.eco_rank="EKO HODNOST {r}  +{p}%  DALŠÍ {n}%"
 hud.score.rank_bonus="Bonus hodností"
 mode.assassination.name="Atentát"
