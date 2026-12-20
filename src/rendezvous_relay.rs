@@ -226,20 +226,42 @@ pub(super) fn fuzz_samples() -> Vec<RlMsg> {
 // Secrets
 // ---------------------------------------------------------------------------
 
-/// Random bytes from the operating system (`/dev/urandom`), falling back to the time / counter
-/// mix of [`next_entropy`] where that is unavailable.
+/// Random bytes from the operating system's secure generator: `/dev/urandom` on Unix,
+/// `BCryptGenRandom` (system-preferred RNG) on Windows. Secrets (invite codes, tokens, install
+/// keys, relay secrets) come from here. There is no clock or counter fallback: if the OS
+/// generator fails, this panics rather than hand out a guessable secret.
 pub(super) fn random_bytes<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];
-    if let Ok(mut f) = fs::File::open("/dev/urandom")
-        && f.read_exact(&mut out).is_ok()
-    {
-        return out;
-    }
-    for chunk in out.chunks_mut(8) {
-        let v = next_entropy().to_le_bytes();
-        chunk.copy_from_slice(&v[..chunk.len()]);
+    if let Err(e) = os_random(&mut out) {
+        panic!("the operating system's random generator failed: {e}");
     }
     out
+}
+
+#[cfg(unix)]
+fn os_random(buf: &mut [u8]) -> Result<(), String> {
+    let mut f = fs::File::open("/dev/urandom").map_err(|e| format!("cannot open /dev/urandom: {e}"))?;
+    f.read_exact(buf).map_err(|e| format!("cannot read /dev/urandom: {e}"))
+}
+
+#[cfg(windows)]
+fn os_random(buf: &mut [u8]) -> Result<(), String> {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(algorithm: *mut core::ffi::c_void, buffer: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    /// `BCRYPT_USE_SYSTEM_PREFERRED_RNG`: no algorithm handle needed.
+    const USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    let len = u32::try_from(buf.len()).map_err(|_| "random request too large".to_string())?;
+    // SAFETY: `buf` is a valid writable slice of `len` bytes and the algorithm handle is null,
+    // which the USE_SYSTEM_PREFERRED_RNG flag requires.
+    let status = unsafe { BCryptGenRandom(core::ptr::null_mut(), buf.as_mut_ptr(), len, USE_SYSTEM_PREFERRED_RNG) };
+    if status >= 0 { Ok(()) } else { Err(format!("BCryptGenRandom failed (NTSTATUS {status:#x})")) }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_random(_buf: &mut [u8]) -> Result<(), String> {
+    Err("no operating system random source on this platform".into())
 }
 
 pub(super) fn random_u64() -> u64 {
@@ -1141,6 +1163,22 @@ pub fn relay_metrics_text(stats: &RelayStats, capacity: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Secrets come from the OS generator: distinct, not all zero, and no clock fallback exists
+    /// (`random_bytes` panics instead of falling back).
+    #[test]
+    fn random_bytes_come_from_the_os_generator() {
+        let a = random_bytes::<32>();
+        let b = random_bytes::<32>();
+        assert_ne!(a, b);
+        assert_ne!(a, [0u8; 32]);
+        let mut direct = [0u8; 32];
+        os_random(&mut direct).unwrap();
+        assert_ne!(direct, [0u8; 32]);
+        let src = include_str!("rendezvous_relay.rs");
+        let body = &src[src.find("pub(super) fn random_bytes").unwrap()..src.find("pub(super) fn random_u64").unwrap()];
+        assert!(!body.contains("SystemTime") && !body.contains("next_entropy"), "no clock fallback");
+    }
 
     #[test]
     fn hmac_matches_rfc4231() {

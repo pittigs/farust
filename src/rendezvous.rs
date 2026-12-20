@@ -250,8 +250,6 @@ pub use ops::{
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-static RNG_SEQ: AtomicU64 = AtomicU64::new(1);
-
 fn mix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -259,17 +257,9 @@ fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn next_entropy() -> u64 {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    let seq = RNG_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id() as u64;
-    mix64(nanos ^ seq.wrapping_mul(0x517C_C1B7_2722_0A95) ^ (pid << 17))
-}
-
 /// Generates a random invite code formatted as `XXXX-XXXX`.
 /// Phase 274 (finding 7): codes and tokens come from the OS random source
-/// (the relay secrets' `random_bytes`, which falls back to the time-based
-/// mixer only where no OS source exists), not from the clock alone.
+/// (the relay secrets' `random_bytes`: the OS generator, never a clock), not from the clock.
 pub fn generate_code() -> String {
     let mut v = relay_node::random_u64();
     let mut out = String::with_capacity(9);
