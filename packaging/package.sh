@@ -139,7 +139,8 @@ if [[ $server -eq 0 && -z "$target" && "$(uname -s)" == "Linux" ]] && command -v
   # Phase 177: found as <exe dir>/../share/farust/content (src/faction.rs).
   mkdir -p "$appdir/usr/share/farust"
   cp -r "$stage/content" "$appdir/usr/share/farust/"
-  cp packaging/linux/eu.frontierrift.FrontierRift.desktop "$appdir/" "$appdir/usr/share/applications/"
+  cp packaging/linux/eu.frontierrift.FrontierRift.desktop "$appdir/"
+  cp packaging/linux/eu.frontierrift.FrontierRift.desktop "$appdir/usr/share/applications/"
   cp packaging/linux/eu.frontierrift.FrontierRift.metainfo.xml "$appdir/usr/share/metainfo/"
   # Phase 166: the Frontier Rift emblem (AppDir root icon + hicolor theme sizes).
   cp assets/branding/emblem.svg "$appdir/eu.frontierrift.FrontierRift.svg"
