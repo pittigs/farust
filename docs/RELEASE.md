@@ -44,7 +44,9 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       by the desktop file, AppStream metadata (with a homepage `<url>`) and Flatpak manifest.
       Player downloads are `frontier-rift-<version>-<os>-<arch>` and
       `Frontier_Rift-<version>-<arch>.AppImage`.
-- [x] **Remote + CI.** `roadmap-28-57` is pushed to `github.com/pittigs/farust`; CI (`ci.yml`) runs on push.
+- [ ] **Remote + CI.** `roadmap-28-57` must be pushed to `github.com/pittigs/farust`: at the
+      2026-12-20 audit only `main` and `t3/*` branches were on origin, yet README and
+      CONTRIBUTING tell contributors to use it. CI (`ci.yml`) runs on push.
 - [ ] **Steam (Phase 46)** stays out of 1.0 until a Steam App ID exists.
 - [ ] **Channel ids (Phase 112)**, before the first submission: keep the app id
       `eu.frontierrift.FrontierRift` for Flathub (it needs control of `frontierrift.eu`);
@@ -64,7 +66,7 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       window, no audio). Its `farust sim-run --ticks 10000 --hash` must equal the desktop
       build's; it needs only the server data set (`farust install-check DIR --headless`).
       Two-machine runbook: `docs/TWO-MACHINES.md`.
-- [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS
+- [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS (Apple Silicon)
       (`farust host 0.0.0.0:15000 SCMP_001 --players 3 --headless-ticks 6000`, then
       `farust join HOST:15000` on each): all peers print the same final hash.
 - [ ] With game data: `farust skirmish SCMP_001` → `hash: 8304eee79e2ea383` (rules 51,
@@ -88,8 +90,8 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
 - [ ] Performance: `farust bench-render SCMP_001 --units 10000` p50 ≤ 16.6 ms on the
       reference GPU; `farust bench-scale` ≥ 60 ticks/s at 10k units.
 - [ ] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt`.
-- [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and `cargo fmt --check`
-      (CI reports them without failing) or clears them and adds `-D warnings`.
+- [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and
+      `cargo fmt --all --check`; both fail the build.
 - [ ] README "getting started" reviewed; `FIRST-RUN.txt` (`packaging/FIRST-RUN.txt`) in the
       archive is accurate.
 - [ ] Windows installer: CI's `msi` job green on x64 and arm64. Once by hand on a Windows PC

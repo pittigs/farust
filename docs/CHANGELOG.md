@@ -863,7 +863,7 @@ of every phase are in `docs/PLAN.md`.
 - **Phase 114: platform proof** (no rules or protocol change). New `farust platform-proof`
   (`run`, `record-match`, `verify-match`, `compare`, `display-probe`) and the workflow
   `.github/workflows/platform-proof.yml`:
-  - Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 run the same eight
+  - Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64 (Apple Silicon) run the same eight
     deterministic scenarios without game data. These include the golden pins, a synthetic
     AI match played to its result, and an 18000-tick three-faction content match.
   - The same platforms replay two recorded loopback lockstep matches and check every
