@@ -2388,8 +2388,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
         if (icons_on || battlefield) && u.carried_by.is_none() {
             let state = crate::strategic_icons::IconState::of(is_sel, hover_unit == Some(u.id));
             let dist = crate::mesh_lod::lod_distance(camera);
-            let unit_h =
-                world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * render_scale).unwrap_or(1.0);
+            let unit_h = slot.catalog_size(u, world).map(|t| (t[1] / scale) * render_scale).unwrap_or(1.0);
             let anchor_y = if battlefield {
                 wy + crate::strategic_icons::battlefield_anchor_offset(unit_h, dist)
             } else {
@@ -2479,10 +2478,9 @@ pub(crate) fn build_skirmish_render_frame_ex(
             let show_hp = (is_sel && draw_full_hp_sel_bars) || is_hover || u.hp < u.max_hp || shield_damaged;
             if show_hp || u.build.is_some() {
                 let t_bar = prof_bars.then(std::time::Instant::now);
-                let foot_w = world
-                    .catalog()
-                    .get(&u.type_id)
-                    .map(|t| (t.size[0] as f32 / scale) * render_scale)
+                let foot_w = slot
+                    .catalog_size(u, world)
+                    .map(|t| (t[0] / scale) * render_scale)
                     .unwrap_or_else(|| radius_m * 2.0);
                 let bar = bar_ctx.bar_layout([wx, wy, wz], foot_w);
                 let army_frame = army_frames.get(usize::from(u.army)).copied().unwrap_or_else(|| {
