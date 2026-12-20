@@ -5750,6 +5750,14 @@ fn click_where(
 /// machine headless — main menu CAMPAIGN → operation select → briefing → START → the mission
 /// (human army played by `--human-ai`, idle without it) → debrief → progress saved → CONTINUE.
 pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
+    // `--help` must not start an operation: that would play it through and record the result.
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "usage: farust campaign [GAME_DIR] [--op ID] [--difficulty easy|normal|hard] [--human-ai DIFF] \
+             [--seed S] [--max-ticks N] [--progress FILE] [--snapshots DIR] [--size WxH]"
+        );
+        return Ok(());
+    }
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let game_dir =
         args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
@@ -7733,5 +7741,21 @@ mod tests {
         // The host lobby has no client toggle (it broadcasts from the hub panel).
         host.screen = ScreenId::MpLobby;
         assert!(host.widgets(1280.0, 800.0).iter().all(|(_, a)| *a != Action::ToggleMpClientBroadcast));
+    }
+
+    /// `farust campaign --help` prints usage and neither plays an operation nor writes progress.
+    #[test]
+    fn campaign_help_does_not_play_or_save_progress() {
+        let dir = std::env::temp_dir().join(format!("farust-campaign-help-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let progress = dir.join("progress.ini");
+        let args: Vec<String> = ["farust", "campaign", "--help", "--progress"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([progress.display().to_string()])
+            .collect();
+        assert!(cmd_campaign(&args).is_ok());
+        assert!(!progress.exists(), "--help wrote {}", progress.display());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
