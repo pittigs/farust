@@ -128,6 +128,7 @@ mod menu_motion;
 mod mesh_lod;
 mod mesh_simplify;
 mod mission;
+mod match_spec;
 mod mod_index;
 mod mod_sdk;
 mod modding_ref;
