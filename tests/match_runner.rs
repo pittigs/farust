@@ -130,8 +130,12 @@ fn wait_or_kill(child: &mut std::process::Child, limit: Duration) -> std::proces
 
 #[test]
 fn loopback_host_and_join_finish_with_the_same_hash() {
-    let Some(game_dir) = std::env::var_os("FA_PATH").map(PathBuf::from) else {
-        eprintln!("skipping loopback_host_and_join_finish_with_the_same_hash: no FA install (set FA_PATH)");
+    let Some(game_dir) =
+        std::env::var_os("FA_PATH").map(PathBuf::from).filter(|d| d.join("gamedata/units.scd").is_file())
+    else {
+        eprintln!(
+            "skipping loopback_host_and_join_finish_with_the_same_hash: no FA install (set FA_PATH to a folder with gamedata/units.scd)"
+        );
         return;
     };
     let dir = scratch("loopback");

@@ -98,8 +98,12 @@ fn refusals_keep_the_launcher_open() {
 
 #[test]
 fn launcher_survives_a_crash_and_plays_three_matches() {
-    let Some(game_dir) = std::env::var_os("FA_PATH").map(PathBuf::from) else {
-        eprintln!("skipping launcher_survives_a_crash_and_plays_three_matches: no FA install (set FA_PATH)");
+    let Some(game_dir) =
+        std::env::var_os("FA_PATH").map(PathBuf::from).filter(|d| d.join("gamedata/units.scd").is_file())
+    else {
+        eprintln!(
+            "skipping launcher_survives_a_crash_and_plays_three_matches: no FA install (set FA_PATH to a folder with gamedata/units.scd)"
+        );
         return;
     };
     let dir = scratch("loop");
