@@ -30,7 +30,8 @@ not affiliated with or endorsed by the owners of Supreme Commander.
 - **Skirmish** against AI on every stock and user map, all four FA factions plus the three
   content factions; AI levels from `easy` to a self-play tuned `hard`, an `adaptive` level
   that follows your strength, a **Fortress** level that turtles behind layered defences
-  and then pushes hard, and a portfolio of 32 strategies.
+  and then pushes hard, and a portfolio of 8 strategies for each of the seven factions
+  (`data/ai/strategies.txt`).
 - **Campaign**: the six Forged Alliance operations (X1CA_001–006) with briefings,
   objectives, voice lines and debriefs, plus **Convergence**, an original three-operation
   mini-campaign for the content factions; two- to four-player **co-op**.
