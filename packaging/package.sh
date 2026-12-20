@@ -110,10 +110,10 @@ fi
 if [[ $server -eq 1 ]]; then
   cat > "$stage/FIRST-RUN.txt" <<'TXT'
 farust headless server build (the engine behind Frontier Rift) (static, any x86_64 Linux). It hosts or joins lockstep
-matches without a window: `farust host 0.0.0.0:15000 SCMP_019 GAME_DIR --headless-ticks 3000`
-or `farust join HOST:15000 GAME_DIR`. It needs only the server data set of a Forged
+matches without a window: `./farust host 0.0.0.0:15000 SCMP_019 GAME_DIR --headless-ticks 3000`
+or `./farust join HOST:15000 GAME_DIR`. It needs only the server data set of a Forged
 Alliance install (about 3.5 GB: gamedata/{units,lua,projectiles,mohodata,moholua,schook,
-mods,env}.scd and maps/; any language); `farust install-check GAME_DIR --headless` checks it and
+mods,env}.scd and maps/; any language); `./farust install-check GAME_DIR --headless` checks it and
 `scripts/two-machines.sh server-data SRC DEST --copy` builds it from a full install.
 Runbook: docs/TWO-MACHINES.md.
 TXT
