@@ -403,7 +403,7 @@ pub fn drag_box_sites(
     (0..=n).map(|i| (start.0 + step_axis(bx_steps, i) * bw, start.1 + step_axis(bz_steps, i) * bh)).collect()
 }
 
-/// Phase 36: build templates, hotbuild, waypoint dragging.
+// Phase 36: build templates, hotbuild, waypoint dragging.
 
 /// Whether `u` is one of `army`'s engineers with no drone role, order or build job (the
 /// idle-engineer rule: [`PlaySession::idle_engineers`] and the HUD's per-army counts).

@@ -6542,13 +6542,16 @@ struct DotLayer {
 /// Phase 74: per-session cache of the sim-derived HUD geometry and numbers (observer panel
 /// rows, the player's unit count, minimap dots), rebuilt when the [`WorldStamp`] moves.
 /// Render-only; never hashed or sent.
+/// Cached army economy sums: world stamp, army, and `(unit economy, (income, drain))`.
+type ArmyEconStamp = (WorldStamp, crate::skirmish::ArmyId, (crate::ui_parity::UnitEcon, (f32, f32)));
+
 #[derive(Debug, Clone, Default)]
 pub struct HudCache {
     observer: Option<(WorldStamp, Vec<ObserverRow>)>,
     #[cfg(test)]
     own_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 100: the army's summed per-unit income / drain (economy bar).
-    army_econ_adj: Option<(WorldStamp, crate::skirmish::ArmyId, (crate::ui_parity::UnitEcon, (f32, f32)))>,
+    army_econ_adj: Option<ArmyEconStamp>,
     /// Phase 175a: cached energy-maintenance stall flag for `EconPanelView::compute`.
     /// Per-army counts of one world stamp (own total, energy stall, idle engineers and factories).
     army_counts: Option<(WorldStamp, crate::skirmish::ArmyId, ArmyCounts)>,
