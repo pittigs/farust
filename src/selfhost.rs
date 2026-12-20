@@ -221,6 +221,63 @@ pub fn cmd_server_info(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Every flag `farust rendezvous` reads; each takes one value.
+const RENDEZVOUS_FLAGS: &[&str] = &[
+    "--data-dir",
+    "--replay-dir",
+    "--max-replay-mb",
+    "--max-storage-mb",
+    "--ratings-dir",
+    "--match-ticks",
+    "--maps-1v1",
+    "--maps-2v2",
+    "--mods-dir",
+    "--max-mods-mb",
+    "--min-broadcast-delay",
+    "--handoff-window",
+    "--name",
+    "--motd",
+    "--metrics",
+    "--admin-token-file",
+    "--relay-key-file",
+    "--lobbies-per-ip-per-min",
+    "--max-connections",
+    "--max-connections-per-ip",
+    "--max-tunnels",
+    "--tunnel-idle-secs",
+    "--tunnel-max-mb",
+    "--broadcast-global-mb",
+    "--broadcast-per-mb",
+];
+
+/// What `farust rendezvous ARGS` should do before it binds anything.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RendezvousCli {
+    Help,
+    Run,
+}
+
+/// `--help` / `-h` print usage and never start the server; an unknown flag is an error.
+pub fn rendezvous_cli(args: &[String]) -> Result<RendezvousCli, String> {
+    let rest = args.get(2..).unwrap_or(&[]);
+    if rest.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(RendezvousCli::Help);
+    }
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        if a.starts_with('-') {
+            if !RENDEZVOUS_FLAGS.contains(&a) {
+                return Err(format!("unknown flag '{a}' for farust rendezvous (see farust rendezvous --help)"));
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(RendezvousCli::Run)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +348,17 @@ mod tests {
         assert!(server_options(&bad).is_err());
         let bad = args(&["farust", "rendezvous", "--max-connections", "0"]);
         assert!(server_options(&bad).is_err());
+    }
+
+    #[test]
+    fn rendezvous_help_does_not_run_and_unknown_flags_fail() {
+        let a = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(rendezvous_cli(&a(&["farust", "rendezvous", "--help"])), Ok(RendezvousCli::Help));
+        assert_eq!(rendezvous_cli(&a(&["farust", "rendezvous", "-h"])), Ok(RendezvousCli::Help));
+        assert_eq!(rendezvous_cli(&a(&["farust", "rendezvous", "127.0.0.1:0", "--name", "x"])), Ok(RendezvousCli::Run));
+        assert_eq!(rendezvous_cli(&a(&["farust", "rendezvous"])), Ok(RendezvousCli::Run));
+        let e = rendezvous_cli(&a(&["farust", "rendezvous", "--hlep"])).unwrap_err();
+        assert!(e.contains("--hlep"), "{e}");
+        assert!(rendezvous_cli(&a(&["farust", "rendezvous", "-x"])).is_err());
     }
 }

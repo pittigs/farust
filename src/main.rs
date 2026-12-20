@@ -3004,6 +3004,15 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if args.get(2).map(String::as_str) == Some("admin") {
         return moderation::cmd_admin(args);
     }
+    match selfhost::rendezvous_cli(args)? {
+        selfhost::RendezvousCli::Help => {
+            for l in USAGE.iter().filter(|l| l.contains("farust rendezvous")) {
+                println!("{}", l.trim_start());
+            }
+            return Ok(());
+        }
+        selfhost::RendezvousCli::Run => {}
+    }
     let bind_addr = args.get(2).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("0.0.0.0:15050");
     let mut cfg = rendezvous::ReplayStoreConfig::default();
     if let Some(d) = flag_str(args, "--replay-dir") {
