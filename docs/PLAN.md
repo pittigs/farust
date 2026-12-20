@@ -21642,26 +21642,42 @@ already splits by arm, not by zone), zone-driven engineer tasks (static defence 
 a zone was hit), zone-aware scouting, and ACU use as a fighter. The level is a first slice,
 not a port of M28's play.
 
-**Measured** (real data: `~/fa-server` headless data set, `farust install-check` ok; maps
-SCMP_012/013/016/018, seeds 1–6, four faction mirrors = 96 games per cell, 30 000 tick cap;
-`farust fortress-report --subjects m28,hard --opponents hard,normal`; standard error about
-5 points per cell). Left side wins, subject vs opponent:
+**Answer thrash, found and fixed (second pass).** Cause: an answer held no memory. Each
+think the zone logic rebuilt its group from scratch, so the same units were re-picked,
+re-sent and re-counted as the threat map flickered (a remembered enemy fading and
+returning), while the army plan sent the same army units back to the rally whenever they
+were idle. Result: about 300 zone answers and 70-85 units sent per game. Fix (m28 only): an
+answer is now a standing group (`Answer` in `zones.rs`) committed to its zone until the
+threat is gone *and* the group has arrived to see it gone, the zone is lost, the group is
+dead or has been given other orders, or the threat clearly outweighs it (threat x
+`attack_ratio` >= group power: the group is pulled back). It is topped up only when the
+threat grew by the `attack_ratio` over what it was sized for; the units of a standing answer
+are left out of the army plan, and no unit is in two answers. No new number: the margins
+are the profile's `attack_ratio`, "arrived" is the zone reach (from the map).
 
-| subject | vs hard | vs normal | first big push | waves/game | defences d10/d20/d30 | base lost |
-|---|---|---|---|---|---|---|
-| hard | 44 % (mirror) | 78 % | 10.4 / 9.4 min | 5.5 / 4.8 | 3/6/8 · 2/5/3 | 6863 · 4112 |
-| m28 | 52 % | 75 % | 9.1 / 10.6 min | 1.7 / 1.8 | 3/5/9 · 2/5/6 | 4104 · 4464 |
+**Measured** (real data: `~/fa-server`, maps SCMP_012/013/016/018, seeds 1-6, four faction
+mirrors = 96 games per cell, 30 000 tick cap, `fortress-report --subjects m28,hard
+--opponents hard,normal`; standard error about 5 points per cell). Left side wins:
 
-m28 beats hard by 8 points over the hard mirror (1.6 standard errors of the difference),
-and ties hard against normal (−3). It launches far fewer waves (it keeps army units in zone
-answers; zone answers per game run into the hundreds, so the response may thrash between
-zones). Per-game rows carry `zones: answers N (units) lost L peak P`. Nothing was tuned to
-win. **Unverified:** balance (small 1v1 maps only, no large or multi-army maps, no human
-play check), whether the answer thrash costs attack tempo, and the effect of the rally on
-big maps.
+| subject | vs hard | vs normal | waves/game | answers / units sent per game | zones lost | defences d10/d20/d30 (vs hard) | base lost (vs hard / normal) |
+|---|---|---|---|---|---|---|---|
+| hard | 44 % (mirror) | 78 % | 5.5 / 4.8 | - | - | 3/6/8 | 6863 / 4112 |
+| m28 first pass | 52 % | 75 % | 1.7 / 1.8 | 313 (69) / 288 (86) | 4.7 / 4.5 | 3/5/9 | 4104 / 4464 |
+| m28 commit | 52 % | 66 % | 1.9 / 1.7 | 90 (38) / 73 (18) | 5.1 / 4.0 | 3/5/7 | 4082 / 3703 |
+
+The thrash is gone (answers down about 70 %, units sent down about 50-80 %), but **the fix
+did not raise the wave count or the win rate**: vs hard is unchanged at 52 %; vs normal
+moved 75 -> 66 % (-9, about 1.3 standard errors of the difference, so not clearly real).
+What I ruled out for the low wave count: zone guards (zeroing the guard target left waves
+at 1.2 over 24 games) and answer thrash (fixed, waves unchanged). What moves it is the
+front rally: with the rally off, waves were 4.3 per game, but that run also lost more
+(42 % vs hard, base lost 11764) - the front rally keeps one long push going instead of
+many short waves, and the wave count is not a quality figure by itself. Nothing was tuned to
+win. **Unverified:** whether the vs-normal drop is noise, balance on large or multi-army
+maps, a human play check, and whether the rally's long pushes help or hurt on real maps.
 
 **Checks.** `cargo fmt --check` and `clippy --release -D warnings` clean; `cargo test
---release` 1891 passed, 0 failed, 30 ignored; `sim-run --ticks 10000 --hash` =
+--release` all pass (the sign-off row for this phase was missing and is added); `sim-run --ticks 10000 --hash` =
 35db8f2bd7a6faf2 before and after; the AI golden pins are unchanged.
 
 **Owner decisions.** Licence sign-off on the design-only approach; whether `m28` gets a menu

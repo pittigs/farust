@@ -2525,3 +2525,16 @@ how = "Start a 2v2 skirmish; wait for an ally ask and answer it with the card's 
 source = "Phase 267: one queue in src/notifications.rs drawn by src/hud.rs; answers use the existing lockstep Gift command."
 state = "open"
 note = ""
+
+[[item]]
+id = "p280-m28-licence"
+phase = 280
+faction = "all"
+area = "ai"
+kind = "decision"
+look = "The m28 level takes design ideas (zones) from the public M28AI mod (CC BY-NC-SA 4.0), with no code or data copied. Sign off the design-only approach, and say whether m28 gets a menu entry."
+how = "Read the Phase 280 entry in docs/PLAN.md and src/skirmish_ai/zones.rs; play `--ai m28` against hard on a real map."
+options = ["accept design-only, keep m28 opt-in", "accept design-only, add a menu entry", "reject the approach"]
+source = "Phase 280, Owner decisions: licence sign-off on the design-only approach; whether m28 gets a menu entry."
+state = "open"
+note = ""
