@@ -292,6 +292,10 @@ tt.share.killer="Die Einheiten eines besiegten Spielers gehen an den Spieler, de
 -- Phase 197: economy ranks.
 ui.eco_ranks="Öko-ränge"
 tt.eco_ranks="Wirtschaftsgebäude (Energie, Kohlenwasserstoff, Extraktoren, Fabriken) erhalten durch Produktion bis zu 5 Ränge: +5 % Leistung pro Rang. Aus = Originalregeln."
+ui.mass_income="Masse"
+ui.energy_income="Energie"
+tt.mass_income="Vervielfacht die Massenproduktion jeder Armee (Extraktoren, Fabriken, Upgrades). x1 = Originalregeln."
+tt.energy_income="Vervielfacht die Energieproduktion jeder Armee (Generatoren, Kommandeur, Upgrades). x1 = Originalregeln."
 hud.uv.eco_rank="ÖKO-RANG {r}  +{p}%  NÄCHSTER {n}%"
 hud.score.rank_bonus="Rangbonus"
 mode.assassination.name="Attentat"

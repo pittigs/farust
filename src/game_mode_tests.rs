@@ -345,7 +345,9 @@ fn handshake_and_lobby_state_carry_options_and_mode() {
             victory: VictoryCondition::Assassination,
             unit_cap: 500,
             share: ShareCondition::FullShare,
-            eco_ranks: true
+            eco_ranks: true,
+            mass_income_mult: 1,
+            energy_income_mult: 1
         }
     );
     assert_eq!(back.game_mode.as_deref(), Some(mode.source.as_str()));

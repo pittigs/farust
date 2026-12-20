@@ -21,6 +21,7 @@ farust play --mission missions/x1ca_001.farust-mission    # one campaign operati
 farust campaign --op X1CA_001 --difficulty hard           # campaign shell, headless (--snapshots DIR)
 farust challenge list                                     # challenges; also run ID / solve ID
 farust skirmish SCMP_001 --ai hard --record match.farust-replay   # headless match, prints the hash
+farust skirmish SCMP_001 --mass-income-mult 2 --energy-income-mult 2   # production x2 (1-4 each; costs, reclaim, AI untouched)
 farust ai-arena --maps SCMP_001 --seeds 2 --matchups hard:normal,normal:easy
 ```
 

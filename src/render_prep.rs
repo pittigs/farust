@@ -1792,6 +1792,8 @@ struct UnitVis {
     seen: u64,
     type_id: String,
     asset_idx: Option<usize>,
+    /// Catalog footprint `[size x, size y]` of `type_id` (set with it, see `UnitSlot::catalog_size`).
+    size_xy: Option<[f32; 2]>,
     vis_fx: Option<FxUnit>,
     shot_seen: Option<u64>,
     /// Phase 215: `(weapon slot, tick)` of each timed charge flash drawn and not yet followed by
@@ -1911,6 +1913,7 @@ impl Default for UnitVis {
             seen: 0,
             type_id: String::new(),
             asset_idx: None,
+            size_xy: None,
             vis_fx: None,
             shot_seen: None,
             charge_at: Vec::new(),
@@ -6105,6 +6108,21 @@ pub(crate) struct UnitSlot<'a> {
 }
 
 impl UnitSlot<'_> {
+    /// Catalog footprint `[size x, size y]` of `u`'s type (the same values as
+    /// `world.catalog().get(&u.type_id)`). The pre-pass caches it when the type changes, so the
+    /// unit pass looks the catalog up only for a unit whose state was not synced.
+    pub(crate) fn catalog_size(
+        &self,
+        u: &crate::skirmish::Unit,
+        world: &crate::skirmish::Skirmish,
+    ) -> Option<[f32; 2]> {
+        if self.st.type_id == u.type_id {
+            self.st.size_xy
+        } else {
+            world.catalog().get(&u.type_id).map(|t| [t.size[0] as f32, t.size[1] as f32])
+        }
+    }
+
     /// Same as [`LivingBattlefield::unit_render_pose_override`] for this unit.
     pub(crate) fn pose_override(
         &self,
@@ -6598,6 +6616,7 @@ impl LivingBattlefield {
                     st.type_id.clear();
                     st.type_id.push_str(&u.type_id);
                     st.asset_idx = asset_index.get(&u.type_id).copied();
+                    st.size_xy = world.catalog().get(&u.type_id).map(|t| [t.size[0] as f32, t.size[1] as f32]);
                 }
                 if u.carried_by.is_some() {
                     out.carried.push(u.id);

@@ -810,6 +810,8 @@ pub(crate) fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
     out.push(s.options.share.code());
     // Protocol v33 (Phase 197): economy-rank option.
     out.push(s.options.eco_ranks as u8);
+    out.push(s.options.mass_income_mult);
+    out.push(s.options.energy_income_mult);
     write_str(out, &s.mode_id);
     write_str(out, &s.mode_name);
 }
@@ -903,10 +905,23 @@ pub(crate) fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, S
     let sc = read_u8(d, pos)?;
     let share = crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("bad share condition {sc}"))?;
     let eco_ranks = read_u8(d, pos)? != 0;
+    let mass_income_mult = read_u8(d, pos)?;
+    let energy_income_mult = read_u8(d, pos)?;
+    let range = crate::skirmish::INCOME_MULT_MIN..=crate::skirmish::INCOME_MULT_MAX;
+    if !range.contains(&mass_income_mult) || !range.contains(&energy_income_mult) {
+        return Err(format!("bad income multiplier {mass_income_mult}/{energy_income_mult}"));
+    }
     let mode_id = read_str(d, pos)?;
     let mode_name = read_str(d, pos)?;
     Ok(NetLobbyState {
-        options: crate::skirmish::GameOptions { victory, unit_cap, share, eco_ranks },
+        options: crate::skirmish::GameOptions {
+            victory,
+            unit_cap,
+            share,
+            eco_ranks,
+            mass_income_mult,
+            energy_income_mult,
+        },
         mode_id,
         mode_name,
         mode_source: None,

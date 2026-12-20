@@ -30,13 +30,15 @@ not affiliated with or endorsed by the owners of Supreme Commander.
 - **Skirmish** against AI on every stock and user map, all four FA factions plus the three
   content factions; AI levels from `easy` to a self-play tuned `hard`, an `adaptive` level
   that follows your strength, a **Fortress** level that turtles behind layered defences
-  and then pushes hard, and a portfolio of 32 strategies.
+  and then pushes hard, and a portfolio of 8 strategies for each of the seven factions
+  (`data/ai/strategies.txt`).
 - **Campaign**: the six Forged Alliance operations (X1CA_001–006) with briefings,
   objectives, voice lines and debriefs, plus **Convergence**, an original three-operation
   mini-campaign for the content factions; two- to four-player **co-op**.
 - **Multiplayer** over direct TCP/UDP, invite codes with a relay fallback (no port
   forwarding), observers, reconnect, host migration, ranked 1v1 / 2v2 queues, and
-  optional Steam lobbies (`--features steam`).
+  in a source build with `--features steam`, Steam lobbies (the release downloads do not
+  include them; see [docs/STEAM.md](docs/STEAM.md)).
 - **Replays and save games** for every match, a searchable replay vault with bookmarks,
   replay sharing, caster tools, and an AI coach with post-game analysis.
 - **Game modes** (assassination, supremacy, annihilation, sandbox, king of the hill,
@@ -52,7 +54,7 @@ Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect roug
 
 - An installed **Supreme Commander: Forged Alliance** (Steam, GOG or retail). Frontier Rift
   only reads it.
-- Linux, Windows or macOS (x86_64 or arm64) with a GPU that supports Vulkan, Metal,
+- Linux, Windows or macOS (on macOS: Apple Silicon only) with a GPU that supports Vulkan, Metal,
   DirectX 12 or OpenGL.
 - To build from source: **Rust stable 1.88 or newer** ([rustup](https://rustup.rs)) and git.
   No other libraries are needed to build.
@@ -107,8 +109,8 @@ cargo build --release --locked
 
 `cargo run --release --locked -- <command>` works the same as `./target/release/farust <command>`.
 Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) (development happens on the `roadmap-28-57` branch).
-Packaged builds (archives, AppImage, Flatpak manifest) come from `packaging/package.sh` and
-the release workflow; see [docs/RELEASE.md](docs/RELEASE.md).
+Packaged builds (archives and the AppImage) come from `packaging/package.sh` and the release
+workflow; the Flatpak manifest is in `packaging/flatpak/`. See [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Most useful commands
 

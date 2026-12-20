@@ -21610,3 +21610,20 @@ are allocated but never emitted, so old and new builds interoperate.
 suites (1 thread == N threads, same hash twice), the parity harness at 121/122 after every
 item, and the full suite (`FA_PATH=/nonexistent` plus the FA-data groups), fmt and clippy
 before the push.
+
+## Phase 277 — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
+
+A game option that multiplies INCOME only, mass and energy separately: `GameOptions::mass_income_mult`
+and `energy_income_mult`, whole numbers 1..=4, default 1 (off). `--mass-income-mult N` and
+`--energy-income-mult N` on `skirmish`, `play` and `host` (every command using `parse_game_options`).
+Applied in `Skirmish::step_income` where production is credited to an army (unit production incl.
+the upkeep-scaled extractor branch, Resource Allocation enhancements, mission base income), integer
+maths, same for every army (human and AI). Build costs, reclaim, wrecks, unit stats and AI logic are
+untouched; rank gains and adjacency stay base values. With both at 1 the sim is bit-identical
+(`sim-run --ticks 10000 --hash` = 35db8f2bd7a6faf2), so `RULES_VERSION` stays.
+
+Wire: handshake and lobby state carry the two bytes after the economy-rank option (PROTOCOL_VERSION
+35 -> 36); out-of-range values are refused as a final handshake error. The client takes the host's
+values, so a mismatch cannot arise between honest peers. Replay header v12 appends the two bytes
+(older files read as 1/1); savegames embed the replay, so they follow. The menu has no option for it
+yet (the skirmish and lobby option rows are pixel-laid-out, with UI snapshot audits): CLI only.

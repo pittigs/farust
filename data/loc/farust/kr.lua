@@ -429,6 +429,10 @@ tt.share.killer="패배한 플레이어의 유닛은 그를 물리친 플레이�
 -- Phase 197: economy ranks.
 ui.eco_ranks="경제 등급"
 tt.eco_ranks="경제 건물(전력, 탄화수소, 추출기, 제조기)이 생산을 통해 최대 5등급까지 오릅니다: 등급당 생산량 +5%. 끄면 원래 규칙입니다."
+ui.mass_income="질량"
+ui.energy_income="에너지"
+tt.mass_income="모든 군대의 질량 생산량에 배수를 곱합니다(추출기, 제조기, 업그레이드). x1 = 원래 규칙."
+tt.energy_income="모든 군대의 에너지 생산량에 배수를 곱합니다(발전기, 지휘관, 업그레이드). x1 = 원래 규칙."
 hud.uv.eco_rank="경제 등급 {r}  +{p}%  다음 {n}%"
 hud.score.rank_bonus="등급 보너스"
 mode.assassination.name="암살"

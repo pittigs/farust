@@ -318,7 +318,16 @@ pub struct GameOptions {
     /// tools, tests, replays of older versions) keeps it off, which reproduces the
     /// original rules bit-exactly.
     pub eco_ranks: bool,
+    /// Phase 277: whole-number multiplier (1..=4) on every army's mass production
+    /// (extractors, fabricators, Resource Allocation, mission base income). `1` = off.
+    pub mass_income_mult: u8,
+    /// Phase 277: same for energy production (generators, commander, Resource Allocation).
+    pub energy_income_mult: u8,
 }
+
+/// Phase 277: income multiplier range (`GameOptions::mass_income_mult` / `energy_income_mult`).
+pub const INCOME_MULT_MIN: u8 = 1;
+pub const INCOME_MULT_MAX: u8 = 4;
 
 impl Default for GameOptions {
     fn default() -> Self {
@@ -327,6 +336,8 @@ impl Default for GameOptions {
             unit_cap: DEFAULT_UNIT_CAP,
             share: ShareCondition::Destroy,
             eco_ranks: false,
+            mass_income_mult: 1,
+            energy_income_mult: 1,
         }
     }
 }
@@ -9454,6 +9465,8 @@ impl Skirmish {
         let mut snaps = Vec::with_capacity(self.units.len());
         for u in self.units.values().filter(|u| u.alive && u.carried_by.is_none()) {
             let team = self.armies.get(u.army as usize).map(|a| a.team).unwrap_or(u.army);
+            // One catalog lookup per unit (it feeds type_idx and tpl), not one per field.
+            let ct = self.catalog.get(&u.type_id);
             snaps.push(UnitSpatialSnap {
                 id: u.id,
                 army: u.army,
@@ -9479,8 +9492,8 @@ impl Skirmish {
                 omni_mask: u.omni_mask,
                 moving: u.moving,
                 vel: u.vel,
-                type_idx: self.catalog.get(&u.type_id).map(|t| t.type_idx).unwrap_or(u32::MAX),
-                tpl: self.catalog.get(&u.type_id).map(|t| t.target_priority_list).unwrap_or(u32::MAX),
+                type_idx: ct.map(|t| t.type_idx).unwrap_or(u32::MAX),
+                tpl: ct.map(|t| t.target_priority_list).unwrap_or(u32::MAX),
             });
         }
         let spatial = Arc::make_mut(&mut self.spatial);
@@ -9765,6 +9778,9 @@ impl Skirmish {
         // Phase 197: rank progress earned this tick `(unit, base milli produced)` and the
         // bonus credited per army `(mass, energy)`. Empty with the option off.
         let ranks_on = self.options.eco_ranks;
+        // Phase 277: income multipliers (integer, 1 = identity); production only, never costs.
+        let mult_m = i64::from(self.options.mass_income_mult.clamp(INCOME_MULT_MIN, INCOME_MULT_MAX));
+        let mult_e = i64::from(self.options.energy_income_mult.clamp(INCOME_MULT_MIN, INCOME_MULT_MAX));
         let mut rank_progress: Vec<(UnitId, i64)> = Vec::new();
         let mut rank_gains = vec![(0i64, 0i64); n_armies];
         for u in self.units.values().filter(|u| u.alive) {
@@ -9783,7 +9799,7 @@ impl Skirmish {
             if u.eco[1] > 0 && !u.production_off && !self.deploy_blocks_power(u) {
                 let scaled = AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm);
                 let credited = eco_rank_scale(scaled, rank);
-                income[a].1 += credited;
+                income[a].1 += credited * mult_e;
                 rank_gains[a].1 += credited - scaled;
                 if ranks_here {
                     rank_progress.push((u.id, u.eco[1]));
@@ -9792,7 +9808,7 @@ impl Skirmish {
             if u.eco[0] > 0 && !u.production_off && !has_maint {
                 let scaled = AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm);
                 let credited = eco_rank_scale(scaled, rank);
-                income[a].0 += credited;
+                income[a].0 += credited * mult_m;
                 rank_gains[a].0 += credited - scaled;
                 if ranks_here {
                     rank_progress.push((u.id, u.eco[0]));
@@ -9802,15 +9818,15 @@ impl Skirmish {
                 maint_units.push(u.id);
             }
             // Phase 18: Resource Allocation enhancements.
-            income[a].0 += u.enh.mass_per_tick;
-            income[a].1 += u.enh.energy_per_tick;
+            income[a].0 += u.enh.mass_per_tick * mult_m;
+            income[a].1 += u.enh.energy_per_tick * mult_e;
         }
         // Phase 71: storage and income of the mission's base managers.
         for (a, eco) in self.mission_eco.iter().enumerate().take(n_armies) {
             caps[a].0 += eco[2];
             caps[a].1 += eco[3];
-            income[a].0 += eco[0];
-            income[a].1 += eco[1];
+            income[a].0 += eco[0] * mult_m;
+            income[a].1 += eco[1] * mult_e;
         }
         // Phase 195: gross production (before upkeep) — what team shares are a percentage of.
         let mut gross = income.clone();
@@ -9884,9 +9900,10 @@ impl Skirmish {
                 // (the efficiency fraction of the blueprint rate), so a stalled
                 // extractor or fabricator earns nothing.
                 let credited = eco_rank_scale(prod_m, rank);
-                income[army as usize].0 += credited;
-                gross[army as usize].0 += credited;
-                a.mass += credited;
+                let paid = credited * mult_m;
+                income[army as usize].0 += paid;
+                gross[army as usize].0 += paid;
+                a.mass += paid;
                 rank_gains[army as usize].0 += credited - prod_m;
                 if eligible && f > 0 {
                     let base_made = ((eco0 as i128 * f as i128) / EFF_FULL as i128) as i64;
@@ -19719,6 +19736,47 @@ pub(crate) mod tests {
         assert_eq!(w.unit(pgen).unwrap().eco_rank, 5, "rank 5 at 30 minutes");
         w.run(1);
         assert_eq!(w.armies()[0].income_energy, 2000 + 2500, "rank 5 is +25%");
+    }
+
+    /// Phase 277: income multipliers scale production credit exactly (integer), mass and
+    /// energy separately, and never change costs or the other resource.
+    #[test]
+    fn phase277_income_multiplier_scales_production_exactly() {
+        let income = |m: u8, e: u8| {
+            let mut w = test_world(277);
+            w.set_options(GameOptions { mass_income_mult: m, energy_income_mult: e, ..Default::default() });
+            w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+            w.spawn_unit(0, "RM", (40 * SCALE, 40 * SCALE)).unwrap();
+            w.run(50);
+            let a = &w.armies()[0];
+            (a.income_mass, a.income_energy)
+        };
+        let (m1, e1) = income(1, 1);
+        assert!(m1 > 0 && e1 > 0, "baseline must produce both ({m1}, {e1})");
+        assert_eq!(income(2, 1), (2 * m1, e1), "mass x2 only");
+        assert_eq!(income(1, 2), (m1, 2 * e1), "energy x2 only");
+        assert_eq!(income(3, 4), (3 * m1, 4 * e1), "independent factors");
+    }
+
+    /// Phase 277: same non-default values give equal hashes; default stays unchanged and
+    /// differs from the multiplied run.
+    #[test]
+    fn phase277_multiplier_is_deterministic_and_default_is_untouched() {
+        let hash = |m: u8, e: u8| {
+            let mut w = test_world(277);
+            w.set_options(GameOptions { mass_income_mult: m, energy_income_mult: e, ..Default::default() });
+            w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+            w.run(400);
+            w.state_hash()
+        };
+        assert_eq!(hash(2, 2), hash(2, 2));
+        assert_ne!(hash(2, 2), hash(1, 1));
+        assert_eq!(hash(1, 1), {
+            let mut w = test_world(277);
+            w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+            w.run(400);
+            w.state_hash()
+        });
     }
 
     /// Phase 197: with the option off the original rules hold — no ranks, no bonus,

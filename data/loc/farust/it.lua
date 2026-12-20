@@ -429,6 +429,10 @@ tt.share.killer="Le unità di un giocatore sconfitto vanno al giocatore che lo h
 -- Phase 197: economy ranks.
 ui.eco_ranks="Gradi eco"
 tt.eco_ranks="Gli edifici economici (energia, idrocarburi, estrattori, fabbricatori) guadagnano fino a 5 gradi producendo: +5% di produzione per grado. Disattivato = regole originali."
+ui.mass_income="Massa"
+ui.energy_income="Energia"
+tt.mass_income="Moltiplica la produzione di massa di ogni esercito (estrattori, fabbricatori, potenziamenti). x1 = regole originali."
+tt.energy_income="Moltiplica la produzione di energia di ogni esercito (generatori, comandante, potenziamenti). x1 = regole originali."
 hud.uv.eco_rank="GRADO ECO {r}  +{p}%  PROSSIMO {n}%"
 hud.score.rank_bonus="Bonus grado"
 mode.assassination.name="Assassinio"

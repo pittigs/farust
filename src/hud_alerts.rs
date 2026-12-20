@@ -349,8 +349,7 @@ impl EconPanelView {
         let a = session.world.army(session.human_army)?;
         let (ae, adj, any_energy_maint_stalled) = {
             let mut cache = session.hud_cache.borrow_mut();
-            let ae = cache.army_econ(&session.world, session.human_army);
-            let adj = cache.adj_gain(&session.world, session.human_army);
+            let (ae, adj) = cache.army_econ_and_adj(&session.world, session.human_army);
             let stalled = cache.any_energy_maint_stalled(&session.world, session.human_army);
             (ae, adj, stalled)
         };
@@ -516,22 +515,22 @@ impl ScorePodView {
 // Idle factories (counterpart to `controls::idle_engineers`)
 // ---------------------------------------------------------------------------
 
+/// Whether `u` is one of `army`'s factories with nothing building, queued, or ordered (the
+/// idle-factory rule: [`PlaySession::idle_factories`] and the HUD's per-army counts).
+pub(crate) fn is_idle_factory(u: &crate::skirmish::Unit, army: ArmyId) -> bool {
+    u.alive
+        && u.army == army
+        && u.role.is_factory()
+        && u.carried_by.is_none()
+        && u.build.is_none()
+        && u.production.is_empty()
+        && u.orders.is_empty()
+}
+
 impl PlaySession {
     /// Own alive factories with nothing currently building, queued, or ordered.
     pub fn idle_factories(&self) -> Vec<UnitId> {
-        self.world
-            .units()
-            .filter(|u| {
-                u.alive
-                    && u.army == self.human_army
-                    && u.role.is_factory()
-                    && u.carried_by.is_none()
-                    && u.build.is_none()
-                    && u.production.is_empty()
-                    && u.orders.is_empty()
-            })
-            .map(|u| u.id)
-            .collect()
+        self.world.units().filter(|u| is_idle_factory(u, self.human_army)).map(|u| u.id).collect()
     }
 
     /// Selects every own idle factory (`additive` keeps current selection).

@@ -44,7 +44,9 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       by the desktop file, AppStream metadata (with a homepage `<url>`) and Flatpak manifest.
       Player downloads are `frontier-rift-<version>-<os>-<arch>` and
       `Frontier_Rift-<version>-<arch>.AppImage`.
-- [x] **Remote + CI.** `roadmap-28-57` is pushed to `github.com/pittigs/farust`; CI (`ci.yml`) runs on push.
+- [ ] **Remote + CI.** `roadmap-28-57` must be pushed to `github.com/pittigs/farust`: at the
+      2026-12-20 audit only `main` and `t3/*` branches were on origin, yet README and
+      CONTRIBUTING tell contributors to use it. CI (`ci.yml`) runs on push.
 - [ ] **Steam (Phase 46)** stays out of 1.0 until a Steam App ID exists.
 - [ ] **Channel ids (Phase 112)**, before the first submission: keep the app id
       `eu.frontierrift.FrontierRift` for Flathub (it needs control of `frontierrift.eu`);
@@ -55,7 +57,7 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
 ## Before tagging
 
 - [ ] `Cargo.toml` `version = "1.0.0"`; update the `<release>` entry in the metainfo.
-- [ ] CI green on all runners: Linux x86_64 + aarch64, Windows x86_64 + aarch64 (Windows on ARM), macOS arm64 + x86_64
+- [ ] CI green on all runners: Linux x86_64 + aarch64, Windows x86_64 + aarch64 (Windows on ARM), macOS arm64 (Apple Silicon only)
       (tests incl. `golden_hashes_pin_cross_platform_determinism`, sim golden
       `35db8f2bd7a6faf2`, parser fuzzers).
 - [ ] Server build (Phase 157): `packaging/package.sh server` →
@@ -64,27 +66,32 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       window, no audio). Its `farust sim-run --ticks 10000 --hash` must equal the desktop
       build's; it needs only the server data set (`farust install-check DIR --headless`).
       Two-machine runbook: `docs/TWO-MACHINES.md`.
-- [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS
+- [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS (Apple Silicon)
       (`farust host 0.0.0.0:15000 SCMP_001 --players 3 --headless-ticks 6000`, then
       `farust join HOST:15000` on each): all peers print the same final hash.
-- [ ] With game data: `farust skirmish SCMP_001` → `hash: 9e04e8ecad30693b` (rules v30;
-      re-measured 2026-12-10 on Linux x86_64 and on Windows 11 ARM64 with an x64 build — the
-      Phase 57 value `0fe934990406d829` predates later rules versions), or a documented new
-      golden after an intentional rules change, with `RULES_VERSION` and `PROTOCOL_VERSION`
+- [ ] With game data: `farust skirmish SCMP_001` → `hash: 8304eee79e2ea383` (rules 51,
+      measured 2026-12-19: macOS arm64 on the server data set `~/fa-server` (install-check
+      passes); Linux x86_64 on a folder that install-check rejects (`fa-unpack`), same hash.
+      The old `9e04e8ecad30693b` was rules 30. Still to confirm on Windows 11 ARM64 and on a
+      full Forged Alliance install. The older value
+      `0fe934990406d829` (Phase 57) predates later rules versions. A new golden needs an
+      intentional rules change, with `RULES_VERSION` and `PROTOCOL_VERSION`
       bumped.
-- [ ] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
-      `Victory(0)`, all six primary objectives complete.
+- [x] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
+      `Victory(0)`, all six primary objectives complete (2026-12-19, Linux, 21021 ticks).
 - [ ] Campaign shell: `farust campaign --op X1CA_001 --human-ai hard --progress /tmp/p.ini`
       → briefing → `Victory(0)` → debrief, `/tmp/p.ini` records `completed`.
-- [ ] Reconnect: kill a client mid-match and `join … --rejoin N`; the final hash equals
-      an uninterrupted run (Phase 45).
-- [ ] Mod sync: host with `--mod examples/mods/heavy_strikers`, client without it;
-      both finish on the same hash (Phase 51).
+- [x] Reconnect: kill a client mid-match and `join … --rejoin N`; the final hash equals
+      an uninterrupted run (Phase 45). 2026-12-19, loopback on Linux (`two-machines.sh local
+      rejoin`); not yet across two machines.
+- [x] Mod sync: host with `--mod examples/mods/heavy_strikers`, client without it;
+      both finish on the same hash (Phase 51). 2026-12-19, loopback on Linux: client synced
+      "Heavy Strikers v1", both at `4de0adc408a7a8fa` after 3000 ticks.
 - [ ] Performance: `farust bench-render SCMP_001 --units 10000` p50 ≤ 16.6 ms on the
       reference GPU; `farust bench-scale` ≥ 60 ticks/s at 10k units.
 - [ ] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt`.
-- [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and `cargo fmt --check`
-      (CI reports them without failing) or clears them and adds `-D warnings`.
+- [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and
+      `cargo fmt --all --check`; both fail the build.
 - [ ] README "getting started" reviewed; `FIRST-RUN.txt` (`packaging/FIRST-RUN.txt`) in the
       archive is accurate.
 - [ ] Windows installer: CI's `msi` job green on x64 and arm64. Once by hand on a Windows PC

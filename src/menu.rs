@@ -121,6 +121,32 @@ pub(crate) fn eco_ranks_label(on: bool) -> String {
     if on { crate::loc::tr("ui.on", "ON") } else { crate::loc::tr("ui.off", "OFF") }
 }
 
+/// Phase 277: display of an income multiplier ("x2").
+pub(crate) fn income_mult_label(m: u8) -> String {
+    format!("x{m}")
+}
+
+/// Phase 277: next multiplier in the cycle 1 -> 2 -> 3 -> 4 -> 1.
+pub(crate) fn next_income_mult(m: u8) -> u8 {
+    use crate::skirmish::{INCOME_MULT_MAX, INCOME_MULT_MIN};
+    if (INCOME_MULT_MIN..INCOME_MULT_MAX).contains(&m) { m + 1 } else { INCOME_MULT_MIN }
+}
+
+/// Phase 277: tooltip of an income multiplier option.
+pub(crate) fn income_mult_tooltip(energy: bool) -> String {
+    if energy {
+        crate::loc::tr(
+            "tt.energy_income",
+            "Multiplies every army's energy production (generators, commander, upgrades). x1 = original rules.",
+        )
+    } else {
+        crate::loc::tr(
+            "tt.mass_income",
+            "Multiplies every army's mass production (extractors, fabricators, upgrades). x1 = original rules.",
+        )
+    }
+}
+
 /// Phase 197: tooltip of the economy-rank option.
 pub(crate) fn eco_ranks_tooltip() -> String {
     crate::loc::tr(
@@ -613,6 +639,9 @@ enum Action {
     CycleShare,
     /// Phase 197: economy-rank option.
     CycleEcoRanks,
+    /// Phase 277: income multiplier cyclers (x1..x4) of the skirmish setup.
+    CycleMassIncome,
+    CycleEnergyIncome,
     // Multiplayer Hub
     Focus(FocusField),
     ToggleMpUseCode,
@@ -2038,6 +2067,17 @@ impl MenuState {
                 let half = (cw2 - 6.0) * 0.5;
                 out.push((Rect::new(info_x + 126.0, cy, half, 26.0), Action::CycleShare));
                 out.push((Rect::new(info_x + 126.0 + half + 6.0, cy, half, 26.0), Action::CycleEcoRanks));
+                cy += 30.0;
+                // Phase 277: mass and energy income multipliers on the next row, when it fits.
+                // `seed_y` above is an estimate; the lobby's real seed bar is the bound.
+                let real_seed_y = out
+                    .iter()
+                    .find(|(_, a)| matches!(a, Action::Skirmish(LobbyAction::SeedDown)))
+                    .map_or(seed_y, |(r, _)| r.y.min(seed_y));
+                if cy + 26.0 <= real_seed_y - 4.0 {
+                    out.push((Rect::new(info_x + 126.0, cy, half, 26.0), Action::CycleMassIncome));
+                    out.push((Rect::new(info_x + 126.0 + half + 6.0, cy, half, 26.0), Action::CycleEnergyIncome));
+                }
             } else if cw >= 200.0 {
                 let half = (cw - 6.0) * 0.5;
                 if let Some((r, _)) = out.iter_mut().find(|(_, a)| matches!(a, Action::CycleUnitCap)) {
@@ -2059,6 +2099,8 @@ impl MenuState {
             )),
             Action::CycleShare => Some(share_tooltip(self.game_options.share)),
             Action::CycleEcoRanks => Some(eco_ranks_tooltip()),
+            Action::CycleMassIncome => Some(income_mult_tooltip(false)),
+            Action::CycleEnergyIncome => Some(income_mult_tooltip(true)),
             _ => None,
         }
     }
@@ -2142,6 +2184,20 @@ impl MenuState {
                         c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
                         c.dropdown(r, &value, self.dropdown_open(act), st);
                     }
+                }
+                Action::CycleMassIncome | Action::CycleEnergyIncome => {
+                    // Phase 277: always in a half cell: "MASS: x2" (the value alone when it does not fit).
+                    let (lbl, m) = if matches!(act, Action::CycleMassIncome) {
+                        (crate::loc::tr("ui.mass_income", "MASS"), self.game_options.mass_income_mult)
+                    } else {
+                        (crate::loc::tr("ui.energy_income", "ENERGY"), self.game_options.energy_income_mult)
+                    };
+                    let value = income_mult_label(m);
+                    let full = format!("{lbl}: {value}");
+                    let px = (r.h * 0.55).clamp(11.0, 17.0);
+                    let (_, fitted) = c.fonts.fit_shrink(body(px), &full, r.w - 40.0, 10.0);
+                    let shown = if fitted == full { full } else { value };
+                    c.dropdown(r, &shown, self.dropdown_open(act), st);
                 }
                 Action::CycleShare => {
                     let lbl = crate::loc::tr("ui.share", "SHARE");
@@ -3892,6 +3948,28 @@ impl MenuState {
                         "{}: {}",
                         crate::loc::tr("ui.eco_ranks", "ECO RANKS"),
                         eco_ranks_label(self.game_options.eco_ranks)
+                    ),
+                    false,
+                );
+            }
+            Action::CycleMassIncome => {
+                self.game_options.mass_income_mult = next_income_mult(self.game_options.mass_income_mult);
+                self.set_status(
+                    format!(
+                        "{}: {}",
+                        crate::loc::tr("ui.mass_income", "MASS"),
+                        income_mult_label(self.game_options.mass_income_mult)
+                    ),
+                    false,
+                );
+            }
+            Action::CycleEnergyIncome => {
+                self.game_options.energy_income_mult = next_income_mult(self.game_options.energy_income_mult);
+                self.set_status(
+                    format!(
+                        "{}: {}",
+                        crate::loc::tr("ui.energy_income", "ENERGY"),
+                        income_mult_label(self.game_options.energy_income_mult)
                     ),
                     false,
                 );
@@ -5750,6 +5828,14 @@ fn click_where(
 /// machine headless — main menu CAMPAIGN → operation select → briefing → START → the mission
 /// (human army played by `--human-ai`, idle without it) → debrief → progress saved → CONTINUE.
 pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
+    // `--help` must not start an operation: that would play it through and record the result.
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "usage: farust campaign [GAME_DIR] [--op ID] [--difficulty easy|normal|hard] [--human-ai DIFF] \
+             [--seed S] [--max-ticks N] [--progress FILE] [--snapshots DIR] [--size WxH]"
+        );
+        return Ok(());
+    }
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let game_dir =
         args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
@@ -7733,5 +7819,21 @@ mod tests {
         // The host lobby has no client toggle (it broadcasts from the hub panel).
         host.screen = ScreenId::MpLobby;
         assert!(host.widgets(1280.0, 800.0).iter().all(|(_, a)| *a != Action::ToggleMpClientBroadcast));
+    }
+
+    /// `farust campaign --help` prints usage and neither plays an operation nor writes progress.
+    #[test]
+    fn campaign_help_does_not_play_or_save_progress() {
+        let dir = std::env::temp_dir().join(format!("farust-campaign-help-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let progress = dir.join("progress.ini");
+        let args: Vec<String> = ["farust", "campaign", "--help", "--progress"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([progress.display().to_string()])
+            .collect();
+        assert!(cmd_campaign(&args).is_ok());
+        assert!(!progress.exists(), "--help wrote {}", progress.display());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
