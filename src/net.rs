@@ -3399,6 +3399,18 @@ pub fn run_headless(
     run_headless_with(transport, core, world, ticks, &mut |_, _| true)
 }
 
+/// Dedicated server seat: [`run_headless`] for a peer whose own army gets no commands at all
+/// (`farust dedicated`). The seat stays in the handshake and the turn barrier like any player,
+/// so the wire protocol is unchanged; only this peer's local AI is left out.
+pub fn run_headless_passive(
+    transport: &mut dyn TurnTransport,
+    core: &mut LockstepCore,
+    world: &mut Skirmish,
+    ticks: u64,
+) -> Result<u64, String> {
+    run_headless_inner(transport, core, world, ticks, None, &mut |_, _| true)
+}
+
 /// Phase 70: [`run_headless`] with the local army played by `ai` (e.g. `--human-ai hard`).
 pub fn run_headless_ai(
     transport: &mut dyn TurnTransport,
@@ -4943,6 +4955,57 @@ pub(crate) mod tests {
         want.extend((0..observers as ArmyId).map(|i| OBSERVER_ARMY_BASE + i));
         assert_eq!(seen, want);
         out
+    }
+
+    /// `farust dedicated` harness: a host whose own seat (army 0) runs [`run_headless_passive`]
+    /// and `clients` remote peers that play their armies with the built-in AI. Returns the
+    /// final hashes of the clients (armies 1..=clients) and of the server seat, in that order.
+    fn run_loopback_dedicated(clients: usize, ticks: u64) -> (u64, Vec<(ArmyId, u64)>) {
+        let players = clients + 1;
+        let hs = handshake(players, players, 4242, ticks);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            let mut w = world(&hs_host.setups, hs_host.seed);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            assert!(core.shared_ai_armies().is_empty(), "every army is a seat or a client");
+            let h = run_headless_passive(&mut t, &mut core, &mut w, hs_host.tick_limit).unwrap();
+            assert_eq!(w.tick(), ticks.div_ceil(TURN_TICKS) * TURN_TICKS);
+            h
+        });
+        let client_threads: Vec<_> = (1..players)
+            .map(|_| {
+                let addr = addr.clone();
+                std::thread::spawn(move || {
+                    let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+                    let mut w = world(&hs.setups, hs.seed);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    let h = run_headless(&mut c, &mut core, &mut w, hs.tick_limit).unwrap();
+                    (hs.assigned_army, h)
+                })
+            })
+            .collect();
+        let server = host.join().unwrap();
+        let mut seen: Vec<(ArmyId, u64)> = client_threads.into_iter().map(|c| c.join().unwrap()).collect();
+        seen.sort();
+        let want: Vec<ArmyId> = (1..players as ArmyId).collect();
+        assert_eq!(seen.iter().map(|(a, _)| *a).collect::<Vec<_>>(), want);
+        (server, seen)
+    }
+
+    #[test]
+    fn dedicated_server_seat_with_two_remote_clients_matches_hashes() {
+        let (server, clients) = run_loopback_dedicated(2, 300);
+        assert_eq!(clients.len(), 2);
+        assert!(clients.iter().all(|(_, h)| *h == server), "server {server:016x} clients {clients:x?}");
+    }
+
+    #[test]
+    fn dedicated_server_seat_with_one_remote_client_matches_hashes() {
+        let (server, clients) = run_loopback_dedicated(1, 200);
+        assert!(clients.iter().all(|(_, h)| *h == server), "server {server:016x} clients {clients:x?}");
     }
 
     #[test]
