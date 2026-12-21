@@ -12,7 +12,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const FARUST: &str = env!("CARGO_BIN_EXE_farust");
+/// The `farust` binary under test: the path nextest sets at run time in an archive run, else the
+/// one cargo built (see `tests/match_runner.rs`).
+fn farust() -> PathBuf {
+    let baked = option_env!("CARGO_BIN_EXE_farust").map(PathBuf::from);
+    std::env::var_os("CARGO_BIN_EXE_farust")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(baked)
+        .find(|p| p.is_file())
+        .expect("the farust binary is built for cargo test")
+}
 const TICKS: &str = "1200";
 /// The tests start many processes and probe ports: one at a time.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -49,7 +59,7 @@ fn hash_in(text: &str, marker: &str) -> Option<String> {
 }
 
 fn client(port: u16, game: &Path, out: &Path) -> Child {
-    Command::new(FARUST)
+    Command::new(farust())
         .args(["join", &format!("127.0.0.1:{port}"), "--headless-ticks", TICKS])
         .arg(game)
         .stdin(Stdio::null())
@@ -85,7 +95,7 @@ fn wait_child(c: &mut Child, limit: Duration) -> std::process::ExitStatus {
 fn reference_hash(game: &Path, tag: &str) -> String {
     let dir = scratch(&format!("ref-{tag}"));
     let port = free_ports(1);
-    let mut server = Command::new(FARUST)
+    let mut server = Command::new(farust())
         .args(["dedicated", "--bind", &format!("127.0.0.1:{port}"), "--players", "2", "--headless-ticks", TICKS])
         .arg(game)
         .stdin(Stdio::null())
@@ -121,7 +131,7 @@ fn start_supervisor(game: &Path, tag: &str) -> Supervised {
     let base = free_ports(4);
     let logs = dir.join("logs");
     let out = dir.join("supervisor.txt");
-    let sup = Command::new(FARUST)
+    let sup = Command::new(farust())
         .args(["dedicated", "--supervise", "--bind", &format!("127.0.0.1:{base}")])
         .args(["--max-matches", "4", "--matches", "4", "--players", "2", "--headless-ticks", TICKS])
         .arg("--log-dir")

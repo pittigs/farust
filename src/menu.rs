@@ -7041,7 +7041,10 @@ mod tests {
         assert!(st.update_notice_buttons(1280.0).is_empty());
         let release = crate::update_check::ReleaseInfo {
             tag: "v9.0.1".into(),
-            assets: vec![("SHA256SUMS.txt".into(), "https://github.com/pittigs/farust/releases/download/v9.0.1/SHA256SUMS.txt".into())],
+            assets: vec![(
+                "SHA256SUMS.txt".into(),
+                "https://github.com/pittigs/farust/releases/download/v9.0.1/SHA256SUMS.txt".into(),
+            )],
             ..Default::default()
         };
         st.update.outcome = Some(crate::update_check::Outcome { latest: release, newer: true, cached: false });

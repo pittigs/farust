@@ -11,7 +11,28 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FARUST: &str = env!("CARGO_BIN_EXE_farust");
+/// The `farust` binary under test. Cargo bakes the build path in at compile time, but a nextest
+/// archive run (the CI test shards) has no `farust` binary at that path; nextest sets
+/// `CARGO_BIN_EXE_farust` at run time there, so that one is tried first.
+fn farust_bin() -> Option<PathBuf> {
+    let baked = option_env!("CARGO_BIN_EXE_farust").map(PathBuf::from);
+    std::env::var_os("CARGO_BIN_EXE_farust").map(PathBuf::from).into_iter().chain(baked).find(|p| p.is_file())
+}
+
+fn farust() -> PathBuf {
+    farust_bin().expect("the farust binary is built for cargo test")
+}
+
+/// `false` when the binary is not on disk. That happens only in a nextest archive, where the tests
+/// that need it are skipped (as the legacy tests are); anywhere else it is a failure.
+fn have_farust(test: &str) -> bool {
+    if farust_bin().is_some() {
+        return true;
+    }
+    assert!(std::env::var_os("NEXTEST").is_some(), "{test}: the farust binary is not built");
+    eprintln!("skipping {test}: no farust binary in a nextest archive");
+    false
+}
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("farust-launcher-it-{tag}-{}", std::process::id()));
@@ -21,7 +42,7 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn protocol() -> u32 {
-    let out = Command::new(FARUST).arg("version").output().expect("farust version");
+    let out = Command::new(farust()).arg("version").output().expect("farust version");
     let text = String::from_utf8_lossy(&out.stdout);
     let rest = text.split("protocol v").nth(1).expect("protocol in version line");
     rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().expect("protocol number")
@@ -52,7 +73,7 @@ fn write_pair(dir: &Path, n: usize) -> (String, String) {
 
 fn run_script(dir: &Path, script: &str, game_dir: &Path) -> Vec<String> {
     std::fs::write(dir.join("script.toml"), script).unwrap();
-    let out = Command::new(FARUST)
+    let out = Command::new(farust())
         .arg("launcher-script")
         .arg("--script")
         .arg(dir.join("script.toml"))
@@ -78,6 +99,9 @@ fn lobby_count(lines: &[String]) -> usize {
 
 #[test]
 fn refusals_keep_the_launcher_open() {
+    if !have_farust("refusals_keep_the_launcher_open") {
+        return;
+    }
     let dir = scratch("nofa");
     let (h2, _) = write_pair(&dir, 2);
     let missing = dir.join("no-such-install");

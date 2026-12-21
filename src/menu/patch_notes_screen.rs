@@ -133,8 +133,11 @@ impl MenuState {
                             let v = crate::updater::display_version(&st.tag);
                             self.update.staged = Some(v.clone());
                             self.set_status(
-                                crate::loc::tr("ui.update.staged", "Update {v} downloaded and verified. It is installed on the next start")
-                                    .replace("{v}", &v),
+                                crate::loc::tr(
+                                    "ui.update.staged",
+                                    "Update {v} downloaded and verified. It is installed on the next start",
+                                )
+                                .replace("{v}", &v),
                                 false,
                             );
                         }
@@ -260,7 +263,10 @@ impl MenuState {
         let plan = match crate::updater::plan_here(&o.latest) {
             Ok(p) => p,
             Err(e) => {
-                self.set_status(crate::loc::tr("ui.update.failed", "Update not installed: {e}").replace("{e}", &e), true);
+                self.set_status(
+                    crate::loc::tr("ui.update.failed", "Update not installed: {e}").replace("{e}", &e),
+                    true,
+                );
                 return;
             }
         };
