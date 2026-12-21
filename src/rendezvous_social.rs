@@ -1878,8 +1878,13 @@ mod tests {
         let s = birch.wait_until(Duration::from_secs(5), "game invite", |s| !s.game_invites.is_empty()).unwrap();
         let invite = s.game_invites[0].clone();
         assert_eq!((invite.from.as_str(), invite.code.as_str()), ("Ash", reg.code.as_str()));
-        let (mut joined, _via) =
-            crate::rendezvous::connect_via_code(&rv, &invite.code, false, Duration::from_secs(2)).unwrap();
+        let (mut joined, _via) = crate::rendezvous::connect_via_code_pref(
+            &rv,
+            &invite.code,
+            crate::rendezvous::PathPref::Direct,
+            Duration::from_secs(2),
+        )
+        .unwrap();
         let (mut host_side, _) = listener.accept().unwrap();
         host_side.write_all(b"hi").unwrap();
         let mut buf = [0u8; 2];

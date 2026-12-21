@@ -549,6 +549,7 @@ impl MenuState {
             install: if cfg!(test) { 0 } else { crate::lobby_ii::install_id() },
             mod_sync: None,
             map_sync: None,
+            direct: false,
         }
     }
 }
