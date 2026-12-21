@@ -36,8 +36,8 @@ pub fn describe(s: &SocialState) -> Vec<String> {
     }
     for g in &s.game_invites {
         out.push(format!(
-            "  game invite from {} into {}'s lobby on {} ({} s ago)",
-            g.from, g.host_name, g.map_id, g.age_secs
+            "  game invite from {} into {}'s lobby on {} ({} s ago): join with farust join {}",
+            g.from, g.host_name, g.map_id, g.age_secs, g.code
         ));
     }
     out
@@ -218,6 +218,24 @@ mod tests {
     use super::*;
     use crate::ranked::tests::{SeatRun, play_assigned, test_key};
     use crate::rendezvous::{MatchAssignment, test_server};
+
+    /// The CLI prints the lobby's code, so a friend can join from the invite line.
+    #[test]
+    fn a_game_invite_line_names_the_code_to_join_with() {
+        let s = SocialState {
+            name: "Birch".into(),
+            game_invites: vec![crate::rendezvous::GameInvite {
+                from: "Ash".into(),
+                code: "ABCD-1234".into(),
+                host_name: "Ash".into(),
+                map_id: "SCMP_001".into(),
+                age_secs: 5,
+            }],
+            ..Default::default()
+        };
+        let lines = describe(&s);
+        assert!(lines.iter().any(|l| l.contains("farust join ABCD-1234")), "{lines:?}");
+    }
 
     fn connect(rv: &str, name: &str) -> SocialClient {
         SocialClient::connect(rv, name, test_key(name), Presence::Menu, true).unwrap()

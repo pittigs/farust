@@ -130,7 +130,12 @@ pub struct PartyInfo {
     pub queue: Option<QueueMode>,
 }
 
-/// A friend's invite into their lobby (the code is used by the client, never shown).
+/// The server log line of an opt-out; `name` as the player typed it.
+fn opted_out_line(name: &str) -> String {
+    format!("social: {name} opted out of friends (stored lines deleted)")
+}
+
+/// A friend's invite into their lobby (the menu client joins with the code itself; the CLI prints it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameInvite {
     pub from: String,
@@ -990,7 +995,8 @@ impl Social {
                 }
                 let members = p.members.clone();
                 inner.parties.get_mut(&id).expect("party").queue = Some(mode);
-                println!("social: party {id:016x} ({}) queues {}", members.join(", "), mode.label());
+                let shown: Vec<&str> = members.iter().map(|m| inner.store.display(m)).collect();
+                println!("social: party {id:016x} ({}) queues {}", shown.join(", "), mode.label());
                 Self::notify(inner, &members);
             }
             SocialReq::PartyUnqueue => {
@@ -1034,6 +1040,8 @@ impl Social {
             SocialReq::OptOut => {
                 let mut touched = Self::leave_party(inner, l, fx);
                 touched.extend(inner.store.friends_of(l));
+                // Log the name as the player typed it (the keys are lowercase).
+                let shown = inner.store.display(l).to_string();
                 let st = &mut inner.store;
                 touched.extend(
                     st.requests.iter().filter(|r| r.0 == l || r.1 == l).flat_map(|r| [r.0.clone(), r.1.clone()]),
@@ -1044,7 +1052,7 @@ impl Social {
                 inner.party_invites.retain(|i| i.to != l && i.leader != l);
                 inner.game_invites.retain(|i| i.to != l && i.from != l);
                 self.save(inner)?;
-                println!("social: {l} opted out of friends (stored lines deleted)");
+                println!("{}", opted_out_line(&shown));
                 touched.retain(|n| n != l);
                 Self::notify(inner, &touched);
                 fx.close = true;
@@ -1634,6 +1642,14 @@ mod tests {
         // The frozen refusal layout: id, u16 version, string.
         let raw = encode_msg(&RvMsg::Social(SoMsg::Refused { server_version: 1, reason: "x".into() }));
         assert_eq!(&raw[2..5], &[MSG_SOCIAL_REFUSED, 1, 0]);
+    }
+
+    /// The server log names a player as typed, not by the lowercase key.
+    #[test]
+    fn the_opt_out_log_line_keeps_the_typed_name() {
+        let mut s = Store::default();
+        s.opted.insert("dave".into(), "DaVe".into());
+        assert_eq!(opted_out_line(s.display("dave")), "social: DaVe opted out of friends (stored lines deleted)");
     }
 
     #[test]

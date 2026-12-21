@@ -1870,6 +1870,7 @@ ui.mp.hosting_code="Hébergé sur {a} - code d'invitation : {c} (listé dans SAL
 ui.mp.hosting_direct="Hébergé sur {a} (IP directe ; rendez-vous hors ligne)"
 ui.mp.hosting_on="Hébergé sur {a}"
 ui.mp.code_label="CODE : {c}"
+ui.mp.invite_code_title="CODE D'INVITATION"
 ui.mp.relayed="Via relais ({a})"
 ui.mp.direct="Direct ({a})"
 ui.mp.connecting_to="Connexion à {a}"

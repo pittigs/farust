@@ -386,7 +386,7 @@ pub const USAGE: &[&str] = &[
     "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
     "  farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--armies 1,2,3] [--factions uef,cybran] [--headless-ticks N] [--rejoin-grace SECS] [GAME_DIR]   (headless server without an army: N remote clients take armies 0..N-1)",
-    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--name NAME] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust key path | export FILE | import FILE [--force]   (install key: back it up; names are bound to it; docs/LAUNCHER-PLAN.md D3)",
     "  farust launcher-script --script FILE [GAME_DIR]   (Phase 3 launcher plan: the launcher loop driven by a script, for tests)",
@@ -405,7 +405,7 @@ pub const USAGE: &[&str] = &[
     "  farust modding-ref [--write | --check] [--out DIR]   (Phase 116: generated modding reference, docs/modding/reference)",
     "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--rejoin-grace SECS] [--udp] [--play] [--mute] [--size WxH] [--profile on|off]",
     "  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]",
-    "  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]",
+    "  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]   (public profile only; leave the friends lists with farust friends opt-out)",
     "  farust lobby-bans [list | unban NAME | ban NAME]",
     "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]",
     "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]",
@@ -3134,6 +3134,7 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
         if matches!(
             a,
             "--seed"
+                | "--name"
                 | "--headless-ticks"
                 | "--players"
                 | "--observers"
@@ -3535,6 +3536,15 @@ fn coop_source(spec: &str, args: &[String], players: usize) -> Result<String, St
     Ok(mission::source_with_coop(&source, players, &factions))
 }
 
+/// The name a CLI host lists its lobby under: `--name`, else the player's saved name unless it
+/// is still the default; `None` keeps the generic "Host" (also for a name the rendezvous
+/// would not accept).
+fn host_display_name(flag: Option<&str>, saved: &str) -> Option<String> {
+    let name = flag.unwrap_or(saved).trim();
+    let default = settings::Settings::default().player_name;
+    (rendezvous::valid_name(name) && (flag.is_some() || name != default)).then(|| name.to_string())
+}
+
 fn host_handshake(
     args: &[String],
     o: HostRun,
@@ -3562,6 +3572,9 @@ fn host_handshake(
     // Phase 107: the lobby's minimum broadcast delay binds every broadcast of this match on
     // the rendezvous; registered before any player receives the handshake.
     register_broadcast_policy(args, &rv_addr, &hs)?;
+    if let Some(name) = host_display_name(flag_str(args, "--name"), &settings::input_settings().player_name) {
+        net::set_host_label(&name);
+    }
     let (mut host, bound) = if use_code && use_udp {
         let (h, b, _code) =
             net::LockstepHost::bind_players_udp_with_code(addr, &rv_addr, &hs, netem, |army, peer, via| {
@@ -4667,4 +4680,17 @@ fn cmd_ai_arena(args: &[String]) -> Result<(), String> {
         println!("json:     {}", path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod host_name_tests {
+    use super::host_display_name;
+
+    #[test]
+    fn a_cli_host_uses_its_claimed_name() {
+        assert_eq!(host_display_name(Some("Dave"), "Commander").as_deref(), Some("Dave"));
+        assert_eq!(host_display_name(None, "Dave").as_deref(), Some("Dave"));
+        assert_eq!(host_display_name(None, "Commander"), None, "the default name is not a claim");
+        assert_eq!(host_display_name(Some("not a valid name!"), "Dave"), None);
+    }
 }

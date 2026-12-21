@@ -2610,6 +2610,30 @@ impl MenuState {
                 &mods_fit,
                 if st.mods.is_empty() { theme::DIM } else { theme::ACCENT },
             );
+            // The invite code of a hosted lobby, large and readable (the COPY CODE button is in
+            // the corner above); the subtitle repeats it in small type.
+            if let MpSession::Host(h) = &self.mp_session
+                && let Some(code) = &h.invite_code
+            {
+                let band = Rect::new(cnt.x + 14.0, cnt.bottom() - 124.0, left_w - 28.0, 62.0);
+                c.rect(band, [0.06, 0.08, 0.09, 1.0]);
+                let title = crate::loc::tr("ui.mp.invite_code_title", "INVITE CODE");
+                c.text_in(
+                    Rect::new(band.x + 10.0, band.y + 4.0, band.w - 20.0, 16.0),
+                    bold(12.0),
+                    &title,
+                    theme::DIM,
+                    Align::Left,
+                );
+                let (big, shown) = c.fonts.fit_shrink(bold(34.0), code, band.w - 20.0, 16.0);
+                c.text_in(
+                    Rect::new(band.x + 10.0, band.y + 20.0, band.w - 20.0, 38.0),
+                    big,
+                    &shown,
+                    theme::GOLD,
+                    Align::Center,
+                );
+            }
             // Phase 176: fitted to the room left of the host's option row.
             let (ss, slots_lbl) =
                 c.fonts.fit_shrink(bold(13.0), &crate::loc::tr("ui.menu.slots", "SLOTS & PLAYERS"), 138.0, 10.0);
@@ -7827,6 +7851,36 @@ mod tests {
         assert!(!client_wants_broadcast(true, crate::net::OBSERVER_ARMY_BASE));
         assert!(!client_wants_broadcast(true, crate::net::REJOIN_OBSERVER));
         assert!(!client_wants_broadcast(false, crate::net::REJOIN_OBSERVER));
+    }
+
+    /// A hosted lobby shows its invite code large inside the lobby screen (not only in the
+    /// small subtitle), clear of the slot rows, with the COPY CODE button still there.
+    /// `FARUST_TEST_PNG_DIR=dir` also writes the drawn screen for a look.
+    #[test]
+    fn hosted_lobby_shows_the_invite_code_large() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.settings.player_name = "Ash".into();
+        st.start_host_lobby("127.0.0.1:0").unwrap();
+        let draw = |st: &MenuState| {
+            let mut c = Canvas::new_scaled(1280.0, 800.0, 1.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            c.batches.iter().map(|b| b.idx.len()).sum::<usize>()
+        };
+        let without = draw(&st);
+        if let MpSession::Host(h) = &mut st.mp_session {
+            h.invite_code = Some("ABCD-1234".into());
+        }
+        let with = draw(&st);
+        assert!(with > without + 40, "the code band drew nothing: {without} -> {with} indices");
+        let ws = st.widgets(1280.0, 800.0);
+        assert!(ws.iter().any(|(_, a)| *a == Action::MpCopyInviteCode), "the copy button stays");
+        if let Some(dir) = std::env::var_os("FARUST_TEST_PNG_DIR") {
+            let mut c = Canvas::new_scaled(1280.0, 800.0, 1.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            let img = crate::ui_audit::rasterize(&c.batches, &st.fonts, &st.images, 1280, 800);
+            let _ = crate::ui_snapshots::save_rgb_png(&img, &PathBuf::from(dir).join("mp-lobby-host-code.png"));
+        }
+        st.close_mp_session();
     }
 
     /// SEB-64: the lobby offers a joining client a BROADCAST toggle next to its faction
