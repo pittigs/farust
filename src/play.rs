@@ -2953,7 +2953,8 @@ pub(crate) fn append_build_grid(
     }
 }
 
-/// Phase 160: the build grid, drawn only while a structure is being placed with a cursor.
+/// Phase 160: the build grid while a structure is being placed with a cursor, and (owner
+/// playtest) a patch of it around every structure of the player that is under construction.
 pub(crate) fn append_build_grid_for_session(
     session: &PlaySession,
     scmap: &ScMap,
@@ -2961,8 +2962,59 @@ pub(crate) fn append_build_grid_for_session(
     indices: &mut Vec<u32>,
     zoom_boost: f32,
 ) {
-    if let (Some(_), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
+    let placing = match (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        (Some(_), Some(hover), None) => Some(hover),
+        _ => None,
+    };
+    if let Some(hover) = placing {
         append_build_grid(verts, indices, scmap, &session.world, session.human_army, hover, zoom_boost);
+    }
+    let sites = session.world.structure_site_boxes(session.human_army);
+    append_site_grids(verts, indices, scmap, &sites, placing, zoom_boost);
+}
+
+/// Sites that keep their grid at once; beyond this the nearest-to-first rule would cost more
+/// lines than it helps (a grid patch is about 200 short beams).
+const SITE_GRID_MAX: usize = 24;
+/// Metres of grid drawn around a site's footprint.
+const SITE_GRID_MARGIN: i64 = 3;
+
+/// Owner playtest: the build grid stays around every structure the player's builders are
+/// laying, until it is finished, so the next placement can still be lined up with it. The same
+/// 1 m lines as [`append_build_grid`], fainter, on a patch of the footprint plus
+/// [`SITE_GRID_MARGIN`] metres, with the footprint outlined. `skip_near` is the cursor cell while
+/// a structure is being placed: a site inside the cursor grid is already covered by it.
+pub(crate) fn append_site_grids(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    sites: &[crate::skirmish::RectBox],
+    skip_near: Option<[f32; 3]>,
+    zoom_boost: f32,
+) {
+    let w = (0.03 * zoom_boost.sqrt()).clamp(0.025, 0.09);
+    let col = [0.55, 0.85, 1.0, 0.14];
+    let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
+    for rect in sites.iter().take(SITE_GRID_MAX) {
+        let (x0, x1) = (rect.x0.div_euclid(SCALE) - SITE_GRID_MARGIN, -(-rect.x1).div_euclid(SCALE) + SITE_GRID_MARGIN);
+        let (z0, z1) = (rect.z0.div_euclid(SCALE) - SITE_GRID_MARGIN, -(-rect.z1).div_euclid(SCALE) + SITE_GRID_MARGIN);
+        let covered = skip_near.is_some_and(|h| {
+            let (cx, cz) = (h[0].round() as i64, h[2].round() as i64);
+            x0 >= cx - 14 && x1 <= cx + 14 && z0 >= cz - 14 && z1 <= cz + 14
+        });
+        if !covered {
+            for x in x0..=x1 {
+                for z in z0..z1 {
+                    append_beam(verts, indices, pt(x as f32, z as f32), pt(x as f32, (z + 1) as f32), w, col);
+                }
+            }
+            for z in z0..=z1 {
+                for x in x0..x1 {
+                    append_beam(verts, indices, pt(x as f32, z as f32), pt((x + 1) as f32, z as f32), w, col);
+                }
+            }
+        }
+        append_box_outline(verts, indices, scmap, *rect, 0.05, 0.12, [0.35, 1.0, 0.62, 0.55]);
     }
 }
 
