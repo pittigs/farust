@@ -112,6 +112,7 @@ mod interp;
 mod jobs;
 mod keymap;
 mod legacy;
+mod dedicated_supervisor;
 mod launcher;
 mod launcher_script;
 mod lobby;
@@ -3237,6 +3238,11 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
 /// The server's own seat (army 0) gets no commands; `N` clients take armies 1..=N over the
 /// `farust host` lockstep protocol, and the match runs until it ends or `--headless-ticks`.
 fn cmd_dedicated(args: &[String]) -> Result<(), String> {
+    if has_flag(args, "--supervise") {
+        let plan = dedicated_supervisor::parse(args)?;
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+        return dedicated_supervisor::run(&plan, &exe);
+    }
     const USAGE: &str = "usage: farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--headless-ticks N] [--rejoin-grace SECS] [--armies 1,2,3] [--factions uef,cybran] [GAME_DIR]";
     let bind = flag_str(args, "--bind").ok_or_else(|| USAGE.to_string())?;
     if !bind.contains(':') {
@@ -3281,7 +3287,10 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
 
 /// The game folder of `farust dedicated`: the first positional argument after the flags.
 fn dedicated_game_dir(args: &[String]) -> Option<PathBuf> {
-    const VALUE_FLAGS: [&str; 16] = [
+    const VALUE_FLAGS: [&str; 19] = [
+        "--max-matches",
+        "--matches",
+        "--log-dir",
         "--bind",
         "--map",
         "--players",

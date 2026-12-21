@@ -1,0 +1,197 @@
+//! Phase 6 exit tests of `docs/LAUNCHER-PLAN.md`: `farust dedicated --supervise` runs several
+//! matches at once, one child process each.
+//!
+//! * `four_concurrent_matches_end_with_the_reference_hash`: 4 matches on loopback at the same time
+//!   (a server seat plus one client each) all end with the hash of the same match played alone.
+//! * `killing_one_match_leaves_the_others_running`: one server child is killed mid-match; the other
+//!   three finish with the reference hash and the supervisor still cleans up.
+//!
+//! Both need a Forged Alliance install: set `FA_PATH`. Without one they are skipped with a message.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const FARUST: &str = env!("CARGO_BIN_EXE_farust");
+const TICKS: &str = "1200";
+/// The tests start many processes and probe ports: one at a time.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn game_dir() -> Option<PathBuf> {
+    let d = std::env::var_os("FA_PATH").map(PathBuf::from).filter(|d| d.join("gamedata/units.scd").is_file());
+    if d.is_none() {
+        eprintln!("skipping dedicated supervisor test: no FA install (set FA_PATH)");
+    }
+    d
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("farust-sup-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A base port with `n` free ports above it (best effort: bind and release each).
+fn free_ports(n: u16) -> u16 {
+    loop {
+        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        if base < 60000 && (0..n).all(|i| std::net::TcpListener::bind(("127.0.0.1", base + i)).is_ok()) {
+            return base;
+        }
+    }
+}
+
+fn hash_in(text: &str, marker: &str) -> Option<String> {
+    text.lines().filter(|l| l.contains(marker)).find_map(|l| Some(l.split("hash=").nth(1)?.split_whitespace().next()?.to_string()))
+}
+
+fn client(port: u16, game: &Path, out: &Path) -> Child {
+    Command::new(FARUST)
+        .args(["join", &format!("127.0.0.1:{port}"), "--headless-ticks", TICKS])
+        .arg(game)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(out).unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn client")
+}
+
+fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let t0 = Instant::now();
+    while !done() {
+        assert!(t0.elapsed() < limit, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_child(c: &mut Child, limit: Duration) -> std::process::ExitStatus {
+    let t0 = Instant::now();
+    loop {
+        if let Some(s) = c.try_wait().unwrap() {
+            return s;
+        }
+        if t0.elapsed() > limit {
+            let _ = c.kill();
+            panic!("a process did not finish in time");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The same match played alone: one server, one client. Returns the client's final hash.
+fn reference_hash(game: &Path, tag: &str) -> String {
+    let dir = scratch(&format!("ref-{tag}"));
+    let port = free_ports(1);
+    let mut server = Command::new(FARUST)
+        .args(["dedicated", "--bind", &format!("127.0.0.1:{port}"), "--players", "1", "--headless-ticks", TICKS])
+        .arg(game)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let out = dir.join("client.txt");
+    let mut c = client(port, game, &out);
+    assert!(wait_child(&mut c, Duration::from_secs(600)).success());
+    let _ = wait_child(&mut server, Duration::from_secs(60));
+    let text = std::fs::read_to_string(&out).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    hash_in(&text, "lockstep client complete").expect("reference hash")
+}
+
+struct Supervised {
+    sup: Child,
+    base: u16,
+    logs: PathBuf,
+    out: PathBuf,
+}
+
+fn start_supervisor(game: &Path, tag: &str) -> Supervised {
+    let dir = scratch(tag);
+    let base = free_ports(4);
+    let logs = dir.join("logs");
+    let out = dir.join("supervisor.txt");
+    let sup = Command::new(FARUST)
+        .args(["dedicated", "--supervise", "--bind", &format!("127.0.0.1:{base}")])
+        .args(["--max-matches", "4", "--matches", "4", "--players", "1", "--headless-ticks", TICKS])
+        .arg("--log-dir")
+        .arg(&logs)
+        .arg(game)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&out).unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Every child is listening once its log says it waits for a client.
+    wait_until("4 waiting matches", Duration::from_secs(120), || {
+        (1..=4).all(|n| {
+            std::fs::read_to_string(logs.join(format!("match-{n}.log"))).is_ok_and(|t| t.contains("waiting for"))
+        })
+    });
+    Supervised { sup, base, logs, out }
+}
+
+#[test]
+fn four_concurrent_matches_end_with_the_reference_hash() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(game) = game_dir() else { return };
+    let want = reference_hash(&game, "four");
+    let mut s = start_supervisor(&game, "four");
+    let mut clients: Vec<(Child, PathBuf)> = (0..4u16)
+        .map(|i| {
+            let o = s.logs.join(format!("client-{i}.txt"));
+            (client(s.base + i, &game, &o), o)
+        })
+        .collect();
+    for (c, o) in &mut clients {
+        assert!(wait_child(c, Duration::from_secs(900)).success());
+        let t = std::fs::read_to_string(&*o).unwrap();
+        assert_eq!(hash_in(&t, "lockstep client complete").as_deref(), Some(want.as_str()), "client hash");
+    }
+    assert!(wait_child(&mut s.sup, Duration::from_secs(120)).success());
+    let report = std::fs::read_to_string(&s.out).unwrap();
+    assert_eq!(report.matches(&format!("hash={want}")).count(), 4, "{report}");
+    assert!(report.contains("4 matches done"), "{report}");
+    std::fs::remove_dir_all(s.logs.parent().unwrap()).ok();
+}
+
+#[test]
+fn killing_one_match_leaves_the_others_running() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(game) = game_dir() else { return };
+    let want = reference_hash(&game, "kill");
+    let mut s = start_supervisor(&game, "kill");
+    let report = std::fs::read_to_string(&s.out).unwrap();
+    // The victim is match 1; its pid is in the supervisor's line.
+    let pid = report
+        .lines()
+        .find(|l| l.starts_with("match 1 waiting"))
+        .and_then(|l| l.split("pid ").nth(1))
+        .map(|p| p.trim_end_matches(')').to_string())
+        .expect("pid of match 1");
+    let mut clients: Vec<(Child, PathBuf)> = (0..4u16)
+        .map(|i| {
+            let o = s.logs.join(format!("client-{i}.txt"));
+            (client(s.base + i, &game, &o), o)
+        })
+        .collect();
+    // Once match 1 is running, kill its server.
+    wait_until("match 1 running", Duration::from_secs(120), || {
+        std::fs::read_to_string(s.logs.join("match-1.log")).is_ok_and(|t| t.contains("running "))
+    });
+    assert!(Command::new("kill").args(["-9", &pid]).status().unwrap().success());
+    let (victim, others) = clients.split_first_mut().unwrap();
+    let _ = wait_child(&mut victim.0, Duration::from_secs(300));
+    for (c, o) in others.iter_mut() {
+        assert!(wait_child(c, Duration::from_secs(900)).success(), "an unaffected match failed");
+        let t = std::fs::read_to_string(&*o).unwrap();
+        assert_eq!(hash_in(&t, "lockstep client complete").as_deref(), Some(want.as_str()));
+    }
+    assert!(wait_child(&mut s.sup, Duration::from_secs(120)).success());
+    let report = std::fs::read_to_string(&s.out).unwrap();
+    assert_eq!(report.matches(&format!("hash={want}")).count(), 3, "{report}");
+    assert!(report.contains("match 1 (port") && report.contains("4 matches done"), "{report}");
+    std::fs::remove_dir_all(s.logs.parent().unwrap()).ok();
+}
