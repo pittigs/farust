@@ -106,6 +106,11 @@ pub fn cmd_launcher_script(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let mut launcher = Launcher::new(exe.clone(), game_dir.clone(), work.clone());
 
+    match crate::launcher::apply_staged_update(&game_dir) {
+        Some(Ok(m)) => println!("launcher: update applied: {m}"),
+        Some(Err(e)) => println!("launcher: update refused: {e}"),
+        None => {}
+    }
     println!("lobby: ready");
     for (n, step) in steps.iter().enumerate() {
         let n = n + 1;

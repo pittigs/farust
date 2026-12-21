@@ -229,6 +229,7 @@ mod ui_kit;
 mod ui_parity;
 mod ui_snapshots;
 mod update_check;
+mod updater;
 mod upgrades;
 mod vault;
 mod vfx;

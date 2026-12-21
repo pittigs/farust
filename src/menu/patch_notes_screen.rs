@@ -28,6 +28,12 @@ pub(super) struct UpdatePage {
     /// Text shown instead of the bundled changelog (`farust ui-audit` uses a fixed fixture so
     /// its baseline does not move with every CHANGELOG entry).
     pub(super) changelog: Option<&'static str>,
+    /// Download + verify worker started by the player's UPDATE click.
+    install_rx: Option<mpsc::Receiver<Result<crate::updater::Staged, String>>>,
+    /// Version text of a verified, staged update (applied on the next start).
+    pub(super) staged: Option<String>,
+    /// The player chose LATER for this session.
+    pub(super) dismissed: bool,
 }
 
 impl UpdatePage {
@@ -40,6 +46,16 @@ impl UpdatePage {
 
     pub(super) fn busy(&self) -> bool {
         self.legacy_rx.is_some()
+    }
+
+    /// Download in progress.
+    pub(super) fn installing(&self) -> bool {
+        self.install_rx.is_some()
+    }
+
+    /// The notice asks for a decision (UPDATE / LATER buttons).
+    pub(super) fn offering(&self) -> bool {
+        self.newer().is_some() && !self.dismissed && !self.installing() && self.staged.is_none()
     }
 
     /// The newer release, if the check found one.
@@ -108,6 +124,33 @@ impl MenuState {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        if let Some(rx) = &self.update.install_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.update.install_rx = None;
+                    match r {
+                        Ok(st) => {
+                            let v = crate::updater::display_version(&st.tag);
+                            self.update.staged = Some(v.clone());
+                            self.set_status(
+                                crate::loc::tr("ui.update.staged", "Update {v} downloaded and verified. It is installed on the next start")
+                                    .replace("{v}", &v),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            self.set_status(
+                                crate::loc::tr("ui.update.failed", "Update not installed: {e}").replace("{e}", &e),
+                                true,
+                            );
+                        }
+                    }
+                    dirty = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.update.install_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(rx) = &self.update.legacy_rx {
             match rx.try_recv() {
                 Ok(r) => {
@@ -155,26 +198,91 @@ impl MenuState {
         );
     }
 
-    /// Main menu: the notice line (clickable when a newer release is known).
+    /// Buttons beside the notice line: UPDATE and LATER.
+    const NOTICE_BTN_W: f32 = 110.0;
+
+    /// Main menu: the notice line (clickable when a newer release is known; opens the notes).
     pub(super) fn update_notice_rect(&self, w: f32) -> Option<Rect> {
         self.update.newer()?;
         let bx = (w * 0.08).max(48.0);
-        Some(Rect::new(bx + 4.0, 160.0, (w - bx - 40.0).min(720.0), 24.0))
+        let room = if self.update.offering() { 2.0 * (Self::NOTICE_BTN_W + 8.0) } else { 0.0 };
+        Some(Rect::new(bx + 4.0, 160.0, (w - bx - 40.0 - room).min(560.0), 24.0))
+    }
+
+    /// UPDATE / LATER, only while the player still has to decide.
+    pub(super) fn update_notice_buttons(&self, w: f32) -> Vec<(Rect, Action)> {
+        let (Some(n), true) = (self.update_notice_rect(w), self.update.offering()) else { return Vec::new() };
+        let bw = Self::NOTICE_BTN_W;
+        vec![
+            (Rect::new(n.right() + 8.0, n.y - 1.0, bw, 26.0), Action::UpdateInstall),
+            (Rect::new(n.right() + 16.0 + bw, n.y - 1.0, bw, 26.0), Action::UpdateDismiss),
+        ]
+    }
+
+    /// The single notice line ("Update 1.0.1 available" / downloading / staged).
+    fn update_notice_text(&self, lang: &str) -> Option<String> {
+        let o = self.update.newer()?;
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(lang, k, fb);
+        let v = crate::updater::display_version(&o.latest.tag);
+        Some(if self.update.installing() {
+            tr("ui.update.downloading", "Downloading update {v}...").replace("{v}", &v)
+        } else if let Some(sv) = &self.update.staged {
+            tr("ui.update.ready", "Update {v} ready - installed on next start").replace("{v}", sv)
+        } else {
+            tr("ui.update.notice", "Update {v} available").replace("{v}", &v)
+        })
     }
 
     pub(super) fn draw_update_notice(&self, c: &mut Canvas) {
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
-        if let (Some(r), Some(o)) = (self.update_notice_rect(c.w), self.update.newer()) {
-            let txt = format!(
-                "{} {} — {}",
-                tr("ui.update_available", "NEW VERSION AVAILABLE:"),
-                o.latest.tag,
-                o.latest.link()
-            );
+        if let (Some(r), Some(txt)) = (self.update_notice_rect(c.w), self.update_notice_text(&lang)) {
             let t = c.fonts.fit(bold(crate::clean_tokens::PX_TITLE), &txt, r.w - 8.0);
             let col = if c.is_hover(r) { theme::TEXT } else { theme::GOLD };
             c.text_in(r, bold(crate::clean_tokens::PX_TITLE), &t, col, Align::Left);
+        }
+        for (r, act) in self.update_notice_buttons(c.w) {
+            let (k, fb) = match act {
+                Action::UpdateInstall => ("ui.update.install", "UPDATE"),
+                _ => ("ui.update.later", "LATER"),
+            };
+            let st = WState { hover: c.is_hover(r), primary: act == Action::UpdateInstall, ..Default::default() };
+            c.button(r, &tr(k, fb), st);
+        }
+    }
+
+    /// UPDATE: downloads and verifies the release's asset on a worker thread (never blocks).
+    fn start_update_install(&mut self) {
+        let Some(o) = self.update.newer().cloned() else { return };
+        if !self.update.offering() {
+            return;
+        }
+        let plan = match crate::updater::plan_here(&o.latest) {
+            Ok(p) => p,
+            Err(e) => {
+                self.set_status(crate::loc::tr("ui.update.failed", "Update not installed: {e}").replace("{e}", &e), true);
+                return;
+            }
+        };
+        let (tx, rx) = mpsc::channel();
+        // Unit tests stop before the download.
+        if !cfg!(test) {
+            let game_dir = self.game_dir.clone();
+            std::thread::Builder::new()
+                .name("update-download".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::updater::stage(&plan, &game_dir));
+                })
+                .ok();
+        }
+        self.update.install_rx = Some(rx);
+    }
+
+    pub(super) fn update_notice_click(&mut self, act: Action) {
+        match act {
+            Action::UpdateInstall => self.start_update_install(),
+            Action::UpdateDismiss => self.update.dismissed = true,
+            _ => {}
         }
     }
 
