@@ -3004,8 +3004,9 @@ pub(crate) fn append_site_grids(
     skip_near: Option<[f32; 3]>,
     zoom_boost: f32,
 ) {
-    let w = (0.03 * zoom_boost.sqrt()).clamp(0.025, 0.09);
-    let col = [0.55, 0.85, 1.0, 0.14];
+    // Thinner and fainter than the cursor grid: many sites at once must not shout.
+    let w = (0.018 * zoom_boost.sqrt()).clamp(0.015, 0.05);
+    let col = [0.55, 0.85, 1.0, 0.07];
     let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
     for rect in sites.iter().take(SITE_GRID_MAX) {
         // Lines start at the footprint's own edges, so the building always covers whole
@@ -3035,7 +3036,7 @@ pub(crate) fn append_site_grids(
                 }
             }
         }
-        append_box_outline(verts, indices, scmap, *rect, 0.05, 0.12, [0.35, 1.0, 0.62, 0.55]);
+        append_box_outline(verts, indices, scmap, *rect, 0.04, 0.12, [0.35, 1.0, 0.62, 0.38]);
     }
 }
 
