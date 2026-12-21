@@ -201,6 +201,8 @@ pub struct ServerOptions {
     pub slot_key: Option<String>,
     /// Lobbies one address may create per minute (default 10).
     pub lobbies_per_ip_per_min: Option<usize>,
+    /// Launcher plan phase 4b: which key flows are served (`--auth legacy|both|require`).
+    pub auth: crate::rendezvous::AuthMode,
 }
 
 /// Live counters of a rendezvous (numbers only).

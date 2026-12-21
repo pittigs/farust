@@ -36,7 +36,10 @@ pub const DEFAULT_SERVER_ADDRS: &[&str] = &[PUBLIC_DEFAULT_ADDR, DEFAULT_ADDR];
 /// (the frame byte and the `WireHello` negotiation). It is not the game
 /// rules or lockstep protocol version and changes only when rendezvous
 /// messages change incompatibly.
-pub const SERVER_WIRE_VERSION: u16 = 1;
+pub const SERVER_WIRE_VERSION: u16 = 2;
+/// The wire version before the authenticated key handshake (launcher plan phase 4b): a server
+/// or client of this version sends the player key in the clear.
+pub const LEGACY_WIRE_VERSION: u16 = 1;
 
 /// Phase 276: one game build's rules + lockstep protocol version, as
 /// carried by lobbies, listings, the ranked queue and reports. The server
@@ -77,6 +80,9 @@ pub struct ServerCompat {
     pub server_version: Option<GameVersion>,
     /// The server can judge ranked results and replays of my version.
     pub known_for_my_version: bool,
+    /// Launcher plan phase 4b: the server speaks wire 2, so the player key is never sent to
+    /// it. `false` = an older server (or `--auth legacy`): sign-in sends the key unprotected.
+    pub secure_signin: bool,
     pub note: String,
 }
 
@@ -98,9 +104,14 @@ impl ServerCompat {
                 sv.rules, sv.protocol
             );
         }
+        let signin = if self.secure_signin {
+            "secure sign-in"
+        } else {
+            "this server does not support secure sign-in; your player key would be sent unprotected"
+        };
         if self.known_for_my_version {
             format!(
-                "server reachable; wire v{SERVER_WIRE_VERSION} ok; ranked and replays available for your version (server build rules v{} / protocol v{})",
+                "server reachable; wire v{SERVER_WIRE_VERSION} ok; ranked and replays available for your version (server build rules v{} / protocol v{}); {signin}",
                 sv.rules, sv.protocol
             )
         } else {
@@ -239,6 +250,11 @@ pub use relay_node::{
     DEFAULT_RELAY_CAPACITY, DEFAULT_RELAY_PORT, RelayNode, RelayNodeConfig, load_secret, relay_metrics_text,
 };
 
+/// Launcher plan phase 4b: authenticated key handshake (docs/AUTH-HANDSHAKE.md).
+#[path = "rendezvous_auth.rs"]
+mod auth;
+pub use auth::{AuthMode, legacy_from_full, register_install_key};
+
 /// Phase 113 operations: server info, metrics / health endpoint, operator options.
 #[path = "rendezvous_ops.rs"]
 mod ops;
@@ -284,6 +300,11 @@ pub fn generate_code() -> String {
         v >>= 5;
     }
     out
+}
+
+/// A fresh 128-bit install key from the OS generator (launcher plan phase 4b).
+pub fn generate_install_key() -> [u8; 16] {
+    relay_node::random_bytes::<16>()
 }
 
 pub fn generate_token() -> u64 {
@@ -474,6 +495,8 @@ enum RvMsg {
     /// Phase 113: server info for the community-server list (ids `105..=106`).
     Ops(ops::OpsMsg),
     Slots(slots::SlMsg),
+    /// Launcher plan phase 4b: authenticated key handshake (ids `129..=134`).
+    Auth(auth::AuMsg),
     /// Phase 276: wire negotiation (ids 107/108).
     WireHello {
         wire: u16,
@@ -720,6 +743,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Relay(m) => relay_node::encode(&mut out, m),
         RvMsg::Ops(m) => ops::encode(&mut out, m),
         RvMsg::Slots(m) => slots::encode(&mut out, m),
+        RvMsg::Auth(m) => auth::encode(&mut out, m),
         RvMsg::WireHello { wire, version } => {
             out.push(MSG_WIRE_HELLO);
             write_u16(&mut out, *wire);
@@ -912,6 +936,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         }
         id @ ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO => RvMsg::Ops(ops::decode(id, data, &mut pos)?),
         id @ slots::MSG_SLOT_HELLO..=slots::MSG_SLOT_ASSIGNED => RvMsg::Slots(slots::decode(id, data, &mut pos)?),
+        id @ auth::MSG_AUTH_HELLO..=auth::MSG_AUTH_OK => RvMsg::Auth(auth::decode(id, data, &mut pos)?),
         MSG_WIRE_HELLO => {
             RvMsg::WireHello { wire: read_u16(data, &mut pos)?, version: read_game_version(data, &mut pos)? }
         }
@@ -1324,6 +1349,8 @@ struct ServerState {
     slots: slots::Slots,
     /// Phase 274: resource limits and live connection accounting.
     limits: ops::ServerLimits,
+    /// Launcher plan phase 4b: which key flows this server serves.
+    auth_mode: auth::AuthMode,
     conn_per_ip: Mutex<HashMap<IpAddr, u64>>,
 }
 
@@ -1368,6 +1395,7 @@ impl ServerState {
             ops: ops::Ops::default(),
             slots: slots::Slots::default(),
             limits: ops::ServerLimits::default(),
+            auth_mode: auth::AuthMode::default(),
             conn_per_ip: Mutex::new(HashMap::new()),
         }
     }
@@ -1504,6 +1532,7 @@ impl RendezvousServer {
         udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
         let mut state_inner = ServerState::new(replay_cfg, mm_cfg, mod_cfg);
         state_inner.limits = opts.limits;
+        state_inner.auth_mode = opts.auth;
         let state = Arc::new(state_inner);
         state.broadcasts.set_limits(
             (opts.limits.broadcast_global_mb.max(1) * 1024 * 1024) as usize,
@@ -1681,6 +1710,7 @@ fn class_action(m: &RvMsg) -> Option<moderation::Action> {
         RvMsg::Lookup { .. } | RvMsg::LookupV2 { .. } => A::Lookup,
         RvMsg::RegisterV2 { .. } => return None,
         RvMsg::WireHello { .. } | RvMsg::WireWelcome { .. } => A::ServerInfo,
+        RvMsg::Auth(auth::AuMsg::Hello { .. }) => A::AuthAttempt,
         RvMsg::Ops(ops::OpsMsg::InfoQuery) => A::ServerInfo,
         RvMsg::ClientRelay { .. } | RvMsg::HostTunnel { .. } => A::RelayRequest,
         RvMsg::Relay(relay_node::RlMsg::ClientRelayV2 { .. } | relay_node::RlMsg::HostTunnelV2 { .. }) => {
@@ -1744,6 +1774,32 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         Err(ReadFrameErr::Other(_)) => return,
     };
 
+    // Phase 4b: a secure sign-in wraps the real request. The hello is rate-limited here; the
+    // proof is checked by the exchange, and the held request then takes the normal path below
+    // (its own limits included) with the name marked as authenticated on this thread.
+    let mut _proven = None;
+    let first = if let RvMsg::Auth(auth::AuMsg::Hello { name, wire }) = first {
+        if let Err(e) = state.moderation.limit(moderation::Action::AuthAttempt, &format!("ip:{}", peer.ip())) {
+            state.ops.rate_limited.fetch_add(1, Ordering::Relaxed);
+            let _ = send_msg(&mut stream, &RvMsg::Error(e));
+            return;
+        }
+        match auth::serve_exchange(&mut stream, peer, &state, name, wire) {
+            Some(a) => {
+                _proven = Some(auth::ProvenScope::enter(&a.name));
+                a.request
+            }
+            None => return,
+        }
+    } else {
+        // `--auth require`: a request that would carry its key in the clear is refused in words.
+        if state.auth_mode == auth::AuthMode::Require && auth::keyed(&first).is_some() {
+            let _ = send_msg(&mut stream, &RvMsg::Error(auth::REQUIRE_TEXT.into()));
+            return;
+        }
+        first
+    };
+
     // Phase 274: every message class is rate-limited per address before any
     // expensive parse, disk work or lock is touched (named limits still apply
     // inside their handlers).
@@ -1790,13 +1846,16 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
     };
     match first {
         RvMsg::WireHello { wire, version } => {
-            let reply = if wire != SERVER_WIRE_VERSION {
+            // Phase 4b: wire 1 and 2 clients are both served (the difference is only how a key
+            // is sent); a server in `--auth legacy` mode advertises wire 1.
+            let ours = state.auth_mode.wire();
+            let reply = if !(LEGACY_WIRE_VERSION..=SERVER_WIRE_VERSION).contains(&wire) {
                 RvMsg::Error(format!(
-                    "server wire version mismatch: server v{SERVER_WIRE_VERSION}, client v{wire} — update the older side (the game version does not matter here)"
+                    "server wire version mismatch: server v{ours}, client v{wire} — update the older side (the game version does not matter here)"
                 ))
             } else {
                 RvMsg::WireWelcome {
-                    wire: SERVER_WIRE_VERSION,
+                    wire: wire.min(ours),
                     server_version: GameVersion::LOCAL,
                     known: version.known_by_server(),
                 }
@@ -2151,13 +2210,26 @@ pub fn query_server_compat(addr: &str, mine: GameVersion, timeout: Duration) -> 
     let _ = s.set_read_timeout(Some(timeout));
     let _ = s.set_write_timeout(Some(timeout));
     send_msg(&mut s, &RvMsg::WireHello { wire: SERVER_WIRE_VERSION, version: mine })?;
-    match recv_msg(&mut s) {
+    let mut reply = recv_msg(&mut s);
+    // Phase 4b: a wire-1 server refuses a wire-2 hello ("server v1, client v2"); it is still a
+    // usable server, just without secure sign-in, so ask again in its own wire.
+    if let Ok(RvMsg::Error(e)) = &reply
+        && e.contains(&format!("server v{LEGACY_WIRE_VERSION}, client v{SERVER_WIRE_VERSION}"))
+    {
+        let (mut s2, _) = connect_with_timeout(addr, timeout)?;
+        let _ = s2.set_read_timeout(Some(timeout));
+        let _ = s2.set_write_timeout(Some(timeout));
+        send_msg(&mut s2, &RvMsg::WireHello { wire: LEGACY_WIRE_VERSION, version: mine })?;
+        reply = recv_msg(&mut s2);
+    }
+    match reply {
         Ok(RvMsg::WireWelcome { wire, server_version, known }) => Ok(ServerCompat {
             reachable: true,
-            wire_ok: wire == SERVER_WIRE_VERSION,
+            wire_ok: (LEGACY_WIRE_VERSION..=SERVER_WIRE_VERSION).contains(&wire),
             legacy_server: false,
             server_version: Some(server_version),
             known_for_my_version: known,
+            secure_signin: wire >= SERVER_WIRE_VERSION,
             note: String::new(),
         }),
         Ok(RvMsg::Error(e)) if e.contains("unknown rendezvous message") || e.contains("unexpected initial") => {
@@ -2167,6 +2239,7 @@ pub fn query_server_compat(addr: &str, mine: GameVersion, timeout: Duration) -> 
                 legacy_server: true,
                 server_version: None,
                 known_for_my_version: mine.known_by_server(),
+                secure_signin: false,
                 note: "pre-276 server: serves only its own build".into(),
             })
         }
@@ -2176,6 +2249,7 @@ pub fn query_server_compat(addr: &str, mine: GameVersion, timeout: Duration) -> 
             legacy_server: false,
             server_version: None,
             known_for_my_version: false,
+            secure_signin: false,
             note: e,
         }),
         Ok(other) => Err(format!("unexpected wire negotiation reply {other:?}")),
@@ -2830,6 +2904,7 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(relay_node::fuzz_samples().into_iter().map(RvMsg::Relay));
     v.extend(ops::fuzz_samples().into_iter().map(RvMsg::Ops));
     v.extend(slots::fuzz_samples().into_iter().map(RvMsg::Slots));
+    v.extend(auth::fuzz_samples().into_iter().map(RvMsg::Auth));
     v
 }
 
@@ -2984,6 +3059,8 @@ mod tests {
         want.extend(ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO);
         // Launcher phase 6b: dedicated server slots (123–128).
         want.extend(slots::MSG_SLOT_HELLO..=slots::MSG_SLOT_ASSIGNED);
+        // Launcher phase 4b: authenticated key handshake (129–134).
+        want.extend(auth::MSG_AUTH_HELLO..=auth::MSG_AUTH_OK);
         // Phase 276: wire negotiation, versioned rooms / lobbies / queue (107–115).
         want.extend(MSG_WIRE_HELLO..=lobby_list::MSG_LOBBY_LIST_V2);
         // SEB-40: ranked transport wish (V4 queue join + v2 matched, 116–117).
