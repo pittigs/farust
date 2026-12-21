@@ -293,6 +293,11 @@ impl MenuState {
             Action::PatchNotesScroll(_)
             | Action::AnalysisScroll(_)
             | Action::FrBrowser(DirBrowserAction::Scroll(_)) => plain(SCROLL),
+            Action::UpdateInstall => plain((
+                "tt.update_install",
+                "Download the new version and install it on the next start (checked against the release's SHA-256)",
+            )),
+            Action::UpdateDismiss => plain(("tt.update_later", "Hide this notice until the next start")),
             Action::OpenReleasePage => plain(("tt.release_page", "Open the release page in your browser")),
             Action::Nemesis(a) => {
                 use nemesis_screen::NemAct as N;

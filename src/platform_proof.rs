@@ -723,6 +723,7 @@ fn make_synthetic_handshake(
         options: Default::default(),
         game_mode: None,
         sim_data: Vec::new(),
+        seatless: false,
     }
     .with_factions(catalog)
 }

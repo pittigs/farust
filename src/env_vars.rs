@@ -324,6 +324,12 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_ADMIN_TOKEN", Class::Server, "server: the admin token itself (prefer the _FILE form)"),
     env("FARUST_RELAY_KEY_FILE", Class::Server, "server / relay node: file holding the shared relay key"),
     env("FARUST_RELAY_KEY", Class::Server, "server / relay node: the shared relay key itself (prefer the _FILE form)"),
+    env(
+        "FARUST_SLOT_KEY_FILE",
+        Class::Server,
+        "rendezvous / dedicated server: file holding the key for server-match slots",
+    ),
+    env("FARUST_SLOT_KEY", Class::Server, "rendezvous / dedicated server: the slot key itself (prefer the _FILE form)"),
     // --- build ---------------------------------------------------------------------------
     env("FARUST_BUILD_ID", Class::Build, "compile-time build identity (CI sets the tag / commit)"),
 ];

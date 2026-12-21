@@ -242,15 +242,23 @@ pub use relay_node::{
 /// Phase 113 operations: server info, metrics / health endpoint, operator options.
 #[path = "rendezvous_ops.rs"]
 mod ops;
+
+/// Launcher plan phase 6b: slots of dedicated servers, handed out to clients (child module).
+#[path = "rendezvous_slots.rs"]
+mod slots;
 pub use ops::{
     DEFAULT_SERVER_NAME, MetricsServer, ServerInfo, ServerLimits, ServerOptions, http_get, query_server_info,
     sanitize_text,
 };
+#[cfg(test)]
+pub(crate) use slots::test_server_with_slot_key;
+#[allow(unused_imports)]
+pub use slots::{
+    HEARTBEAT as SLOT_HEARTBEAT, SlotAssignment, SlotBoard, SlotInfo, SlotRefusal, register_slots, request_server_slot,
+};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-
-static RNG_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn mix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -259,17 +267,9 @@ fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn next_entropy() -> u64 {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    let seq = RNG_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id() as u64;
-    mix64(nanos ^ seq.wrapping_mul(0x517C_C1B7_2722_0A95) ^ (pid << 17))
-}
-
 /// Generates a random invite code formatted as `XXXX-XXXX`.
 /// Phase 274 (finding 7): codes and tokens come from the OS random source
-/// (the relay secrets' `random_bytes`, which falls back to the time-based
-/// mixer only where no OS source exists), not from the clock alone.
+/// (the relay secrets' `random_bytes`: the OS generator, never a clock), not from the clock.
 pub fn generate_code() -> String {
     let mut v = relay_node::random_u64();
     let mut out = String::with_capacity(9);
@@ -473,6 +473,7 @@ enum RvMsg {
     Relay(relay_node::RlMsg),
     /// Phase 113: server info for the community-server list (ids `105..=106`).
     Ops(ops::OpsMsg),
+    Slots(slots::SlMsg),
     /// Phase 276: wire negotiation (ids 107/108).
     WireHello {
         wire: u16,
@@ -718,6 +719,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Moderation(m) => moderation::encode(&mut out, m),
         RvMsg::Relay(m) => relay_node::encode(&mut out, m),
         RvMsg::Ops(m) => ops::encode(&mut out, m),
+        RvMsg::Slots(m) => slots::encode(&mut out, m),
         RvMsg::WireHello { wire, version } => {
             out.push(MSG_WIRE_HELLO);
             write_u16(&mut out, *wire);
@@ -909,6 +911,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             RvMsg::Relay(relay_node::decode(id, data, &mut pos)?)
         }
         id @ ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO => RvMsg::Ops(ops::decode(id, data, &mut pos)?),
+        id @ slots::MSG_SLOT_HELLO..=slots::MSG_SLOT_ASSIGNED => RvMsg::Slots(slots::decode(id, data, &mut pos)?),
         MSG_WIRE_HELLO => {
             RvMsg::WireHello { wire: read_u16(data, &mut pos)?, version: read_game_version(data, &mut pos)? }
         }
@@ -1317,6 +1320,8 @@ struct ServerState {
     relays: relay_node::RelayPool,
     /// Phase 113: counters for the metrics endpoint and server info.
     ops: ops::Ops,
+    /// Launcher plan phase 6b: slots of dedicated servers.
+    slots: slots::Slots,
     /// Phase 274: resource limits and live connection accounting.
     limits: ops::ServerLimits,
     conn_per_ip: Mutex<HashMap<IpAddr, u64>>,
@@ -1361,6 +1366,7 @@ impl ServerState {
             mods: Mutex::new(mods_index::ModStore::new(mod_cfg)),
             relays: relay_node::RelayPool::default(),
             ops: ops::Ops::default(),
+            slots: slots::Slots::default(),
             limits: ops::ServerLimits::default(),
             conn_per_ip: Mutex::new(HashMap::new()),
         }
@@ -1512,6 +1518,7 @@ impl RendezvousServer {
             state.moderation.set_lobby_limit(n);
         }
         state.relays.set_key(opts.relay_key);
+        state.slots.set_key(opts.slot_key);
         // Phase 110: the operator's admin token exists from the first start.
         if let Err(e) = state.moderation.admin_token() {
             eprintln!("moderation: {e} (admin commands unavailable)");
@@ -1941,6 +1948,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             relay_node::serve_node(stream, peer, &state, version, public_addr, capacity)
         }
         RvMsg::Ops(m) => ops::serve(stream, &state, m),
+        RvMsg::Slots(m) => slots::serve(stream, &state, m),
         RvMsg::ClientPunch { code, punch_token, client_udp_addrs } => {
             let Some(norm) = normalize_code(&code) else {
                 let _ = send_msg(&mut stream, &RvMsg::Error(format!("invalid invite code '{code}'")));
@@ -2821,6 +2829,7 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(moderation::fuzz_samples().into_iter().map(RvMsg::Moderation));
     v.extend(relay_node::fuzz_samples().into_iter().map(RvMsg::Relay));
     v.extend(ops::fuzz_samples().into_iter().map(RvMsg::Ops));
+    v.extend(slots::fuzz_samples().into_iter().map(RvMsg::Slots));
     v
 }
 
@@ -2973,6 +2982,8 @@ mod tests {
         // Phase 113: relay nodes / v2 relay requests (95–104) and server info (105–106).
         want.extend(relay_node::MSG_RELAY_HELLO..=relay_node::MSG_HOST_TUNNEL_V2);
         want.extend(ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO);
+        // Launcher phase 6b: dedicated server slots (123–128).
+        want.extend(slots::MSG_SLOT_HELLO..=slots::MSG_SLOT_ASSIGNED);
         // Phase 276: wire negotiation, versioned rooms / lobbies / queue (107–115).
         want.extend(MSG_WIRE_HELLO..=lobby_list::MSG_LOBBY_LIST_V2);
         // SEB-40: ranked transport wish (V4 queue join + v2 matched, 116–117).

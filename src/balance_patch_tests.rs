@@ -295,6 +295,25 @@ fn expectations_allow_game_count_noise_but_not_a_real_move_the_wrong_way() {
     assert!(!expect_gate(&Expect { vs: "aeon".into(), ..up }, &[row(t(1, 1), t(1, 1))]).passed);
 }
 
+/// The pairing gate holds a pairing to the declared bar or two standard errors, whichever is
+/// larger: one game of 24 over the bar is noise, a move no game count explains is not.
+#[test]
+fn worsen_gate_allows_game_count_noise_but_not_a_real_move_away_from_even() {
+    let t = |wins: u32, losses: u32| PairTally { wins, losses, draws: 0, ticks: 0 };
+    let row =
+        |b: PairTally, a: PairTally| PairingRow { faction: "uef".into(), vs: "cybran".into(), before: b, after: a };
+    // The sample on rules 51: 10 → 6 wins of 24 is +16.7 points against 15, inside 2 SE.
+    let g = worsen_gate(&[row(t(10, 14), t(6, 18))], 15.0);
+    assert!(g.passed && g.detail.contains("2 standard errors"), "{}", g.detail);
+    // 12 → 2 of 24 is far beyond it.
+    let g = worsen_gate(&[row(t(12, 12), t(2, 22))], 15.0);
+    assert!(!g.passed && g.detail.contains("fails beyond"), "{}", g.detail);
+    // With enough games the declared bar bites: 400 → 300 of 800 is +12.5 against 5 (2 SE ≈ 5).
+    assert!(!worsen_gate(&[row(t(400, 400), t(300, 500))], 5.0).passed);
+    // Moving toward 50 % always passes.
+    assert!(worsen_gate(&[row(t(2, 22), t(12, 12))], 0.0).passed);
+}
+
 /// Phase 228: the tuned-AI gate fails a drop only when it is beyond both the declared bar
 /// and two standard errors of the difference.
 #[test]

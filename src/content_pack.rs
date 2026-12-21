@@ -237,7 +237,7 @@ pub fn parse_toml(text: &str) -> Result<Vec<TomlTable>, String> {
     Ok(tables)
 }
 
-fn toml_quote(s: &str) -> String {
+pub(crate) fn toml_quote(s: &str) -> String {
     let mut o = String::from("\"");
     for ch in s.chars() {
         match ch {

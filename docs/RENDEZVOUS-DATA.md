@@ -20,7 +20,7 @@ All files live in the ratings directory (`--ratings-dir`, default
 
 | File | Tag | Fields | Why | Kept until |
 | --- | --- | --- | --- | --- |
-| `ratings.farust-ratings` | `k` | `name`, `key_hash` | binds a name to a hash of the player's install key (Phase 83) | admin `clear-name` |
+| `ratings.farust-ratings` | `k` | `name`, `key_hash` | binds a name to a salted PBKDF2-HMAC-SHA256 hash of the player's install key (`v2$SALT$HASH`; Phase 83, launcher plan phase 4). Old stores hold `mix64(key)`, which can be inverted; such an entry is replaced by a v2 one the first time its owner connects | admin `clear-name` |
 | `ratings.farust-ratings` | `r` | `mode`, `name`, `mu`, `sigma`, `games`, `wins`, `losses`, `draws` | the public ladder | admin `clear-name` |
 | `matches.log` | `void` | `time`, `match`, `mode`, `map`, `seed`, `status`, `reason`, `players` | audit of voided ranked matches (`players` = `name:army:team`) | kept (operator log) |
 | `matches.log` | `rated` | `time`, `match`, `mode`, `map`, `seed`, `status`, `outcome`, `tick`, `hash`, `players` | audit of rated matches (`players` = `name:before->after`) | kept (operator log) |
@@ -100,8 +100,8 @@ the ranked ladder. No timestamps beyond the check-in window, no chat, no IP addr
 
 ## Ranked ladder (Phase 83)
 
-`ratings.farust-ratings` (`FARRT1`): `k NAME KEYHASH` (name binding: a hash of the
-per-install key), `r MODE NAME MU SIGMA GAMES WINS LOSSES DRAWS` per mode. Public (anyone can
+`ratings.farust-ratings` (`FARRT1`): `k NAME KEYHASH` (name binding: a salted PBKDF2-HMAC-SHA256 hash of the
+per-install key, `v2$SALT$HASH`; a pre-v2 line holds an invertible 64-bit hash until its owner next connects), `r MODE NAME MU SIGMA GAMES WINS LOSSES DRAWS` per mode. Public (anyone can
 query the ladder). `matches.log`: one line per resolved match: time, match id, mode, map,
 seed, rated / void (+ reason), outcome, final tick, final state hash, players as
 `name:army:team`.

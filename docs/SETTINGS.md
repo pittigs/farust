@@ -143,6 +143,8 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_ADMIN_TOKEN` | server: the admin token itself (prefer the `_FILE` form) |
 | `FARUST_RELAY_KEY_FILE` | server / relay node: file holding the shared relay key |
 | `FARUST_RELAY_KEY` | server / relay node: the shared relay key itself (prefer the `_FILE` form) |
+| `FARUST_SLOT_KEY_FILE` | rendezvous / dedicated server: file holding the key for server-match slots |
+| `FARUST_SLOT_KEY` | rendezvous / dedicated server: the slot key itself (prefer the `_FILE` form) |
 
 ### Build time
 
