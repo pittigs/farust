@@ -10,8 +10,8 @@
 //! deletes the marker. A process killed in between leaves the marker and no result; the launcher
 //! reads that as `killed`.
 //!
-//! Not in this phase: a window (`--play`), replay recording and player quit. The headless path
-//! has no way for a player to quit, so `quit` is not produced yet.
+//! A spec with `window = true` runs the match with its window (`--play`); closing the window ends
+//! the match with status `quit` and no hash. Replay recording is not in the runner yet.
 
 use std::path::{Path, PathBuf};
 
@@ -76,8 +76,21 @@ pub fn run_spec(spec: &MatchSpec, game_dir: &Path) -> Result<MatchResult, String
     let end = match spec.role {
         Role::Host => crate::run_host(&host_args(spec, game_dir, &teams))?,
         Role::Join => crate::run_join(&join_args(spec, game_dir), None)?,
-    }
-    .ok_or("internal error: the match ended without a headless result")?;
+    };
+    let Some(end) = end else {
+        if spec.window {
+            // The window ran and was closed: there is no headless end state to report.
+            return Ok(MatchResult {
+                protocol: crate::net::PROTOCOL_VERSION,
+                status: Status::Quit,
+                final_hash: None,
+                ticks: 0,
+                outcomes: outcomes_all(spec.armies.len(), Outcome::Unfinished),
+                exit_reason: "the match window was closed".into(),
+            });
+        }
+        return Err("internal error: the match ended without a headless result".into());
+    };
 
     let mut result = result_from_end(spec, &end, &teams);
     // A joiner plays whatever the host's handshake says; if that is not the spec, say so.
@@ -143,6 +156,9 @@ pub fn host_args(spec: &MatchSpec, game_dir: &Path, teams: &[u32]) -> Vec<String
     }
     a.push(spec.map.clone());
     a.push(game_dir.to_string_lossy().into_owned());
+    if spec.window {
+        a.push("--play".into());
+    }
     let spots: Vec<String> = spec.armies.iter().map(|x| x.spot.to_string()).collect();
     let factions: Vec<String> = spec.armies.iter().map(|x| x.faction.clone()).collect();
     let team_list: Vec<String> = teams.iter().map(u32::to_string).collect();
@@ -176,6 +192,9 @@ pub fn join_args(spec: &MatchSpec, game_dir: &Path) -> Vec<String> {
         Endpoint::None => {}
     }
     a.push(game_dir.to_string_lossy().into_owned());
+    if spec.window {
+        a.push("--play".into());
+    }
     a
 }
 
@@ -319,6 +338,7 @@ mod tests {
                 PlayerSpec { name: "B".into(), army: 1, team: 1 },
             ],
             replay: None,
+            window: false,
         }
     }
 

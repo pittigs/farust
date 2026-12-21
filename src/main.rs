@@ -112,6 +112,8 @@ mod interp;
 mod jobs;
 mod keymap;
 mod legacy;
+mod launcher;
+mod launcher_script;
 mod lobby;
 mod lobby_ii;
 mod loc;
@@ -382,6 +384,7 @@ pub const USAGE: &[&str] = &[
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
     "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust launcher-script --script FILE [GAME_DIR]   (Phase 3 launcher plan: the launcher loop driven by a script, for tests)",
     "  farust match --spec FILE --result FILE [GAME_DIR]   (Phase 2 launcher plan: one headless match from a match spec; writes the result file; docs/LAUNCHER-PLAN.md)",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
@@ -734,6 +737,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "replay" => cmd_replay(args),
         "host" => cmd_host(args),
         "match" => match_runner::cmd_match(args),
+        "launcher-script" => launcher_script::cmd_launcher_script(args),
         "join" => cmd_join(args, connect_lobby),
         "watch" => cmd_watch(args),
         "broadcasts" => cmd_broadcasts(args),
@@ -3003,6 +3007,15 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     // Phase 110: operator commands against a running server.
     if args.get(2).map(String::as_str) == Some("admin") {
         return moderation::cmd_admin(args);
+    }
+    match selfhost::rendezvous_cli(args)? {
+        selfhost::RendezvousCli::Help => {
+            for l in USAGE.iter().filter(|l| l.contains("farust rendezvous")) {
+                println!("{}", l.trim_start());
+            }
+            return Ok(());
+        }
+        selfhost::RendezvousCli::Run => {}
     }
     let bind_addr = args.get(2).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("0.0.0.0:15050");
     let mut cfg = rendezvous::ReplayStoreConfig::default();

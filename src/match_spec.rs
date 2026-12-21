@@ -20,6 +20,7 @@
 //! victory = "annihilation"           # optional (`--victory`)
 //! unit_cap = 0                       # optional (`--unit-cap`)
 //! replay = "/path/match.frrep"       # optional; the match runner refuses it until replays are recorded
+//! window = false                     # optional: true opens the match window (`--play`); result is `quit`
 //!
 //! [endpoint]
 //! kind = "address"                   # none | address | code
@@ -68,7 +69,7 @@ pub const MAX_PLAYERS: usize = 8;
 pub const MAX_ARMIES: usize = 8;
 
 const SPEC_TOP_KEYS: &[&str] =
-    &["format", "protocol", "role", "map", "seed", "ticks", "mods", "mode", "victory", "unit_cap", "replay"];
+    &["format", "protocol", "role", "map", "seed", "ticks", "mods", "mode", "victory", "unit_cap", "replay", "window"];
 const ENDPOINT_KEYS: &[&str] = &["kind", "address", "code", "rendezvous"];
 const ARMY_KEYS: &[&str] = &["spot", "faction"];
 const PLAYER_KEYS: &[&str] = &["name", "army", "team"];
@@ -189,6 +190,9 @@ pub struct MatchSpec {
     pub players: Vec<PlayerSpec>,
     /// Where the replay goes, if one is wanted.
     pub replay: Option<String>,
+    /// Open the match window (`--play`). The runner then has no tick limit and no final hash:
+    /// the player ends the match and the result says `quit`.
+    pub window: bool,
 }
 
 impl MatchSpec {
@@ -231,6 +235,11 @@ impl MatchSpec {
             None => None,
         };
         let replay = opt_str(top, "replay", "match spec")?;
+        let window = match top.get("window") {
+            None => false,
+            Some(TomlValue::Bool(b)) => *b,
+            Some(_) => return Err("match spec: 'window' must be true or false".into()),
+        };
 
         let endpoint = parse_endpoint(endpoint)?;
 
@@ -269,6 +278,7 @@ impl MatchSpec {
             armies: army_specs,
             players: player_specs,
             replay,
+            window,
         };
         spec.validate()?;
         Ok(spec)
@@ -378,6 +388,9 @@ impl MatchSpec {
         }
         if let Some(r) = &self.replay {
             o.push_str(&format!("replay = {}\n", toml_quote(r)));
+        }
+        if self.window {
+            o.push_str("window = true\n");
         }
         o.push('\n');
         match &self.endpoint {
@@ -538,12 +551,10 @@ pub enum Status {
     Finished,
     /// Written by the launcher when the runner is gone and left no result (a started marker
     /// without a result file). The runner itself never writes this.
-    #[allow(dead_code)] // the launcher writes it (phase 3)
     Killed,
     /// The match could not run or stopped with an error; `exit_reason` says why.
     Error,
-    /// The player left the match before it ended. No headless path can produce it yet.
-    #[allow(dead_code)] // produced once the runner has a window (phase 3)
+    /// The player closed the match window before the match ended (spec `window = true`).
     Quit,
 }
 
@@ -743,6 +754,7 @@ mod tests {
                 PlayerSpec { name: "Bob\\Ross".into(), army: 1, team: 1 },
             ],
             replay: None,
+            window: true,
         }
     }
 
