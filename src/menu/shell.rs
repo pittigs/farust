@@ -745,6 +745,7 @@ impl MenuState {
         if let Some(r) = self.update_notice_rect(w) {
             out.push((r, Action::Go(ScreenId::PatchNotes)));
         }
+        out.extend(self.update_notice_buttons(w));
         out
     }
 

@@ -70,7 +70,8 @@ maps = "SCMP_012,SCMP_013,SCMP_016,SCMP_019,SCMP_023"
 seeds = "1-4"              # 5 maps x 4 seeds x 2 sides = 40 games per pairing
 ai_seeds = "1-2"           # tuned hard vs hard52 check
 max_ticks = 36000
-max_worsen = 10            # points a pairing may move further from 50 %
+max_worsen = 10            # points a pairing may move further from 50 %, or 2 standard
+                           # errors of the difference if the games are too few
 ai_check = true
 max_ai_drop = 10           # points of score the tuned AI may lose vs hard52, or 2 standard
                            # errors of the difference if the games are too few (24: ~26)

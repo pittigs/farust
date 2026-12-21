@@ -116,6 +116,7 @@ fn handshake(players: usize, turns: u64) -> Handshake {
         .collect();
     Handshake {
         sim_data: Vec::new(),
+        seatless: false,
         map_id: "PINGCHECK".into(),
         seed: 200,
         setups,
