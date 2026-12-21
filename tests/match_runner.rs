@@ -12,7 +12,28 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const FARUST: &str = env!("CARGO_BIN_EXE_farust");
+/// The `farust` binary under test. Cargo bakes the build path in at compile time, but a nextest
+/// archive run (the CI test shards) has no `farust` binary at that path; nextest sets
+/// `CARGO_BIN_EXE_farust` at run time there, so that one is tried first.
+fn farust_bin() -> Option<PathBuf> {
+    let baked = option_env!("CARGO_BIN_EXE_farust").map(PathBuf::from);
+    std::env::var_os("CARGO_BIN_EXE_farust").map(PathBuf::from).into_iter().chain(baked).find(|p| p.is_file())
+}
+
+fn farust() -> PathBuf {
+    farust_bin().expect("the farust binary is built for cargo test")
+}
+
+/// `false` when the binary is not on disk. That happens only in a nextest archive, where the tests
+/// that need it are skipped (as the legacy tests are); anywhere else it is a failure.
+fn have_farust(test: &str) -> bool {
+    if farust_bin().is_some() {
+        return true;
+    }
+    assert!(std::env::var_os("NEXTEST").is_some(), "{test}: the farust binary is not built");
+    eprintln!("skipping {test}: no farust binary in a nextest archive");
+    false
+}
 
 /// A fresh scratch directory for one test.
 fn scratch(tag: &str) -> PathBuf {
@@ -24,7 +45,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 /// The protocol version of the binary under test (`farust version` prints it).
 fn protocol() -> u32 {
-    let out = Command::new(FARUST).arg("version").output().expect("farust version");
+    let out = Command::new(farust()).arg("version").output().expect("farust version");
     let text = String::from_utf8_lossy(&out.stdout);
     let rest = text.split("protocol v").nth(1).expect("protocol in version line");
     rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().expect("protocol number")
@@ -44,7 +65,7 @@ fn spec_text(protocol: u32, role: &str, endpoint: &str, ticks: u64, extra: &str)
 
 /// Runs `farust match` to the end and returns its exit status.
 fn run_match(spec: &Path, result: &Path, game_dir: &Path) -> std::process::ExitStatus {
-    Command::new(FARUST)
+    Command::new(farust())
         .arg("match")
         .arg("--spec")
         .arg(spec)
@@ -66,6 +87,9 @@ fn marker_of(result: &Path) -> PathBuf {
 
 #[test]
 fn refused_spec_writes_an_error_result() {
+    if !have_farust("refused_spec_writes_an_error_result") {
+        return;
+    }
     let dir = scratch("protocol");
     let spec = dir.join("spec.toml");
     let result = dir.join("result.toml");
@@ -83,6 +107,9 @@ fn refused_spec_writes_an_error_result() {
 
 #[test]
 fn unknown_key_is_named_in_the_error_result() {
+    if !have_farust("unknown_key_is_named_in_the_error_result") {
+        return;
+    }
     let dir = scratch("unknown");
     let spec = dir.join("spec.toml");
     let result = dir.join("result.toml");
@@ -98,6 +125,9 @@ fn unknown_key_is_named_in_the_error_result() {
 
 #[test]
 fn missing_game_data_writes_an_error_result() {
+    if !have_farust("missing_game_data_writes_an_error_result") {
+        return;
+    }
     let dir = scratch("nogame");
     let spec = dir.join("spec.toml");
     let result = dir.join("result.toml");
@@ -152,7 +182,7 @@ fn loopback_host_and_join_finish_with_the_same_hash() {
     let join_result = dir.join("join-result.toml");
 
     let spawn = |spec: &Path, result: &Path| {
-        Command::new(FARUST)
+        Command::new(farust())
             .arg("match")
             .arg("--spec")
             .arg(spec)

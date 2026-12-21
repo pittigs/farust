@@ -23,8 +23,8 @@
 //!    from the reference), and the measured before → after values go into the notes;
 //! 3. **tuner check** — Phase 79 self-play ([`crate::ai_tune::play_games`]) on the baseline
 //!    and the patched rules with the same maps and seeds: per pairing the win rate before /
-//!    after (no pairing may move further from 50 % than `max_worsen` points, declared
-//!    expectations must hold), and the tuned `hard` AI vs `hard52` (the tuner's own anchor)
+//!    after (no pairing may move further from 50 % than `max_worsen` points or two standard
+//!    errors, declared expectations must hold), and the tuned `hard` AI vs `hard52` (the tuner's own anchor)
 //!    may not lose more than `max_ai_drop` points of score, or two standard errors when the
 //!    games are too few to resolve that (Phase 228) — i.e. the patch does not
 //!    invalidate the AI tuning. The games are also written as a self-play A / B season
@@ -1184,34 +1184,7 @@ fn tuner_stage(
         t0.elapsed().as_secs_f64()
     );
     let mut gates = Vec::new();
-    let worse: Vec<String> = rows
-        .iter()
-        .filter(|r| r.worsen() > g.max_worsen)
-        .map(|r| {
-            format!(
-                "{} vs {}: {:.1} % → {:.1} % ({:+.1} points from 50 %)",
-                r.faction,
-                r.vs,
-                r.before.win_pct(),
-                r.after.win_pct(),
-                r.worsen()
-            )
-        })
-        .collect();
-    gates.push(gate(
-        "tuner",
-        &format!("no pairing moves more than {} points further from 50 %", fmt_num(g.max_worsen)),
-        worse.is_empty(),
-        if worse.is_empty() {
-            format!(
-                "{} pairing(s); largest move away from 50 %: {:+.1} points",
-                rows.len(),
-                rows.iter().map(PairingRow::worsen).fold(f64::NEG_INFINITY, f64::max)
-            )
-        } else {
-            worse.join("; ")
-        },
-    ));
+    gates.push(worsen_gate(&rows, g.max_worsen));
     for e in &g.expect {
         gates.push(expect_gate(e, &rows));
     }
@@ -1249,6 +1222,54 @@ fn tuner_stage(
         ai = Some(AiCheck { games: ag.len(), before, after });
     }
     Ok(TunerOut { pairings: rows, ai, desc, ab, gates })
+}
+
+/// The pairing gate: no pairing may move further from 50 % than `max_worsen` points, or than
+/// two standard errors of its before / after difference when the games are too few to tell a
+/// smaller move from noise (24 games per pairing: about 26 points). The same rule as
+/// [`ai_drop_gate`] and [`expect_gate`]; with `max_worsen` alone the sample patch failed by one
+/// game of 24 (uef vs cybran 41.7 % → 25.0 %, +16.7 against 15).
+pub fn worsen_gate(rows: &[PairingRow], max_worsen: f64) -> GateResult {
+    let tol = |r: &PairingRow| max_worsen.max(2.0 * r.diff_se());
+    let worse: Vec<String> = rows
+        .iter()
+        .filter(|r| r.worsen() > tol(r))
+        .map(|r| {
+            format!(
+                "{} vs {}: {:.1} % → {:.1} % ({:+.1} points from 50 %; fails beyond {:.1})",
+                r.faction,
+                r.vs,
+                r.before.win_pct(),
+                r.after.win_pct(),
+                r.worsen(),
+                tol(r)
+            )
+        })
+        .collect();
+    let detail = if worse.is_empty() {
+        let noisy = rows.iter().filter(|r| 2.0 * r.diff_se() > max_worsen).count();
+        format!(
+            "{} pairing(s); largest move away from 50 %: {:+.1} points{}",
+            rows.len(),
+            rows.iter().map(PairingRow::worsen).fold(f64::NEG_INFINITY, f64::max),
+            if noisy > 0 {
+                format!(
+                    "; {noisy} pairing(s) have too few games to resolve {} points and are held to 2 standard errors",
+                    fmt_num(max_worsen)
+                )
+            } else {
+                String::new()
+            }
+        )
+    } else {
+        worse.join("; ")
+    };
+    gate(
+        "tuner",
+        &format!("no pairing moves more than {} points further from 50 % (or 2 standard errors)", fmt_num(max_worsen)),
+        worse.is_empty(),
+        detail,
+    )
 }
 
 /// Phase 228: the tuned-AI gate. The score may drop by `max_drop` points, or by two

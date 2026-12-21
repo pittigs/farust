@@ -1324,6 +1324,7 @@ mod tests {
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
         Handshake {
             sim_data: Vec::new(),
+            seatless: false,
             observers: 0,
             join_turn: 0,
             map_id: "LOOP".into(),

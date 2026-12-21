@@ -68,6 +68,8 @@ mod dds;
 mod dds_decode;
 mod death_fx;
 mod decals;
+mod dedicated_slots;
+mod dedicated_supervisor;
 mod desync_bisect;
 mod det_math;
 mod display;
@@ -111,9 +113,9 @@ mod interaction173;
 mod interp;
 mod jobs;
 mod keymap;
-mod legacy;
 mod launcher;
 mod launcher_script;
+mod legacy;
 mod lobby;
 mod lobby_ii;
 mod loc;
@@ -383,6 +385,7 @@ pub const USAGE: &[&str] = &[
     "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)",
     "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
+    "  farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--armies 1,2,3] [--factions uef,cybran] [--headless-ticks N] [--rejoin-grace SECS] [GAME_DIR]   (headless server without an army: N remote clients take armies 0..N-1)",
     "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust key path | export FILE | import FILE [--force]   (install key: back it up; names are bound to it; docs/LAUNCHER-PLAN.md D3)",
@@ -741,6 +744,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "match" => match_runner::cmd_match(args),
         "key" => ranked::cmd_key(args),
         "launcher-script" => launcher_script::cmd_launcher_script(args),
+        "dedicated" => cmd_dedicated(args),
         "join" => cmd_join(args, connect_lobby),
         "watch" => cmd_watch(args),
         "broadcasts" => cmd_broadcasts(args),
@@ -3216,7 +3220,207 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
     if map.starts.len() < players {
         return Err(format!("{} has only {} start spots for {players} players", map.map_id, map.starts.len()));
     }
-    // Defaults: spots 1..=players, factions cycling through all four.
+    let hs = skirmish_handshake(
+        args,
+        &game_dir,
+        &catalog,
+        &map,
+        map_name,
+        players,
+        seed,
+        if interactive { 0 } else { ticks },
+    )?;
+    let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
+    host_handshake(args, opts, &game_dir, catalog, map, hs)
+}
+
+/// `farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--headless-ticks N]
+/// [--rejoin-grace SECS] [GAME_DIR]`: a headless server for a match that remote clients play.
+/// The server has no army (protocol v37, seatless): `N` clients take armies 0..N-1 in join
+/// order over the `farust host` lockstep protocol, the server relays and checks the hashes
+/// as an observer, and the match runs until it ends or `--headless-ticks`.
+fn cmd_dedicated(args: &[String]) -> Result<(), String> {
+    if has_flag(args, "--supervise") {
+        let plan = dedicated_supervisor::parse(args)?;
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+        return dedicated_supervisor::run(&plan, &exe);
+    }
+    const USAGE: &str = "usage: farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--headless-ticks N] [--rejoin-grace SECS] [--armies 1,2,3] [--factions uef,cybran] [GAME_DIR]";
+    let bind = flag_str(args, "--bind").ok_or_else(|| USAGE.to_string())?;
+    if !bind.contains(':') {
+        return Err(format!("--bind '{bind}' needs ADDR:PORT. {USAGE}"));
+    }
+    let map_name = flag_str(args, "--map").unwrap_or("SCMP_001");
+    let clients = flag_usize(args, "--players").unwrap_or(2);
+    if !(2..=8).contains(&clients) {
+        return Err(format!("--players {clients} (remote clients) out of range 2..=8"));
+    }
+    let players = clients;
+    let seed = flag_str(args, "--seed")
+        .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
+        .transpose()?
+        .unwrap_or(sim::DEFAULT_SEED);
+    // 0 = no tick limit: the match ends when one side is left.
+    let ticks = flag_usize(args, "--headless-ticks").unwrap_or(0) as u64;
+    let grace = flag_usize(args, "--rejoin-grace").unwrap_or(0) as u64;
+    let game_dir = dedicated_game_dir(args).unwrap_or_else(scd::default_game_dir);
+    headless_install_check(&game_dir)?;
+
+    let catalog = skirmish::Catalog::load(&game_dir)?;
+    let map = skirmish::MapContext::load(&game_dir, map_name)?;
+    if map.starts.len() < players {
+        return Err(format!("{} has only {} start spots for {players} armies", map.map_id, map.starts.len()));
+    }
+    let mut hs = skirmish_handshake(args, &game_dir, &catalog, &map, map_name, players, seed, ticks)?;
+    // Seatless: the server's peer is an observer, the clients take armies 0..players.
+    hs.seatless = true;
+    hs.assigned_army = net::SERVER_ARMY;
+    println!(
+        "Dedicated server on {bind}: {} ({} armies, no server seat, seed {}); waiting for {clients} client(s)...",
+        map.map_id,
+        hs.setups.len(),
+        hs.seed
+    );
+    // Launcher plan 6b/6c: list the waiting match at the rendezvous and close it when nobody comes.
+    let joined = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reporter = dedicated_slot_reporter(args, bind, &map.map_id, clients)?;
+    let reporter = std::sync::Arc::new(std::sync::Mutex::new(reporter));
+    {
+        let (joined, reporter) = (joined.clone(), reporter.clone());
+        let idle = match flag_usize(args, "--idle-timeout") {
+            Some(secs) => std::time::Duration::from_secs(secs as u64),
+            None => dedicated_slots::IDLE_CLOSE,
+        };
+        std::thread::spawn(move || {
+            let mut watch = dedicated_slots::IdleWatch::start(dedicated_slots::SystemClock::new(), idle);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                match watch.poll(joined.load(std::sync::atomic::Ordering::Relaxed)) {
+                    dedicated_slots::IdleState::Waiting => {}
+                    dedicated_slots::IdleState::Active => return,
+                    dedicated_slots::IdleState::Expired => {
+                        println!("Dedicated server closed: no client joined within {} s", idle.as_secs());
+                        if let Some(mut r) = reporter.lock().ok().and_then(|mut g| g.take()) {
+                            r.close();
+                        }
+                        std::process::exit(0);
+                    }
+                }
+            }
+        });
+    }
+    let (mut host, bound) = net::LockstepHost::bind_players(bind, &hs, |army, peer| {
+        println!("  army {army} joined from {peer}");
+        let n = joined.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if let Ok(g) = reporter.lock()
+            && let Some(r) = g.as_ref()
+        {
+            r.set_joined(n);
+        }
+    })?;
+    println!("All players connected on {bound}");
+    if let Some(mut r) = reporter.lock().ok().and_then(|mut g| g.take()) {
+        r.close();
+    }
+    host.enable_rejoin(None, &hs, std::time::Duration::from_secs(grace))?;
+    let world = net::world_from_handshake(catalog, &map, &hs)?;
+    run_headless_peer("dedicated", &mut host, world, &hs, ticks, Seat::Idle).map(|_| ())
+}
+
+/// The game folder of `farust dedicated`: the first positional argument after the flags.
+fn dedicated_game_dir(args: &[String]) -> Option<PathBuf> {
+    const VALUE_FLAGS: [&str; 24] = [
+        "--rendezvous",
+        "--advertise-host",
+        "--slot-key-file",
+        "--server-id",
+        "--idle-timeout",
+        "--max-matches",
+        "--matches",
+        "--log-dir",
+        "--bind",
+        "--map",
+        "--players",
+        "--seed",
+        "--headless-ticks",
+        "--rejoin-grace",
+        "--observers",
+        "--armies",
+        "--factions",
+        "--mode",
+        "--victory",
+        "--unit-cap",
+        "--share",
+        "--eco-ranks",
+        "--mass-income-mult",
+        "--energy-income-mult",
+    ];
+    let mut i = 2usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if VALUE_FLAGS.contains(&a) {
+            i += 2;
+        } else if a.starts_with("--") {
+            i += 1;
+        } else {
+            return Some(PathBuf::from(a));
+        }
+    }
+    None
+}
+
+/// `--rendezvous ADDR --advertise-host HOST [--slot-key-file F] [--server-id ID]`: the slot of
+/// this dedicated match at the rendezvous (`None` without `--rendezvous`). The slot key comes
+/// from the file or `FARUST_SLOT_KEY_FILE` / `FARUST_SLOT_KEY`, never from the command line.
+fn dedicated_slot_reporter(
+    args: &[String],
+    bind: &str,
+    map_id: &str,
+    clients: usize,
+) -> Result<Option<dedicated_slots::SlotReporter>, String> {
+    let Some(rv) = flag_str(args, "--rendezvous") else { return Ok(None) };
+    let host = flag_str(args, "--advertise-host")
+        .ok_or("--rendezvous needs --advertise-host HOST (the address clients reach this server on)")?;
+    let port = bind.rsplit_once(':').map(|(_, p)| p).ok_or("--bind needs ADDR:PORT")?;
+    let (key, _) = rendezvous::load_secret(
+        flag_str(args, "--slot-key-file"),
+        selfhost::ENV_SLOT_KEY_FILE,
+        selfhost::ENV_SLOT_KEY,
+        "slot key",
+    )?
+    .ok_or_else(|| {
+        format!(
+            "--rendezvous needs a slot key (--slot-key-file FILE, {} or {})",
+            selfhost::ENV_SLOT_KEY_FILE,
+            selfhost::ENV_SLOT_KEY
+        )
+    })?;
+    let advertise = format!("{host}:{port}");
+    let server_id = flag_str(args, "--server-id").map(str::to_string).unwrap_or_else(|| advertise.clone());
+    Ok(Some(dedicated_slots::SlotReporter::start(dedicated_slots::SlotConfig {
+        rendezvous: rv.to_string(),
+        key,
+        server_id,
+        advertise,
+        map_id: map_id.to_string(),
+        capacity: clients as u8,
+    })))
+}
+
+/// The skirmish handshake for `players` armies on `map_name` (`map`): armies on the first
+/// start spots and factions cycling through the four FA ones unless `--armies` / `--factions`
+/// say otherwise. Shared by `farust host` and `farust dedicated`.
+#[allow(clippy::too_many_arguments)]
+fn skirmish_handshake(
+    args: &[String],
+    game_dir: &Path,
+    catalog: &skirmish::Catalog,
+    map: &skirmish::MapContext,
+    map_name: &str,
+    players: usize,
+    seed: u64,
+    tick_limit: u64,
+) -> Result<net::Handshake, String> {
     let mut setup_args = args.to_vec();
     if flag_str(args, "--armies").is_none() {
         let spots: Vec<String> = (1..=players).map(|i| i.to_string()).collect();
@@ -3225,7 +3429,7 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
     if flag_str(args, "--factions").is_none() {
         setup_args.extend(["--factions".to_string(), "uef,cybran,aeon,seraphim".to_string()]);
     }
-    let setup = parse_skirmish_setup(&setup_args, &catalog, map.starts.len())?;
+    let setup = parse_skirmish_setup(&setup_args, catalog, map.starts.len())?;
     if setup.len() < players {
         return Err(format!("--armies lists {} armies but --players is {players}", setup.len()));
     }
@@ -3255,13 +3459,14 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
         .collect();
     let mut hs = net::Handshake {
         sim_data: Vec::new(),
+        seatless: false,
         map_id: map.map_id.clone(),
         seed,
         setups,
         player_count: players,
         turn_ticks: net::TURN_TICKS,
         input_delay: net::DEFAULT_INPUT_DELAY,
-        tick_limit: if interactive { 0 } else { ticks },
+        tick_limit,
         assigned_army: 0,
         observers: flag_usize(args, "--observers").unwrap_or(0).min(8),
         join_turn: 0,
@@ -3274,15 +3479,13 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
         options: parse_game_options(args)?,
         game_mode: parse_game_mode(args)?.map(|m| m.source),
     };
-    game_mode::prepare_handshake(&mut hs, &catalog, &map)?;
-    let hs = hs
-        .with_factions(&catalog)
+    game_mode::prepare_handshake(&mut hs, catalog, map)?;
+    Ok(hs
+        .with_factions(catalog)
         // Phase 88: clients without this exact map receive it during the handshake.
-        .with_map_files(&scenario::find_map(&game_dir, map_name)?)?
+        .with_map_files(&scenario::find_map(game_dir, map_name)?)?
         // Phase 157: peers with different FA data refuse before tick 0 and name the files.
-        .with_sim_data(&game_dir);
-    let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
-    host_handshake(args, opts, &game_dir, catalog, map, hs)
+        .with_sim_data(game_dir))
 }
 
 /// Phase 157: a headless peer needs only the server data set (`install-check --headless`);
@@ -3408,14 +3611,14 @@ fn host_handshake(
         // Phase 73: the confirmed bundles also go to the rendezvous (off the turn path).
         Some(up) => {
             let mut t = net::Broadcasting::new(host, up);
-            let res = run_headless_peer("host", &mut t, world, &hs, ticks, human_ai);
+            let res = run_headless_peer("host", &mut t, world, &hs, ticks, Seat::Ai(human_ai));
             if !t.broadcaster().finish(std::time::Duration::from_secs(30)) {
                 eprintln!("broadcast: not every bundle reached the rendezvous");
             }
             (res, t.inner().netem_stats())
         }
         None => {
-            let res = run_headless_peer("host", &mut host, world, &hs, ticks, human_ai);
+            let res = run_headless_peer("host", &mut host, world, &hs, ticks, Seat::Ai(human_ai));
             (res, host.netem_stats())
         }
     };
@@ -3613,9 +3816,19 @@ pub(crate) fn run_join(args: &[String], connect_lobby: Option<&str>) -> Result<O
 
     let (target, dir_idx) = match code_flag {
         Some(c) => (c, 0usize),
+        // Launcher phase 6b: `--server-match` asks the rendezvous for a free dedicated-server match.
+        None if has_flag(args, "--server-match") => {
+            let a = rendezvous::request_server_slot(
+                &rv_addr,
+                rendezvous::GameVersion::LOCAL,
+                std::time::Duration::from_secs(8),
+            )?;
+            println!("rendezvous assigned a server match: {} on {}", a.map_id, a.addr);
+            (a.addr, 0usize)
+        }
         None => {
             let first = pos.first().copied().ok_or_else(|| {
-                "usage: farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--play] [--headless-ticks N] [--no-migrate] [--migrate-port P]".to_string()
+                "usage: farust join <ADDR:PORT | CODE | --server-match> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--play] [--headless-ticks N] [--no-migrate] [--migrate-port P]".to_string()
             })?;
             (first.to_string(), 1usize)
         }
@@ -3758,7 +3971,7 @@ pub(crate) fn run_join(args: &[String], connect_lobby: Option<&str>) -> Result<O
     let (res, mut client) = match broadcast {
         Some(up) => {
             let mut t = net::Broadcasting::new(client, up);
-            let res = run_headless_peer("client", &mut t, world, &hs, ticks, human_ai);
+            let res = run_headless_peer("client", &mut t, world, &hs, ticks, Seat::Ai(human_ai));
             if !t.broadcaster().finish(std::time::Duration::from_secs(30)) {
                 eprintln!("broadcast: not every bundle reached the rendezvous");
             }
@@ -3766,7 +3979,7 @@ pub(crate) fn run_join(args: &[String], connect_lobby: Option<&str>) -> Result<O
         }
         None => {
             let mut client = client;
-            (run_headless_peer("client", &mut client, world, &hs, ticks, human_ai), client)
+            (run_headless_peer("client", &mut client, world, &hs, ticks, Seat::Ai(human_ai)), client)
         }
     };
     // Phase 107: a broadcast this peer took over as the new host ends cleanly too. Phase 177:
@@ -3798,13 +4011,21 @@ pub(crate) fn run_join(args: &[String], connect_lobby: Option<&str>) -> Result<O
     res.map(Some)
 }
 
+/// How a headless peer drives its own army.
+enum Seat {
+    /// The built-in AI, or `--human-ai` difficulty.
+    Ai(Option<skirmish_ai::ScriptedAi>),
+    /// No commands at all (a `farust dedicated` server's seat).
+    Idle,
+}
+
 fn run_headless_peer(
     role: &str,
     transport: &mut dyn net::TurnTransport,
     mut world: skirmish::Skirmish,
     hs: &net::Handshake,
     ticks: u64,
-    human_ai: Option<skirmish_ai::ScriptedAi>,
+    seat: Seat,
 ) -> Result<match_runner::PeerEnd, String> {
     let mut core = net::LockstepCore::from_handshake(&world, hs);
     println!(
@@ -3814,12 +4035,13 @@ fn run_headless_peer(
         core.shared_ai_armies()
     );
     let t0 = Instant::now();
-    let final_hash = match human_ai {
-        Some(ai) => {
+    let final_hash = match seat {
+        Seat::Ai(Some(ai)) => {
             let ai = skirmish_ai::ScriptedAi::with_difficulty(hs.assigned_army, ai.difficulty);
             net::run_headless_ai(transport, &mut core, &mut world, ticks, ai)?
         }
-        None => net::run_headless(transport, &mut core, &mut world, ticks)?,
+        Seat::Ai(None) => net::run_headless(transport, &mut core, &mut world, ticks)?,
+        Seat::Idle => net::run_headless_passive(transport, &mut core, &mut world, ticks)?,
     };
     println!(
         "lockstep {role} complete: army={} players={} ticks={} turns={} hash={final_hash:016x} ({:.0}ms)",

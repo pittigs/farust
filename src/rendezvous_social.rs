@@ -1856,14 +1856,10 @@ mod tests {
             let e = SocialClient::connect(&rv, name, key_x, Presence::Menu, true).err().unwrap();
             assert!(e.contains("another player key"), "{e}");
         }
-        let (queue, _) = QueueSession::join(&rv, QueueMode::OneVsOne, "Birch", key_a, None).err().map_or_else(
-            || panic!("a second install must not queue as Birch"),
-            |e| {
-                assert!(e.contains("another player key"), "{e}");
-                ((), ())
-            },
-        );
-        let _ = queue;
+        match QueueSession::join(&rv, QueueMode::OneVsOne, "Birch", key_a, None) {
+            Ok(_) => panic!("a second install must not queue as Birch"),
+            Err(e) => assert!(e.contains("another player key"), "{e}"),
+        }
         // The real owner still gets in (a new session replaces the old one).
         let ash = SocialClient::connect(&rv, "ash", key_a, Presence::Menu, true).unwrap();
 

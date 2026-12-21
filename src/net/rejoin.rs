@@ -267,7 +267,7 @@ impl LockstepHost {
         self.rejoin.rx = Some(rx);
         // Other peers time out after NET_TIMEOUT while a turn is held.
         self.rejoin.grace = grace.min(NET_TIMEOUT / 2);
-        self.rejoin.next_observer = OBSERVER_ARMY_BASE + hs.observers as ArmyId;
+        self.rejoin.next_observer = first_observer_army(hs);
         Ok(())
     }
 
@@ -757,6 +757,7 @@ mod tests {
             .collect();
         Handshake {
             sim_data: Vec::new(),
+            seatless: false,
             map_id: "LOOP".into(),
             seed,
             setups,

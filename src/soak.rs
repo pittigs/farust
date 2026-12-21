@@ -375,6 +375,7 @@ fn replay_seeks(catalog: &Catalog, map: &MapContext, replay: &Replay, seed: u64)
 fn soak_handshake(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, players: usize) -> Handshake {
     Handshake {
         sim_data: Vec::new(),
+        seatless: false,
         map_id: map.map_id.clone(),
         seed,
         setups: four_v_four(map, seed as usize),

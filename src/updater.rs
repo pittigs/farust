@@ -97,7 +97,9 @@ pub fn pick_asset(assets: &[(String, String)], os: &str, arch: &str, appimage: b
         }
         ("linux", "x86_64") | ("linux", "aarch64") => {
             let names: &[&str] = if arch == "x86_64" { &["x86_64"] } else { &["aarch64", "arm64"] };
-            let tar = |l: &str, k: Kind| k == Kind::TarGz && l.contains("linux") && !l.contains("server") && arch_ok(l, names);
+            let tar = |l: &str, k: Kind| {
+                k == Kind::TarGz && l.contains("linux") && !l.contains("server") && arch_ok(l, names)
+            };
             let img = |l: &str, k: Kind| k == Kind::AppImage && arch_ok(l, names);
             if appimage { find(&img).or_else(|| find(&tar)) } else { find(&tar).or_else(|| find(&img)) }
         }
@@ -139,8 +141,9 @@ pub struct Plan {
 pub fn plan(release: &ReleaseInfo, os: &str, arch: &str, appimage: bool) -> Result<Plan, String> {
     let (asset, url) = pick_asset(&release.assets, os, arch, appimage)
         .ok_or_else(|| format!("release {} has no download for this platform ({os} {arch})", release.tag))?;
-    let sums = sums_asset(&release.assets)
-        .ok_or_else(|| format!("release {} has no SHA256SUMS file; refusing to install an unverified download", release.tag))?;
+    let sums = sums_asset(&release.assets).ok_or_else(|| {
+        format!("release {} has no SHA256SUMS file; refusing to install an unverified download", release.tag)
+    })?;
     Ok(Plan { tag: release.tag.clone(), asset, url, sums_url: sums.1.clone() })
 }
 
@@ -198,12 +201,14 @@ fn stage_checked(plan: &Plan, dir: &Path, trusted: bool) -> Result<Staged, Strin
     if plan.asset.contains(['/', '\\']) || plan.asset.starts_with('.') {
         return Err("unsafe download file name".into());
     }
-    let sums = crate::http_fetch::get(&plan.sums_url, "application/octet-stream", crate::update_check::TIMEOUT, 1 << 20)?;
+    let sums =
+        crate::http_fetch::get(&plan.sums_url, "application/octet-stream", crate::update_check::TIMEOUT, 1 << 20)?;
     if sums.status != 200 {
         return Err(format!("SHA256SUMS: HTTP {}", sums.status));
     }
-    let want = checksum_for(&sums.text(), &plan.asset)
-        .ok_or_else(|| format!("SHA256SUMS has no entry for {}; refusing to install an unverified download", plan.asset))?;
+    let want = checksum_for(&sums.text(), &plan.asset).ok_or_else(|| {
+        format!("SHA256SUMS has no entry for {}; refusing to install an unverified download", plan.asset)
+    })?;
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let dest = dir.join(&plan.asset);
     crate::http_fetch::download(&plan.url, &dest, DOWNLOAD_TIMEOUT)?;
@@ -484,7 +489,11 @@ mod tests {
         let good = sha256::hex(&sha256::digest(&payload));
 
         let dir = temp("ok");
-        let (_s, p) = mock_release("frontier-rift-9.0.0-linux-x86_64.tar.gz", payload.clone(), Some(format!("{good}  frontier-rift-9.0.0-linux-x86_64.tar.gz\n")));
+        let (_s, p) = mock_release(
+            "frontier-rift-9.0.0-linux-x86_64.tar.gz",
+            payload.clone(),
+            Some(format!("{good}  frontier-rift-9.0.0-linux-x86_64.tar.gz\n")),
+        );
         let st = stage_into(&p, &dir).unwrap();
         assert_eq!(st.kind, Kind::TarGz);
         assert_eq!(std::fs::read(&st.file).unwrap(), payload);
@@ -494,7 +503,11 @@ mod tests {
 
         // Wrong hash: deleted, nothing pending.
         let dir = temp("bad");
-        let (_s, p) = mock_release("frontier-rift-9.0.0-linux-x86_64.tar.gz", payload.clone(), Some(format!("{}  frontier-rift-9.0.0-linux-x86_64.tar.gz\n", "0".repeat(64))));
+        let (_s, p) = mock_release(
+            "frontier-rift-9.0.0-linux-x86_64.tar.gz",
+            payload.clone(),
+            Some(format!("{}  frontier-rift-9.0.0-linux-x86_64.tar.gz\n", "0".repeat(64))),
+        );
         let e = stage_into(&p, &dir).unwrap_err();
         assert!(e.contains("checksum mismatch"), "{e}");
         assert!(!dir.join("frontier-rift-9.0.0-linux-x86_64.tar.gz").exists() && read_pending(&dir).is_none());
@@ -511,8 +524,18 @@ mod tests {
     #[test]
     fn untrusted_links_are_refused() {
         let dir = temp("trust");
-        let p = Plan { tag: "v9".into(), asset: "frontier-rift-9-linux-x86_64.tar.gz".into(), url: "https://evil.example/a".into(), sums_url: "https://evil.example/s".into() };
-        assert!(stage_checked(&p, &dir, url_trusted(&p.url) && url_trusted(&p.sums_url)).unwrap_err().contains("do not point") || std::env::var("FARUST_UPDATE_URL").is_ok());
+        let p = Plan {
+            tag: "v9".into(),
+            asset: "frontier-rift-9-linux-x86_64.tar.gz".into(),
+            url: "https://evil.example/a".into(),
+            sums_url: "https://evil.example/s".into(),
+        };
+        assert!(
+            stage_checked(&p, &dir, url_trusted(&p.url) && url_trusted(&p.sums_url))
+                .unwrap_err()
+                .contains("do not point")
+                || std::env::var("FARUST_UPDATE_URL").is_ok()
+        );
         assert!(stage_checked(&p, &dir, false).unwrap_err().contains("do not point"));
     }
 
