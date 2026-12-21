@@ -2430,9 +2430,22 @@ impl LockstepClient {
         force_relay: bool,
         timeout: Duration,
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
+        let pref =
+            if force_relay { crate::rendezvous::PathPref::Relay } else { crate::rendezvous::default_path_pref() };
+        Self::connect_code_retry_pref(rendezvous_addr, code, pref, timeout)
+    }
+
+    /// [`Self::connect_code_retry`] with an explicit path (SEB-138: the default is the relay;
+    /// [`crate::rendezvous::PathPref::Direct`] tries the host's own address first).
+    pub fn connect_code_retry_pref(
+        rendezvous_addr: &str,
+        code: &str,
+        pref: crate::rendezvous::PathPref,
+        timeout: Duration,
+    ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
         let t0 = Instant::now();
         loop {
-            match crate::rendezvous::connect_via_code(rendezvous_addr, code, force_relay, Duration::from_millis(800)) {
+            match crate::rendezvous::connect_via_code_pref(rendezvous_addr, code, pref, Duration::from_millis(800)) {
                 Ok((stream, via)) => match Self::from_stream(stream) {
                     Ok((c, hs)) => return Ok((c, hs, via)),
                     Err(e) if t0.elapsed() >= timeout || handshake_refused(&e) => return Err(e),
