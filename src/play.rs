@@ -2638,6 +2638,10 @@ pub(crate) fn build_skirmish_render_frame_ex(
         &mut batches,
         &|id| meshes.mesh_for(id, Role::Mobile).albedo.is_some(),
     );
+    // SEB-24: the translucent mesh ghosts of the cursor placement and of queued builds.
+    crate::build_ghosts::push_meshes(session, scmap, &meshes.living, &mut batches, zoom_boost, &|id| {
+        meshes.mesh_for(id, Role::Mobile).albedo.is_some()
+    });
     drop(interp);
 
     // 5. Phase 60: rectangular build placement ghost (grid-snapped per-cell green/red box,
@@ -3084,7 +3088,9 @@ pub(crate) fn append_build_box_ghost(
     let base_x = grid.rect.x0 as f32 / scale;
     let base_z = grid.rect.z0 as f32 / scale;
     let all_ok = grid.all_free();
-    let free_col = if highlight_ring { [0.16, 0.98, 0.64, 0.35] } else { [0.20, 0.92, 0.40, 0.30] };
+    // SEB-24: with a mesh ghost on top the filled cells only tint the floor.
+    let fill = crate::build_ghosts::cell_fill_scale();
+    let free_col = if highlight_ring { [0.16, 0.98, 0.64, 0.35 * fill] } else { [0.20, 0.92, 0.40, 0.30 * fill] };
     let blocked_col = [0.98, 0.16, 0.16, 0.35];
     let cross_col = [1.0, 0.32, 0.24, 0.40];
     let border_col = if all_ok {
