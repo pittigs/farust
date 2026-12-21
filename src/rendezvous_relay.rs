@@ -1219,6 +1219,7 @@ mod tests {
             motd: "hello".into(),
             admin_token: admin.map(str::to_string),
             relay_key: key.map(str::to_string),
+            slot_key: None,
             lobbies_per_ip_per_min: Some(100),
             limits: ServerLimits::default(),
         };

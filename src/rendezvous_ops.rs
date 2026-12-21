@@ -196,13 +196,16 @@ pub struct ServerOptions {
     pub admin_token: Option<String>,
     /// Shared key relay nodes authenticate with; `None` = no relay nodes accepted.
     pub relay_key: Option<String>,
+    /// Shared key dedicated servers authenticate their slot registrations with; `None` = no
+    /// server slots accepted.
+    pub slot_key: Option<String>,
     /// Lobbies one address may create per minute (default 10).
     pub lobbies_per_ip_per_min: Option<usize>,
 }
 
 /// Live counters of a rendezvous (numbers only).
 pub(super) struct Ops {
-    started: Instant,
+    pub(super) started: Instant,
     name: Mutex<String>,
     motd: Mutex<String>,
     pub(super) connections: AtomicU64,
