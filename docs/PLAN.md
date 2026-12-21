@@ -3247,6 +3247,17 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   the menu uses the HUD glyph font (no accents) until a working folder is picked; CJK stays
   unselectable (Phase 90 leftover); the 86 new strings await native review.
 
+- Follow-up (SEB-49, 2026-12-21): every wizard page and the browser were driven with
+  `farust first-run --snapshots` and `menu --screen first-run-browse` and looked at. Fixed: German
+  headings lowercased by the machine translation ("kommandant", "Forged-alliance-ordner",
+  "Gefundene installationen", "Deine hardware", "Wähle deine sprache", "Grafik-voreinstellung"),
+  the product name lowercased in fr / it / es / pl / cz / ru / us folder headings, the graphics
+  cards showing a raw "Off" for anti-aliasing, and a long folder path losing its END (now
+  `Fonts::fit_path` keeps the folder name). New tests: `first_run_pages_draw_untruncated_in_every_language`
+  (5 pages x 11 languages x 3 sizes), `first_run_broken_install_dialogs_fit_in_every_language`,
+  `fit_path_keeps_the_end_of_a_path`. Still open: the live window, the native system dialog and
+  the benchmark line ("TESTING Loading...") are not covered by a test.
+
 ### Phase 93 — Settings completeness & presets (done)
 - Goal: one options screen covering every flag/env knob that players need (graphics, audio
   buses, camera, controls, net, accessibility), live-apply where possible, auto
