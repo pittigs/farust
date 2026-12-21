@@ -1,7 +1,10 @@
 # Authenticated key handshake (launcher plan phase 4b)
 
-**Status: PROPOSAL, awaiting owner approval. No code exists for it.** Nothing here is deployed,
-and nothing may be deployed to kokuria (or any other host) until the owner says so.
+**Status: IMPLEMENTED (owner approved), not deployed.** The code is in `src/rendezvous_auth.rs`
+(server and client halves), `src/ranked.rs` (key files) and the matchmaker store
+(`src/rendezvous_match.rs`). Nothing here is deployed, and nothing may be deployed to kokuria (or
+any other host) until the owner says so. See "As implemented" at the end for where the code
+differs from the plan below.
 
 ## Why
 
@@ -167,3 +170,57 @@ Not run automatically: anything against kokuria.
 2. Rollout switch `--auth both` first: agreed? When may kokuria be updated?
 3. Should match reports also carry the proof (today they rely on the match token)?
 4. Wire number 2 for the rendezvous, lockstep 37 unchanged: agreed?
+
+## As implemented
+
+The flow, the MAC, the ids (129-133), `SERVER_WIRE_VERSION` 2 and `--auth legacy|both|require`
+are as described above. Where the plan left a choice open, or the code differs, this is what was
+done (always the more conservative option):
+
+* **No new message per family.** The held request is the *existing* message with its `key` field
+  set to 0 (the key bytes are simply absent from the wire; the MAC covers the frame). New ids are
+  only the exchange itself: `AuthHello` 129, `AuthChallenge` 130, `AuthResponse` 131,
+  `AuthEnrol` 132, `Rekey` 133, plus `AuthOk` 134 (the server's verdict, sent before the request's
+  normal answer, so a client can tell "wrong key" from the request's own errors).
+* **Challenge carries `bound`.** A client must know whether to prove or enrol, so the challenge
+  says whether the name has a binding (the failure text stays one and the same for everything
+  else: wrong key, bad MAC, replay, spliced request, someone else's name, malformed response).
+* **Rekey is its own exchange**, not a tail on the request's connection: the held request *is*
+  the `Rekey` (MAC under the old verifier covering the new salt and verifier), answered by
+  `AuthOk`; the client then repeats the real request with the new key. Same security, no special
+  case inside the long-lived queue and social streams.
+* **Key files.** `player.key` holds the 128-bit key as 32 hex digits. An old 16-digit file is
+  upgraded at the first load: the old key is written to `player.key.legacy` *first*, then
+  `player.key` gets a fresh random key. The legacy file is **kept**, not removed after the next
+  request: names bound under the old key are moved one by one (a name moves the first time it signs
+  in to a wire-2 server), and wire-1 servers only know the old key. A fresh install has no
+  legacy file: its 64-bit handle for wire-1 servers is a one-way derivative of the new key.
+* **Per-name move.** The client tries the new key; if the server refuses, it proves the old key
+  and sends `Rekey`, then retries. A name that was never bound is enrolled with the new key.
+  Against a wire-1 server (or `--auth legacy`) there is no rekey and the old key goes out in the
+  clear, with a one-time notice on stderr.
+* **Phase-83 bindings (`Legacy`)** cannot answer a challenge (no verifier). The server says so
+  and the client signs in once the old way (needs `--auth both`); that upgrades the binding to
+  `v2`, and the next sign-in rekeys. In `require` mode such a name's owner is told in words
+  (`require` refuses the old flow).
+* **Profile export of an unclaimed name** still answers empty *without* binding the name (the
+  proof is checked under the offered verifier, but it is not stored).
+* **Handles.** The rest of the client still passes a `u64` key around: it is the *handle* of the
+  install (its legacy key); the 128-bit key is found by handle
+  (`register_install_key`). `FARUST_MM_KEY` keeps its old meaning (a 64-bit developer key whose
+  128-bit key is derived from it; 32 hex digits after `0x` select a full key).
+* **Recovery text.** New files start with `FARUST-KEY-RECOVERY 2` and carry
+  `key=FR2-xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx-cccc` (16-bit check) and `legacy=` (the old key,
+  if any). Old (`FARUST-KEY-RECOVERY 1`, 16 digits) files still import: they restore the old key
+  as the legacy key and the install gets a fresh 128-bit key.
+* **Rate limits.** `AuthAttempt` (600/min per address) counts hellos; `AuthFail` (30/min per
+  address) counts failures and answers with the rate-limit text once exceeded.
+* **Wire probe.** A wire-1 `WireHello` is still answered in every mode (unranked play, lobbies
+  and the server list keep working for old clients; only requests that would carry a key are
+  refused by `require`). A wire-2 client probing a wire-1 server retries in wire 1.
+* **Server flag.** `farust rendezvous --auth legacy|both|require` (default `both`). In `legacy`
+  mode the server answers the exchange like a build that predates it.
+
+Not covered, as before: confidentiality, server-store compromise (the verifier is a password
+equivalent for the HMAC), recovery of a lost key. The first claim of a name still shows its
+verifier to a passive observer of that one connection.
