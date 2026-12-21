@@ -123,6 +123,8 @@ mod map_script;
 mod map_script_check;
 mod mapgen;
 mod mapgen_check;
+mod match_runner;
+mod match_spec;
 mod menu;
 mod menu_motion;
 mod mesh_lod;
@@ -380,6 +382,7 @@ pub const USAGE: &[&str] = &[
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
     "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust match --spec FILE --result FILE [GAME_DIR]   (Phase 2 launcher plan: one headless match from a match spec; writes the result file; docs/LAUNCHER-PLAN.md)",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
     "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N] [--max-connections N] [--max-connections-per-ip N] [--max-tunnels N] [--tunnel-idle-secs N] [--tunnel-max-mb N] [--broadcast-global-mb N] [--broadcast-per-mb N]",
@@ -730,6 +733,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "side-by-side" => reference::cmd_side_by_side(args),
         "replay" => cmd_replay(args),
         "host" => cmd_host(args),
+        "match" => match_runner::cmd_match(args),
         "join" => cmd_join(args, connect_lobby),
         "watch" => cmd_watch(args),
         "broadcasts" => cmd_broadcasts(args),
@@ -3087,6 +3091,11 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_host(args: &[String]) -> Result<(), String> {
+    run_host(args).map(|_| ())
+}
+
+/// Phase 2: `farust host`; a headless match returns its end (the match runner reads it).
+pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>, String> {
     let use_code = has_flag(args, "--code");
     let netem_spec = flag_str(args, "--netem");
     let netem = match netem_spec {
@@ -3113,6 +3122,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
                 | "--broadcast-min-delay"
                 | "--armies"
                 | "--factions"
+                | "--teams"
                 | "--size"
                 | "--rendezvous"
                 | "--netem"
@@ -3203,6 +3213,20 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
     if setup.len() < players {
         return Err(format!("--armies lists {} armies but --players is {players}", setup.len()));
     }
+    // Phase 2: `--teams 0,0,1` gives each army its team (default: one team per army).
+    let teams: Vec<u8> = match flag_str(args, "--teams") {
+        Some(s) => {
+            let v = s
+                .split(',')
+                .map(|t| t.trim().parse::<u8>().map_err(|_| format!("invalid --teams '{s}'")))
+                .collect::<Result<Vec<u8>, String>>()?;
+            if v.len() != setup.len() {
+                return Err(format!("--teams lists {} teams but there are {} armies", v.len(), setup.len()));
+            }
+            v
+        }
+        None => (0..setup.len()).map(|i| i as u8).collect(),
+    };
     let setups: Vec<skirmish::ArmySetup> = setup
         .iter()
         .enumerate()
@@ -3210,7 +3234,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
             name: map.starts[spot].0.clone(),
             faction,
             start: map.starts[spot].1,
-            team: i as u8,
+            team: teams[i],
         })
         .collect();
     let mut hs = net::Handshake {
@@ -3299,7 +3323,7 @@ fn host_handshake(
     catalog: skirmish::Catalog,
     map: skirmish::MapContext,
     hs: net::Handshake,
-) -> Result<(), String> {
+) -> Result<Option<match_runner::PeerEnd>, String> {
     let HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai } = o;
     let players = hs.player_count;
 
@@ -3362,7 +3386,7 @@ fn host_handshake(
             None => Box::new(host),
         };
         net::NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
-        return play::run_play_window(Some(game_dir), session, map, meshes, width, height);
+        return play::run_play_window(Some(game_dir), session, map, meshes, width, height).map(|()| None);
     }
     let (res, netem) = match broadcast {
         // Phase 73: the confirmed bundles also go to the rendezvous (off the turn path).
@@ -3387,7 +3411,7 @@ fn host_handshake(
             st.sent, st.dropped, st.duplicated, st.reordered
         );
     }
-    res
+    res.map(Some)
 }
 
 fn secs_flag(args: &[String], flag: &str) -> Result<Option<std::time::Duration>, String> {
@@ -3528,6 +3552,11 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
+    run_join(args, connect_lobby).map(|_| ())
+}
+
+/// Phase 2: `farust join`; a headless match returns its end (the match runner reads it).
+pub(crate) fn run_join(args: &[String], connect_lobby: Option<&str>) -> Result<Option<match_runner::PeerEnd>, String> {
     let code_flag = flag_str(args, "--code").map(str::to_string).or_else(|| connect_lobby.map(str::to_string));
     let rv_addr =
         flag_str(args, "--rendezvous").map(str::to_string).unwrap_or_else(|| settings::effective_rendezvous(None));
@@ -3707,7 +3736,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
             net::NetHandle::start(&session.world, &hs, transport)?
         };
         handle.attach(&mut session);
-        return play::run_play_window(Some(&game_dir), session, map, meshes, width, height);
+        return play::run_play_window(Some(&game_dir), session, map, meshes, width, height).map(|()| None);
     }
     let human_ai = parse_human_ai(args)?;
     let (res, mut client) = match broadcast {
@@ -3750,7 +3779,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
             st.sent, st.dropped, st.duplicated, st.reordered
         );
     }
-    res
+    res.map(Some)
 }
 
 fn run_headless_peer(
@@ -3760,7 +3789,7 @@ fn run_headless_peer(
     hs: &net::Handshake,
     ticks: u64,
     human_ai: Option<skirmish_ai::ScriptedAi>,
-) -> Result<(), String> {
+) -> Result<match_runner::PeerEnd, String> {
     let mut core = net::LockstepCore::from_handshake(&world, hs);
     println!(
         "running {ticks} ticks (turn {} ticks, input delay {} turns, AI slots {:?})...",
@@ -3807,7 +3836,14 @@ fn run_headless_peer(
             report.objectives.len()
         );
     }
-    Ok(())
+    Ok(match_runner::PeerEnd {
+        final_hash,
+        tick: world.tick(),
+        result: world.result(),
+        map_id: hs.map_id.clone(),
+        seed: hs.seed,
+        armies: hs.setups.len(),
+    })
 }
 
 fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
