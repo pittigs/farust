@@ -1,0 +1,39 @@
+# Unit movement smoothness (SEB-134, SEB-55 / P98): findings
+
+Status: investigated, **no sim change made**; every fix below changes unit trajectories, so it
+needs a rules bump (owner decision). Sim hash on this branch stays `35db8f2bd7a6faf2`.
+
+## Cause
+
+1. **Unsmoothed grid paths.** `pathfinding::find_path_masked` returns one waypoint per 8-connected
+   cell (octile A*), and `Skirmish::step_move` (`src/skirmish.rs`, "Phase 59 / 151" block) aims the
+   hull at the next waypoint, slowing to `max/3 .. max` for 20°–60° corners and pivoting above 60°.
+   Nothing does string-pulling (line-of-sight shortcutting): `formation::line_clear` exists and is
+   used for formation slots and the first leg (`hpath.rs:429`), but not to thin a path. A path
+   around obstacles therefore turns at every cell step it takes along a staircase.
+2. **"One block per command"**: the order is satisfied cell by cell; the heading, the corner
+   speed cap and the brake horizon (`stop_distance`) are re-derived at each waypoint, so the speed
+   profile has a dip at every corner of the grid path rather than one smooth arc.
+3. **Soft separation (SEB-55).** Separation is a push applied after movement (Phase 98
+   "Congestion": standing units yield ×2, movers ×½, no forward push). FA blueprints carry no
+   separation parameters (collision is engine-side), so a stronger collision would be invented
+   numbers; the formation presets of `lua/formations.lua` are a separate 6–10 h port.
+
+## Measurement
+
+A probe (not committed) moved one `RT` tank 232 m through six staggered 160 m walls on a 64×64
+grid: 1461 ticks, 71 ticks (4.9 %) below half of max speed, 122 ticks (8.4 %) with a heading
+change above 5° per tick (max 157 mrad/tick). Open ground gives a diagonal and a straight leg,
+i.e. one turn, so the jerkiness shows with obstacles and crowds, not on open terrain.
+
+## Proposed fix (needs a rules bump + new goldens)
+
+* String-pull every path after A* (drop waypoints where `line_clear` holds for the unit's
+  clearance), then the corner cap applies only at real corners.
+* Optionally round corners with a look-ahead of `turn radius = speed / turn_rate` instead of
+  braking into the waypoint.
+* Do not change the push strengths without owner playtest numbers.
+
+Render-only mitigation (no hash change) already in place: `interp.rs` eases the drawn heading
+between ticks; a drawn-heading low-pass for the zig-zag could be added there, but it would hide
+rather than fix the speed dips.

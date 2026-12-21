@@ -108,6 +108,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(48, "ef9442e4c3a2f7b6d518a8cbd3562dde89e6c9bb", "Phase 251 air and land (rules 48)"),
     lb(49, "923e49191cd89945d50d6fa12227a769dc92bf47", "Phase 258 defence for every level (rules 49)"),
     lb(50, "b74d88b2da138656d23cf8753d7e339f1e68db64", "main before the sim-leftovers batch (rules 50)"),
+    lb(51, "da236617677e7da777798cfe20f52f2ad5ee1e89", "main with the sim-leftovers batch, before smooth movement (rules 51)"),
 ];
 
 /// How a replay of `rules` is played.

@@ -1,20 +1,24 @@
 # Phase 104 challenge: kiting. Run headless: farust challenge solve hit_and_run
+# SEB-132 (rules 52): the Pillars come from the west along the long axis of the map and the
+# Auroras start turned toward them (the `move` goal), with 390 m to give back. A tank turns
+# about 90 degrees a second, so a retreat and the volley after it each cost a turn about: the
+# fight is won in the 3 m between the Pillars' reach (23 m) and the Auroras' (26 m).
 mission "Hit and Run"
 map SCMP_007
 victory sandbox
 challenge hit_and_run micro
-briefing "Five Aurora light tanks meet two Pillar heavy tanks in the open. The Auroras outrange and outrun them: fire, fall back while reloading, fire again."
-briefing "Destroy both Pillars. Every Aurora you bring home counts."
+briefing "Five Aurora light tanks meet two Pillar heavy tanks in the open. The Auroras outrange them by 3 m and outrun them a little: fire while they are inside your reach and outside theirs, step back when they close, fire again."
+briefing "Destroy both Pillars. Every Aurora you bring home counts. There is room to fall back to the east, but a tank takes about two seconds to turn about."
 score lost
 medal bronze 4
 medal silver 2
 medal gold 0
-army 0 faction aeon human at 190,256 no_acu
-army 1 faction uef ai none at 330,256 no_acu
-start 0 UAL0201 x5 at 190,256
-start 1 UEL0202 x2 at 300,256 attack 190,256
+army 0 faction aeon human at 120,256 no_acu
+army 1 faction uef ai none at 20,256 no_acu
+start 0 UAL0201 x5 at 120,256 move 118,256
+start 1 UEL0202 x2 at 22,256 attack 120,256
 objective kill primary "Destroy both Pillar heavy tanks"
-when at 0:00 do say "Pillars inbound from the east. Keep your distance."
+when at 0:00 do say "Pillars inbound from the west. Keep your distance."
 when no units 1 do objective kill complete; win 0
 when no units 0 do objective kill fail; lose 0
 when at 6:00 do objective kill fail; lose 0
