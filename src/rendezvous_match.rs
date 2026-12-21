@@ -763,14 +763,98 @@ struct Stored {
 struct RatingStore {
     dir: PathBuf,
     loaded: bool,
-    keys: BTreeMap<String, u64>,
+    keys: BTreeMap<String, KeyBinding>,
     ratings: BTreeMap<(QueueMode, String), Stored>,
     /// Phase 84: opted-in profiles (same directory, saved with the ratings).
     profiles: profile::ProfileStore,
 }
 
-fn key_hash(key: u64) -> u64 {
+/// PBKDF2-HMAC-SHA256 rounds of a stored key binding. The key is 64 random bits, so the rounds
+/// are margin on top of an infeasible search, not the protection.
+const KEY_KDF_ROUNDS: u32 = 4096;
+
+/// What the store keeps for a name: never the key, and (from v2) nothing that inverts to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyBinding {
+    /// Phase 83 binding: `mix64(key ^ C)`. That function is a bijection, so anyone who reads this
+    /// value can compute the key. Accepted only so existing stores keep working; the first
+    /// successful claim by the key's owner replaces it with a v2 binding.
+    Legacy(u64),
+    /// `v2$SALT$HASH`: PBKDF2-HMAC-SHA256 of the key under a random per-name salt.
+    V2 { salt: [u8; 16], hash: [u8; 32] },
+}
+
+fn legacy_key_hash(key: u64) -> u64 {
     mix64(key ^ 0x5241_4e4b_4544_3833) // "RANKED83"
+}
+
+fn kdf(key: u64, salt: &[u8; 16]) -> [u8; 32] {
+    let mac = |msg: &[u8]| relay_node::hmac_sha256(&key.to_le_bytes(), msg);
+    let mut first = salt.to_vec();
+    first.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = mac(&first);
+    let mut t = u;
+    for _ in 1..KEY_KDF_ROUNDS {
+        u = mac(&u);
+        for (a, b) in t.iter_mut().zip(u) {
+            *a ^= b;
+        }
+    }
+    t
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if s.len() != N * 2 || !s.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+impl KeyBinding {
+    fn new(key: u64) -> Self {
+        let salt = relay_node::random_bytes::<16>();
+        KeyBinding::V2 { salt, hash: kdf(key, &salt) }
+    }
+
+    fn verify(&self, key: u64) -> bool {
+        match self {
+            KeyBinding::Legacy(h) => *h == legacy_key_hash(key),
+            KeyBinding::V2 { salt, hash } => relay_node::ct_eq(hash, &kdf(key, salt)),
+        }
+    }
+
+    fn parse(token: &str) -> Option<Self> {
+        match token.strip_prefix("v2$") {
+            Some(rest) => {
+                let (salt, hash) = rest.split_once('$')?;
+                Some(KeyBinding::V2 { salt: unhex(salt)?, hash: unhex(hash)? })
+            }
+            None => u64::from_str_radix(token, 16).ok().map(KeyBinding::Legacy),
+        }
+    }
+
+    fn to_token(&self) -> String {
+        match self {
+            KeyBinding::Legacy(h) => format!("{h:016x}"),
+            KeyBinding::V2 { salt, hash } => format!("v2${}${}", hex(salt), hex(hash)),
+        }
+    }
+
+    /// 64 bits that identify the binding in an export (the first bytes of a v2 hash).
+    fn fingerprint(&self) -> u64 {
+        match self {
+            KeyBinding::Legacy(h) => *h,
+            KeyBinding::V2 { hash, .. } => u64::from_be_bytes(hash[..8].try_into().expect("8 bytes")),
+        }
+    }
 }
 
 impl RatingStore {
@@ -805,8 +889,8 @@ impl RatingStore {
             let f: Vec<&str> = line.split_whitespace().collect();
             match f.as_slice() {
                 ["k", name, hash] => {
-                    let h = u64::from_str_radix(hash, 16).map_err(|_| bad(line))?;
-                    self.keys.insert(name.to_string(), h);
+                    let b = KeyBinding::parse(hash).ok_or_else(|| bad(line))?;
+                    self.keys.insert(name.to_string(), b);
                 }
                 ["r", mode, name, nums @ ..] if nums.len() == 6 => {
                     let mode = QueueMode::parse(mode).ok_or_else(|| bad(line))?;
@@ -839,7 +923,7 @@ impl RatingStore {
     fn save(&self) -> Result<(), String> {
         let mut out = format!("{STORE_MAGIC}\n");
         for (name, h) in &self.keys {
-            out.push_str(&format!("k {name} {h:016x}\n"));
+            out.push_str(&format!("k {name} {}\n", h.to_token()));
         }
         for ((mode, _), s) in &self.ratings {
             out.push_str(&format!(
@@ -875,10 +959,17 @@ impl RatingStore {
         self.load()?;
         let lower = name.to_ascii_lowercase();
         match self.keys.get(&lower) {
-            Some(&h) if h == key_hash(key) => Ok(()),
+            Some(b) if b.verify(key) => {
+                if matches!(b, KeyBinding::Legacy(_)) {
+                    // The owner is here with the key: replace the invertible hash.
+                    self.keys.insert(lower, KeyBinding::new(key));
+                    self.save()?;
+                }
+                Ok(())
+            }
             Some(_) => Err(format!("name '{name}' is registered to another player key")),
             None => {
-                self.keys.insert(lower, key_hash(key));
+                self.keys.insert(lower, KeyBinding::new(key));
                 self.save()
             }
         }
@@ -917,10 +1008,11 @@ impl RatingStore {
         }
         self.load()?;
         let lower = name.to_ascii_lowercase();
-        let bound = self.keys.get(&lower).copied();
-        if bound.is_some_and(|h| h != key_hash(key)) {
+        let binding = self.keys.get(&lower);
+        if binding.is_some_and(|b| !b.verify(key)) {
             return Err(format!("name '{name}' is registered to another player key"));
         }
+        let bound = binding.map(KeyBinding::fingerprint);
         let ratings = self.query(None, name, 1)?;
         let log_lines: Vec<String> = fs::read_to_string(self.dir.join(LOG_FILE))
             .unwrap_or_default()
@@ -3152,6 +3244,83 @@ mod tests {
         assert!(windows.windows(2).all(|w| w[0] <= w[1]), "{windows:?}");
         assert_eq!(qp.wait_matched(Duration::from_secs(5), &mut |_| {}).unwrap().match_id, a.match_id);
         drop((qp, qn));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Inverse of splitmix64's finalizer (what `mix64` is), to show what a stored hash gives away.
+    fn unmix64(mut x: u64) -> u64 {
+        fn inv_mul(a: u64) -> u64 {
+            let mut inv = a; // Newton: correct to 5 bits, doubles per step
+            for _ in 0..6 {
+                inv = inv.wrapping_mul(2u64.wrapping_sub(a.wrapping_mul(inv)));
+            }
+            inv
+        }
+        x ^= x >> 31 ^ x >> 62;
+        x = x.wrapping_mul(inv_mul(0x94D0_49BB_1331_11EB));
+        x ^= x >> 27 ^ x >> 54;
+        x = x.wrapping_mul(inv_mul(0xBF58_476D_1CE4_E5B9));
+        x ^= x >> 30 ^ x >> 60;
+        x.wrapping_sub(0x9E37_79B9_7F4A_7C15)
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("farust_keybind_{tag}_{}_{}", std::process::id(), generate_token()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn stored_key_hash_is_not_reversible() {
+        // The old binding was: anyone holding the store could compute every key.
+        let key = 0x1234_5678_9abc_def1u64;
+        assert_eq!(unmix64(legacy_key_hash(key)) ^ 0x5241_4e4b_4544_3833, key, "the Phase 83 hash inverts");
+
+        let dir = scratch_dir("rev");
+        let mut st = RatingStore::new(dir.clone());
+        st.claim("Ash", key).unwrap();
+        st.claim("Birch", key).unwrap();
+        let text = fs::read_to_string(dir.join(STORE_FILE)).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("k ")).collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        for l in &lines {
+            let tok = l.split_whitespace().nth(2).unwrap();
+            assert!(tok.starts_with("v2$"), "{l}");
+            // No 64-bit word of the salt or the hash inverts to the key (the old inversion), and
+            // the key itself is not in the file.
+            let hexs: Vec<&str> = tok.trim_start_matches("v2$").split('$').collect();
+            for h in hexs {
+                for w in h.as_bytes().chunks(16).filter(|c| c.len() == 16) {
+                    let v = u64::from_str_radix(std::str::from_utf8(w).unwrap(), 16).unwrap();
+                    assert_ne!(unmix64(v) ^ 0x5241_4e4b_4544_3833, key, "{l}");
+                    assert_ne!(v, key, "{l}");
+                }
+            }
+        }
+        assert!(!text.contains(&format!("{key:016x}")), "{text}");
+        // Salted: the same key under two names stores different values.
+        let toks: Vec<&str> = lines.iter().map(|l| l.split_whitespace().nth(2).unwrap()).collect();
+        assert_ne!(toks[0], toks[1]);
+        // And it still authenticates: right key accepted (also after a reload), wrong one refused.
+        let mut again = RatingStore::new(dir.clone());
+        again.claim("ash", key).unwrap();
+        assert!(again.claim("Ash", key ^ 1).unwrap_err().contains("another player key"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_binding_still_works_and_is_upgraded_on_first_use() {
+        let key = 0x0123_4567_89ab_cdefu64;
+        let dir = scratch_dir("legacy");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(STORE_FILE), format!("{STORE_MAGIC}\nk ash {:016x}\n", legacy_key_hash(key))).unwrap();
+        let mut st = RatingStore::new(dir.clone());
+        assert!(st.claim("Ash", key ^ 2).is_err(), "a wrong key is refused against a legacy binding");
+        assert!(fs::read_to_string(dir.join(STORE_FILE)).unwrap().contains(&format!("{:016x}", legacy_key_hash(key))));
+        st.claim("Ash", key).unwrap();
+        let text = fs::read_to_string(dir.join(STORE_FILE)).unwrap();
+        assert!(text.contains("k ash v2$"), "{text}");
+        assert!(!text.contains(&format!("{:016x}", legacy_key_hash(key))), "{text}");
         let _ = fs::remove_dir_all(&dir);
     }
 }
