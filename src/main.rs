@@ -68,6 +68,7 @@ mod dds;
 mod dds_decode;
 mod death_fx;
 mod decals;
+mod dedicated_slots;
 mod dedicated_supervisor;
 mod desync_bisect;
 mod det_math;
@@ -3280,10 +3281,47 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
         hs.setups.len(),
         hs.seed
     );
+    // Launcher plan 6b/6c: list the waiting match at the rendezvous and close it when nobody comes.
+    let joined = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reporter = dedicated_slot_reporter(args, bind, &map.map_id, clients)?;
+    let reporter = std::sync::Arc::new(std::sync::Mutex::new(reporter));
+    {
+        let (joined, reporter) = (joined.clone(), reporter.clone());
+        let idle = match flag_usize(args, "--idle-timeout") {
+            Some(secs) => std::time::Duration::from_secs(secs as u64),
+            None => dedicated_slots::IDLE_CLOSE,
+        };
+        std::thread::spawn(move || {
+            let mut watch = dedicated_slots::IdleWatch::start(dedicated_slots::SystemClock::new(), idle);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                match watch.poll(joined.load(std::sync::atomic::Ordering::Relaxed)) {
+                    dedicated_slots::IdleState::Waiting => {}
+                    dedicated_slots::IdleState::Active => return,
+                    dedicated_slots::IdleState::Expired => {
+                        println!("Dedicated server closed: no client joined within {} s", idle.as_secs());
+                        if let Some(mut r) = reporter.lock().ok().and_then(|mut g| g.take()) {
+                            r.close();
+                        }
+                        std::process::exit(0);
+                    }
+                }
+            }
+        });
+    }
     let (mut host, bound) = net::LockstepHost::bind_players(bind, &hs, |army, peer| {
         println!("  army {army} joined from {peer}");
+        let n = joined.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if let Ok(g) = reporter.lock()
+            && let Some(r) = g.as_ref()
+        {
+            r.set_joined(n);
+        }
     })?;
     println!("All players connected on {bound}");
+    if let Some(mut r) = reporter.lock().ok().and_then(|mut g| g.take()) {
+        r.close();
+    }
     host.enable_rejoin(None, &hs, std::time::Duration::from_secs(grace))?;
     let world = net::world_from_handshake(catalog, &map, &hs)?;
     run_headless_peer("dedicated", &mut host, world, &hs, ticks, Seat::Idle).map(|_| ())
@@ -3291,7 +3329,12 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
 
 /// The game folder of `farust dedicated`: the first positional argument after the flags.
 fn dedicated_game_dir(args: &[String]) -> Option<PathBuf> {
-    const VALUE_FLAGS: [&str; 19] = [
+    const VALUE_FLAGS: [&str; 24] = [
+        "--rendezvous",
+        "--advertise-host",
+        "--slot-key-file",
+        "--server-id",
+        "--idle-timeout",
         "--max-matches",
         "--matches",
         "--log-dir",
@@ -3324,6 +3367,44 @@ fn dedicated_game_dir(args: &[String]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// `--rendezvous ADDR --advertise-host HOST [--slot-key-file F] [--server-id ID]`: the slot of
+/// this dedicated match at the rendezvous (`None` without `--rendezvous`). The slot key comes
+/// from the file or `FARUST_SLOT_KEY_FILE` / `FARUST_SLOT_KEY`, never from the command line.
+fn dedicated_slot_reporter(
+    args: &[String],
+    bind: &str,
+    map_id: &str,
+    clients: usize,
+) -> Result<Option<dedicated_slots::SlotReporter>, String> {
+    let Some(rv) = flag_str(args, "--rendezvous") else { return Ok(None) };
+    let host = flag_str(args, "--advertise-host")
+        .ok_or("--rendezvous needs --advertise-host HOST (the address clients reach this server on)")?;
+    let port = bind.rsplit_once(':').map(|(_, p)| p).ok_or("--bind needs ADDR:PORT")?;
+    let (key, _) = rendezvous::load_secret(
+        flag_str(args, "--slot-key-file"),
+        selfhost::ENV_SLOT_KEY_FILE,
+        selfhost::ENV_SLOT_KEY,
+        "slot key",
+    )?
+    .ok_or_else(|| {
+        format!(
+            "--rendezvous needs a slot key (--slot-key-file FILE, {} or {})",
+            selfhost::ENV_SLOT_KEY_FILE,
+            selfhost::ENV_SLOT_KEY
+        )
+    })?;
+    let advertise = format!("{host}:{port}");
+    let server_id = flag_str(args, "--server-id").map(str::to_string).unwrap_or_else(|| advertise.clone());
+    Ok(Some(dedicated_slots::SlotReporter::start(dedicated_slots::SlotConfig {
+        rendezvous: rv.to_string(),
+        key,
+        server_id,
+        advertise,
+        map_id: map_id.to_string(),
+        capacity: clients as u8,
+    })))
 }
 
 /// The skirmish handshake for `players` armies on `map_name` (`map`): armies on the first
@@ -3735,9 +3816,19 @@ pub(crate) fn run_join(args: &[String], connect_lobby: Option<&str>) -> Result<O
 
     let (target, dir_idx) = match code_flag {
         Some(c) => (c, 0usize),
+        // Launcher phase 6b: `--server-match` asks the rendezvous for a free dedicated-server match.
+        None if has_flag(args, "--server-match") => {
+            let a = rendezvous::request_server_slot(
+                &rv_addr,
+                rendezvous::GameVersion::LOCAL,
+                std::time::Duration::from_secs(8),
+            )?;
+            println!("rendezvous assigned a server match: {} on {}", a.map_id, a.addr);
+            (a.addr, 0usize)
+        }
         None => {
             let first = pos.first().copied().ok_or_else(|| {
-                "usage: farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--play] [--headless-ticks N] [--no-migrate] [--migrate-port P]".to_string()
+                "usage: farust join <ADDR:PORT | CODE | --server-match> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--play] [--headless-ticks N] [--no-migrate] [--migrate-port P]".to_string()
             })?;
             (first.to_string(), 1usize)
         }
