@@ -2913,7 +2913,8 @@ pub(crate) fn append_beam(
 /// Phase 160: while a structure is being placed, a 1 m build grid around the cursor and the
 /// footprint of every structure of the player's army nearby, so new placements line up on whole
 /// metres with the base that is already there. Render only; the grid is drawn from the same
-/// cell rule the placement uses (`SCALE` sim units per metre).
+/// cell rule the placement uses (`SCALE` sim units per metre). `phase` shifts the lines by a
+/// fraction of a metre so they start at the edges of the footprint being placed.
 pub(crate) fn append_build_grid(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
@@ -2921,6 +2922,7 @@ pub(crate) fn append_build_grid(
     world: &crate::skirmish::Skirmish,
     army: crate::skirmish::ArmyId,
     hover: [f32; 3],
+    phase: (f32, f32),
     zoom_boost: f32,
 ) {
     const R: i64 = 14;
@@ -2933,10 +2935,10 @@ pub(crate) fn append_build_grid(
     for i in -R..=R {
         for k in -R..R {
             // Vertical grid line at x = cx + i, one metre segment.
-            let (x, za, zb) = ((cx + i) as f32, (cz + k) as f32, (cz + k + 1) as f32);
+            let (x, za, zb) = ((cx + i) as f32 + phase.0, (cz + k) as f32 + phase.1, (cz + k + 1) as f32 + phase.1);
             append_beam(verts, indices, pt(x, za), pt(x, zb), w, col);
             // Horizontal grid line at z = cz + i, one metre segment.
-            let (z, xa, xb) = ((cz + i) as f32, (cx + k) as f32, (cx + k + 1) as f32);
+            let (z, xa, xb) = ((cz + i) as f32 + phase.1, (cx + k) as f32 + phase.0, (cx + k + 1) as f32 + phase.0);
             append_beam(verts, indices, pt(xa, z), pt(xb, z), w, col);
         }
     }
@@ -2966,8 +2968,15 @@ pub(crate) fn append_build_grid_for_session(
         (Some(_), Some(hover), None) => Some(hover),
         _ => None,
     };
-    if let Some(hover) = placing {
-        append_build_grid(verts, indices, scmap, &session.world, session.human_army, hover, zoom_boost);
+    if let (Some(hover), Some(btype)) = (placing, &session.build_mode) {
+        // The grid is laid from the edges of the footprint under the cursor, so the building
+        // always covers whole squares (owner playtest: never half ones).
+        let world = &session.world;
+        let (sx, sz) = session.snap_single_build_pos(btype, world_f32_to_milli(hover));
+        let (hx, hz) = world.catalog().get(btype).map_or((0, 0), |t| t.box_half());
+        let frac = |v: i64| v.rem_euclid(SCALE) as f32 / SCALE as f32;
+        let phase = (frac(sx - hx), frac(sz - hz));
+        append_build_grid(verts, indices, scmap, world, session.human_army, hover, phase, zoom_boost);
     }
     let sites = session.world.structure_site_boxes(session.human_army);
     append_site_grids(verts, indices, scmap, &sites, placing, zoom_boost);
@@ -2996,21 +3005,30 @@ pub(crate) fn append_site_grids(
     let col = [0.55, 0.85, 1.0, 0.14];
     let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
     for rect in sites.iter().take(SITE_GRID_MAX) {
-        let (x0, x1) = (rect.x0.div_euclid(SCALE) - SITE_GRID_MARGIN, -(-rect.x1).div_euclid(SCALE) + SITE_GRID_MARGIN);
-        let (z0, z1) = (rect.z0.div_euclid(SCALE) - SITE_GRID_MARGIN, -(-rect.z1).div_euclid(SCALE) + SITE_GRID_MARGIN);
+        // Lines start at the footprint's own edges, so the building always covers whole
+        // squares (owner playtest: never half ones), whatever metre it was placed on.
+        let m = SITE_GRID_MARGIN;
+        let (ox, oz) = (rect.x0 as f32 / SCALE as f32, rect.z0 as f32 / SCALE as f32);
+        let nx = -(-(rect.x1 - rect.x0)).div_euclid(SCALE) + m;
+        let nz = -(-(rect.z1 - rect.z0)).div_euclid(SCALE) + m;
         let covered = skip_near.is_some_and(|h| {
-            let (cx, cz) = (h[0].round() as i64, h[2].round() as i64);
-            x0 >= cx - 14 && x1 <= cx + 14 && z0 >= cz - 14 && z1 <= cz + 14
+            let (cx, cz) = (h[0], h[2]);
+            ox - m as f32 >= cx - 14.0
+                && ox + nx as f32 <= cx + 14.0
+                && oz - m as f32 >= cz - 14.0
+                && oz + nz as f32 <= cz + 14.0
         });
         if !covered {
-            for x in x0..=x1 {
-                for z in z0..z1 {
-                    append_beam(verts, indices, pt(x as f32, z as f32), pt(x as f32, (z + 1) as f32), w, col);
+            for i in -m..=nx {
+                for k in -m..nz {
+                    let (x, z) = (ox + i as f32, oz + k as f32);
+                    append_beam(verts, indices, pt(x, z), pt(x, z + 1.0), w, col);
                 }
             }
-            for z in z0..=z1 {
-                for x in x0..x1 {
-                    append_beam(verts, indices, pt(x as f32, z as f32), pt((x + 1) as f32, z as f32), w, col);
+            for k in -m..=nz {
+                for i in -m..nx {
+                    let (x, z) = (ox + i as f32, oz + k as f32);
+                    append_beam(verts, indices, pt(x, z), pt(x + 1.0, z), w, col);
                 }
             }
         }
