@@ -2913,22 +2913,24 @@ pub(crate) fn append_beam(
 /// Phase 160: while a structure is being placed, a 1 m build grid around the cursor and the
 /// footprint of every structure of the player's army nearby, so new placements line up on whole
 /// metres with the base that is already there. Render only; the grid is drawn from the same
-/// cell rule the placement uses (`SCALE` sim units per metre). `phase` shifts the lines by a
-/// fraction of a metre so they start at the edges of the footprint being placed.
+/// cell rule the placement uses (`SCALE` sim units per metre). `anchor` is a grid
+/// crossing near the cursor, shifted by a fraction of a metre so the lines start at the edges of
+/// the footprint being placed.
 pub(crate) fn append_build_grid(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
     scmap: &ScMap,
     world: &crate::skirmish::Skirmish,
     army: crate::skirmish::ArmyId,
-    hover: [f32; 3],
-    phase: (f32, f32),
+    anchor: (f32, f32),
     zoom_boost: f32,
 ) {
     const R: i64 = 14;
+    // `anchor` is a grid crossing near the cursor: whole metres plus the footprint's fraction.
+    let phase = (anchor.0 - anchor.0.floor(), anchor.1 - anchor.1.floor());
     let scale = SCALE;
-    let cx = hover[0].round() as i64;
-    let cz = hover[2].round() as i64;
+    let cx = anchor.0.floor() as i64;
+    let cz = anchor.1.floor() as i64;
     let w = (0.03 * zoom_boost.sqrt()).clamp(0.025, 0.09);
     let col = [0.55, 0.85, 1.0, 0.20];
     let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
@@ -2976,7 +2978,8 @@ pub(crate) fn append_build_grid_for_session(
         let (hx, hz) = world.catalog().get(btype).map_or((0, 0), |t| t.box_half());
         let frac = |v: i64| v.rem_euclid(SCALE) as f32 / SCALE as f32;
         let phase = (frac(sx - hx), frac(sz - hz));
-        append_build_grid(verts, indices, scmap, world, session.human_army, hover, phase, zoom_boost);
+        let anchor = (hover[0].round() + phase.0, hover[2].round() + phase.1);
+        append_build_grid(verts, indices, scmap, world, session.human_army, anchor, zoom_boost);
     }
     let sites = session.world.structure_site_boxes(session.human_army);
     append_site_grids(verts, indices, scmap, &sites, placing, zoom_boost);
