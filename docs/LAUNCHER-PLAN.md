@@ -103,6 +103,12 @@ passes its exit criterion.
   `t3/dedicated-match-server`).
 - Then a supervisor: several matches at once, each a child process, with a limit and cleanup
   of finished children.
+- Waiting limits of a dedicated match (`farust dedicated`, also passed on by `--supervise` to its
+  match children): `--idle-timeout SECS` closes a match nobody joined (default 600) and
+  `--fill-timeout SECS` closes a match that has a client but not all of them, counted from the
+  first client (default 180). Both free the slot at the rendezvous; `0` = never. On the fill
+  limit the waiting clients are told in words ("only 1 of 2 players arrived within 180
+  seconds") by a `MSG_MATCH_CLOSED` frame sent in place of the first turn bundle.
 - Docker image runs `farust dedicated` next to the rendezvous.
 - **Exit:** 4 concurrent matches on one server complete with correct hashes; killing one match
   does not affect the others. Load measured against the 50-match relay benchmark.
