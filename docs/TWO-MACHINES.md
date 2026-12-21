@@ -184,6 +184,33 @@ farust platform-proof run --out proof-B.json      # and on <A>: --out proof-A.js
 farust platform-proof compare --golden tests/golden-hashes.txt --proof proof-A.json proof-B.json
 ```
 
+## 9. Dedicated server and relay path (protocol v37, launcher stack)
+
+Since the launcher stack (`docs/LAUNCHER-PLAN.md`, decision D6) the normal online path is
+**clients → rendezvous relay / dedicated server**, not client → host. Both players run
+`<B>`-style clients; the server `<A>` has no army.
+
+1. On `<A>` (needs the server data set from section 2, same commit and protocol v37 everywhere):
+
+   ```sh
+   farust dedicated --bind 0.0.0.0:<PORT> --map SCMP_001 --players 2 --seed 1 <FA_DIR>
+   # several matches at once under a supervisor: add --supervise (see `farust --help`)
+   ```
+
+   The server relays and checks the hashes as an observer; clients take armies 0..N-1 in
+   join order. Open `<PORT>` (TCP) on `<A>`.
+2. On each client, join with the server address (an explicit `host:port` is always a direct
+   connection to the server): `farust join <HOST_ADDR>:<PORT>`.
+3. Through a rendezvous server: joining by invite code relays through the rendezvous by
+   default (no hole punch, no connection to the host's own address, SEB-138). To test the old
+   direct-first behaviour on a LAN set `FARUST_DIRECT=1` on the joining client.
+4. Pass criteria are the same as section 7: all peers report the same final hash and the
+   replays verify (`farust replay verify`). Matrix rows to run on the server path (phase 8 of
+   the launcher plan, owner's hands): Windows <-> Linux, Linux <-> Mac (Apple Silicon only).
+
+Not verified by an agent: these steps were written from the code and `--help`, not run on two
+real machines.
+
 ## Troubleshooting
 
 - `Forged Alliance game data does not match the host's: …` — the named archive differs:
