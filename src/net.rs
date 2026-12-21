@@ -141,7 +141,11 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v36 (Phase 277): the handshake and the lobby state carry the mass and energy income
 /// multipliers (`GameOptions::mass_income_mult` / `energy_income_mult`, 1..=4) after the
 /// economy-rank option; sim rules unchanged.
-pub const PROTOCOL_VERSION: u32 = 36;
+/// v37 (seatless dedicated server): the handshake carries a `seatless` byte (last field). A
+/// seatless match has no host army: clients take armies `0..player_count`, the server's own
+/// peer is the observer [`SERVER_ARMY`] (empty turns, hashes still checked), and nobody may
+/// change the game speed. Sim rules unchanged.
+pub const PROTOCOL_VERSION: u32 = 37;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -240,6 +244,10 @@ pub struct Handshake {
     /// ([`crate::sim_data`]); empty = not identified (no check). A peer whose install
     /// differs refuses the match and names the files.
     pub sim_data: Vec<crate::sim_data::ArchiveHash>,
+    /// Protocol v37: a dedicated server without an army. The host's peer is [`SERVER_ARMY`]
+    /// (an observer), clients take armies `0..player_count`, and army 0 has no host
+    /// privileges (nobody changes the game speed).
+    pub seatless: bool,
 }
 
 impl Handshake {
@@ -275,9 +283,24 @@ impl Handshake {
 /// hashes are still desync-checked but they never affect the sim).
 pub const OBSERVER_ARMY_BASE: ArmyId = 200;
 
+/// Army id of a seatless dedicated server's own peer: the first observer id. Live observers
+/// that join such a match start after it (see [`Handshake::seatless`]).
+pub const SERVER_ARMY: ArmyId = OBSERVER_ARMY_BASE;
+
 /// Phase 38: army id of accept slot `slot` with `players` players (then observers).
 fn slot_army(slot: usize, players: usize) -> ArmyId {
     if slot < players { slot as ArmyId } else { OBSERVER_ARMY_BASE + (slot - players) as ArmyId }
+}
+
+/// First army id handed to a live observer joining `hs`'s match.
+pub(crate) fn first_observer_army(hs: &Handshake) -> ArmyId {
+    OBSERVER_ARMY_BASE + hs.seatless as ArmyId + hs.observers as ArmyId
+}
+
+/// The accept loops other than the TCP direct host keep a host army; a seatless handshake
+/// is refused there instead of producing a match with a missing army.
+fn refuse_seatless(hs: &Handshake) -> Result<(), String> {
+    if hs.seatless { Err("a seatless (dedicated) match needs the TCP direct host".to_string()) } else { Ok(()) }
 }
 
 /// Phase 38: whether `army` belongs to a live observer.
@@ -506,6 +529,8 @@ pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     }
     // Protocol v31 (Phase 157): the host's sim-data fingerprint.
     crate::sim_data::encode_wire(&mut out, &h.sim_data);
+    // Protocol v37: seatless dedicated server.
+    out.push(h.seatless as u8);
     out
 }
 
@@ -576,11 +601,13 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         _ => Some(read_str(data, &mut pos)?),
     };
     let sim_data = crate::sim_data::decode_wire(data, &mut pos)?;
+    let seatless = read_u8(data, &mut pos)? != 0;
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
     Ok(Handshake {
         sim_data,
+        seatless,
         factions,
         map_hash,
         map_dir: None,
@@ -1519,7 +1546,9 @@ impl LockstepHost {
                 }
                 self.rejoin.next_observer += 1;
                 self.rejoin.next_observer - 1
-            } else if self.rejoin.ai_armies.contains(&want) || (is_observer(want) && want < self.rejoin.next_observer) {
+            } else if self.rejoin.ai_armies.contains(&want)
+                || (is_observer(want) && want != self.local_army && want < self.rejoin.next_observer)
+            {
                 // A dropped player, or (Phase 64) a dropped observer getting its seat back.
                 want
             } else {
@@ -1634,6 +1663,7 @@ impl LockstepHost {
         if !(2..=8).contains(&n) {
             return Err(format!("player count {n} out of range 2..=8"));
         }
+        refuse_seatless(hs)?;
         if hs.setups.len() < n {
             return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
@@ -1720,6 +1750,7 @@ impl LockstepHost {
         if !(2..=8).contains(&n) {
             return Err(format!("player count {n} out of range 2..=8"));
         }
+        refuse_seatless(hs)?;
         if hs.setups.len() < n {
             return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
@@ -1901,6 +1932,7 @@ impl LockstepHost {
         if !(2..=8).contains(&n) {
             return Err(format!("player count {n} out of range 2..=8"));
         }
+        refuse_seatless(hs)?;
         if hs.setups.len() < n {
             return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
@@ -2029,20 +2061,21 @@ impl LockstepHost {
         on_join: &mut dyn FnMut(ArmyId, SocketAddr),
     ) -> Result<Self, String> {
         let n = hs.player_count;
+        // A seatless (dedicated) server has no army of its own: its clients are all `n` players.
         if !(2..=8).contains(&n) {
             return Err(format!("player count {n} out of range 2..=8"));
         }
         if hs.setups.len() < n {
             return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
-        let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-        let mut slot = 1;
+        let mut clients = Vec::with_capacity(n + hs.observers);
+        let mut slot = usize::from(!hs.seatless);
         while slot < n + hs.observers {
             let (stream, peer) = listener.accept().map_err(|e| format!("accept slot {slot} failed: {e}"))?;
             let _ = stream.set_nodelay(true);
             let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
             let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
-            let army = slot_army(slot, n);
+            let army = slot_army(slot, n) + ArmyId::from(hs.seatless && slot >= n);
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Tcp(stream);
@@ -2055,7 +2088,7 @@ impl LockstepHost {
         }
         Ok(Self {
             clients,
-            local_army: 0,
+            local_army: if hs.seatless { SERVER_ARMY } else { 0 },
             next_turn: 0,
             adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
@@ -2823,6 +2856,8 @@ pub struct LockstepCore {
     pub map_id: String,
     /// Desync dump base directory (default `savegame::data_dir("desyncs")`).
     pub dump_dir: Option<PathBuf>,
+    /// Protocol v37: the match has no host army (see [`Handshake::seatless`]).
+    seatless: bool,
 }
 
 impl LockstepCore {
@@ -2882,12 +2917,14 @@ impl LockstepCore {
             debug_perturb: None,
             map_id: String::from("UNKNOWN"),
             dump_dir: None,
+            seatless: false,
         }
     }
 
     pub fn from_handshake(world: &Skirmish, hs: &Handshake) -> Self {
         let mut core = Self::new(world, hs.assigned_army, hs.player_count, hs.turn_ticks, hs.input_delay);
         core.map_id = hs.map_id.clone();
+        core.seatless = hs.seatless;
         core
     }
 
@@ -3166,7 +3203,8 @@ impl LockstepCore {
                     true
                 }
                 NetControl::Speed(s) => {
-                    if from == HOST_ARMY {
+                    // A seatless match has no host: army 0 is an ordinary player there.
+                    if from == HOST_ARMY && !self.seatless {
                         self.speed = (*s).clamp(1, 8);
                         self.events.push(NetEvent::Speed { by: from, speed: self.speed });
                         true
@@ -3399,9 +3437,9 @@ pub fn run_headless(
     run_headless_with(transport, core, world, ticks, &mut |_, _| true)
 }
 
-/// Dedicated server seat: [`run_headless`] for a peer whose own army gets no commands at all
-/// (`farust dedicated`). The seat stays in the handshake and the turn barrier like any player,
-/// so the wire protocol is unchanged; only this peer's local AI is left out.
+/// Dedicated server peer: [`run_headless`] for a peer that owns no army (`farust dedicated`,
+/// seatless since protocol v37). It is the observer [`SERVER_ARMY`]: it relays and checks the
+/// hashes like any observer and issues no commands (no local AI).
 pub fn run_headless_passive(
     transport: &mut dyn TurnTransport,
     core: &mut LockstepCore,
@@ -3979,7 +4017,7 @@ impl NetHandle {
 
     #[allow(dead_code)]
     pub fn is_host(&self) -> bool {
-        self.local_army() == HOST_ARMY
+        self.0.lock().map(|n| n.core.local_army == HOST_ARMY && !n.core.seatless).unwrap_or(false)
     }
 
     /// Synchronized pause currently in effect.
@@ -4010,7 +4048,7 @@ impl NetHandle {
         let Ok(mut n) = self.0.lock() else {
             return Err("network session unavailable".to_string());
         };
-        if n.core.local_army != HOST_ARMY {
+        if n.core.local_army != HOST_ARMY || n.core.seatless {
             return Err("only the host can change the game speed".to_string());
         }
         n.core.queue_control(NetControl::Speed(speed.clamp(1, 8)));
@@ -4303,6 +4341,7 @@ pub fn coop_handshake(
     let factions = crate::faction::catalog_wire_entries(catalog, setups.iter().map(|s| s.faction));
     Ok(Handshake {
         sim_data: Vec::new(),
+        seatless: false,
         map_id: map.map_id.clone(),
         seed,
         setups,
@@ -4338,6 +4377,7 @@ fn fuzz_handshake() -> Handshake {
         .collect();
     Handshake {
         sim_data: Vec::new(),
+        seatless: false,
         map_id: "SCMP_001".into(),
         seed: 4242,
         setups,
@@ -4603,6 +4643,7 @@ pub(crate) mod tests {
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
         Handshake {
             sim_data: Vec::new(),
+            seatless: false,
             observers: 0,
             join_turn: 0,
             map_id: "LOOP".into(),
@@ -4957,29 +4998,33 @@ pub(crate) mod tests {
         out
     }
 
-    /// `farust dedicated` harness: a host whose own seat (army 0) runs [`run_headless_passive`]
-    /// and `clients` remote peers that play their armies with the built-in AI. Returns the
-    /// final hashes of the clients (armies 1..=clients) and of the server seat, in that order.
+    /// `farust dedicated` harness (seatless, protocol v37): the host peer is the observer
+    /// [`SERVER_ARMY`] and runs [`run_headless_passive`]; `clients` remote peers take armies
+    /// `0..clients` and play with the built-in AI. Returns the server's final hash and the
+    /// clients' `(army, hash)` pairs.
     fn run_loopback_dedicated(clients: usize, ticks: u64) -> (u64, Vec<(ArmyId, u64)>) {
-        let players = clients + 1;
-        let hs = handshake(players, players, 4242, ticks);
+        let mut hs = handshake(clients, clients, 4242, ticks);
+        hs.seatless = true;
+        hs.assigned_army = SERVER_ARMY;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let hs_host = hs.clone();
         let host = std::thread::spawn(move || {
             let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            assert_eq!(t.local_army, SERVER_ARMY);
             let mut w = world(&hs_host.setups, hs_host.seed);
             let mut core = LockstepCore::from_handshake(&w, &hs_host);
-            assert!(core.shared_ai_armies().is_empty(), "every army is a seat or a client");
+            assert!(core.shared_ai_armies().is_empty(), "every army is a client");
             let h = run_headless_passive(&mut t, &mut core, &mut w, hs_host.tick_limit).unwrap();
             assert_eq!(w.tick(), ticks.div_ceil(TURN_TICKS) * TURN_TICKS);
             h
         });
-        let client_threads: Vec<_> = (1..players)
+        let client_threads: Vec<_> = (0..clients)
             .map(|_| {
                 let addr = addr.clone();
                 std::thread::spawn(move || {
                     let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+                    assert!(hs.seatless);
                     let mut w = world(&hs.setups, hs.seed);
                     let mut core = LockstepCore::from_handshake(&w, &hs);
                     let h = run_headless(&mut c, &mut core, &mut w, hs.tick_limit).unwrap();
@@ -4990,22 +5035,31 @@ pub(crate) mod tests {
         let server = host.join().unwrap();
         let mut seen: Vec<(ArmyId, u64)> = client_threads.into_iter().map(|c| c.join().unwrap()).collect();
         seen.sort();
-        let want: Vec<ArmyId> = (1..players as ArmyId).collect();
-        assert_eq!(seen.iter().map(|(a, _)| *a).collect::<Vec<_>>(), want);
+        let want: Vec<ArmyId> = (0..clients as ArmyId).collect();
+        assert_eq!(seen.iter().map(|(a, _)| *a).collect::<Vec<_>>(), want, "armies 0..N-1 in join order");
         (server, seen)
     }
 
     #[test]
-    fn dedicated_server_seat_with_two_remote_clients_matches_hashes() {
+    fn dedicated_server_without_a_seat_and_two_remote_clients_matches_hashes() {
         let (server, clients) = run_loopback_dedicated(2, 300);
         assert_eq!(clients.len(), 2);
         assert!(clients.iter().all(|(_, h)| *h == server), "server {server:016x} clients {clients:x?}");
     }
 
     #[test]
-    fn dedicated_server_seat_with_one_remote_client_matches_hashes() {
-        let (server, clients) = run_loopback_dedicated(1, 200);
-        assert!(clients.iter().all(|(_, h)| *h == server), "server {server:016x} clients {clients:x?}");
+    fn seatless_handshake_round_trips_and_a_v36_peer_is_refused() {
+        let mut hs = handshake(2, 2, 7, 30);
+        hs.seatless = true;
+        hs.assigned_army = 0;
+        let back = decode_handshake(&encode_handshake(&hs)).unwrap();
+        assert!(back.seatless && back.player_count == 2 && back.assigned_army == 0);
+        assert!(!decode_handshake(&encode_handshake(&handshake(2, 2, 7, 30))).unwrap().seatless);
+        // A v36 peer is refused with the protocol mismatch message, never half-read.
+        let mut old = encode_handshake(&hs);
+        old[1..5].copy_from_slice(&36u32.to_le_bytes());
+        let err = decode_handshake(&old).unwrap_err();
+        assert!(err.contains("protocol mismatch") && err.contains("v36"), "{err}");
     }
 
     #[test]

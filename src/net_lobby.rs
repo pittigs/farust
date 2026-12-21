@@ -679,6 +679,7 @@ impl NetLobbyState {
                 game_mode: self.mode_source.clone(),
                 // Phase 157: the start handshake re-checks every peer's FA data.
                 sim_data: self.sim_data.clone(),
+                seatless: false,
             },
             peers,
         ))

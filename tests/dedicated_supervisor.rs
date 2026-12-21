@@ -2,7 +2,7 @@
 //! matches at once, one child process each.
 //!
 //! * `four_concurrent_matches_end_with_the_reference_hash`: 4 matches on loopback at the same time
-//!   (a server seat plus one client each) all end with the hash of the same match played alone.
+//!   (a seatless server and two clients each) all end with the hash of the same match played alone.
 //! * `killing_one_match_leaves_the_others_running`: one server child is killed mid-match; the other
 //!   three finish with the reference hash and the supervisor still cleans up.
 //!
@@ -43,7 +43,9 @@ fn free_ports(n: u16) -> u16 {
 }
 
 fn hash_in(text: &str, marker: &str) -> Option<String> {
-    text.lines().filter(|l| l.contains(marker)).find_map(|l| Some(l.split("hash=").nth(1)?.split_whitespace().next()?.to_string()))
+    text.lines()
+        .filter(|l| l.contains(marker))
+        .find_map(|l| Some(l.split("hash=").nth(1)?.split_whitespace().next()?.to_string()))
 }
 
 fn client(port: u16, game: &Path, out: &Path) -> Child {
@@ -79,12 +81,12 @@ fn wait_child(c: &mut Child, limit: Duration) -> std::process::ExitStatus {
     }
 }
 
-/// The same match played alone: one server, one client. Returns the client's final hash.
+/// The same match played alone: one server, two clients. Returns the first client's final hash.
 fn reference_hash(game: &Path, tag: &str) -> String {
     let dir = scratch(&format!("ref-{tag}"));
     let port = free_ports(1);
     let mut server = Command::new(FARUST)
-        .args(["dedicated", "--bind", &format!("127.0.0.1:{port}"), "--players", "1", "--headless-ticks", TICKS])
+        .args(["dedicated", "--bind", &format!("127.0.0.1:{port}"), "--players", "2", "--headless-ticks", TICKS])
         .arg(game)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -93,12 +95,18 @@ fn reference_hash(game: &Path, tag: &str) -> String {
         .unwrap();
     std::thread::sleep(Duration::from_secs(2));
     let out = dir.join("client.txt");
+    let out2 = dir.join("client2.txt");
     let mut c = client(port, game, &out);
+    let mut c2 = client(port, game, &out2);
     assert!(wait_child(&mut c, Duration::from_secs(600)).success());
+    assert!(wait_child(&mut c2, Duration::from_secs(600)).success());
     let _ = wait_child(&mut server, Duration::from_secs(60));
     let text = std::fs::read_to_string(&out).unwrap();
+    let text2 = std::fs::read_to_string(&out2).unwrap();
     std::fs::remove_dir_all(&dir).ok();
-    hash_in(&text, "lockstep client complete").expect("reference hash")
+    let (h1, h2) = (hash_in(&text, "lockstep client complete"), hash_in(&text2, "lockstep client complete"));
+    assert_eq!(h1, h2, "both clients end on the same hash");
+    h1.expect("reference hash")
 }
 
 struct Supervised {
@@ -115,7 +123,7 @@ fn start_supervisor(game: &Path, tag: &str) -> Supervised {
     let out = dir.join("supervisor.txt");
     let sup = Command::new(FARUST)
         .args(["dedicated", "--supervise", "--bind", &format!("127.0.0.1:{base}")])
-        .args(["--max-matches", "4", "--matches", "4", "--players", "1", "--headless-ticks", TICKS])
+        .args(["--max-matches", "4", "--matches", "4", "--players", "2", "--headless-ticks", TICKS])
         .arg("--log-dir")
         .arg(&logs)
         .arg(game)
@@ -139,10 +147,11 @@ fn four_concurrent_matches_end_with_the_reference_hash() {
     let Some(game) = game_dir() else { return };
     let want = reference_hash(&game, "four");
     let mut s = start_supervisor(&game, "four");
-    let mut clients: Vec<(Child, PathBuf)> = (0..4u16)
+    // Two clients per match; the pair of match `i` sits at indices 2i and 2i+1.
+    let mut clients: Vec<(Child, PathBuf)> = (0..8u16)
         .map(|i| {
             let o = s.logs.join(format!("client-{i}.txt"));
-            (client(s.base + i, &game, &o), o)
+            (client(s.base + i / 2, &game, &o), o)
         })
         .collect();
     for (c, o) in &mut clients {
@@ -171,10 +180,11 @@ fn killing_one_match_leaves_the_others_running() {
         .and_then(|l| l.split("pid ").nth(1))
         .map(|p| p.trim_end_matches(')').to_string())
         .expect("pid of match 1");
-    let mut clients: Vec<(Child, PathBuf)> = (0..4u16)
+    // Two clients per match; the pair of match `i` sits at indices 2i and 2i+1.
+    let mut clients: Vec<(Child, PathBuf)> = (0..8u16)
         .map(|i| {
             let o = s.logs.join(format!("client-{i}.txt"));
-            (client(s.base + i, &game, &o), o)
+            (client(s.base + i / 2, &game, &o), o)
         })
         .collect();
     // Once match 1 is running, kill its server.
@@ -182,8 +192,11 @@ fn killing_one_match_leaves_the_others_running() {
         std::fs::read_to_string(s.logs.join("match-1.log")).is_ok_and(|t| t.contains("running "))
     });
     assert!(Command::new("kill").args(["-9", &pid]).status().unwrap().success());
-    let (victim, others) = clients.split_first_mut().unwrap();
-    let _ = wait_child(&mut victim.0, Duration::from_secs(300));
+    // Match 1's two clients lose their server; they end however they end.
+    let (victims, others) = clients.split_at_mut(2);
+    for v in victims {
+        let _ = wait_child(&mut v.0, Duration::from_secs(300));
+    }
     for (c, o) in others.iter_mut() {
         assert!(wait_child(c, Duration::from_secs(900)).success(), "an unaffected match failed");
         let t = std::fs::read_to_string(&*o).unwrap();

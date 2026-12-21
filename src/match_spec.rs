@@ -10,7 +10,7 @@
 //!
 //! ```toml
 //! format = 1
-//! protocol = 36
+//! protocol = 37
 //! role = "host"                      # host | join
 //! map = "SCMP_001"
 //! seed = 42
@@ -41,7 +41,7 @@
 //!
 //! ```toml
 //! format = 1
-//! protocol = 36
+//! protocol = 37
 //! status = "finished"                # finished | killed | error | quit
 //! final_hash = "35db8f2bd7a6faf2"    # optional: absent when the match never ran
 //! ticks = 1800
@@ -796,10 +796,12 @@ mod tests {
         let back = MatchSpec::parse(&spec.to_toml().unwrap()).unwrap();
         assert_eq!(back, spec);
         // Team defaults to the army number when the file leaves it out.
-        let text = "format = 1\nprotocol = 36\nrole = \"host\"\nmap = \"M\"\nseed = 1\nticks = 10\n\
+        let text = &format!(
+            "format = 1\nprotocol = {PROTOCOL_VERSION}\nrole = \"host\"\nmap = \"M\"\nseed = 1\nticks = 10\n\
                     [endpoint]\nkind = \"address\"\naddress = \"127.0.0.1:1\"\n\
                     [[army]]\nspot = 1\nfaction = \"uef\"\n[[army]]\nspot = 2\nfaction = \"uef\"\n\
-                    [[player]]\nname = \"a\"\narmy = 0\n[[player]]\nname = \"b\"\narmy = 1\nteam = 0\n";
+                    [[player]]\nname = \"a\"\narmy = 0\n[[player]]\nname = \"b\"\narmy = 1\nteam = 0\n"
+        );
         let s = MatchSpec::parse(text).unwrap();
         assert_eq!(s.players[0].team, 0);
         assert_eq!(s.players[1].team, 0);

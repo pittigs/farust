@@ -186,12 +186,12 @@ mod tests {
 
     #[test]
     fn flags_split_between_supervisor_and_children() {
-        let p = parse(&a("farust dedicated --supervise --bind 0.0.0.0:7000 --max-matches 3 --matches 5 --players 1 --headless-ticks 600 /game")).unwrap();
+        let p = parse(&a("farust dedicated --supervise --bind 0.0.0.0:7000 --max-matches 3 --matches 5 --players 2 --headless-ticks 600 /game")).unwrap();
         assert_eq!((p.host.as_str(), p.base_port, p.max_matches, p.total), ("0.0.0.0", 7000, 3, 5));
-        assert_eq!(p.child_args, a("--players 1 --headless-ticks 600 /game"));
+        assert_eq!(p.child_args, a("--players 2 --headless-ticks 600 /game"));
         let c = child_command(&p, Path::new("farust"), 2);
         let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy().to_string()).collect();
-        assert_eq!(args, a("dedicated --bind 0.0.0.0:7002 --players 1 --headless-ticks 600 /game"));
+        assert_eq!(args, a("dedicated --bind 0.0.0.0:7002 --players 2 --headless-ticks 600 /game"));
     }
 
     #[test]
@@ -203,7 +203,8 @@ mod tests {
 
     #[test]
     fn the_hash_is_read_from_the_child_log() {
-        let log = "x\nlockstep dedicated complete: army=0 players=2 ticks=600 turns=60 hash=00ab12cd34ef5678 (12ms)\n";
+        let log =
+            "x\nlockstep dedicated complete: army=200 players=2 ticks=600 turns=60 hash=00ab12cd34ef5678 (12ms)\n";
         assert_eq!(hash_from_log(log).as_deref(), Some("00ab12cd34ef5678"));
         assert_eq!(hash_from_log("nothing"), None);
     }

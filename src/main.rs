@@ -68,6 +68,7 @@ mod dds;
 mod dds_decode;
 mod death_fx;
 mod decals;
+mod dedicated_supervisor;
 mod desync_bisect;
 mod det_math;
 mod display;
@@ -111,10 +112,9 @@ mod interaction173;
 mod interp;
 mod jobs;
 mod keymap;
-mod legacy;
-mod dedicated_supervisor;
 mod launcher;
 mod launcher_script;
+mod legacy;
 mod lobby;
 mod lobby_ii;
 mod loc;
@@ -384,7 +384,7 @@ pub const USAGE: &[&str] = &[
     "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)",
     "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
-    "  farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--armies 1,2,3] [--factions uef,cybran] [--headless-ticks N] [--rejoin-grace SECS] [GAME_DIR]   (headless server: seat 0 plays no army, N remote clients play the match)",
+    "  farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--armies 1,2,3] [--factions uef,cybran] [--headless-ticks N] [--rejoin-grace SECS] [GAME_DIR]   (headless server without an army: N remote clients take armies 0..N-1)",
     "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust key path | export FILE | import FILE [--force]   (install key: back it up; names are bound to it; docs/LAUNCHER-PLAN.md D3)",
@@ -3235,8 +3235,9 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
 
 /// `farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--headless-ticks N]
 /// [--rejoin-grace SECS] [GAME_DIR]`: a headless server for a match that remote clients play.
-/// The server's own seat (army 0) gets no commands; `N` clients take armies 1..=N over the
-/// `farust host` lockstep protocol, and the match runs until it ends or `--headless-ticks`.
+/// The server has no army (protocol v37, seatless): `N` clients take armies 0..N-1 in join
+/// order over the `farust host` lockstep protocol, the server relays and checks the hashes
+/// as an observer, and the match runs until it ends or `--headless-ticks`.
 fn cmd_dedicated(args: &[String]) -> Result<(), String> {
     if has_flag(args, "--supervise") {
         let plan = dedicated_supervisor::parse(args)?;
@@ -3250,10 +3251,10 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
     }
     let map_name = flag_str(args, "--map").unwrap_or("SCMP_001");
     let clients = flag_usize(args, "--players").unwrap_or(2);
-    if !(1..=7).contains(&clients) {
-        return Err(format!("--players {clients} (remote clients) out of range 1..=7"));
+    if !(2..=8).contains(&clients) {
+        return Err(format!("--players {clients} (remote clients) out of range 2..=8"));
     }
-    let players = clients + 1;
+    let players = clients;
     let seed = flag_str(args, "--seed")
         .map(|s| s.parse::<u64>().map_err(|_| format!("invalid --seed '{s}'")))
         .transpose()?
@@ -3269,9 +3270,12 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
     if map.starts.len() < players {
         return Err(format!("{} has only {} start spots for {players} armies", map.map_id, map.starts.len()));
     }
-    let hs = skirmish_handshake(args, &game_dir, &catalog, &map, map_name, players, seed, ticks)?;
+    let mut hs = skirmish_handshake(args, &game_dir, &catalog, &map, map_name, players, seed, ticks)?;
+    // Seatless: the server's peer is an observer, the clients take armies 0..players.
+    hs.seatless = true;
+    hs.assigned_army = net::SERVER_ARMY;
     println!(
-        "Dedicated server on {bind}: {} ({} armies, seat 0 gets no commands, seed {}); waiting for {clients} client(s)...",
+        "Dedicated server on {bind}: {} ({} armies, no server seat, seed {}); waiting for {clients} client(s)...",
         map.map_id,
         hs.setups.len(),
         hs.seed
@@ -3374,6 +3378,7 @@ fn skirmish_handshake(
         .collect();
     let mut hs = net::Handshake {
         sim_data: Vec::new(),
+        seatless: false,
         map_id: map.map_id.clone(),
         seed,
         setups,
