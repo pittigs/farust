@@ -205,7 +205,7 @@ Since the launcher stack (`docs/LAUNCHER-PLAN.md`, decision D6) the normal onlin
    default (no hole punch, no connection to the host's own address, SEB-138). To test the old
    direct-first behaviour on a LAN set `FARUST_DIRECT=1` on the joining client.
 4. Pass criteria are the same as section 7: all peers report the same final hash and the
-   replays verify (`farust replay verify`). Matrix rows to run on the server path (phase 8 of
+   replays verify (`farust verify FILE`). Matrix rows to run on the server path (phase 8 of
    the launcher plan, owner's hands): Windows <-> Linux, Linux <-> Mac (Apple Silicon only).
 
 Not verified by an agent: these steps were written from the code and `--help`, not run on two
