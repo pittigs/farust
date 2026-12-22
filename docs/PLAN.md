@@ -970,6 +970,13 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   positions (376/376 tests). Done.
 - Not done: exact FA ghost visuals (decal textures); upgrades swap the box in place
   without re-testing the site.
+- SEB-24 (render only): the cursor placement and every queued build now also draw the unit's
+  own mesh as a translucent ghost (`src/build_ghosts.rs`, through the Phase 202 ghost pass;
+  green where the site is free, red where blocked, a fainter queued ghost; the footprint
+  overlay stays, its filled cells thin out under a mesh). Types without a mesh keep the box.
+  `farust play ... --snapshot-human --snapshot-place TYPE[:dx:dz] --snapshot-queue
+  TYPE:dx:dz,...` shows them in a still. In-place upgrades already follow FA's moments
+  (Phase 218, `clip_moments.rs`); re-testing the site at upgrade is a sim rule and stays open.
 
 ### Phase 61 — Animation pass (done, landing gear mostly procedural)
 - `farust anim --coverage [--faction F] [--missing] [--json]` audits every playable

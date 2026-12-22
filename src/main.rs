@@ -41,6 +41,7 @@ mod bc_encode;
 mod blueprint;
 mod bomb_parity;
 mod branding;
+mod build_ghosts;
 mod build_looks;
 mod camera;
 mod campaign;
@@ -2631,6 +2632,32 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                 .take(if snapshot_human { 8 } else { 24 })
                 .map(|u| u.id)
                 .collect();
+        }
+        // SEB-24: show the build ghosts in a still (with `--snapshot-human`): `--snapshot-place
+        // TYPE[:dx:dz]` hovers a placement (metres from the commander), `--snapshot-queue
+        // TYPE:dx:dz[,TYPE:dx:dz...]` queues builds for the commander.
+        let spot = |spec: &str| -> Option<(String, (i64, i64))> {
+            let mut it = spec.split(':');
+            let ty = it.next()?.to_string();
+            let dx: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(8.0);
+            let dz: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let c = session.world.commander_of(session.human_army)?.pos;
+            let k = sim::SCALE as f32;
+            Some((ty, (c.x + (dx * k) as i64, c.y + (dz * k) as i64)))
+        };
+        let queued: Vec<(String, (i64, i64))> =
+            flag_str(args, "--snapshot-queue").map(|v| v.split(',').filter_map(&spot).collect()).unwrap_or_default();
+        let place = flag_str(args, "--snapshot-place").and_then(spot);
+        if let Some(builder) = session.world.commander_of(session.human_army).map(|u| u.id) {
+            for (ty, (x, y)) in queued {
+                let (x, y) = session.world.snap_build_pos(&ty, x, y);
+                session.issue_local(skirmish::Command::Build { builder, unit_type: ty, x, y, queue: true });
+            }
+        }
+        if let Some((ty, (x, y))) = place {
+            let k = sim::SCALE as f32;
+            session.build_mode = Some(ty);
+            session.hover_world = Some([x as f32 / k, 0.0, y as f32 / k]);
         }
         let mut cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
         if let Some(d) = flag_str(args, "--camera-dist").and_then(|s| s.parse::<f32>().ok()).filter(|v| *v > 5.0) {
