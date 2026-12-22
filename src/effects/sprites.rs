@@ -61,6 +61,8 @@ pub struct SpriteUser<'a> {
     pub texture: &'a str,
     pub layer: &'a mut u32,
     pub has_texture: &'a mut bool,
+    /// The placed layer's border class, for users that draw by it (emitters).
+    pub edge: Option<&'a mut crate::effects::SpriteEdge>,
 }
 
 fn emitter<'a>(family: SpriteFamily, owner: &'a str, e: &'a mut CompiledEmitter) -> SpriteUser<'a> {
@@ -71,6 +73,7 @@ fn emitter<'a>(family: SpriteFamily, owner: &'a str, e: &'a mut CompiledEmitter)
         texture: &e.bp.texture,
         layer: &mut e.tex_layer,
         has_texture: &mut e.has_texture,
+        edge: Some(&mut e.edge),
     }
 }
 
@@ -82,6 +85,7 @@ fn beam<'a>(family: SpriteFamily, owner: &'a str, b: &'a mut CompiledBeam) -> Sp
         texture: &b.bp.texture,
         layer: &mut b.tex_layer,
         has_texture: &mut b.has_texture,
+        edge: None,
     }
 }
 
@@ -93,6 +97,7 @@ fn trail<'a>(family: SpriteFamily, owner: &'a str, t: &'a mut CompiledTrail) -> 
         texture: &t.bp.repeat_texture,
         layer: &mut t.tex_layer,
         has_texture: &mut t.has_texture,
+        edge: None,
     }
 }
 
@@ -301,9 +306,17 @@ pub(super) fn place(
     }
     let mut fallback = Vec::new();
     visit(lib, &mut |u| match textures.get(u.texture).and_then(|d| d.layer) {
-        Some(l) => (*u.layer, *u.has_texture) = (l, true),
+        Some(l) => {
+            (*u.layer, *u.has_texture) = (l, true);
+            if let Some(e) = u.edge {
+                *e = crate::effects::sprite_edge(&layers[l as usize]);
+            }
+        }
         None => {
             (*u.layer, *u.has_texture) = (0, false);
+            if let Some(e) = u.edge {
+                *e = crate::effects::SpriteEdge::Other;
+            }
             if !u.texture.is_empty() {
                 fallback.push(format!("{} {} {} {}", u.family.label(), u.owner, u.id, u.texture));
             }
@@ -473,7 +486,14 @@ mod tests {
         let Ok(EffectBp::Emitter(bp)) = parse_effect_blueprint(&text) else {
             panic!("emitter");
         };
-        CompiledEmitter { bp: *bp, tex_layer: 0, has_texture: false, ramp: ColorRamp::default(), burst_count: 1 }
+        CompiledEmitter {
+            bp: *bp,
+            tex_layer: 0,
+            has_texture: false,
+            ramp: ColorRamp::default(),
+            burst_count: 1,
+            edge: crate::effects::SpriteEdge::Other,
+        }
     }
 
     fn image(v: u8) -> RgbaImage {
