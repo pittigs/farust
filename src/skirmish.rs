@@ -1537,7 +1537,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      homes on its target at the blueprint's `TurnRate`; flak (area damage) still bursts at
 ///      its aim point and beams stay instant. Changes every game with ground units moving
 ///      through anything but open straight lines and every game in which aircraft are shot at.
-pub const RULES_VERSION: u32 = 52;
+/// 53 = veterancy from area weapons: the blast of a landing shell (artillery, missiles,
+///      nukes, bombs, torpedoes, overcharge) credits the unit that fired it, so kills by
+///      area weapons raise `vet_kills` and the veterancy level like direct hits always did
+///      (before, only direct fire and hitscan levelled a unit up, which left almost every T2,
+///      T3 and experimental unit at level 0). Changes every game in which a shell with a
+///      damage radius kills a unit.
+pub const RULES_VERSION: u32 = 53;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -11025,6 +11031,10 @@ impl Skirmish {
                         is_nuke,
                         false,
                     );
+                    // Rules 53: the launcher gets the credit for the kills.
+                    if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+                        p.shooter = id;
+                    }
                     if outer.0 > 0
                         && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                     {
@@ -14322,6 +14332,9 @@ impl Skirmish {
                         false,
                         false,
                     );
+                    if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+                        p.shooter = id;
+                    }
                     // Phase 126: Kernel Spike Overcharge stuns targets on impact.
                     let oc_stun = self
                         .units
@@ -15817,6 +15830,8 @@ impl Skirmish {
                     cand.push(self.spatial_snap[idx as usize].id);
                 });
                 cand.sort_unstable();
+                // Rules 53: the blast credits its shooter (veterancy), as a direct hit does.
+                let shooter = self.units.contains_key(&p.shooter).then_some(p.shooter);
                 for &uid in &cand {
                     let Some((t_army, tx, ty, tr, t_alt, t_air)) = self
                         .units
@@ -15840,12 +15855,12 @@ impl Skirmish {
                     let reach = (r + tr) as i128;
                     let d2 = dist_sq(at, (tx, ty));
                     if d2 <= reach * reach {
-                        self.apply_shield_and_damage_kind(uid, p.damage, p.army, None, p.kind, &shield_ids);
+                        self.apply_shield_and_damage_kind(uid, p.damage, p.army, shooter, p.kind, &shield_ids);
                     }
                     // Phase 152: the outer ring lands on top (FA nuke controllers: two `DamageArea`s).
                     let outer_reach = (p.outer.1 + tr) as i128;
                     if p.outer.0 > 0 && d2 <= outer_reach * outer_reach {
-                        self.apply_shield_and_damage_kind(uid, p.outer.0, p.army, None, p.kind, &shield_ids);
+                        self.apply_shield_and_damage_kind(uid, p.outer.0, p.army, shooter, p.kind, &shield_ids);
                     }
                 }
             }
@@ -19294,6 +19309,57 @@ pub(crate) mod tests {
             IntelVisibility::Hidden,
             "sonar is blind to land units"
         );
+    }
+
+    /// Rules 53: a kill by a unit's area weapon (T2/T3 artillery, missiles, bombs) levels the
+    /// shooter up like a direct hit does; a shell landing after its shooter died credits nobody.
+    fn vet_world(tier: u8, area: bool) -> (Skirmish, UnitId, UnitId) {
+        let mut w = test_world(5);
+        let t = w.catalog.types.get_mut(if area { "RA" } else { "RT" }).unwrap();
+        t.tier = tier;
+        t.vet_thresholds = [1, 2, 3, 4, 5];
+        let shooter = w.spawn_unit(0, if area { "RA" } else { "RT" }, (100 * SCALE, 100 * SCALE)).unwrap();
+        let victim = w.spawn_unit(1, "BT", (110 * SCALE, 100 * SCALE)).unwrap();
+        w.bench_unit_mut(victim).unwrap().hp = SCALE;
+        w.issue(0, Command::Attack { units: vec![shooter], target: victim, queue: false });
+        (w, shooter, victim)
+    }
+
+    #[test]
+    fn area_weapon_kills_level_up_t2_and_t3_shooters() {
+        for tier in [2u8, 3] {
+            let (mut w, shooter, victim) = vet_world(tier, true);
+            w.run(200);
+            assert!(w.unit(victim).is_none_or(|u| !u.alive), "tier {tier}: the shell kills the victim");
+            let s = w.unit(shooter).unwrap();
+            assert_eq!(s.vet_kills, 1, "tier {tier}: the shooter is credited");
+            assert_eq!(s.vet_level, 1, "tier {tier}: and levels up");
+        }
+    }
+
+    #[test]
+    fn direct_fire_kills_still_level_up() {
+        let (mut w, shooter, victim) = vet_world(1, false);
+        w.run(200);
+        assert!(w.unit(victim).is_none_or(|u| !u.alive));
+        let s = w.unit(shooter).unwrap();
+        assert_eq!((s.vet_kills, s.vet_level), (1, 1));
+    }
+
+    #[test]
+    fn shell_landing_after_its_shooter_died_credits_nobody() {
+        let (mut w, shooter, victim) = vet_world(3, true);
+        for _ in 0..200 {
+            w.step();
+            if !w.projectiles.is_empty() {
+                break;
+            }
+        }
+        assert!(!w.projectiles.is_empty(), "a shell is in flight");
+        w.kill_unit_for_test(shooter);
+        w.run(200);
+        assert!(w.unit(victim).is_none_or(|u| !u.alive), "the shell still kills the victim");
+        assert!(w.unit(shooter).is_none_or(|u| u.vet_kills == 0 && u.vet_level == 0), "a dead shooter earns nothing");
     }
 
     /// SEB-46: an `OnFire` stun (Chrono Dampener) novas around the firer when the
