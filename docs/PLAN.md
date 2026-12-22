@@ -2271,6 +2271,33 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   avoidance); the sim loads launchers / SMDs whenever stored energy allows (no pause), so a
   silo can starve energy-hungry builds; the speculative SMD is a fixed 35-min timer; tuning the
   new knobs with `ai-tune --knobs` (they are in the search space) was not run.
+- **SEB-38 (2026-12-22, branch `t3/issue/seb-38-exp-nuke-ai`, stacked on SEB-37, AI only,
+  rules not bumped: rules 52 is not merged yet).** Leftovers re-checked on the current code:
+  - *Fixed:* **fixed SMD timer** — the speculative anti-nuke (no launcher seen yet) is no
+    longer built at minute 35. The AI remembers each scouted enemy unit's mass income; once it
+    has seen enemy T3, it builds the anti-nuke when the scouted enemy income over the time
+    since that sighting, plus the time our own income needs to build and load an SMD, pays for
+    the focus enemy faction's launcher and one missile, and when the base it would cover is
+    worth at least the SMD. Nothing scouted, no SMD; a seen launcher still answers at once.
+    `smd_tick` in the profiles is now only an on/off switch for the speculative SMD. hard vs
+    hard on SCMP_004, 006, 010, 016, 020 × seeds 1–4 (20 unique games): sides with an SMD 3 →
+    9, first SMD 46.8–54.2 min → 25.0–56.8 min; no missile flew in that sample. hard vs
+    fortress on the same 40 games: fortress builds an SMD in 2 → 8 games, incoming nukes
+    intercepted 0 of 1 → 2 of 2; score 78.8 → 75.0 % (30-7-3 → 27-7-6, within noise).
+  - *Fixed:* **experimentals walked alone into a base** — the fixed 3-min gather wait is
+    gone. An experimental leaves the gather when its escort is around it (the profile's
+    `exp_escort`, or every escort it has if the army has no one left to send); air
+    experimentals and base defence go at once. A land experimental that loses all its escort
+    on the way stops and waits for new escort, or walks back to the gather if none is left.
+    Same 20 hard-vs-hard games: 16 experimentals built, 1 lost, before and after.
+  - *Still open:* **nukes rarely intercepted** between hard AIs — no hard AI fired a nuke in
+    the sample, so interception could not be measured there; an attacker still does not
+    saturate or snipe anti-nukes. **Naval / air experimental limits** unchanged (naval
+    experimentals lose to amphibious land ones; air ones need T3 engineers). **No experimental
+    micro** beyond the escort wait (no kiting, no experimental-vs-experimental). **Knobs
+    untuned** — `ai-tune --knobs` not run.
+  - Golden pins unchanged (the test catalog has no T3, silo or experimental);
+    `sim.selftest_10k` `35db8f2bd7a6faf2`.
 
 ### Phase 82 — Adaptive difficulty (done on score / decisive games; the weak stand-in draws 40 %)
 - Planned: AI that tracks the player's performance in a match and adjusts aggression/eco.
