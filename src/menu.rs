@@ -7577,6 +7577,82 @@ mod tests {
         );
     }
 
+    /// SEB-49: every wizard page (folder check, browser, graphics, language, start) draws in
+    /// every language at three window sizes without clipped text: no label, headline, detail or
+    /// card text is cut with "..." (only a file path may be), and every page keeps its widgets.
+    #[test]
+    fn first_run_pages_draw_untruncated_in_every_language() {
+        let t = temp_root("dialogs");
+        let fa = crate::install_check::fixtures::fa_install(&t.0);
+        let mut st = MenuState::new(&fa, &MenuOptions::default()).unwrap();
+        assert!(st.maybe_start_first_run());
+        let langs: Vec<String> = st.first_run.languages.iter().map(|(c, _)| c.clone()).collect();
+        assert_eq!(langs.len(), 11);
+        let mut bad: Vec<String> = Vec::new();
+        for (li, code) in langs.iter().enumerate() {
+            st.first_run_go(FirstRunStep::Language);
+            click_where(&mut st, (1280.0, 800.0), code, |a| *a == Action::FrLanguage(li)).unwrap();
+            for step in [
+                FirstRunStep::Install,
+                FirstRunStep::Browse,
+                FirstRunStep::Hardware,
+                FirstRunStep::Language,
+                FirstRunStep::Start,
+            ] {
+                st.first_run_go(step);
+                for (w, h) in [(1280.0, 720.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+                    assert!(!st.widgets(w, h).is_empty(), "{code} {step:?}: no widgets");
+                    let mut c = Canvas::new(w, h, &st.fonts, &st.images, None);
+                    c.start_log();
+                    st.draw(&mut c);
+                    let log = c.take_log();
+                    assert!(log.texts.len() > 5, "{code} {step:?}: nothing logged");
+                    for tx in log.texts {
+                        if let Some(full) = tx.truncated_from
+                            && !full.contains('/')
+                            && !full.contains('\\')
+                        {
+                            bad.push(format!("{code} {step:?} {w}x{h}: \"{full}\""));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "clipped first-run text:\n{}", bad.join("\n"));
+    }
+
+    /// SEB-49: the folder-check dialog of each broken install shows its headline and detail
+    /// whole in every language (no "..." cut, only a path may be shortened).
+    #[test]
+    fn first_run_broken_install_dialogs_fit_in_every_language() {
+        let t = temp_root("dialogs-broken");
+        let fixtures = crate::install_check::fixtures::broken_fixtures(&t.0);
+        let mut bad: Vec<String> = Vec::new();
+        for (dir, code, _) in &fixtures {
+            let mut st = MenuState::new(dir, &MenuOptions::default()).unwrap();
+            st.settings.first_run_done = true;
+            assert!(st.maybe_start_first_run(), "{code}");
+            let langs: Vec<String> = st.first_run.languages.iter().map(|(c, _)| c.clone()).collect();
+            for lang in &langs {
+                st.settings.language = lang.clone();
+                for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                    let mut c = Canvas::new(w, h, &st.fonts, &st.images, None);
+                    c.start_log();
+                    st.draw(&mut c);
+                    for tx in c.take_log().texts {
+                        if let Some(full) = tx.truncated_from
+                            && !full.contains('/')
+                            && !full.contains('\\')
+                        {
+                            bad.push(format!("{code} {lang} {w}x{h}: \"{full}\""));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "clipped text in the folder check:\n{}", bad.join("\n"));
+    }
+
     /// Phase 104: a finished challenge with a new best and unlocked achievements, plus a
     /// ledger with games of every kind (dense result and achievement screens).
     fn challenge_screen_fixture(st: &mut MenuState) {

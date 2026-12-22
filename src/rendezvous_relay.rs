@@ -1222,6 +1222,7 @@ mod tests {
             slot_key: None,
             lobbies_per_ip_per_min: Some(100),
             limits: ServerLimits::default(),
+            auth: Default::default(),
         };
         let srv = RendezvousServer::bind_with_options(
             "127.0.0.1:0",

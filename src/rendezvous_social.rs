@@ -245,14 +245,14 @@ pub(super) struct HelloBody {
 }
 
 impl HelloBody {
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         write_str(&mut out, &self.name);
         out.extend_from_slice(&self.key.to_le_bytes());
         out.extend([self.presence.byte(), self.opt_in as u8]);
         out
     }
-    fn decode(data: &[u8]) -> Result<Self, String> {
+    pub(super) fn decode(data: &[u8]) -> Result<Self, String> {
         let mut pos = 0;
         let b = Self {
             name: read_str(data, &mut pos)?,
@@ -1353,11 +1353,18 @@ impl SocialClient {
         if !valid_name(name) {
             return Err(format!("invalid name '{name}' (1-24 letters, digits, '_', '-', '.')"));
         }
-        let (mut stream, _) = connect_with_timeout(rendezvous, Duration::from_secs(4))?;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        send_msg(&mut stream, &RvMsg::Social(SoMsg::Hello { version, body }))?;
+        let connect = || {
+            let (s, _) = connect_with_timeout(rendezvous, Duration::from_secs(4))?;
+            let _ = s.set_nodelay(true);
+            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+            Ok(s)
+        };
+        let mut stream = auth::send_keyed(
+            rendezvous,
+            &connect,
+            Some(Duration::from_secs(5)),
+            RvMsg::Social(SoMsg::Hello { version, body }),
+        )?;
         match recv_msg(&mut stream) {
             Ok(RvMsg::Social(SoMsg::Welcome { .. })) => {}
             Ok(RvMsg::Social(SoMsg::Refused { reason, .. })) => return Err(reason),
@@ -1759,6 +1766,12 @@ mod tests {
         let old = TcpListener::bind("127.0.0.1:0").unwrap();
         let old_addr = old.local_addr().unwrap().to_string();
         let h = std::thread::spawn(move || {
+            // Phase 4b: the client first tries the secure sign-in (an old server does not know
+            // it either), then falls back to the plain hello on a new connection.
+            let (mut s, _) = old.accept().unwrap();
+            let raw = rv_read_frame_from(&mut s).unwrap();
+            assert_eq!(raw[2], auth::MSG_AUTH_HELLO);
+            send_msg(&mut s, &RvMsg::Error(format!("unknown rendezvous message {}", raw[2]))).unwrap();
             let (mut s, _) = old.accept().unwrap();
             let raw = rv_read_frame_from(&mut s).unwrap();
             assert_eq!(raw[2], MSG_SOCIAL_HELLO);

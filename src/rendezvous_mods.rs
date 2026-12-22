@@ -705,11 +705,13 @@ fn manage(
 // ---------------------------------------------------------------------------
 
 fn request(rendezvous: &str, m: MdMsg) -> Result<MdMsg, String> {
-    let (mut s, _) = connect_with_timeout(rendezvous, Duration::from_secs(4))?;
-    let _ = s.set_nodelay(true);
-    let _ = s.set_read_timeout(Some(REPLAY_XFER_TIMEOUT));
-    let _ = s.set_write_timeout(Some(REPLAY_XFER_TIMEOUT));
-    send_msg(&mut s, &RvMsg::Mods(m))?;
+    let connect = || {
+        let (s, _) = connect_with_timeout(rendezvous, Duration::from_secs(4))?;
+        let _ = s.set_nodelay(true);
+        let _ = s.set_write_timeout(Some(REPLAY_XFER_TIMEOUT));
+        Ok(s)
+    };
+    let mut s = auth::send_keyed(rendezvous, &connect, Some(REPLAY_XFER_TIMEOUT), RvMsg::Mods(m))?;
     match recv_msg(&mut s)? {
         RvMsg::Mods(m) => Ok(m),
         RvMsg::Error(e) => Err(e),

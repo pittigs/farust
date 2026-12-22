@@ -730,7 +730,7 @@ impl MenuState {
         let inner = c.titled_panel(left, &tr("ui.fr.folder", "FORGED ALLIANCE FOLDER"));
         let fr = &self.first_run;
         let path = if fr.selected.as_os_str().is_empty() { "-".to_string() } else { fr.selected.display().to_string() };
-        let p = c.fonts.fit(bold(crate::clean_tokens::PX_TITLE), &path, inner.w);
+        let p = c.fonts.fit_path(bold(crate::clean_tokens::PX_TITLE), &path, inner.w);
         c.text(inner.x, inner.y + 2.0, bold(crate::clean_tokens::PX_TITLE), &p, theme::ACCENT);
         let mut y = Self::verdict(c, inner.x, inner.y + 34.0, inner.w, &fr.diagnosis, lang);
         let buttons = self.fr_install_buttons(left);
@@ -787,8 +787,11 @@ impl MenuState {
             let head = format!("{}  -  {}", it.source, it.diagnosis.headline(lang));
             let head = c.fonts.fit(bold(crate::clean_tokens::PX_BODY), &head, r.w - 16.0);
             c.text(r.x + 8.0, r.y + 5.0, bold(crate::clean_tokens::PX_BODY), &head, col);
-            let p =
-                c.fonts.fit(body(crate::clean_tokens::PX_BODY), &it.diagnosis.path.display().to_string(), r.w - 16.0);
+            let p = c.fonts.fit_path(
+                body(crate::clean_tokens::PX_BODY),
+                &it.diagnosis.path.display().to_string(),
+                r.w - 16.0,
+            );
             c.text(r.x + 8.0, r.y + 27.0, body(crate::clean_tokens::PX_BODY), &p, theme::DIM);
         }
     }
@@ -922,7 +925,7 @@ impl MenuState {
                 tr("ui.water", "Water"),
                 quality(v.water.key()),
                 tr("ui.aa", "Anti-Aliasing"),
-                v.aa.label(),
+                if v.aa == crate::settings::AaMode::Off { tr("ui.off", "OFF") } else { v.aa.label().to_string() },
                 tr("ui.bloom", "Bloom"),
                 onoff(v.bloom)
             );

@@ -382,6 +382,9 @@ pub enum Action {
     TournamentAccess,
     SocialHello,
     GenericQuery,
+    /// Launcher plan phase 4b: secure sign-in attempts, and the failed ones, per address.
+    AuthAttempt,
+    AuthFail,
 }
 
 impl Action {
@@ -414,6 +417,8 @@ impl Action {
             Self::TournamentAccess => (300, Duration::from_secs(60)),
             Self::SocialHello => (300, Duration::from_secs(60)),
             Self::GenericQuery => (600, Duration::from_secs(60)),
+            Self::AuthAttempt => (600, Duration::from_secs(60)),
+            Self::AuthFail => (30, Duration::from_secs(60)),
         }
     }
     pub fn label(self) -> &'static str {
@@ -441,6 +446,8 @@ impl Action {
             Self::TournamentAccess => "tournament requests",
             Self::SocialHello => "friend sessions",
             Self::GenericQuery => "server requests",
+            Self::AuthAttempt => "sign-in attempts",
+            Self::AuthFail => "failed sign-ins",
         }
     }
 }
@@ -1480,10 +1487,12 @@ fn serve_admin(state: &ServerState, peer: SocketAddr, b: AdminBody) -> Result<Ve
 // ---------------------------------------------------------------------------
 
 fn round_trip(rendezvous: &str, msg: MoMsg) -> Result<MoMsg, String> {
-    let (mut stream, _) = connect_with_timeout(rendezvous, Duration::from_secs(4))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    send_msg(&mut stream, &RvMsg::Moderation(msg))?;
+    let connect = || {
+        let (s, _) = connect_with_timeout(rendezvous, Duration::from_secs(4))?;
+        let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+        Ok(s)
+    };
+    let mut stream = auth::send_keyed(rendezvous, &connect, Some(Duration::from_secs(10)), RvMsg::Moderation(msg))?;
     match recv_msg(&mut stream) {
         Ok(RvMsg::Moderation(MoMsg::Refused { reason, .. })) => Err(reason),
         Ok(RvMsg::Moderation(m)) => Ok(m),
