@@ -1871,6 +1871,7 @@ ui.mp.hosting_code="Хост на {a} - код приглашения: {c} (в �
 ui.mp.hosting_direct="Хост на {a} (прямой IP; сервер встреч недоступен)"
 ui.mp.hosting_on="Хост на {a}"
 ui.mp.code_label="КОД: {c}"
+ui.mp.invite_code_title="КОД ПРИГЛАШЕНИЯ"
 ui.mp.relayed="Через ретранслятор ({a})"
 ui.mp.direct="Напрямую ({a})"
 ui.mp.connecting_to="Подключение к {a}"

@@ -86,6 +86,22 @@ pub fn opponent_stats(p: &Profile, mode: QueueMode) -> Vec<GroupedStat> {
     grouped(p.history_of(mode).flat_map(|h| h.opponents.iter().map(|o| (o.clone(), h.result))))
 }
 
+/// "1 game", "2 games".
+pub fn games_label(n: u32) -> String {
+    format!("{n} {}", if n == 1 { "game" } else { "games" })
+}
+
+/// What `farust profile --opt-out` says once the public profile is gone: the friends list is a
+/// separate opt-in (docs/RENDEZVOUS-DATA.md), so the player is told how to leave it too.
+pub fn profile_opt_out_message(name: &str, deleted: u32) -> String {
+    let entries = if deleted == 1 { "history entry" } else { "history entries" };
+    format!(
+        "{name}: opted out of the public profile, {deleted} {entries} deleted (the ladder rating stays). \
+         Friends are a separate opt-in and are not changed: to leave the friends lists too, run \
+         `farust friends opt-out --name {name}`."
+    )
+}
+
 /// The whole profile as text (`farust profile NAME`).
 pub fn format_profile(p: &Profile, rendezvous: &str) -> String {
     let mut o = format!("Profile {} on {rendezvous} (public since {} UTC)\n", p.name, format_utc_datetime(p.since));
@@ -94,12 +110,12 @@ pub fn format_profile(p: &Profile, rendezvous: &str) -> String {
     }
     for r in &p.ratings {
         o.push_str(&format!(
-            "  {}: rating {} (mu {} sigma {}), {} games {}-{}-{}\n",
+            "  {}: rating {} (mu {} sigma {}), {} {}-{}-{}\n",
             r.mode.label(),
             r.rating.display(),
             r.rating.mu_points(),
             r.rating.sigma / 1000,
-            r.games,
+            games_label(r.games),
             r.wins,
             r.losses,
             r.draws
@@ -109,10 +125,10 @@ pub fn format_profile(p: &Profile, rendezvous: &str) -> String {
         o.push_str("Faction stats (since opt-in):\n");
         for f in &p.factions {
             o.push_str(&format!(
-                "  {} {:<9} {:>4} games {}-{}-{} ({}% won)\n",
+                "  {} {:<9} {:>7} {}-{}-{} ({}% won)\n",
                 f.mode.label(),
                 f.faction,
-                f.games,
+                games_label(f.games),
                 f.wins,
                 f.losses,
                 f.draws,
@@ -163,7 +179,7 @@ pub fn default_export_path(name: &str) -> PathBuf {
 
 /// `farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]`.
 pub fn cmd_profile(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]";
+    let usage = "usage: farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]   (the profile only; friends: farust friends opt-out)";
     let name = match args.get(2).filter(|a| !a.starts_with("--")) {
         Some(n) => n.clone(),
         None => crate::settings::input_settings().player_name,
@@ -194,7 +210,7 @@ pub fn cmd_profile(args: &[String]) -> Result<(), String> {
         if st.opted_in {
             println!("{name}: public profile on since {} UTC", format_utc_datetime(st.since));
         } else {
-            println!("{name}: opted out, {} history entries deleted (the ladder rating stays)", st.deleted);
+            println!("{}", profile_opt_out_message(&name, st.deleted));
             return Ok(());
         }
     }
@@ -247,6 +263,34 @@ mod tests {
                 entry(QueueMode::TwoVsTwo, "SCMP_001", GameResult::Win, &["Dawn", "Reef"]),
             ],
         }
+    }
+
+    #[test]
+    fn game_counts_use_the_singular() {
+        assert_eq!(games_label(0), "0 games");
+        assert_eq!(games_label(1), "1 game");
+        assert_eq!(games_label(2), "2 games");
+        let mut p = profile();
+        p.ratings.push(crate::rendezvous::RatingEntry {
+            mode: QueueMode::OneVsOne,
+            name: "Ash".into(),
+            rating: Rating::default(),
+            games: 1,
+            wins: 1,
+            losses: 0,
+            draws: 0,
+        });
+        let text = format_profile(&p, "rv");
+        assert!(text.contains(", 1 game 1-0-0"), "{text}");
+        assert!(!text.contains("1 games"), "{text}");
+    }
+
+    #[test]
+    fn profile_opt_out_says_the_friends_list_is_separate() {
+        let m = profile_opt_out_message("Dave", 1);
+        assert!(m.contains("1 history entry deleted"), "{m}");
+        assert!(m.contains("farust friends opt-out --name Dave"), "{m}");
+        assert!(profile_opt_out_message("Dave", 0).contains("0 history entries"));
     }
 
     /// SEB-41: per-map stats group the mode's history (most games first).

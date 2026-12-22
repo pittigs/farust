@@ -1870,6 +1870,7 @@ ui.mp.hosting_code="Alojando en {a} - código de invitación: {c} (listado en SA
 ui.mp.hosting_direct="Alojando en {a} (IP directa; rendezvous sin conexión)"
 ui.mp.hosting_on="Alojando en {a}"
 ui.mp.code_label="CÓDIGO: {c}"
+ui.mp.invite_code_title="CÓDIGO DE INVITACIÓN"
 ui.mp.relayed="Retransmitido ({a})"
 ui.mp.direct="Directo ({a})"
 ui.mp.connecting_to="Conectando con {a}"

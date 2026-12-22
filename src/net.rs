@@ -806,6 +806,18 @@ fn host_send_handshake_and_sync(
     }
 }
 
+static HOST_LABEL: Mutex<Option<String>> = Mutex::new(None);
+
+/// The name a CLI host (`farust host --code`) registers its lobby under at the rendezvous
+/// (shown in friends' invites and the lobby list); "Host" until [`set_host_label`] names it.
+pub fn set_host_label(name: &str) {
+    *HOST_LABEL.lock().unwrap_or_else(|p| p.into_inner()) = Some(name.to_string());
+}
+
+fn host_label() -> String {
+    HOST_LABEL.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_else(|| "Host".to_string())
+}
+
 /// A way for another thread to call off a match that is still waiting for its clients (see
 /// [`LockstepHost::bind_players_abortable`]).
 #[derive(Clone, Default)]
@@ -1912,7 +1924,7 @@ impl LockstepHost {
             rendezvous_addr,
             local_addr,
             udp_mux.clone(),
-            "Host",
+            &host_label(),
             &hs.map_id,
             Duration::from_secs(4),
             Box::new(move |s, p| relay.deliver(s, p)),
@@ -2063,7 +2075,7 @@ impl LockstepHost {
         let reg = crate::rendezvous::HostRegistration::register(
             rendezvous_addr,
             local_addr,
-            "Host",
+            &host_label(),
             &hs.map_id,
             Duration::from_secs(4),
             Box::new(move |s, p| relay.deliver(s, p)),
