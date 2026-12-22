@@ -2136,6 +2136,41 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   layer, so sub hunting is target priority only); transports fly straight (no AA-aware
   routing); drops and fleets ignore allies; small seas get no navy at all; per-map-type
   profiles (Phase 79 leftover) would let water maps get their own tuned economy.
+- **SEB-37 (2026-12-22, branch `t3/issue/seb-37-naval-air-ai`, on rules 52, AI only, rules not
+  bumped: rules 52 is not merged yet).** Leftovers re-checked on the current code:
+  - *Fixed:* **transports flew straight** — a drop now flies the route over the threat map
+    that passes the least remembered enemy anti-air (shortest among equal ones,
+    `ThreatMap::flight_route`), as `Move` legs and the `Unload`; the flight home too. With no
+    anti-air known on the straight line it is the old single `Unload`. hard vs hard on the six
+    held-out water maps (SCMP_008, 011, 029, 035, X1MP_003, 012 × seeds 1–6, mirror factions,
+    36 unique games — `ai-tune eval` lists each hard-vs-hard game twice): drops shot down in
+    flight 18 % → 11 % of the drops that took off (65 of 357 → 37 of 325 in the tool's doubled
+    totals), landed drops about equal (292 → 288). One map set, one seed range; noise not
+    measured.
+  - *Fixed:* **subs by name** — a sub is a `SUBMERSIBLE` naval unit without a strategic
+    missile, torpedo armament a weapon with the blueprint's anti-navy flag. On FA data this
+    newly recognises all four factions' torpedo bombers (none was recognised: they flew as
+    plain bombers), the torpedo launchers, and the submersible Tempest, Atlantis and Seraphim
+    destroyer as subs; the "attack subs wait for enemy subs" weighting applies only to subs
+    whose guns fire only at ships. The sim still has no sub layer (any surface weapon hits a
+    sub), so sub hunting stays target priority.
+  - *Fixed:* **small seas got no navy** — enemy ships seen on the army's own small sea
+    (below 0.19 km²) now open the navy want and the need model's navy arm, sized only by the
+    enemy navy seen (no base share); a quiet small sea still gets none. hard vs hard52 on the
+    ten small-sea maps (SCMP_019, 025, 032, 033, 034, 037, 039, X1MP_004, 005, 017 × seeds
+    1–4 × both sides, 80 games): 70-8-2 → 73-6-1 (88.8 → 91.9 % score, within noise), fleet
+    sorties 0 → 11, ship-vs-ship kills 0 → 38 (hard52 builds ships there; hard now answers).
+  - *Already fixed by later phases:* **outright wins below 60 %** — on the current code hard
+    beats hard52 44-2-2 on the six held-out water maps (seeds 1–4, both sides, 91.7 % wins)
+    and 70-8-2 on the small-sea maps, before this branch.
+  - *Still open:* **reach map splits dry maps** — SCMP_001's two starts lie in different land
+    components of the sim's own path hierarchy too (`NavHierarchy` of the land layer), so the
+    AI's reach map agrees with what units can walk; it is the sim's slope-blocked land grid, a
+    rules matter, not an AI one. Drops and fleets still ignore allies; per-map-type profiles
+    not done.
+  - Statistics: `ai-tune eval` prints drops lost in flight (`ScriptedAi::ops()[4]`). Golden pins
+    unchanged (the test catalog has no transports, subs or small seas); `sim.selftest_10k`
+    `35db8f2bd7a6faf2`.
 
 ### Phase 81 — Experimentals & artillery AI (done; nukes are rarely intercepted)
 - Planned: when to tech to experimentals, escort and target them; T3 artillery / nukes /
