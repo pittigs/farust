@@ -590,7 +590,7 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
 
 /// Coverage counts `[faction][tier-1] = (playable, in FA tree)`, plus totals.
 pub fn coverage(r: &Roster) -> Vec<[(usize, usize); 4]> {
-    let mut out = vec![[(0usize, 0usize); 4]; FACTION_CATS.len()];
+    let mut out = vec![[(0usize, 0usize); 4]; r.playable.len().max(FACTION_CATS.len())];
     for e in r.entries.values() {
         let Some(f) = e.faction else {
             continue;
@@ -1089,7 +1089,7 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
         }
     }
     let cov = coverage(r);
-    let mut before = vec![[0usize; 4]; FACTION_CATS.len()];
+    let mut before = vec![[0usize; 4]; r.playable.len().max(FACTION_CATS.len())];
     for e in r.entries.values() {
         if let Some(f) = e.faction
             && legacy(f, &e.id)
@@ -1582,6 +1582,22 @@ mod tests {
         let cov = coverage(&r);
         assert_eq!(cov[0][0], (7, 8));
         assert_eq!(cov[0][3], (1, 1));
+    }
+
+    /// SEB-137: a faction index beyond the four FA factions (content / mod factions) must not
+    /// index out of bounds in `coverage`.
+    #[test]
+    fn coverage_handles_content_factions_beyond_the_fa_four() {
+        let mut r = derive(&synthetic(), &BTreeMap::new());
+        let extra = FACTION_CATS.len() + 2;
+        r.playable.resize(extra + 1, BTreeSet::new());
+        let mut e = r.entries.values().next().unwrap().clone();
+        e.faction = Some(extra);
+        e.status = Status::Playable;
+        r.entries.insert("XZZ0001".into(), e);
+        let cov = coverage(&r);
+        assert!(cov.len() > extra);
+        assert_eq!(cov[extra].iter().map(|t| t.0).sum::<usize>(), 1);
     }
 
     #[test]
