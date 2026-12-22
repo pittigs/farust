@@ -244,6 +244,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let duv = xz * w2.depth_uv.xy + w2.depth_uv.zw;
     let depth = textureSampleLevel(t_depth, s_clamp, duv, 0.0).r;
+    // Ground that stands above the water has no water on it. The depth buffer cannot tell a
+    // flat beach a few centimetres above the plane from the plane itself when the whole map is
+    // in view (its resolution there is tens of centimetres), and the water then cut through
+    // the sand in white horizontal bars.
+    if (depth < -0.04) {
+        discard;
+    }
     let wet = max(depth, 0.0);
     // Distance to the shoreline from the depth gradient (2 m central differences): the foam
     // band keeps its width on cliffs and on flats alike.
