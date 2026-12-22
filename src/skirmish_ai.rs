@@ -1784,11 +1784,12 @@ impl ScriptedAi {
         }
     }
 
-    /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed]`.
-    pub fn ops(&self) -> [u32; 4] {
+    /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed,
+    /// drops lost in flight]` (the last one SEB-37: the transport died with its cargo aboard).
+    pub fn ops(&self) -> [u32; 5] {
         match &self.brain {
-            Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown],
-            Brain::Legacy(_) => [0; 4],
+            Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown, s.air.drops_lost],
+            Brain::Legacy(_) => [0; 5],
         }
     }
 
