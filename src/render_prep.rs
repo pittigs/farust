@@ -3324,10 +3324,10 @@ fn update_unit_vis<'a>(
     let pos = [xy[0], terrain_y + 0.9 * zb + lift, xy[1]];
     if vis {
         st.vis_fx = Some(FxUnit { pos, radius, acu: u.role == Role::Commander, army: u.army });
-    } else if let Some(d) = st.vis_fx.take()
-        && primed
-    {
-        out.vanished.push((u.id, d));
+    } else {
+        // Hidden by the fog (or by a change of view), not dead: no death effects. A unit that
+        // dies leaves `world.units()` and is handled with the gone units.
+        st.vis_fx = None;
     }
 
     // Current-frame interpolated hull transform for exact zero-lag bone lookups (muzzles, build nozzles, attach points).
