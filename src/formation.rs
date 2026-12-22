@@ -183,6 +183,23 @@ pub fn line_clear(grid: &PathGrid, a: (i64, i64), b: (i64, i64)) -> bool {
     true
 }
 
+/// Rules 52: [`line_clear`] for a unit of half-width `margin`: the centre line and the two
+/// lines `margin` to its left and right are all open, so a straight leg never grazes the
+/// corner of a blocked cell.
+pub fn line_clear_wide(grid: &PathGrid, a: (i64, i64), b: (i64, i64), margin: i64) -> bool {
+    if !line_clear(grid, a, b) {
+        return false;
+    }
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = isqrt(dx as i128 * dx as i128 + dy as i128 * dy as i128);
+    if len == 0 || margin <= 0 {
+        return true;
+    }
+    let (nx, ny) = (-dy * margin / len, dx * margin / len);
+    let shift = |p: (i64, i64), s: i64| ((p.0 + s * nx).max(0), (p.1 + s * ny).max(0));
+    line_clear(grid, shift(a, 1), shift(b, 1)) && line_clear(grid, shift(a, -1), shift(b, -1))
+}
+
 impl Formation {
     /// A formation for members `(id, final slot)` heading to `dest` from `centroid`.
     #[allow(clippy::too_many_arguments)]

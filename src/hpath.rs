@@ -430,8 +430,45 @@ pub fn find_path(grid: &PathGrid, hier: &NavHierarchy, req: &PathRequest) -> Pat
         if (start != req.start || clips) && res.waypoints.first() != Some(&centre) {
             res.waypoints.insert(0, centre);
         }
+        // Rules 52: thin the staircase.
+        res.waypoints = smooth_path(grid, req.start, std::mem::take(&mut res.waypoints));
     }
     res
+}
+
+/// Rules 52: half-width kept clear on both sides of a straightened leg (0.75 m).
+pub const SMOOTH_MARGIN: i64 = crate::sim::SCALE * 3 / 4;
+/// Rules 52: how many waypoints ahead one straightening step looks (bounds the cost of a
+/// very long path).
+const SMOOTH_LOOKAHEAD: usize = 48;
+
+/// Rules 52 (SEB-134): string-pulls a grid path. Every waypoint a unit could skip because the
+/// straight line (a [`SMOOTH_MARGIN`] wide strip) from the previous kept point to a later one
+/// is open is dropped, so the unit turns only at real corners instead of at every cell step of
+/// the octile staircase. The last waypoint (the goal, or the snapped end of the path) and the
+/// first leg's validity are never changed: a leg that is not open is kept as A* made it.
+pub fn smooth_path(grid: &PathGrid, start: (i64, i64), waypoints: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    let n = waypoints.len();
+    if n < 2 {
+        return waypoints;
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut anchor = start;
+    let mut i = 0;
+    while i < n {
+        let mut best = i;
+        for j in i + 1..n.min(i + SMOOTH_LOOKAHEAD) {
+            if crate::formation::line_clear_wide(grid, anchor, waypoints[j], SMOOTH_MARGIN) {
+                best = j;
+            } else {
+                break;
+            }
+        }
+        out.push(waypoints[best]);
+        anchor = waypoints[best];
+        i = best + 1;
+    }
+    out
 }
 
 /// Coarse cost-to-goal over the region graph (Dijkstra from the goal's region).

@@ -44,6 +44,8 @@ use crate::sim::{SCALE, TICK_HZ, Vec2};
 use crate::spatial::{SPATIAL_CELL_MILLI, SpatialGrid};
 use crate::terrain::HeightField;
 
+#[cfg(test)]
+mod aa52_tests;
 mod abilities;
 #[cfg(test)]
 mod ability_tests;
@@ -69,6 +71,8 @@ mod pathing190_tests;
 pub mod salvage;
 #[cfg(test)]
 mod salvage_tests;
+#[cfg(test)]
+mod smooth52_tests;
 mod state_dump;
 pub mod team_share;
 #[cfg(test)]
@@ -1010,6 +1014,11 @@ pub struct FireModel {
     pub stun_on_fire: Option<(u32, i64)>,
     /// Phase 259 (rules 44): an FA free-fall bomb.
     pub bomb: Option<BombSpec>,
+    /// Rules 52: speed profile and `TrackTarget` of an anti-air weapon's projectile
+    /// (`projectiles.scd` `Physics`); `None` = a plain bullet flying at `MuzzleVelocity`.
+    pub aa_flight: Option<MissileFlight>,
+    /// Rules 52: the projectile's `TurnRate` (mrad per tick) while it tracks its target.
+    pub aa_turn_mrad: i64,
 }
 
 /// Phase 259 (rules 44): an FA bomb (`NeedToComputeBombDrop` or `WeaponCategory = 'Bomb'`,
@@ -1249,6 +1258,11 @@ struct DeathFx {
 /// Phase 29: spatial reach (beyond half a shell's per-tick segment) searched for units the
 /// shell passes through; hit boxes wider than this are only hit near their centre line.
 const DIRECT_HIT_REACH: i64 = 5 * SCALE;
+/// Rules 52: how far past an anti-air shot's segment aircraft are looked up (the spatial grid
+/// is a tick old and fighters cover several metres a tick).
+const AA_HIT_REACH: i64 = 12 * SCALE;
+/// Rules 52: smallest hit sphere (milli) of an airframe.
+const AA_HIT_MIN: i64 = SCALE;
 
 /// Phase 29: a line of fire may graze the terrain by this much (milli) before it is blocked.
 pub const LOF_CLEARANCE: i64 = SCALE / 4;
@@ -1512,7 +1526,22 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      scripted starting mobiles. Changes any game in which one of these mechanics fires
 ///      (single-hill KOTH, single-player missions and games without the touched units or
 ///      abilities simulate exactly as rules 50).
-pub const RULES_VERSION: u32 = 51;
+/// 52 = SEB-134 / SEB-55 smooth movement and the anti-air projectile: ground paths are
+///      string-pulled after A* (a unit turns only at real corners, not at every cell step), a
+///      unit rounds a corner of up to 120° at the turning radius of its speed instead of
+///      braking into the waypoint and pivoting above 60°, and a corner costs speed by its
+///      angle (a third at 60°, a sixth at 120°) instead of stopping the unit; anti-air
+///      bullets and missiles (every non-beam anti-air weapon without area damage, and tracking
+///      missiles with it) are real projectiles flying at the weapon's muzzle velocity to a led
+///      aim point: they can miss an aircraft that turns, and a projectile with `TrackTarget`
+///      homes on its target at the blueprint's `TurnRate`; flak (area damage) still bursts at
+///      its aim point and beams stay instant. Changes every game with ground units moving
+///      through anything but open straight lines and every game in which aircraft are shot at.
+pub const RULES_VERSION: u32 = 52;
+
+/// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
+/// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
+const CORNER_PIVOT_MRAD: i64 = 2_094;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -2302,6 +2331,8 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         stun_disallow,
         stun_on_fire: weapon_stun_flagged(t, true),
         bomb,
+        aa_flight: None,
+        aa_turn_mrad: 0,
     };
     Some(WeaponType {
         label,
@@ -3687,6 +3718,42 @@ impl Catalog {
                         }
                     }
                 }
+                // Rules 52: an anti-air weapon's projectile — its `TrackTarget` (SAMs and AA missiles
+                // home on the aircraft, guns and flak do not), speed profile and `TurnRate`.
+                if wt.anti_air
+                    && !wt.beam
+                    && let Some(pid) = w.get_str("ProjectileId")
+                {
+                    let phys = proj_cache
+                        .entry(pid.to_ascii_lowercase())
+                        .or_insert_with(|| {
+                            let (_, bytes) = scd::read_scd_file_ci(&proj_scd, pid.trim_start_matches('/')).ok()?;
+                            let (_, root) = blueprint::parse_any_blueprint(&String::from_utf8_lossy(&bytes)).ok()?;
+                            root.get("Physics").cloned()
+                        })
+                        .clone();
+                    if let Some(ph) = phys {
+                        let q = |v: f64| (v * SCALE as f64).round() as i64;
+                        let tracking = ph.get_bool("TrackTarget").unwrap_or(false);
+                        let v0 = q(ph.get_f64("InitialSpeed").unwrap_or(0.0).max(0.0))
+                            .max(q(w.get_f64("MuzzleVelocity").unwrap_or(0.0)));
+                        let vmax = q(ph.get_f64("MaxSpeed").unwrap_or(0.0).max(0.0)).max(v0);
+                        if tracking || vmax > v0 {
+                            wt.fire.aa_flight = Some(MissileFlight {
+                                v0: v0.max(1),
+                                accel: q(ph.get_f64("Acceleration").unwrap_or(0.0).max(0.0)),
+                                vmax: vmax.max(v0).max(1),
+                                tracking,
+                            });
+                        }
+                        if tracking {
+                            // FA's missiles all give a `TurnRate` (deg/s); 120 when one does not.
+                            let deg = ph.get_f64("TurnRate").filter(|&v| v > 0.0).unwrap_or(120.0);
+                            wt.fire.aa_turn_mrad =
+                                (((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64 / TICK_HZ as i64).max(1);
+                        }
+                    }
+                }
             }
         }
     }
@@ -4680,6 +4747,18 @@ pub struct WeaponState {
 }
 
 impl WeaponState {
+    /// Rules 52: this weapon shoots a real projectile at aircraft: bullets and tracking
+    /// missiles fly at their own speed and can miss. Flak (area damage, no tracking) bursts at
+    /// its aim point, beams are instant, and a weapon with no speed at all stays hitscan.
+    pub fn aa_projectile(&self) -> bool {
+        self.anti_air
+            && !self.beam
+            && !self.kamikaze
+            && self.fire.bomb.is_none()
+            && (self.splash_radius == 0 || self.fire.aa_flight.is_some_and(|f| f.tracking))
+            && (self.muzzle_velocity > 0 || self.fire.aa_flight.is_some_and(|f| f.vmax > 0 || f.v0 > 1))
+    }
+
     pub fn from_type(w: &WeaponType) -> Self {
         Self {
             damage: w.damage,
@@ -5108,6 +5187,16 @@ pub struct ShellExtra {
     pub stun_tiers: u8,
     /// SEB-46: the stun's [`FireModel::stun_disallow`] filter.
     pub stun_disallow: u8,
+    /// Rules 52: an anti-air projectile flying with its own velocity (`yaw`, `pitch` in mrad,
+    /// `speed` per tick up to `vmax`, +`accel` each tick) instead of along the Phase 29 line.
+    /// It steers onto [`ShellExtra::homing`] at up to `turn` mrad per tick when `turn > 0`.
+    pub aa: bool,
+    pub yaw: i64,
+    pub pitch: i64,
+    pub speed: i64,
+    pub accel: i64,
+    pub vmax: i64,
+    pub turn: i64,
 }
 
 /// Phase 152: FA `DamageType` of a hit — the keys of `lua/armordefinition.lua`
@@ -11553,21 +11642,47 @@ impl Skirmish {
         }
     }
 
-    /// Phase 151 (rules 28): distance along `u`'s path to the next point it must stop at: the
-    /// final goal (`exit` = [`GoalExit::Stop`]) or a corner sharper than 60° (it pivots there),
-    /// looking at most `horizon` ahead.
-    fn stop_distance(u: &Unit, exit: GoalExit, horizon: i64) -> Option<i64> {
+    /// Rules 52 (SEB-134): the speed (per tick) a unit of top speed `max_speed` keeps while its
+    /// hull is `ang` mrad off the direction it is steering for: full speed within 20°, a third
+    /// of it at 60° (Phase 59), a sixth at 120°; beyond that it turns on the spot. (Rules
+    /// 28..51 pivoted from 60°, which stopped every unit at every corner of a path.)
+    fn turn_speed(max_speed: i64, ang: i64) -> i64 {
+        let low = (max_speed / 3).max(1);
+        let lower = (max_speed / 6).max(1);
+        if ang > CORNER_PIVOT_MRAD {
+            0
+        } else if ang <= 349 {
+            max_speed
+        } else if ang <= 1_047 {
+            low + (max_speed - low) * (1_047 - ang) / (1_047 - 349)
+        } else {
+            lower + (low - lower) * (CORNER_PIVOT_MRAD - ang) / (CORNER_PIVOT_MRAD - 1_047)
+        }
+    }
+
+    /// Phase 151 (rules 28), rules 52: the speed cap (per tick) the path ahead of `u` imposes,
+    /// looking at most `horizon` along it: it must be able to brake with `brake` to a stop at the
+    /// final goal (`exit` = [`GoalExit::Stop`]) or at a corner beyond [`CORNER_PIVOT_MRAD`]
+    /// (it pivots there), and to the [`Skirmish::turn_speed`] of any shallower corner on the way
+    /// (rules 52: it slows into a corner and rounds it instead of stopping).
+    fn path_speed_cap(u: &Unit, exit: GoalExit, horizon: i64, brake: i64, max_speed: i64) -> Option<i64> {
         let mut from = (u.pos.x, u.pos.y);
         let mut d: i64 = 0;
+        let mut cap: Option<i64> = None;
         let n = u.path.len();
+        let b = brake.max(1);
+        let mut tighten = |c: i64| cap = Some(cap.map_or(c, |x| x.min(c)));
         for (i, &wp) in u.path.iter().enumerate() {
             d += isqrt(dist_sq(from, wp));
             let next = if i + 1 < n {
                 Some(u.path[i + 1])
             } else {
                 match exit {
-                    GoalExit::Stop => return Some(d),
-                    GoalExit::Through => return None,
+                    GoalExit::Stop => {
+                        tighten(Self::braking_speed(d, brake));
+                        return cap;
+                    }
+                    GoalExit::Through => return cap,
                     GoalExit::Then(p) => Some(p),
                 }
             };
@@ -11576,17 +11691,24 @@ impl Skirmish {
                 && wp != from
             {
                 let a = combat::atan2_mrad(wp.0 - from.0, wp.1 - from.1);
-                let b = combat::atan2_mrad(nx.0 - wp.0, nx.1 - wp.1);
-                if combat::wrap_mrad(b - a).abs() > 1_047 {
-                    return Some(d);
+                let c = combat::atan2_mrad(nx.0 - wp.0, nx.1 - wp.1);
+                let ang = combat::wrap_mrad(c - a).abs();
+                if ang > CORNER_PIVOT_MRAD {
+                    tighten(Self::braking_speed(d, brake));
+                    return cap;
+                }
+                if ang > 349 {
+                    let vc = Self::turn_speed(max_speed, ang) as i128;
+                    let extra = (vc * (vc + b as i128) / (2 * b as i128)) as i64;
+                    tighten(Self::braking_speed(d + extra, brake));
                 }
             }
             if d > horizon {
-                return None;
+                return cap;
             }
             from = wp;
         }
-        None
+        cap
     }
 
     /// Phase 151 (rules 28): highest speed (per tick) from which braking by `brake` per tick
@@ -11652,6 +11774,35 @@ impl Skirmish {
         while u.path.len() > 1 && u.path.front() == Some(&(u.pos.x, u.pos.y)) {
             u.path.pop_front();
         }
+        // Rules 52 (SEB-134): a corner of at most 120° is rounded instead of driven to its tip.
+        // Within the distance at which an arc of the unit's turning radius (`speed / turn rate`)
+        // would begin, the unit aims at the leg after the corner, provided the straight line
+        // to it is open (a unit-wide strip), so it keeps its speed through shallow corners and
+        // never brakes, pivots and re-accelerates at every waypoint.
+        if u.path.len() >= 2
+            && let Some(g) = &grid
+        {
+            let cur = (u.pos.x, u.pos.y);
+            let (w0, w1) = (u.path[0], u.path[1]);
+            if w0 != cur && w1 != w0 {
+                let a = combat::atan2_mrad(w0.0 - cur.0, w0.1 - cur.1);
+                let b = combat::atan2_mrad(w1.0 - w0.0, w1.1 - w0.1);
+                let theta = combat::wrap_mrad(b - a).abs();
+                if theta <= CORNER_PIVOT_MRAD {
+                    let omega = u.motion.turn_rate_mrad.max(1);
+                    let radius = u.cur_speed.max(max_speed / 2).max(1) * 1_000 / omega;
+                    let leg = isqrt(dist_sq(w0, w1));
+                    let (cos_h, sin_h) = Self::cos_sin_mrad(theta / 2);
+                    let reach = (radius * sin_h / cos_h.max(1)).min(leg / 2).max(0);
+                    if reach > 0
+                        && dist_sq(cur, w0) <= (reach as i128) * (reach as i128)
+                        && formation::line_clear_wide(g, cur, w1, hpath::SMOOTH_MARGIN)
+                    {
+                        u.path.pop_front();
+                    }
+                }
+            }
+        }
         let wp = *u.path.front().unwrap();
         let dx = wp.0 - u.pos.x;
         let dy = wp.1 - u.pos.y;
@@ -11666,22 +11817,21 @@ impl Skirmish {
             let diff = combat::wrap_mrad(desired - u.heading_mrad);
             u.heading_mrad = combat::wrap_mrad(u.heading_mrad + diff.clamp(-turn, turn));
             let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
-            // Within 20°: full speed; 20°..60°: corner smoothly; >60°: pivot toward waypoint.
-            let mut target_speed = if rem_diff > 1_047 {
-                0
-            } else if rem_diff <= 349 {
-                max_speed
-            } else {
-                let low = (max_speed / 3).max(1);
-                low + (max_speed - low) * (1_047 - rem_diff) / (1_047 - 349)
-            };
+            // Within 20°: full speed; 20°..120°: corner smoothly; beyond: pivot toward waypoint.
+            let mut target_speed = Self::turn_speed(max_speed, rem_diff);
+            // A unit that is (nearly) standing still turns on the spot beyond 60° as before
+            // (rules 28); only a unit already rolling carves a wider corner.
+            let standing_turn = rem_diff > 1_047 && u.cur_speed * 4 < max_speed;
+            if standing_turn {
+                target_speed = 0;
+            }
             let accel = u.motion.accel_per_tick.max(1);
             let brake = u.motion.brake_per_tick.max(1);
             // Phase 151 (rules 28): brake into the goal and into corners it must pivot at with
             // `MaxBrake` instead of halting from full speed within one tick.
             let horizon = max_speed * (max_speed + brake) / (2 * brake) + 2 * max_speed;
-            if let Some(sd) = Self::stop_distance(u, exit, horizon) {
-                target_speed = target_speed.min(Self::braking_speed(sd, brake));
+            if let Some(cap) = Self::path_speed_cap(u, exit, horizon, brake, max_speed) {
+                target_speed = target_speed.min(cap);
             }
             if u.cur_speed < target_speed {
                 u.cur_speed = (u.cur_speed + accel).min(target_speed);
@@ -11691,7 +11841,7 @@ impl Skirmish {
             // Turning on the spot: no travel along the path until within 60° (sub-step
             // corrections to a waypoint closer than one full-speed step still apply).
             let far = dist_sq((u.pos.x, u.pos.y), wp) > (max_speed as i128) * (max_speed as i128);
-            pivoting = rem_diff > 1_047 && far;
+            pivoting = (rem_diff > CORNER_PIVOT_MRAD || standing_turn) && far;
         }
         let mut budget = if pivoting { 0 } else { u.cur_speed.min(max_speed) };
         // Phase 151 (rules 28): a unit turning on the spot keeps its momentum along its hull
@@ -14503,6 +14653,15 @@ impl Skirmish {
                     if let Some(drop) = bomb_drop {
                         self.spawn_bomb(id, army, pos, drop, &w);
                         self.tag_bomb(id, &w, stun);
+                    } else if t_air && w.aa_projectile() {
+                        // Rules 52: a real projectile at the weapon's speed, aimed at a led
+                        // point (tracking missiles home); it can miss an aircraft that turns.
+                        let muzzle = (
+                            pos.0,
+                            pos.1,
+                            self.terrain.height_at(pos.0, pos.1) + alt + (my_height * 3 / 4).max(SCALE / 2),
+                        );
+                        self.spawn_aa_shell(id, army, muzzle, tid, tp, t_alt, t_height, t_vel, &w);
                     } else if w.splash_radius > 0 {
                         self.launch_area_shell(id, army, pos, tp, &w, t_vel, t_air, tid);
                         if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
@@ -14525,7 +14684,7 @@ impl Skirmish {
                             }
                         }
                     } else if t_air {
-                        // Anti-air stays hitscan (FA AA is homing / flak).
+                        // Beams and weapons with no projectile speed stay hitscan.
                         self.apply_shield_and_damage(tid, w.damage, army, Some(id), &shield_ids);
                     } else {
                         // Phase 29: surface direct fire from the muzzle to the target's centre.
@@ -15140,6 +15299,182 @@ impl Skirmish {
         );
     }
 
+    /// Rules 52: fires an anti-air projectile of `w` from `muzzle` at aircraft `tid` (at `tp`,
+    /// `t_alt` above the ground, `t_vel` per tick). A gun leads the aircraft by its last-tick
+    /// velocity (when the weapon leads) and flies straight on past the aim point to the end of
+    /// its range; a tracking missile starts toward the aim point and steers after `tid` at
+    /// the projectile's `TurnRate`.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_aa_shell(
+        &mut self,
+        shooter: UnitId,
+        army: ArmyId,
+        muzzle: (i64, i64, i64),
+        tid: UnitId,
+        tp: (i64, i64),
+        t_alt: i64,
+        t_height: i64,
+        t_vel: (i64, i64),
+        w: &WeaponState,
+    ) {
+        let (v0, accel, vmax, tracking) = match w.fire.aa_flight {
+            Some(f) => (
+                (f.v0 / TICK_HZ as i64).max(SCALE / 2),
+                f.accel / (TICK_HZ * TICK_HZ) as i64,
+                (f.vmax / TICK_HZ as i64).max(SCALE / 2),
+                f.tracking,
+            ),
+            None => (w.muzzle_velocity.max(SCALE / 2), 0, w.muzzle_velocity.max(SCALE / 2), false),
+        };
+        let vmax = vmax.max(v0);
+        let centre = |s: &Self, p: (i64, i64)| s.terrain.height_at(p.0, p.1) + t_alt + t_height / 2;
+        // Lead at the average speed of the flight.
+        let sl = if accel > 0 { (v0 + vmax) / 2 } else { v0 }.max(1);
+        let mut aim = (tp.0, tp.1, centre(self, tp));
+        if w.lead_target && t_vel != (0, 0) {
+            // (Each pass closes `1 - v_target / v_shell` of the gap: a fighter at 0.6 of the
+            // bullet's speed needs a dozen.)
+            for _ in 0..16 {
+                let (dx, dy, dz) = ((aim.0 - muzzle.0) as i128, (aim.1 - muzzle.1) as i128, (aim.2 - muzzle.2) as i128);
+                let d = isqrt(dx * dx + dy * dy + dz * dz) as i128;
+                let p = self.clamp_to_map(
+                    tp.0 + (t_vel.0 as i128 * d / sl as i128) as i64,
+                    tp.1 + (t_vel.1 as i128 * d / sl as i128) as i64,
+                );
+                aim = (p.0, p.1, centre(self, p));
+            }
+        }
+        let (dx, dy, dz) = (aim.0 - muzzle.0, aim.1 - muzzle.1, aim.2 - muzzle.2);
+        let horiz = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+        let yaw = combat::atan2_mrad(dx, dy);
+        let pitch = combat::atan2_mrad(dz, horiz);
+        let reach = isqrt(w.range_sq);
+        let len = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128) + (dz as i128) * (dz as i128));
+        // Flight time: a gun runs on to the end of its range; a missile may chase for twice that.
+        let flight_len = if tracking { 2 * reach.max(len) } else { reach.max(len) + SCALE };
+        let total = (flight_len / sl + 4).clamp(2, 300) as u32;
+        self.spawn_direct_projectile(army, shooter, muzzle, aim, v0, w.damage);
+        let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) else { return };
+        let (cp, sp) = Self::cos_sin_mrad(pitch);
+        let (ch, sh) = Self::cos_sin_mrad(yaw);
+        let end = (
+            muzzle.0 + (flight_len as i128 * cp as i128 * sh as i128 / (SCALE as i128 * SCALE as i128)) as i64,
+            muzzle.1 + (flight_len as i128 * cp as i128 * ch as i128 / (SCALE as i128 * SCALE as i128)) as i64,
+            muzzle.2 + (flight_len as i128 * sp as i128 / SCALE as i128) as i64,
+        );
+        p.target = Vec2 { x: end.0, y: end.1 };
+        p.target_z = end.2;
+        p.total_ticks = total;
+        p.target_air = true;
+        p.splash_radius = w.splash_radius;
+        p.shooter = shooter;
+        p.weapon_slot = w.bp_slot;
+        p.shell = ShellExtra {
+            homing: if tracking { tid } else { 0 },
+            aa: true,
+            yaw,
+            pitch,
+            speed: v0,
+            accel,
+            vmax,
+            turn: if tracking { w.fire.aa_turn_mrad.max(1) } else { 0 },
+            ..ShellExtra::default()
+        };
+    }
+
+    /// Rules 52: advances anti-air projectile `pid` one tick: a tracking missile turns toward
+    /// its target at its turn rate, the speed ramps to its maximum, and the shot hits the first
+    /// enemy aircraft its path passes through (a sphere around the airframe); a shot that
+    /// reaches the end of its life, or the ground, is a miss. A hit with area damage bursts
+    /// like flak.
+    fn step_aa_projectile(&mut self, pid: u32, shield_ids: &[UnitId]) {
+        let Some(p) = self.projectiles.get(&pid).cloned() else { return };
+        let e = p.shell;
+        let a = (p.pos.x, p.pos.y, p.z);
+        let (mut yaw, mut pitch) = (e.yaw, e.pitch);
+        if e.turn > 0
+            && let Some(t) = self.units.get(&e.homing).filter(|t| t.alive && t.carried_by.is_none())
+            && t.domain == NavDomain::Air
+        {
+            let cz = self.terrain.height_at(t.pos.x, t.pos.y) + t.altitude + t.height / 2;
+            let (dx, dy, dz) = (t.pos.x - a.0, t.pos.y - a.1, cz - a.2);
+            let horiz = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+            yaw = combat::wrap_mrad(yaw + combat::wrap_mrad(combat::atan2_mrad(dx, dy) - yaw).clamp(-e.turn, e.turn));
+            pitch = combat::wrap_mrad(
+                pitch + combat::wrap_mrad(combat::atan2_mrad(dz, horiz) - pitch).clamp(-e.turn, e.turn),
+            );
+        }
+        let speed = (e.speed + e.accel).min(e.vmax.max(e.speed));
+        let (cp, sp) = Self::cos_sin_mrad(pitch);
+        let (ch, sh) = Self::cos_sin_mrad(yaw);
+        let horiz_v = speed as i128 * cp as i128 / SCALE as i128;
+        let b = (
+            (a.0 as i128 + horiz_v * sh as i128 / SCALE as i128) as i64,
+            (a.1 as i128 + horiz_v * ch as i128 / SCALE as i128) as i64,
+            a.2 + (speed as i128 * sp as i128 / SCALE as i128) as i64,
+        );
+        let (sx, sy, sz) = ((b.0 - a.0) as i128, (b.1 - a.1) as i128, (b.2 - a.2) as i128);
+        let seg2 = sx * sx + sy * sy + sz * sz;
+        // Enemy aircraft: closest approach of the segment to the airframe's centre, as of this
+        // tick (the spatial grid is last tick's, so look a little wider than the segment).
+        let team = self.armies.get(p.army as usize).map(|a| a.team).unwrap_or(p.army);
+        let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+        let mut cand: Vec<UnitId> = Vec::new();
+        let reach = isqrt(seg2) / 2 + AA_HIT_REACH;
+        let alliances = self.alliances;
+        self.spatial.for_each_in_radius(mid.0, mid.1, reach, |idx| {
+            let u = &self.spatial_snap[idx as usize];
+            if u.domain == NavDomain::Air
+                && u.id != p.shooter
+                && is_enemy_with_matrix(alliances.as_ref(), p.army, team, u.army, u.team)
+            {
+                cand.push(u.id);
+            }
+        });
+        let mut hits: Vec<(i128, UnitId)> = Vec::new();
+        for uid in cand {
+            let Some(u) = self.units.get(&uid).filter(|u| u.alive && u.carried_by.is_none()) else { continue };
+            let cz = self.terrain.height_at(u.pos.x, u.pos.y) + u.altitude + u.height / 2;
+            let c = ((u.pos.x - a.0) as i128, (u.pos.y - a.1) as i128, (cz - a.2) as i128);
+            let t = if seg2 == 0 { 0 } else { ((c.0 * sx + c.1 * sy + c.2 * sz) * 1000 / seg2).clamp(0, 1000) };
+            let q = (c.0 - sx * t / 1000, c.1 - sy * t / 1000, c.2 - sz * t / 1000);
+            let r = u.radius.max(u.height / 2).max(AA_HIT_MIN) as i128;
+            if q.0 * q.0 + q.1 * q.1 + q.2 * q.2 <= r * r {
+                hits.push((t, uid));
+            }
+        }
+        hits.sort_unstable();
+        let last = p.ticks_lived + 1 >= p.total_ticks;
+        let ground = self.terrain.height_at(b.0, b.1);
+        if let Some(&(t, uid)) = hits.first() {
+            let at = ((a.0 as i128 + sx * t / 1000) as i64, (a.1 as i128 + sy * t / 1000) as i64);
+            let shooter = self.units.contains_key(&p.shooter).then_some(p.shooter);
+            if p.splash_radius > 0 {
+                // Bursts at the airframe like flak: the area blast of `step_projectiles`.
+                let q = self.projectiles.get_mut(&pid).unwrap();
+                q.direct = false;
+                q.pos = Vec2 { x: at.0, y: at.1 };
+                q.target = q.pos;
+                q.total_ticks = q.ticks_lived;
+                q.shell.aa = false;
+                q.shell.homing = 0;
+            } else {
+                self.projectiles.remove(&pid);
+                self.apply_shield_and_damage(uid, p.damage, p.army, shooter, shield_ids);
+            }
+        } else if last || b.2 < ground {
+            self.projectiles.remove(&pid);
+        } else {
+            let q = self.projectiles.get_mut(&pid).unwrap();
+            q.ticks_lived += 1;
+            q.pos = Vec2 { x: b.0, y: b.1 };
+            q.z = b.2;
+            q.shell.yaw = yaw;
+            q.shell.pitch = pitch;
+            q.shell.speed = speed;
+        }
+    }
+
     /// Phase 29: advances direct-fire shell `pid` one tick. The shell hits the first thing on
     /// its path this tick — terrain (more than [`LOF_CLEARANCE`] below the ground) or a
     /// non-allied surface unit whose hit box (footprint radius × height) it passes through,
@@ -15151,6 +15486,9 @@ impl Skirmish {
         torp_sites: &[(UnitId, ArmyId, i64, i64, i64, i64)],
         torp_used: &mut [bool],
     ) {
+        if self.projectiles.get(&pid).is_some_and(|p| p.shell.aa) {
+            return self.step_aa_projectile(pid, shield_ids);
+        }
         let Some(p) = self.projectiles.get(&pid).cloned() else { return };
         let tt = p.total_ticks.max(1);
         let t1 = (p.ticks_lived + 1).min(tt);

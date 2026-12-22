@@ -21636,6 +21636,31 @@ suites (1 thread == N threads, same hash twice), the parity harness at 121/122 a
 item, and the full suite (`FA_PATH=/nonexistent` plus the FA-data groups), fmt and clippy
 before the push.
 
+## Batch SEB-134/55/132 — smooth movement and real anti-air shots (done 2026-12-22; rules 52, no protocol change)
+
+**Movement (SEB-134, SEB-55 / P98).** See `docs/MOVEMENT-SMOOTHNESS.md`, "Rules 52".
+
+**Anti-air projectiles.** Weapons with `anti_air`, no beam, no kamikaze, no bomb, a muzzle
+velocity and (no splash or a tracking missile) fire a real `Projectile` (`ShellExtra::aa`):
+led aim in 3D (16 fixed-point iterations), flight at MuzzleVelocity, `TrackTarget` missiles
+steer with the blueprint `TurnRate` (default 120 degrees a second), a per-tick segment against
+the airframe decides the hit; a splash weapon bursts like flak, a gun applies its damage; a
+shell that reaches the end of its life or the ground is a miss. Flak keeps aiming unled at the
+current position as before. The renderer's `VisualShot` is now only drawn for anti-air weapons
+that stay hitscan, and a vanished AA shell makes no impact burst unless an airframe is near.
+
+**Hit and Run (SEB-132).** Pillars from the west, Auroras start facing them, stand-off solver
+(retreat 16 m inside the Pillars' reach + 2 m). Reaches gold (0 lost, 1869 ticks); the result
+is sensitive to the retreat distance (gold at 8, 10, 14, 16, 18 m; not at 9, 11, 12, 15, 20),
+which is how kiting with a 90 degrees/s turn rate behaves.
+
+**Golden hashes.** Rules line 51 -> 52. `sim.selftest_10k` did not move (35db8f2bd7a6faf2: the
+synthetic sim has no skirmish movement; `farust sim-run --ticks 10000 --hash` is the same),
+`ai.hard52_vs_normal_4242` fa842a497dbf766b -> 914bcd03ba772ed9, `ai.hard_vs_normal_4242`
+b4758fb1c94397fa -> 590dc242a0522ffc. Legacy entry for rules 51: `da236617`. The two compat
+fixtures (`tests/fixtures/compat`) had their recorded hash bytes re-pinned in place.
+`balance_parity` air duels now let shells in flight land before naming a winner.
+
 ## Phase 277 — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
 
 A game option that multiplies INCOME only, mass and energy separately: `GameOptions::mass_income_mult`

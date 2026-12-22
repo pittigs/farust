@@ -756,7 +756,11 @@ mod tests {
         let kite = micro_arena::observe(Habit::Kite, &[1, 2], &EngageParams::BASE).signature();
         let focus = micro_arena::observe(Habit::Focus, &[1, 2], &EngageParams::BASE).signature();
         let acu = micro_arena::observe(Habit::Acu, &[1, 2], &EngageParams::BASE).signature();
-        assert!(kite.kite > 300 && kite.focus == 0, "{kite:?}");
+        // Rules 52: a kiting stand-in that stands still turns on the spot before each hop, so a
+        // smaller share of its orders in contact are hops (kite=191 permille, was above 300 under
+        // rules 51). The habit is still the only one that kites; the learning exit tests below
+        // are unchanged and pass.
+        assert!(kite.kite > 150 && kite.focus == 0, "{kite:?}");
         assert!(focus.focus > 500 && focus.kite == 0, "{focus:?}");
         assert!(acu.acu > 300, "{acu:?}");
     }

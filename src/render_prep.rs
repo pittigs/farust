@@ -2243,6 +2243,9 @@ struct PrevProj {
     slot: u8,
     /// A flak shell aimed at an aircraft: bursts in the air with its own weapon's FA impact.
     air_burst: bool,
+    /// Rules 52: a bullet or missile fired at an aircraft; it leaves no burst when it flew on
+    /// past (a miss), only when it ended at an enemy aircraft.
+    aa: bool,
 }
 
 /// Phase 259: a bomb's drawn position and direction at flight fraction `t` (`0..=1`): it falls
@@ -2288,6 +2291,8 @@ pub fn flak_shell_pose(
 }
 
 /// Phase 181: short-lived render-only visual shot for hitscan AA weapons (`t_air`, no sim projectile).
+/// Rules 52: only the weapons that are still hitscan in the sim (no projectile speed known)
+/// get one; the others fly real projectiles, which the projectile pass draws.
 #[derive(Clone, Debug)]
 struct VisualShot {
     shooter_type: String,
@@ -3618,19 +3623,25 @@ fn update_unit_vis<'a>(
                     let aa_hitscan_w = if per_weapon {
                         (tgt.domain == NavDomain::Air && !is_beam_weapon)
                             .then(|| {
-                                // Only a sim-hitscan AA shot needs a visual bolt; flak (splash)
-                                // flies a real sim shell.
+                                // Only a sim-hitscan AA shot needs a visual bolt; rules 52: bullets and
+                                // tracking missiles are real sim projectiles (drawn like any shell),
+                                // and flak (splash) flies a real sim shell too.
                                 u.weapons.iter().find(|w| {
                                     fired_slot == Some(usize::from(w.bp_slot))
                                         && w.anti_air
                                         && w.splash_radius == 0
                                         && !w.beam
+                                        && !w.aa_projectile()
                                 })
                             })
                             .flatten()
                     } else {
                         (tgt.domain == NavDomain::Air && !is_beam_weapon)
-                            .then(|| u.weapons.iter().find(|w| w.anti_air && w.splash_radius == 0 && !w.beam))
+                            .then(|| {
+                                u.weapons
+                                    .iter()
+                                    .find(|w| w.anti_air && w.splash_radius == 0 && !w.beam && !w.aa_projectile())
+                            })
                             .flatten()
                     };
                     if let Some(aw) = aa_hitscan_w {
@@ -7408,6 +7419,7 @@ impl LivingBattlefield {
                         bomb: p.drop_alt > 0,
                         slot: p.weapon_slot,
                         air_burst: p.target_air && !p.direct && p.drop_alt == 0,
+                        aa: p.shell.aa,
                     },
                 );
                 continue;
@@ -7707,6 +7719,7 @@ impl LivingBattlefield {
                     bomb: p.drop_alt > 0,
                     slot: p.weapon_slot,
                     air_burst: p.target_air && !p.direct && p.drop_alt == 0,
+                    aa: p.shell.aa,
                 },
             );
             if key.is_some() {
@@ -7725,7 +7738,18 @@ impl LivingBattlefield {
                 let shooter_tid = f.proj_shooter.remove(&id);
                 // Phase 159: no impact burst for a shot that vanished in the fog.
                 let hidden = f.proj_hidden.remove(&id).is_some();
-                if f.primed && !hidden {
+                // Rules 52: a bullet or missile that flew out of its life leaves no burst; one
+                // that ended at an enemy aircraft does.
+                let aa_reach = pp.speed_per_tick * 1.6 + 3.0;
+                let aa_miss = pp.aa
+                    && !world.units().any(|o| {
+                        o.alive
+                            && o.domain == NavDomain::Air
+                            && o.army != pp.army
+                            && (o.pos.x as f32 / scale - pp.last_pos[0]).hypot(o.pos.y as f32 / scale - pp.last_pos[2])
+                                <= aa_reach
+                    });
+                if f.primed && !hidden && !aa_miss {
                     // Phase 181: compute real impact point instead of lagging half a tick behind.
                     let hit_pos = if !pp.direct {
                         let d_tgt = (pp.last_pos[0] - pp.target_pos[0]).hypot(pp.last_pos[2] - pp.target_pos[2]);

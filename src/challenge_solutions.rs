@@ -288,7 +288,7 @@ impl Combat {
                 if reloading && d2(pos(th), pos(u)) <= (keep as i128).pow(2) {
                     let (dx, dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
                     let len = ((dx as f64).hypot(dz as f64)).max(1.0);
-                    let step = 6.0 * U as f64;
+                    let step = 16.0 * U as f64;
                     let x = u.pos.x + (dx as f64 / len * step) as i64;
                     let z = u.pos.y + (dz as f64 / len * step) as i64;
                     let (sx, sz) = w.size();
@@ -375,22 +375,75 @@ fn army_ids(w: &Skirmish, me: ArmyId) -> Vec<UnitId> {
     mine(w, me).filter(|u| !u.role.is_structure() && !is_builder(u) && !u.weapons.is_empty()).map(|u| u.id).collect()
 }
 
-/// `hit_and_run`: kite the Pillars (Aurora range 26 > Pillar 23, speed 3.1 > 2.7).
+/// `hit_and_run`: stay in the 3 m band between the Pillars' reach (23 m) and the Auroras' (26 m).
+///
+/// Rules 52: a tank turns about 90° a second and the Aurora's gun is slaved to the hull (±10°),
+/// so every retreat costs a turn about and so does every volley after it, while a Pillar
+/// (2.7 m/s) closes the band in a second. The Auroras start facing the Pillars (the mission's
+/// `move` goal), fire the moment a Pillar is in reach but not yet in theirs, and step straight
+/// back (16 m: far enough to get up to speed after the turn about) as soon as one is within 2 m of its own reach; once they are on their way the
+/// Pillars trail them at 0.4 m/s less. A Pillar that has stopped at its post is approached to
+/// the middle of the band.
 #[derive(Default)]
 struct HitAndRun {
-    combat: Option<Combat>,
+    last: BTreeMap<UnitId, (UnitId, u64)>,
 }
 
 impl Solver for HitAndRun {
     fn think(&mut self, w: &Skirmish, me: ArmyId) -> Vec<Command> {
-        let c = self.combat.get_or_insert_with(|| {
-            let mut c = Combat::new(&[]);
-            c.kite_margin = Some(3 * U);
-            c.every = 1;
-            c
-        });
+        let tick = w.tick();
         let mut out = Vec::new();
-        c.think(w, me, &army_ids(w, me), &mut out);
+        let foes: Vec<&Unit> = hostile(w, me).filter(|f| f.can_fire_surface && !f.role.is_structure()).collect();
+        for id in army_ids(w, me) {
+            let Some(u) = w.unit(id).filter(|u| u.alive) else { continue };
+            let Some(th) = foes.iter().min_by_key(|f| (d2(pos(f), pos(u)), f.id)) else { continue };
+            let d = d2(pos(th), pos(u));
+            // The Pillar's reach and two metres.
+            let danger = th.max_range + 2 * U;
+            if d <= (danger as i128).pow(2) {
+                // Inside it: straight back along the line from the threat.
+                let (dx, dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
+                let len = (dx as f64).hypot(dz as f64).max(1.0);
+                let step = 16.0 * U as f64;
+                let (sx, sz) = w.size();
+                out.push(Command::Move {
+                    units: vec![id],
+                    x: (u.pos.x + (dx as f64 / len * step) as i64).clamp(U, sx - U),
+                    y: (u.pos.y + (dz as f64 / len * step) as i64).clamp(U, sz - U),
+                    queue: false,
+                });
+                self.last.remove(&id);
+                continue;
+            }
+            // In our reach, outside theirs: focus the most damaged Pillar that is in reach.
+            let reach = (u.max_range - U / 2).max(U);
+            let Some(t) = foes
+                .iter()
+                .filter(|f| d2(pos(f), pos(u)) <= (reach as i128).pow(2))
+                .min_by_key(|f| (f.hp, d2(pos(f), pos(u)), f.id))
+            else {
+                // Out of reach of all of them: with nothing else to do, walk to the middle of
+                // the band (a Pillar that has stopped at its post stays where it is).
+                if u.orders.is_empty() {
+                    let mid = ((danger + reach) / 2) as f64;
+                    let (dx, dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
+                    let len = (dx as f64).hypot(dz as f64).max(1.0);
+                    out.push(Command::Move {
+                        units: vec![id],
+                        x: th.pos.x + (dx as f64 / len * mid) as i64,
+                        y: th.pos.y + (dz as f64 / len * mid) as i64,
+                        queue: false,
+                    });
+                    self.last.remove(&id);
+                }
+                continue;
+            };
+            if self.last.get(&id).is_some_and(|(lt, at)| *lt == t.id && tick - at < 30) && !u.orders.is_empty() {
+                continue;
+            }
+            self.last.insert(id, (t.id, tick));
+            out.push(Command::Attack { units: vec![id], target: t.id, queue: false });
+        }
         out
     }
 }
