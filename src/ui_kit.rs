@@ -771,6 +771,31 @@ impl Fonts {
         out
     }
 
+    /// Like [`Self::fit`] for a file path: keeps the END (the folder the player is picking)
+    /// and cuts the beginning, "...ds/common/Supreme Commander Forged Alliance".
+    pub fn fit_path(&self, st: TextStyle, s: &str, max_w: f32) -> String {
+        if self.measure(st, s) <= max_w {
+            return s.to_string();
+        }
+        let chars: Vec<char> = s.chars().collect();
+        let mut keep = 0;
+        while keep < chars.len() {
+            let tail: String = chars[chars.len() - keep - 1..].iter().collect();
+            if self.measure(st, &format!("...{tail}")) > max_w {
+                break;
+            }
+            keep += 1;
+        }
+        let tail: String = chars[chars.len() - keep..].iter().collect();
+        let out = format!("...{tail}");
+        if let Ok(mut g) = self.fit_log.lock()
+            && let Some(log) = g.as_mut()
+        {
+            log.insert(out.clone(), s.to_string());
+        }
+        out
+    }
+
     /// Phase 170: fits `s` into `max_w` by shrinking the font first (down to `min_px`, at
     /// most to 75 %) and only then shortening it with "...".
     pub fn fit_shrink(&self, st: TextStyle, s: &str, max_w: f32, min_px: f32) -> (TextStyle, String) {
@@ -3085,6 +3110,18 @@ mod phase168_tests {
         assert_eq!(focus_step(&w, None, FocusMove::Down), Some(1), "arrows start at the first widget");
         // A focused action that vanished (relayout) restarts the chain.
         assert_eq!(focus_step(&w, Some(9), FocusMove::Next), Some(1));
+    }
+
+    #[test]
+    fn fit_path_keeps_the_end_of_a_path() {
+        let fonts = Fonts::fallback();
+        let st = body(14.0);
+        let path = "/home/player/.local/share/Steam/steamapps/common/Supreme Commander Forged Alliance";
+        let w = fonts.measure(st, path) * 0.6;
+        let out = fonts.fit_path(st, path, w);
+        assert!(out.starts_with("...") && out.ends_with("Forged Alliance"), "{out}");
+        assert!(fonts.measure(st, &out) <= w);
+        assert_eq!(fonts.fit_path(st, path, 1.0e6), path);
     }
 
     #[test]
