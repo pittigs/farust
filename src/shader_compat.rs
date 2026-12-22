@@ -47,8 +47,8 @@ pub(crate) fn shipped_shaders() -> Vec<(String, String)> {
         push(&format!("terrain water reflection, {tag}"), crate::water::reflection_variant(&t, 2));
         push(&format!("decals, {tag}"), d.to_string());
         // `scene_variant_sources` with the build looks off and on (it reads the env once).
-        let base = crate::construction_style::construction_variant(&crate::content_look::rim_variant(
-            &crate::mesh_lod::dither_variant(&i),
+        let base = crate::build_ghosts::placement_ghost_variant(&crate::construction_style::construction_variant(
+            &crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i)),
         ));
         let looks = crate::build_looks::build_look_variant(&base);
         for (src, look) in [(base, "build looks off"), (looks, "build looks on")] {

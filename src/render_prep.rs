@@ -5822,6 +5822,39 @@ impl LivingBattlefield {
         self.asset_index.get(type_id).and_then(|&i| self.assets.get(i))
     }
 
+    /// SEB-24: a translucent placement / queued-build ghost of `type_id` standing at `pos`
+    /// (extra code `code`, see `build_ghosts`), through the ghost pass of Phase 202. Returns
+    /// whether the type has a mesh asset (otherwise nothing is drawn and the footprint overlay
+    /// is the whole ghost).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_site_ghost(
+        &self,
+        batches: &mut crate::gpu_cull::UnitDrawList,
+        catalog: &crate::skirmish::Catalog,
+        type_id: &str,
+        pos: [f32; 3],
+        render_scale: f32,
+        tex: f32,
+        code: f32,
+        alpha: f32,
+    ) -> bool {
+        if self.asset(type_id).is_none() {
+            return false;
+        }
+        let inst = GpuUnitInstance::from_pos_yaw_scale(
+            pos,
+            0.0,
+            0.0,
+            render_scale,
+            crate::play::unit_team_tint([0.5, 0.5, 0.5]),
+            [tex, crate::play::unit_light_model(catalog, type_id), 0.0, crate::play::TEAM_MASK_STRENGTH],
+        )
+        .with_extra([0.0, alpha, code, 0.0])
+        .icon_faded();
+        batches.push_translucent(type_id, inst);
+        true
+    }
+
     /// Number of unit types with an animated rig (clips, turret or recoil bones).
     pub fn rigged_count(&self) -> usize {
         self.assets.iter().filter(|a| a.rig.is_some()).count()

@@ -31,7 +31,7 @@ pub struct Plan {
 
 /// `args` is the whole command line (`farust dedicated --supervise ...`).
 pub fn parse(args: &[String]) -> Result<Plan, String> {
-    const USAGE: &str = "usage: farust dedicated --supervise --bind ADDR:PORT [--max-matches N] [--matches TOTAL] [--log-dir DIR] [dedicated flags] [GAME_DIR]";
+    const USAGE: &str = "usage: farust dedicated --supervise --bind ADDR:PORT [--max-matches N] [--matches TOTAL] [--log-dir DIR] [--idle-timeout SECS] [--fill-timeout SECS] [dedicated flags] [GAME_DIR]";
     let mut bind = None;
     let (mut max, mut total, mut log_dir) = (4usize, 0usize, None);
     let mut child_args = Vec::new();
@@ -192,6 +192,18 @@ mod tests {
         let c = child_command(&p, Path::new("farust"), 2);
         let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy().to_string()).collect();
         assert_eq!(args, a("dedicated --bind 0.0.0.0:7002 --players 2 --headless-ticks 600 /game"));
+    }
+
+    #[test]
+    fn the_wait_limits_reach_the_match_children() {
+        let p = parse(&a("farust dedicated --supervise --bind 0.0.0.0:7000 --fill-timeout 90 --idle-timeout 30 /game"))
+            .unwrap();
+        let cmd = child_command(&p, Path::new("farust"), 1);
+        let args: Vec<String> = cmd.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        let at = args.iter().position(|x| x == "--fill-timeout").expect("--fill-timeout is passed on");
+        assert_eq!(args[at + 1], "90");
+        let at = args.iter().position(|x| x == "--idle-timeout").expect("--idle-timeout is passed on");
+        assert_eq!(args[at + 1], "30");
     }
 
     #[test]
