@@ -83,6 +83,7 @@ mod faction_kit;
 mod faction_ttk;
 mod first_run;
 mod flowfield;
+mod fog_memory;
 mod formation;
 mod fortress_mix;
 mod fortress_report;

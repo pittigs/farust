@@ -6165,7 +6165,7 @@ impl UnitPassView<'_> {
         state: crate::strategic_icons::IconState,
     ) -> Option<IconAnchor> {
         let atlas = self.icon_atlas?;
-        Some(icon_anchor(atlas, self.icon_names, u, pos, rgb, state))
+        Some(icon_anchor(atlas, self.icon_names, &u.type_id, pos, rgb, state))
     }
 }
 
@@ -8680,6 +8680,13 @@ impl LivingBattlefield {
         }
     }
 
+    /// The strategic icon of a remembered structure (fog memory): the resting texture of its
+    /// type, `None` when no atlas is loaded.
+    pub(crate) fn memory_icon(&self, type_id: &str, pos: [f32; 3], rgb: [f32; 3]) -> Option<IconAnchor> {
+        let atlas = self.icon_atlas.as_ref()?;
+        Some(icon_anchor(atlas, &self.icon_names, type_id, pos, rgb, crate::strategic_icons::IconState::Rest))
+    }
+
     /// Queues a strategic icon for `u` (far zoom). Returns `false` when no atlas is loaded.
     #[allow(dead_code)] // the unit pass uses `UnitPassView::strategic_icon`
     pub fn push_strategic_icon(&self, u: &crate::skirmish::Unit, pos: [f32; 3], rgb: [f32; 3], selected: bool) -> bool {
@@ -8687,7 +8694,7 @@ impl LivingBattlefield {
             return false;
         };
         let state = crate::strategic_icons::IconState::of(selected, false);
-        let icon = icon_anchor(atlas, &self.icon_names, u, pos, rgb, state);
+        let icon = icon_anchor(atlas, &self.icon_names, &u.type_id, pos, rgb, state);
         self.frame.borrow_mut().icons.push(icon);
         true
     }
@@ -9252,14 +9259,14 @@ fn skin_unit(
 fn icon_anchor(
     atlas: &crate::scene::StrategicIconAtlas,
     icon_names: &BTreeMap<String, String>,
-    u: &crate::skirmish::Unit,
+    type_id: &str,
     pos: [f32; 3],
     rgb: [f32; 3],
     state: crate::strategic_icons::IconState,
 ) -> IconAnchor {
     // Phase 141: FA's texture for the state at its native size, always in the army colour
     // (the overlay tint keeps the selection rim white and the outline black).
-    let name = icon_names.get(&u.type_id).map(String::as_str).unwrap_or("icon_land1_directfire");
+    let name = icon_names.get(type_id).map(String::as_str).unwrap_or("icon_land1_directfire");
     let r = atlas.rect(name, state);
     (pos, r.uv, [rgb[0], rgb[1], rgb[2], 1.0], r.size)
 }

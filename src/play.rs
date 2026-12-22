@@ -792,6 +792,8 @@ pub struct PlaySession {
     pub toast_seen: u64,
     /// Phase 147: playtest note box + reports filed in this match.
     pub playtest: crate::playtest::PlaytestState,
+    /// Render-only "last seen" memory of enemy structures (fog of war), see `fog_memory`.
+    pub fog_memory: std::cell::RefCell<crate::fog_memory::FogMemory>,
     /// Phase 172: top-bar interactive state (economy rate/stored toggles, score pod collapse, jump).
     pub top_bar: crate::hud_alerts::TopBarState,
     /// Phase 172: unified notification feed (combat, stall, idle, experimental, objective).
@@ -927,6 +929,7 @@ impl PlaySession {
             toasts: Vec::new(),
             toast_seen: 0,
             playtest: Default::default(),
+            fog_memory: Default::default(),
             signoff: None,
             ally_popover: None,
             notifications,
@@ -990,6 +993,7 @@ impl PlaySession {
             toasts: Vec::new(),
             toast_seen: 0,
             playtest: Default::default(),
+            fog_memory: Default::default(),
             signoff: None,
             ally_popover: None,
             notifications: Default::default(),
@@ -2354,6 +2358,13 @@ pub(crate) fn build_skirmish_render_frame_ex(
         }
         let uvis = view.unit_visual(i, u);
         let (lift, pos_ovr, yaw_ovr) = slot.pose_override(u, uvis, frame_time);
+        if vis == IntelVisibility::Visible
+            && let Some(viewer) = fow_viewer
+            && u.is_immobile_structure()
+            && !world.are_allies(viewer, u.army)
+        {
+            out.seen.push((i, lift));
+        }
         let (wx, wy, wz) = match pos_ovr {
             Some(p) => (p[0], p[1], p[2]),
             None => {
@@ -2623,6 +2634,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let mut poses = Vec::with_capacity(chunks.len());
     let mut icons = Vec::new();
     let mut builders = Vec::new();
+    let mut seen_structures: Vec<(&crate::skirmish::Unit, f32)> = Vec::new();
     let mut total_bar_ns = 0u64;
     for (start, n, c) in chunks {
         let r0 = unit_rec_base + start;
@@ -2631,6 +2643,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
         poses.push(c.poses);
         icons.extend(c.icons);
         builders.extend(c.builders);
+        seen_structures.extend(c.seen.iter().map(|&(k, lift)| (alive[k], lift)));
         total_bar_ns += c.bar_ns;
     }
     if prof_bars {
@@ -2657,6 +2670,101 @@ pub(crate) fn build_skirmish_render_frame_ex(
     crate::build_ghosts::push_meshes(session, scmap, &meshes.living, &mut batches, zoom_boost, &|id| {
         meshes.mesh_for(id, Role::Mobile).albedo.is_some()
     });
+    // Fog of war: enemy structures seen earlier and now out of sight, drawn as last seen.
+    {
+        let _p = crate::profiler::scope("render.fog_memory");
+        let mut mem = session.fog_memory.borrow_mut();
+        mem.update(world, fow_viewer, seen_structures);
+        if !mem.is_empty() {
+            let mut verts_m = Vec::new();
+            let mut indices_m = Vec::new();
+            let mut keys: Vec<String> = Vec::new();
+            let mut records = Vec::new();
+            let mut icons_m = Vec::new();
+            let dist = crate::mesh_lod::lod_distance(camera);
+            for g in mem.ghosts() {
+                let (wx, wz) = (g.x as f32 / scale, g.y as f32 / scale);
+                let wy = sample_terrain_y(scmap, wx, wz) + g.dy;
+                let cull_r = (g.radius as f32 / scale).max(1.0) * 2.5 + 6.0;
+                if !frustum.sphere_visible([wx, wy, wz], cull_r) {
+                    continue;
+                }
+                // Desaturated, dimmed army colour.
+                let c = army_colors.get(usize::from(g.army)).copied().unwrap_or([0.7, 0.7, 0.7, 0.85]);
+                let luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                let color =
+                    [0.4 * c[0] + 0.6 * luma, 0.4 * c[1] + 0.6 * luma, 0.4 * c[2] + 0.6 * luma, c[3]].map(|v| v * 0.75);
+                if icons_on || battlefield {
+                    let unit_h = world.catalog().get(&g.type_id).map_or(1.0, |t| t.size[1] as f32 / scale);
+                    let anchor_y = if battlefield {
+                        wy + crate::strategic_icons::battlefield_anchor_offset(unit_h, dist)
+                    } else {
+                        wy + 0.5
+                    };
+                    let alpha = if battlefield {
+                        icon_alpha.max(crate::strategic_icons::battlefield_alpha(dist))
+                    } else {
+                        icon_alpha
+                    };
+                    match meshes.living.memory_icon(&g.type_id, [wx, anchor_y, wz], [color[0], color[1], color[2]]) {
+                        Some(mut icon) => {
+                            icon.2[3] *= alpha * 0.7;
+                            icons_m.push(icon);
+                        }
+                        None if !strategic_zoom => {}
+                        None => {
+                            let s = (g.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
+                            append_box_world(&mut verts_m, &mut indices_m, [wx, wy + 0.3, wz], s, s * 0.9, color);
+                        }
+                    }
+                }
+                if !strategic_zoom {
+                    let use_tex = if tex_lookup.has_albedo(&g.type_id, g.role) { 1.0 } else { 0.0 };
+                    let levels = meshes
+                        .living
+                        .lod_levels(&g.type_id)
+                        .unwrap_or_else(|| vec![(g.type_id.clone(), crate::gpu_cull::NEVER)]);
+                    let lv: Vec<(u32, f32)> = levels
+                        .iter()
+                        .map(|(k, cut)| {
+                            let i = keys.iter().position(|x| x == k).unwrap_or_else(|| {
+                                keys.push(k.clone());
+                                keys.len() - 1
+                            });
+                            (i as u32, *cut)
+                        })
+                        .collect();
+                    let light = unit_light_model(world.catalog(), &g.type_id);
+                    // `flags.z = 2` selects the shader's "last seen" look; no team mask, no rim.
+                    let inst = GpuUnitInstance::from_pos_yaw_scale(
+                        [wx, wy, wz],
+                        g.yaw,
+                        0.0,
+                        1.0,
+                        unit_team_tint([color[0], color[1], color[2]]),
+                        [use_tex, light, 2.0, 0.0],
+                    )
+                    .icon_faded();
+                    records.push(crate::gpu_cull::make_record(
+                        inst,
+                        [wx, wy, wz],
+                        cull_r,
+                        crate::gpu_cull::LodChain::new(&lv),
+                    ));
+                }
+            }
+            if !records.is_empty() {
+                let r0 = batches.records.len();
+                batches.records.extend(records);
+                let r1 = batches.records.len();
+                batches.remap_range(r0..r1, &keys);
+            }
+            if !indices_m.is_empty() {
+                dyn_mesh.segs.push((verts_m, indices_m));
+            }
+            meshes.living.push_icons(icons_m);
+        }
+    }
     drop(interp);
 
     // 5. Phase 60: rectangular build placement ghost (grid-snapped per-cell green/red box,
@@ -2744,6 +2852,8 @@ struct UnitChunk {
     builders: Vec<usize>,
     /// Phase 175a: accumulated CPU time spent building unit readability bars in this chunk (ns).
     bar_ns: u64,
+    /// Enemy immobile structures in view: `(index into the frame's live units, drawn lift)`.
+    seen: Vec<(usize, f32)>,
 }
 
 impl UnitChunk {
@@ -7608,6 +7718,56 @@ mod tests {
         assert!(!near_tank.is_empty(), "strategic icon must exist");
         let icon_cx = near_tank[0];
         assert!((icon_cx - mid_x).abs() < 1e-2, "strategic icon center {icon_cx} drifted from {mid_x}");
+    }
+
+    /// Fog of war: a scouted enemy structure keeps its strategic icon and minimap dot after the
+    /// scout is gone, and still does when the structure dies out of sight; mobile units never.
+    #[test]
+    fn remembered_enemy_structure_stays_on_screen_and_minimap_after_vision_is_lost() {
+        let scmap = test_scmap();
+        let mut w = crate::skirmish::tests::test_world(11);
+        let fac = w.spawn_unit(1, "BF", (120 * SCALE, 120 * SCALE)).unwrap();
+        let tank = w.spawn_unit(1, "BT", (122 * SCALE, 120 * SCALE)).unwrap();
+        let scout = w.spawn_unit(0, "RT", (110 * SCALE, 120 * SCALE)).unwrap();
+        let mut sess = PlaySession::new(w, 0, true, 1);
+        sess.fog_of_war = true;
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+        cam.target = [120.0, 25.0, 120.0];
+        cam.distance = 400.0;
+        let n_icons_at = |sess: &PlaySession, x: f32| {
+            let _ = build_skirmish_render_frame(sess, &scmap, &meshes, &cam);
+            meshes.living.queued_icons().iter().filter(|(p, ..)| (p[0] - x).abs() < 1.0).count()
+        };
+        let dots = |sess: &PlaySession| {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            crate::hud::build_minimap_units(
+                sess,
+                [0.0, 0.0, 200.0, 200.0],
+                (256.0, 256.0),
+                1.0,
+                &mut v,
+                &mut i,
+                1920.0,
+                1080.0,
+            );
+            v.len()
+        };
+        assert_eq!(n_icons_at(&sess, 120.0), 1, "in view: the live icon");
+        assert_eq!(n_icons_at(&sess, 122.0), 1, "in view: the tank icon");
+        let dots_live = dots(&sess);
+        sess.world.script_destroy_unit(scout);
+        assert_eq!(n_icons_at(&sess, 120.0), 1, "out of sight: the remembered icon");
+        assert_eq!(n_icons_at(&sess, 122.0), 0, "mobile units are not remembered");
+        assert!(sess.fog_memory.borrow().ghosts().any(|g| g.id == fac));
+        assert!(dots(&sess) < dots_live && dots(&sess) >= 5, "memory dot stays on the minimap, the tank's goes");
+        sess.world.script_destroy_unit(fac);
+        sess.world.script_destroy_unit(tank);
+        assert_eq!(n_icons_at(&sess, 120.0), 1, "died unseen: the display does not change");
+        // Fog off: nothing remembered, nothing extra.
+        sess.fog_of_war = false;
+        let _ = n_icons_at(&sess, 120.0);
+        assert!(sess.fog_memory.borrow().is_empty());
     }
 
     /// Phase 140 on top of Phase 141: in a mirror match (both armies one faction, the case that
