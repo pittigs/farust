@@ -7806,6 +7806,21 @@ impl Skirmish {
         })
     }
 
+    /// The footprint boxes of the structures `army`'s builders are laying right now (started
+    /// sites, no in-place upgrades), ascending builder id. Read by the renderer for the build
+    /// grid around a site; nothing in the simulation reads it.
+    pub fn structure_site_boxes(&self, army: ArmyId) -> Vec<RectBox> {
+        self.units()
+            .filter(|u| u.alive && u.army == army && u.carried_by.is_none() && self.is_constructor(u))
+            .filter(|u| !matches!(u.orders.front(), Some(UnitOrder::Upgrade(_) | UnitOrder::Enhance(_))))
+            .filter_map(|u| {
+                let j = u.build.as_ref()?;
+                let t = self.catalog.get(&j.unit_type)?;
+                t.role.is_structure().then(|| RectBox::from_center(j.x, j.y, t.box_half()))
+            })
+            .collect()
+    }
+
     /// Phase 60: whether a structure of `type_id` may be placed at `(x, y)` using exact
     /// rectangular box-vs-box tests. Overlapping boxes are rejected; touching boxes are
     /// accepted so buildings can stand flush against each other.

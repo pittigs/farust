@@ -181,6 +181,8 @@ pub(crate) fn scene_variant_sources(
     // Phase 191: the content factions' construction looks on top of both.
     let i = crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i));
     let i = crate::construction_style::construction_variant(&i);
+    // SEB-24: the translucent placement ghost look.
+    let i = crate::build_ghosts::placement_ghost_variant(&i);
     // Phase 202: FA's Seraphim / Aeon build shaders (`FARUST_BUILD_LOOKS=0`: the Phase 191 look).
     let i = if crate::build_looks::enabled() { crate::build_looks::build_look_variant(&i) } else { i };
     (t, std::borrow::Cow::Owned(i), d)

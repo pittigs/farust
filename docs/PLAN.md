@@ -970,6 +970,13 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   positions (376/376 tests). Done.
 - Not done: exact FA ghost visuals (decal textures); upgrades swap the box in place
   without re-testing the site.
+- SEB-24 (render only): the cursor placement and every queued build now also draw the unit's
+  own mesh as a translucent ghost (`src/build_ghosts.rs`, through the Phase 202 ghost pass;
+  green where the site is free, red where blocked, a fainter queued ghost; the footprint
+  overlay stays, its filled cells thin out under a mesh). Types without a mesh keep the box.
+  `farust play ... --snapshot-human --snapshot-place TYPE[:dx:dz] --snapshot-queue
+  TYPE:dx:dz,...` shows them in a still. In-place upgrades already follow FA's moments
+  (Phase 218, `clip_moments.rs`); re-testing the site at upgrade is a sim rule and stays open.
 
 ### Phase 61 — Animation pass (done, landing gear mostly procedural)
 - `farust anim --coverage [--faction F] [--missing] [--json]` audits every playable
@@ -3246,6 +3253,17 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   checked by their index only (damaged entry data surfaces at load time); with a broken folder
   the menu uses the HUD glyph font (no accents) until a working folder is picked; CJK stays
   unselectable (Phase 90 leftover); the 86 new strings await native review.
+
+- Follow-up (SEB-49, 2026-12-21): every wizard page and the browser were driven with
+  `farust first-run --snapshots` and `menu --screen first-run-browse` and looked at. Fixed: German
+  headings lowercased by the machine translation ("kommandant", "Forged-alliance-ordner",
+  "Gefundene installationen", "Deine hardware", "Wähle deine sprache", "Grafik-voreinstellung"),
+  the product name lowercased in fr / it / es / pl / cz / ru / us folder headings, the graphics
+  cards showing a raw "Off" for anti-aliasing, and a long folder path losing its END (now
+  `Fonts::fit_path` keeps the folder name). New tests: `first_run_pages_draw_untruncated_in_every_language`
+  (5 pages x 11 languages x 3 sizes), `first_run_broken_install_dialogs_fit_in_every_language`,
+  `fit_path_keeps_the_end_of_a_path`. Still open: the live window, the native system dialog and
+  the benchmark line ("TESTING Loading...") are not covered by a test.
 
 ### Phase 93 — Settings completeness & presets (done)
 - Goal: one options screen covering every flag/env knob that players need (graphics, audio
@@ -7591,8 +7609,15 @@ model only changes between matches and its snapshot is part of the match setup.
     carried in the lobby protocol (a protocol bump) and is left for a later phase.
   - The "link to replay times" is the time printed on each row plus one button that opens
     the replay from its start; it does not seek to the row's tick.
-  - A save loaded from a Nemesis match resumes the AI as the base level without the model
-    (saves store only difficulty and personality per AI).
+  - ~~A save loaded from a Nemesis match resumes the AI as the base level without the model.~~
+    Fixed by SEB-93 (2026-12-21): the model, plan, seed and micro policy were already in the
+    embedded replay header; loading now rebuilds each Nemesis army from them
+    (`nemesis::session::equip`), and save format v4 adds the strength slider
+    (`ai_strengths`). v1-v3 saves still load (strength 100 %). Tests:
+    `nemesis_save_keeps_model_plan_and_seed`, `nemesis_save_keeps_strength_slider`,
+    `nemesis_save_without_model_resumes_the_base_portfolio`, `version_3_saves_still_load_without_strengths`.
+    Not covered: the personality of a Nemesis army (always balanced) and a Nemesis army
+    in a networked save (other humans come back as fresh AIs, as before).
   - The menu rebuild re-simulates up to 30 replays after every Nemesis match on a worker
     thread; there is no cache of extracted facts yet.
   - The slider's effect on win rate is not measured; only that it changes play and is

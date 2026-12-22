@@ -433,6 +433,14 @@ impl PingLink {
         }
     }
 
+    /// Test fault injection: closes only the sending half, so what was written still arrives.
+    #[cfg(test)]
+    pub fn shutdown_write(&self) {
+        if let Ok(w) = self.writer.lock() {
+            let _ = w.shutdown(Shutdown::Write);
+        }
+    }
+
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local_addr
     }

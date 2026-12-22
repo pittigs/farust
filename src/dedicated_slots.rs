@@ -4,6 +4,8 @@
 //! * [`IdleWatch`]: a waiting match without any client closes after [`IDLE_CLOSE`] (owner
 //!   decision: 10 minutes). It reads the time from a [`Clock`], so a test drives it with a fake
 //!   one. Once a client has joined the match is no longer idle, whatever happens later.
+//! * [`FillWatch`]: a match with at least one client but not all of them closes after
+//!   [`FILL_CLOSE`], counted from the first client; the waiting clients are told why.
 //! * [`SlotReporter`]: registers this match's slot at the rendezvous when the server starts,
 //!   repeats it every [`HEARTBEAT`] and whenever the joined count changes, and withdraws it
 //!   (registers an empty list) when the match is full, over, or closed for idleness. Failures to
@@ -17,6 +19,9 @@ use crate::rendezvous::{self, GameVersion, SlotInfo};
 
 /// A waiting match without clients is closed after this long.
 pub const IDLE_CLOSE: Duration = Duration::from_secs(10 * 60);
+/// A match that has a client but not all of them is closed after this long (counted from the
+/// first client; `--fill-timeout`, 0 = never).
+pub const FILL_CLOSE: Duration = Duration::from_secs(180);
 pub use crate::rendezvous::SLOT_HEARTBEAT as HEARTBEAT;
 
 /// Milliseconds since an arbitrary start.
@@ -77,6 +82,55 @@ impl<C: Clock> IdleWatch<C> {
             IdleState::Waiting
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillState {
+    /// No client yet (the [`IdleWatch`] applies), or the time is not up.
+    Waiting,
+    /// Every seat is taken: the match starts.
+    Full,
+    /// Some clients are here, the rest did not come in time: close the match.
+    Expired,
+}
+
+/// Decides whether a partly filled match is still worth waiting for.
+pub struct FillWatch<C: Clock> {
+    clock: C,
+    limit_ms: u64,
+    first_client_ms: Option<u64>,
+    capacity: usize,
+}
+
+impl<C: Clock> FillWatch<C> {
+    /// `limit` of zero never expires.
+    pub fn start(clock: C, limit: Duration, capacity: usize) -> Self {
+        Self { clock, limit_ms: limit.as_millis() as u64, first_client_ms: None, capacity }
+    }
+
+    /// `joined` is the number of clients connected right now.
+    pub fn poll(&mut self, joined: usize) -> FillState {
+        if joined >= self.capacity {
+            return FillState::Full;
+        }
+        if joined > 0 && self.first_client_ms.is_none() {
+            self.first_client_ms = Some(self.clock.now_ms());
+        }
+        match self.first_client_ms {
+            Some(t) if self.limit_ms != 0 && self.clock.now_ms().saturating_sub(t) >= self.limit_ms => {
+                FillState::Expired
+            }
+            _ => FillState::Waiting,
+        }
+    }
+}
+
+/// What the waiting clients are told when the fill limit runs out.
+pub fn fill_close_reason(limit: Duration, joined: usize, capacity: usize) -> String {
+    format!(
+        "This match was closed: only {joined} of {capacity} players arrived within {} seconds. Please look for another match.",
+        limit.as_secs()
+    )
 }
 
 /// Where and how this server advertises its match.
@@ -236,6 +290,61 @@ mod tests {
         assert_eq!(w.poll(1), IdleState::Active);
         clock.advance(Duration::from_secs(60 * 60));
         assert_eq!(w.poll(0), IdleState::Active, "the match was joined; the limit no longer applies");
+    }
+
+    #[test]
+    fn a_partly_filled_match_closes_after_the_fill_limit_from_the_first_client() {
+        let clock = FakeClock::default();
+        let mut w = FillWatch::start(clock.clone(), FILL_CLOSE, 2);
+        clock.advance(Duration::from_secs(3600));
+        assert_eq!(w.poll(0), FillState::Waiting, "no client: the idle limit applies, not this one");
+        assert_eq!(w.poll(1), FillState::Waiting, "the clock starts with the first client");
+        clock.advance(Duration::from_secs(179));
+        assert_eq!(w.poll(1), FillState::Waiting, "one second short");
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(w.poll(1), FillState::Expired);
+        assert_eq!(FillWatch::start(clock.clone(), FILL_CLOSE, 2).poll(2), FillState::Full);
+    }
+
+    #[test]
+    fn a_full_match_or_a_zero_fill_limit_never_closes() {
+        let clock = FakeClock::default();
+        let mut w = FillWatch::start(clock.clone(), FILL_CLOSE, 2);
+        assert_eq!(w.poll(1), FillState::Waiting);
+        clock.advance(Duration::from_secs(600));
+        assert_eq!(w.poll(2), FillState::Full, "filled in time or not, a full match starts");
+        let mut never = FillWatch::start(clock.clone(), Duration::ZERO, 3);
+        assert_eq!(never.poll(1), FillState::Waiting);
+        clock.advance(Duration::from_secs(24 * 3600));
+        assert_eq!(never.poll(2), FillState::Waiting);
+    }
+
+    #[test]
+    fn closing_a_partly_filled_match_frees_its_slot_at_the_rendezvous() {
+        let key = "slot-key-for-tests-0123456789";
+        let (mut srv, dir) = rendezvous::test_server_with_slot_key("dedfillclose", key);
+        let rv = srv.local_addr().to_string();
+        let mut rep = SlotReporter::start(SlotConfig {
+            rendezvous: rv.clone(),
+            key: key.into(),
+            server_id: "test-7002".into(),
+            advertise: "127.0.0.1:7002".into(),
+            map_id: "SCMP_001".into(),
+            capacity: 2,
+        });
+        // The fill limit (here 1 s of fake time) runs out.
+        let clock = FakeClock::default();
+        let limit = Duration::from_secs(1);
+        let mut watch = FillWatch::start(clock.clone(), limit, 2);
+        assert_eq!(watch.poll(1), FillState::Waiting);
+        clock.advance(limit);
+        assert_eq!(watch.poll(1), FillState::Expired);
+        rep.close();
+        assert!(fill_close_reason(limit, 1, 2).contains("only 1 of 2 players arrived within 1 seconds"));
+        let e = rendezvous::request_server_slot(&rv, GameVersion::LOCAL, Duration::from_secs(5)).unwrap_err();
+        assert!(e.contains("no server match") || e.contains("full"), "{e}");
+        srv.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

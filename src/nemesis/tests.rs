@@ -5,7 +5,7 @@ use crate::sim::SCALE;
 use crate::skirmish::{ArmySetup, Command, GameOptions};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
 
-fn fake_facts(digest: &str, opening: &[&str]) -> GameFacts {
+pub(crate) fn fake_facts(digest: &str, opening: &[&str]) -> GameFacts {
     GameFacts {
         digest: digest.to_string(),
         faction_key: "red".to_string(),

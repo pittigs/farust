@@ -488,6 +488,7 @@ end
         speed: 1,
         ai_events: Vec::new(),
         ai_profiles: Vec::new(),
+        ai_strengths: Vec::new(),
         label: "p99".into(),
         replay: back,
     };

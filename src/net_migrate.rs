@@ -501,6 +501,7 @@ impl Relay {
             for (army, stream) in &mut self.clients {
                 if to.contains(army) {
                     let _ = stream.write_frame(&encoded);
+                    stream.deliver_then_close();
                 }
             }
             for (_, stream) in &self.clients {

@@ -998,6 +998,75 @@ impl VfxSystem {
         );
     }
 
+    /// Owner playtest: an anti-air flak shell bursting in the air, readable from play zoom. A
+    /// white-orange flash, a dark smoke puff that hangs and drifts for about a second and a half,
+    /// and a few hot fragments. `radius` is the shell's damage radius in metres; the burst is
+    /// scattered inside it so a battery firing at one target fills a patch of sky with puffs
+    /// instead of stacking them on one point.
+    pub fn spawn_flak_burst(&mut self, pos: [f32; 3], radius: f32) {
+        self.class = FxClass::Burst;
+        let r = radius.clamp(1.0, 3.0);
+        let at = [
+            pos[0] + self.rand_signed() * r * 0.55,
+            pos[1] + self.rand_signed() * r * 0.35,
+            pos[2] + self.rand_signed() * r * 0.55,
+        ];
+        // Flash.
+        self.push_particle(
+            Particle::from_two_colors(
+                at,
+                [0.0, 0.0, 0.0],
+                0.0,
+                r * 0.3,
+                r * 0.85,
+                [1.0, 0.97, 0.85, 1.0],
+                [1.0, 0.55, 0.12, 0.0],
+                0.16,
+                0.0,
+            ),
+            true,
+        );
+        // Smoke: one core puff and three lobes drifting apart.
+        for i in 0..4 {
+            let k = if i == 0 { 0.0 } else { 1.0 };
+            let v = [self.rand_signed() * 1.1 * k, 0.25 + self.rand01() * 0.5, self.rand_signed() * 1.1 * k];
+            let life = 1.2 + self.rand01() * 0.6;
+            self.push_particle(
+                Particle::from_two_colors(
+                    [at[0] + v[0] * 0.3, at[1], at[2] + v[2] * 0.3],
+                    v,
+                    0.0,
+                    r * (0.4 - 0.08 * k),
+                    r * (1.1 - 0.2 * k),
+                    [0.16, 0.15, 0.14, 0.78],
+                    [0.34, 0.33, 0.32, 0.0],
+                    life,
+                    1.0,
+                ),
+                i == 0,
+            );
+        }
+        // Fragments.
+        for _ in 0..5 {
+            let v = [self.rand_signed() * 7.0, self.rand_signed() * 5.0 + 1.0, self.rand_signed() * 7.0];
+            let life = 0.35 + self.rand01() * 0.2;
+            self.push_particle(
+                Particle::from_two_colors(
+                    at,
+                    v,
+                    6.0,
+                    0.22,
+                    0.05,
+                    [1.0, 0.85, 0.45, 1.0],
+                    [1.0, 0.35, 0.05, 0.0],
+                    life,
+                    0.0,
+                ),
+                false,
+            );
+        }
+    }
+
     /// Emits a multi-layered explosion: flash core, radial hot sparks, smoke plume, and ground ring.
     pub fn spawn_explosion(&mut self, pos: [f32; 3], radius: f32) {
         self.class = FxClass::Burst;
@@ -2173,6 +2242,22 @@ pub fn append_fa_trail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A flak burst leaves smoke hanging after its flash and fragments are gone, and clears.
+    #[test]
+    fn flak_burst_flash_goes_and_smoke_hangs_for_about_a_second() {
+        let mut vfx = VfxSystem::new();
+        vfx.spawn_flak_burst([10.0, 20.0, 10.0], 3.0);
+        assert_eq!(vfx.active_count(), 10, "flash, four smoke puffs, five fragments");
+        for _ in 0..16 {
+            vfx.step(0.05);
+        }
+        assert_eq!(vfx.active_count(), 4, "0.8 s in: only the smoke is left");
+        for _ in 0..24 {
+            vfx.step(0.05);
+        }
+        assert_eq!(vfx.active_count(), 0, "gone after 2 s");
+    }
 
     #[test]
     fn particles_spawn_advance_and_expire() {
