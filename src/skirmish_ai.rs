@@ -583,9 +583,10 @@ pub struct Profile {
     /// anti-nuke coverage.
     pub nukes: bool,
     pub nuke_income: i64,
-    /// Phase 81 anti-nukes (SMD): as soon as an enemy launcher or missile is seen, or from
-    /// tick `smd_tick` once enemy T3 was seen (0 = only on sight), with energy storage to
-    /// keep them loaded.
+    /// Phase 81 anti-nukes (SMD): as soon as an enemy launcher or missile is seen, with energy
+    /// storage to keep them loaded. `smd_tick` > 0 also allows one before any launcher is
+    /// seen (0 = only on sight); SEB-38: no longer from that tick on, but once the scouted
+    /// enemy (T3 seen, its seen extractors' mass) could have a missile before ours is loaded.
     pub smd: bool,
     pub smd_tick: u64,
     /// Phase 81 heavy artillery: from `arty_income` mass/s when the enemy base is in range

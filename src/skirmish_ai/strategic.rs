@@ -13,8 +13,9 @@ use crate::ai_threat::VIS_NONE;
 const STRUCT_MEMORY: u64 = 9_000;
 /// Ticks an enemy experimental sighting stays relevant.
 const EXP_MEMORY: u64 = 900;
-/// An experimental waits this long for its escort before it leaves anyway.
-const EXP_GATHER_TICKS: u64 = 600;
+/// SEB-38: escorts within this distance of their experimental count as with it (the reach
+/// the group's power is summed over).
+const ESCORT_NEAR: i64 = 40 * U;
 /// Ticks between two experimental target re-evaluations.
 const EXP_RETARGET: u64 = 150;
 /// Most expensive experimental the AI considers (mass, whole units): skips the ~300k
@@ -49,6 +50,8 @@ pub(super) struct Seen {
     pub smd_radius: i64,
     /// Bubble shield radius, else 0.
     pub shield_radius: i64,
+    /// SEB-38: mass the structure produces (milli per tick; extractors, fabricators), else 0.
+    pub mass_rate: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +164,7 @@ impl Smart {
                         tick,
                         smd_radius,
                         shield_radius,
+                        mass_rate: t.mass_per_tick.max(0),
                     },
                 );
             } else if u.role == Role::Experimental {
@@ -392,7 +396,7 @@ impl Smart {
                 self.strat.smd_urgent = true;
                 // Cover more clusters as income allows (an attacker aims around known cover).
                 (1 + (inc / p.nuke_income.max(1)) as u32).clamp(1, 3).max(1 + u32::from(silos_seen >= 2))
-            } else if p.smd_tick > 0 && tick >= p.smd_tick && self.strat.t3_seen > 0 && inc >= p.nuke_income / 2 {
+            } else if p.smd_tick > 0 && self.nuke_possible(v) {
                 1
             } else {
                 0
@@ -426,25 +430,42 @@ impl Smart {
         }
     }
 
-    /// Anti-nuke against a seen nuke: before expansion (after energy).
-    pub(super) fn strat_urgent_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
-        if is_acu || !self.strat.smd_urgent {
-            return None;
+    /// SEB-38: before any launcher is seen, an anti-nuke is due once the scouted enemy could
+    /// have a missile up before one of ours, started now, would be loaded: the enemy has T3,
+    /// the mass its seen extractors and fabricators make since its T3 was first seen, plus
+    /// over our lead time, pays for its faction's launcher and one missile; our lead is the
+    /// anti-nuke's mass and one interceptor's energy at our income. And only while an own
+    /// structure cluster not yet covered is worth more than the anti-nuke. Replaces the
+    /// fixed `smd_tick` minute (35 min in `hard`): an anti-nuke follows what was scouted.
+    fn nuke_possible(&self, v: &View) -> bool {
+        if self.strat.t3_seen == 0 {
+            return false;
         }
-        self.smd_job(v, b)
+        let rate: i64 = self.strat.structs.values().map(|s| s.mass_rate).sum();
+        if rate <= 0 {
+            return false;
+        }
+        let cat = v.w.catalog();
+        let (Some((fid, _)), Some(smd)) = (v.focus, cat.get(&v.f.strat_defense)) else { return false };
+        let Some(launcher) =
+            v.w.army(fid).and_then(|a| cat.factions.get(a.faction)).and_then(|f| cat.get(&f.strat_missile))
+        else {
+            return false;
+        };
+        let lead = smd.cost_mass / v.inc_m.max(1) + crate::skirmish::ANTI_NUKE_COST_ENERGY / v.inc_e.max(1);
+        let since = v.tick.saturating_sub(self.strat.t3_seen) as i64;
+        let afford = (rate as i128) * ((since + lead) as i128);
+        if afford < (launcher.cost_mass + launcher.missile_cost_mass) as i128 {
+            return false;
+        }
+        self.smd_cover(v, &v.f.strat_defense).is_some_and(|(val, _)| val * SCALE >= smd.cost_mass)
     }
 
-    fn smd_job(&mut self, v: &mut View, b: &Unit) -> Option<Work> {
-        let ty = v.f.strat_defense.clone();
-        if self.strat.want_smd == 0 || !builder_may_build(v.w, v.f, b, &ty) {
-            return None;
-        }
-        if self.type_count(v, &ty) >= self.strat.want_smd {
-            return None;
-        }
-        // Cover the most valuable own structure cluster not yet under an anti-nuke.
+    /// The most valuable own structure cluster (mass, whole units) not yet under an anti-nuke
+    /// of type `ty` (standing or ordered), and where it is.
+    fn smd_cover(&self, v: &View, ty: &str) -> Option<(i64, (i64, i64))> {
         let cat = v.w.catalog();
-        let r = cat.get(&ty).map(|t| t.intercept_radius).unwrap_or(90 * U).max(30 * U);
+        let r = cat.get(ty).map(|t| t.intercept_radius).unwrap_or(90 * U).max(30 * U);
         let smds: Vec<(i64, i64)> =
             v.w.units()
                 .filter(|u| u.army == self.army && u.type_id == ty)
@@ -469,7 +490,27 @@ impl Smart {
                 best = Some((val, pt));
             }
         }
-        let anchor = best.map(|b| b.1).unwrap_or(v.start);
+        best
+    }
+
+    /// Anti-nuke against a seen nuke: before expansion (after energy).
+    pub(super) fn strat_urgent_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+        if is_acu || !self.strat.smd_urgent {
+            return None;
+        }
+        self.smd_job(v, b)
+    }
+
+    fn smd_job(&mut self, v: &mut View, b: &Unit) -> Option<Work> {
+        let ty = v.f.strat_defense.clone();
+        if self.strat.want_smd == 0 || !builder_may_build(v.w, v.f, b, &ty) {
+            return None;
+        }
+        if self.type_count(v, &ty) >= self.strat.want_smd {
+            return None;
+        }
+        // Cover the most valuable own structure cluster not yet under an anti-nuke.
+        let anchor = self.smd_cover(v, &ty).map(|b| b.1).unwrap_or(v.start);
         let s = self.find_site(v, &ty, anchor, 10)?;
         self.strat.pending.push((ty.clone(), v.tick));
         Some(Work::Build(vec![(ty, s)]))
@@ -669,6 +710,11 @@ impl Smart {
                 self.mark(&ids, tick);
             }
         }
+        // SEB-38: army units at home that could still join an escort.
+        let spare = self
+            .task_units(v, Task::Army)
+            .iter()
+            .any(|u| u.domain != NavDomain::Air && d2(pos(u), v.gather) <= sq(60 * U));
         // Each experimental: gather → attack → retreat for repairs.
         let mut repair: Vec<UnitId> = Vec::new();
         for e in exps {
@@ -683,12 +729,26 @@ impl Smart {
                 .into_iter()
                 .filter(|u| self.strat.escort.get(&u.id) == Some(&e.id))
                 .collect();
+            let near = escorts.iter().filter(|u| d2(pos(u), ep) <= sq(ESCORT_NEAR)).count();
             let power = ai_threat::unit_power(e).total() as i64
                 + escorts
                     .iter()
-                    .filter(|u| d2(pos(u), ep) <= sq(40 * U))
+                    .filter(|u| d2(pos(u), ep) <= sq(ESCORT_NEAR))
                     .map(|u| ai_threat::unit_power(u).surface as i64)
                     .sum::<i64>();
+            // Base defence first: an enemy experimental or a heavy raid at home.
+            let defend = self
+                .strat
+                .enemy_exps
+                .values()
+                .filter(|(q, _, t)| tick < *t + 100 && d2(*q, v.start) <= sq(DEFEND_RADIUS * 2))
+                .map(|x| x.0)
+                .min_by_key(|q| (d2(*q, v.start), *q))
+                .or(bt.pos.filter(|_| bt.power * 100 > power * 40));
+            // SEB-38: a surface experimental does not walk on alone. Escorts it can be waited
+            // for are those that can walk to where it stands (an amphibious experimental out at
+            // sea leaves its land escort behind, as before).
+            let reachable = air || self.land.as_ref().is_none_or(|r| r.near_world(ep, ISLAND_REACH));
             if op.mode != ExpMode::Retreat && e.hp * 100 < e.max_hp * p.exp_retreat {
                 op = ExpOp { mode: ExpMode::Retreat, target: None, since: tick, picked: tick };
             }
@@ -705,7 +765,13 @@ impl Smart {
                     }
                 }
                 ExpMode::Gather => {
-                    let ready = escorts.len() >= p.exp_escort || air || tick > op.since + EXP_GATHER_TICKS;
+                    // SEB-38: it leaves with its full escort at its side, or with every escort the
+                    // army could give at its side (no spare units left at home), or to defend the
+                    // base. Before, it left after 60 s whatever had come, alone if nothing had.
+                    let ready = air
+                        || defend.is_some()
+                        || near >= p.exp_escort
+                        || (near > 0 && near == escorts.len() && !spare);
                     if ready {
                         op = ExpOp { mode: ExpMode::Attack, target: None, since: tick, picked: 0 };
                     } else if self.needs(e, v.gather, 20 * U, tick, p.reorder) && e.orders.is_empty() {
@@ -714,16 +780,23 @@ impl Smart {
                 }
                 ExpMode::Attack => {}
             }
+            if op.mode == ExpMode::Attack && defend.is_none() && !air && reachable && near == 0 {
+                if escorts.is_empty() {
+                    // SEB-38: the escort is gone: back to the gather point for a new one.
+                    op = ExpOp { mode: ExpMode::Gather, target: None, since: tick, picked: tick };
+                    if self.needs(e, v.gather, 20 * U, tick, p.reorder) {
+                        self.push_group(out, vec![e.id], v.gather, 1, tick);
+                    }
+                } else if !e.orders.is_empty() && !self.recent(e.id, tick, p.reorder) {
+                    // SEB-38: the escort fell behind: wait for it (it guards, so it closes up).
+                    if out.push(Command::Stop { units: vec![e.id] }) {
+                        self.mark(&[e.id], tick);
+                    }
+                }
+                self.strat.exps.insert(e.id, op);
+                continue;
+            }
             if op.mode == ExpMode::Attack {
-                // Base defence first: an enemy experimental or a heavy raid at home.
-                let defend = self
-                    .strat
-                    .enemy_exps
-                    .values()
-                    .filter(|(q, _, t)| tick < *t + 100 && d2(*q, v.start) <= sq(DEFEND_RADIUS * 2))
-                    .map(|x| x.0)
-                    .min_by_key(|q| (d2(*q, v.start), *q))
-                    .or(bt.pos.filter(|_| bt.power * 100 > power * 40));
                 let stale = tick >= op.picked + EXP_RETARGET
                     || op.target.is_none_or(|t| {
                         d2(ep, t) <= sq(20 * U) && !v.contacts.iter().any(|k| !k.air && d2(k.pos, t) <= sq(30 * U))
@@ -1049,7 +1122,14 @@ mod tests {
         for w in &mut exp.weapons {
             w.damage *= 20;
         }
-        for t in [nuke, smd, val, exp] {
+        // SEB-38: a red T3 structure and a blue T3 engineer.
+        let mut t3 = cat.types["RP"].clone();
+        t3.id = "RT3".into();
+        t3.tier = 3;
+        let mut eng3 = cat.types["BENG"].clone();
+        eng3.id = "BENG3".into();
+        eng3.tier = 3;
+        for t in [nuke, smd, val, exp, t3, eng3] {
             cat.types.insert(t.id.clone(), t);
         }
         cat.factions[0].strat_missile = "RNUKE".into();
@@ -1176,6 +1256,101 @@ mod tests {
         assert!(guarded, "escorts guard the experimental");
         assert!(attack, "the experimental attacks");
         assert_eq!(s.strat.exps_fielded, 1);
+    }
+
+    /// SEB-38: before any launcher is seen, an anti-nuke follows what was scouted — enemy T3
+    /// and an enemy economy that could already have paid for a launcher and a missile — not
+    /// the clock (the old 35-minute `smd_tick` gate kept it at 0 this early).
+    #[test]
+    fn speculative_anti_nuke_follows_the_scouted_enemy_economy() {
+        let run = |eco: bool| {
+            let mut w = strat_world(11);
+            // Red's base: a T3 structure and (with `eco`) four extractors, in blue's sight.
+            w.spawn_unit(0, "RT3", (60 * U, 50 * U)).unwrap();
+            if eco {
+                for i in 0..4 {
+                    w.spawn_unit(0, "RM", ((40 + 6 * i) * U, 60 * U)).unwrap();
+                }
+            }
+            for i in 0..3 {
+                w.spawn_unit(1, "BT", ((48 + 6 * i) * U, 66 * U)).unwrap();
+            }
+            // Blue: T3 tech and a valuable cluster at home.
+            w.spawn_unit(1, "BENG3", (190 * U, 190 * U)).unwrap();
+            for x in [205, 212] {
+                w.spawn_unit(1, "BVAL", (x * U, 196 * U)).unwrap();
+            }
+            let blue = Profile { smd: true, ..Profile::of(Difficulty::Hard) };
+            assert!(blue.smd_tick > 300, "the old timer would not have run out yet");
+            let mut ai = ScriptedAi::with_profile(1, blue);
+            for _ in 0..300 {
+                for c in ai.decide(&w) {
+                    w.issue(1, c);
+                }
+                w.step();
+            }
+            let s = smart(&ai);
+            let smds = w.units().filter(|u| u.army == 1 && u.type_id == "BSMD").count();
+            (s.strat.nuke_seen, s.strat.t3_seen > 0, smds)
+        };
+        assert_eq!(run(true), (0, true, 1), "enemy T3 and an economy that pays a launcher: an anti-nuke");
+        assert_eq!(run(false), (0, true, 0), "nothing scouted that could pay for a launcher: none yet");
+    }
+
+    /// SEB-38: an experimental with nobody to escort it stays at the gather point instead of
+    /// walking alone into the enemy base after 60 s; once escorts come it goes with them, and
+    /// when its escort is gone it comes back for a new one.
+    #[test]
+    fn experimentals_do_not_walk_alone_into_a_base() {
+        let mut w = strat_world(9);
+        let exp = w.spawn_unit(0, "REXP", (70 * U, 70 * U)).unwrap();
+        let p = Profile { exps: true, exp_escort: 4, ..Profile::of(Difficulty::Hard) };
+        let mut ai = ScriptedAi::with_profile(0, p);
+        // Attack orders for the experimental: (alone, with an escort).
+        let attacks = |ai: &mut ScriptedAi, w: &mut Skirmish, ticks: u32| {
+            let (mut alone, mut escorted) = (0, 0);
+            for _ in 0..ticks {
+                let cmds = ai.decide(w);
+                let escorts = smart(ai).strat.escort.values().filter(|x| **x == exp).count();
+                for c in cmds {
+                    if matches!(&c, Command::AttackMove { units, .. } if units.contains(&exp)) {
+                        if escorts == 0 { alone += 1 } else { escorted += 1 }
+                    }
+                    w.issue(0, c);
+                }
+                w.step();
+            }
+            (alone, escorted)
+        };
+        // The old rule left after 600 ticks with whatever had come: nothing here.
+        assert_eq!(attacks(&mut ai, &mut w, 900).0, 0, "no escort: it waits");
+        for i in 0..4 {
+            w.spawn_unit(0, "RT", ((60 + 3 * i) * U, 64 * U)).unwrap();
+        }
+        let (mut alone, mut escorted) = (0, 0);
+        for _ in 0..30 {
+            let (a, e) = attacks(&mut ai, &mut w, 30);
+            (alone, escorted) = (alone + a, escorted + e);
+            if escorted > 0 {
+                break;
+            }
+        }
+        assert!(alone == 0 && escorted > 0, "with its escort it attacks: {alone} / {escorted}");
+        attacks(&mut ai, &mut w, 60);
+        assert!(w.result().is_none());
+        assert_eq!(smart(&ai).strat.exps[&exp].mode, ExpMode::Attack);
+        // The escort dies (and nothing is left at home to replace it).
+        let army: Vec<UnitId> =
+            w.units().filter(|u| u.army == 0 && u.alive && u.type_id == "RT").map(|u| u.id).collect();
+        w.issue(0, Command::ScrapUnit { units: army });
+        let (alone, _) = attacks(&mut ai, &mut w, 30);
+        assert!(w.result().is_none());
+        let op = smart(&ai).strat.exps[&exp];
+        assert_eq!(alone, 0, "no attack order without an escort");
+        assert!(
+            op.mode == ExpMode::Gather || w.unit(exp).is_some_and(|u| u.orders.is_empty()),
+            "escort gone: back for a new one, or waiting: {op:?}"
+        );
     }
 
     #[test]
