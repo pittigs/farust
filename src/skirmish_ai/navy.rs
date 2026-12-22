@@ -35,6 +35,9 @@ pub(super) struct Sea {
     /// Per threat-map cell: reachable water within [`BOMBARD_REACH`] of its centre (shore
     /// bombardment spot), when the sea is big enough for fleets.
     pub shore: Vec<Option<(i64, i64)>>,
+    /// SEB-37: a sea below [`SEA_MIN_AREA`]: its naval-grid cells (row-major indices,
+    /// ascending), so enemy ships on our own water can be told from ships elsewhere.
+    pub small: Vec<u32>,
 }
 
 impl Sea {
@@ -61,8 +64,35 @@ impl Sea {
         }
         if s.area >= SEA_MIN_AREA {
             s.shore = (0..tm.len()).map(|i| nearest_open_cell(ng, tm.center(i), BOMBARD_REACH, Some(&water))).collect();
+        } else {
+            for z in 0..ng.height {
+                for x in 0..ng.width {
+                    if water.get(x, z) {
+                        s.small.push(z * ng.width + x);
+                    }
+                }
+            }
         }
         s
+    }
+
+    /// SEB-37: `p` lies on our own small sea (or within one naval cell of it: ships hug the
+    /// coast).
+    pub(super) fn on_small_sea(&self, ng: &PathGrid, p: (i64, i64)) -> bool {
+        if self.small.is_empty() {
+            return false;
+        }
+        let (cx, cz) = ng.world_to_cell(p.0, p.1);
+        (-1i64..=1).any(|dz| {
+            (-1i64..=1).any(|dx| {
+                let (x, z) = (cx as i64 + dx, cz as i64 + dz);
+                x >= 0
+                    && z >= 0
+                    && x < ng.width as i64
+                    && z < ng.height as i64
+                    && self.small.binary_search(&((z as u32) * ng.width + x as u32)).is_ok()
+            })
+        })
     }
 
     /// The sea lane to `enemy`, if the water body is big enough for fleets.
@@ -81,6 +111,8 @@ pub(super) struct Fleet {
     pub enemy: Option<((i64, i64), i64, u64)>,
     /// Enemy submarines last seen at this tick.
     pub subs_seen: u64,
+    /// SEB-37: enemy ships last seen on our own small sea at this tick (0: never).
+    pub small_seen: u64,
     pub sortie: bool,
     pub sortie_power: i64,
     pub regroup_until: u64,
@@ -90,14 +122,19 @@ pub(super) struct Fleet {
     pub sorties: u32,
 }
 
-/// Submarine by blueprint name (the sim has no sub layer; subs are cheap torpedo boats).
+/// A submarine: a `SUBMERSIBLE` naval unit (the blueprint category the sim's depth charges
+/// and the renderer read), not a strategic missile carrier. SEB-37: by capability, not by
+/// the unit's name (a renamed or translated sub was a surface ship to the AI before).
 pub(super) fn is_sub(t: &UnitType) -> bool {
-    t.domain == NavDomain::Naval && t.name.contains("Submarine") && !t.name.contains("Strategic")
+    t.domain == NavDomain::Naval && t.ext.categories.iter().any(|c| c == "SUBMERSIBLE") && t.missile_damage == 0
 }
 
-/// Torpedo / depth-charge armament (sub hunters, destroyers, torpedo bombers).
+/// Anti-ship armament that reaches subs: torpedoes and depth charges (sub hunters,
+/// destroyers, torpedo bombers). SEB-37: the weapon's `Anti Navy` / torpedo / depth-charge
+/// flags from the blueprint (`naval_only`), not its label (FA's Aeon torpedo bomber's label
+/// named neither, so it was built and flown as a plain bomber).
 pub(super) fn has_torpedo(t: &UnitType) -> bool {
-    t.weapons.iter().any(|w| w.anti_surface && (w.label.contains("Torpedo") || w.label.contains("DepthCharge")))
+    t.weapons.iter().any(|w| w.anti_surface && w.naval_only)
 }
 
 impl Smart {
@@ -119,15 +156,27 @@ impl Smart {
             && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near_world(*s, ISLAND_REACH)))
     }
 
-    /// Phase 80 naval factory wants: only with a sea lane, scaled with income.
+    /// SEB-37: enemy ships came onto our own small sea lately (a sea too small for a fleet of
+    /// our own to pay, but not for theirs to shell our coast): the navy answers them.
+    pub(super) fn small_sea_contested(&self, v: &View) -> bool {
+        v.p.navy
+            && self.naval_home.is_some()
+            && self.fleet.small_seen > 0
+            && v.tick < self.fleet.small_seen + 3 * FLEET_MEMORY
+    }
+
+    /// Phase 80 naval factory wants: only with a sea lane, scaled with income; on a small sea
+    /// only while enemy ships are on it (SEB-37).
     pub(super) fn navy_wants(&self, v: &View, want: &mut Wants) {
         let (w, f, p) = (v.w, v.f, v.p);
         want.naval = 0;
-        if !p.naval || !has(w, &f.naval_factory) || self.sea_lane(v).is_none() || v.count(Role::Factory) < 1 {
+        let small = self.small_sea_contested(v);
+        if !p.naval || !has(w, &f.naval_factory) || (self.sea_lane(v).is_none() && !small) || v.count(Role::Factory) < 1
+        {
             return;
         }
         let inc = v.inc_m_s();
-        let threatened = self.fleet.enemy.is_some_and(|(.., t)| v.tick < t + 3 * FLEET_MEMORY);
+        let threatened = small || self.fleet.enemy.is_some_and(|(.., t)| v.tick < t + 3 * FLEET_MEMORY);
         let mut n = if inc >= p.naval_income || threatened { 1 + (inc / p.naval_fac_income.max(1)) as u32 } else { 0 };
         if n > 0 && self.land_locked(v) {
             n += 1;
@@ -169,7 +218,9 @@ impl Smart {
                     (true, false) => 20,
                     (false, _) => 0,
                 };
-                if is_sub(t) && !subs {
+                // Attack subs (torpedoes only) wait for enemy subs; a submersible gun ship (the
+                // Seraphim destroyer) is a line ship.
+                if is_sub(t) && t.weapons.iter().filter(|w| w.anti_surface).all(|w| w.naval_only) && !subs {
                     wgt /= 2;
                 }
                 if aa && aa_short {
@@ -190,6 +241,14 @@ impl Smart {
         let naval: Vec<&Contact> = v.contacts.iter().filter(|k| k.naval).collect();
         if naval.iter().any(|k| k.sub) {
             self.fleet.subs_seen = v.tick;
+        }
+        if let Some(sea) = &self.sea
+            && !sea.small.is_empty()
+        {
+            let ng = v.w.domain_grid(NavDomain::Naval);
+            if naval.iter().any(|k| sea.on_small_sea(ng, k.pos)) {
+                self.fleet.small_seen = v.tick;
+            }
         }
         let Some(near) = naval.iter().min_by_key(|k| (d2(k.pos, home), k.id)) else { return };
         let group: Vec<&&Contact> = naval.iter().filter(|k| d2(k.pos, near.pos) <= sq(60 * U)).collect();
@@ -368,6 +427,12 @@ mod tests {
     /// 640 m square, 8 m cells: land west of x = 120 m and east of x = 520 m, open water between
     /// (no land path between the bases). Each faction gets a naval factory and a frigate.
     pub(super) fn sea_world(seed: u64) -> Skirmish {
+        sea_world_band(seed, 0, 640)
+    }
+
+    /// [`sea_world`] with water only between `z0` and `z1` (m): a narrow band is a small sea
+    /// (both bases on its coast, land round its ends).
+    pub(super) fn sea_world_band(seed: u64, z0: i64, z1: i64) -> Skirmish {
         let mut cat = test_catalog();
         for (fi, (nf, ship)) in [("RNF", "RS"), ("BNF", "BS")].into_iter().enumerate() {
             let fac_id = cat.factions[fi].factory.clone();
@@ -400,7 +465,8 @@ mod tests {
         for z in 0..n {
             for x in 0..n {
                 let wx = x as i64 * cell + cell / 2;
-                let water = (120 * U..520 * U).contains(&wx);
+                let wz = z as i64 * cell + cell / 2;
+                let water = (120 * U..520 * U).contains(&wx) && (z0 * U..z1 * U).contains(&wz);
                 land.set_blocked(x, z, water);
                 naval.set_blocked(x, z, !water);
             }
@@ -503,6 +569,104 @@ mod tests {
         assert!(ops[0][0] >= 1 && ops[1][0] >= 1, "both fleets sortied: {ops:?}");
         let (w2, ops2, _) = run(true);
         assert_eq!((w.state_hash(), ops), (w2.state_hash(), ops2), "deterministic");
+    }
+
+    /// SEB-37: a sea too small for a fleet of our own to pay gets no navy while it is quiet,
+    /// and one as soon as enemy ships come onto it (before: never, whatever sailed there).
+    #[test]
+    fn small_seas_get_a_navy_when_enemy_ships_come_onto_them() {
+        let run = |raiders: bool| {
+            let mut w = sea_world_band(5, 240, 400);
+            let tm = ThreatMap::new(w.size());
+            let sea = Sea::chart(&w, 0, &tm);
+            assert!(sea.area < SEA_MIN_AREA && sea.lane(1).is_none() && !sea.small.is_empty(), "small sea");
+            // A tower on the beach (the test catalog's base units see little of the water).
+            let pd = w.catalog().factions[0].point_defense.clone();
+            w.spawn_unit(0, &pd, (110 * U, 320 * U)).unwrap();
+            let mut ai = ScriptedAi::with_profile(0, navy_profile());
+            let (mut nfac, mut seen) = (0usize, 0u64);
+            for t in 0..6_000 {
+                // The enemy keeps sending a raider at our coast.
+                if raiders && t % 600 == 0 {
+                    let id = w.spawn_unit(1, "BS", (480 * U, 320 * U)).unwrap();
+                    w.issue(1, Command::AttackMove { units: vec![id], x: 130 * U, y: 320 * U, queue: false });
+                }
+                for c in ai.decide(&w) {
+                    w.issue(0, c);
+                }
+                w.step();
+                nfac = nfac.max(w.units().filter(|u| u.army == 0 && u.role == Role::NavalFactory && u.alive).count());
+                let Brain::Smart(s) = &ai.brain else { panic!() };
+                seen = seen.max(s.fleet.small_seen);
+                if w.result().is_some() {
+                    break;
+                }
+            }
+            (nfac, seen)
+        };
+        let (quiet, seen) = run(false);
+        assert_eq!((quiet, seen), (0, 0), "a quiet small sea: no navy");
+        let (raided, seen) = run(true);
+        assert!(seen > 0, "the raiders were seen on our sea");
+        assert!(raided >= 1, "a naval factory answers enemy ships on our small sea: {raided}");
+    }
+
+    /// SEB-37: subs and sub hunters by what the blueprint says they are, not by name.
+    #[test]
+    fn subs_and_torpedo_armament_are_known_by_capability() {
+        let cat = test_catalog();
+        let tank = cat.types[&cat.factions[0].land_units[0]].clone();
+        let mut ship = tank.clone();
+        ship.domain = NavDomain::Naval;
+        // A sub under any name: the category decides.
+        let mut sub = ship.clone();
+        sub.name = "Tiefseejäger".into();
+        sub.ext.categories = vec!["NAVAL".into(), "SUBMERSIBLE".into()];
+        assert!(is_sub(&sub));
+        let mut named = ship.clone();
+        named.name = "Attack Submarine".into();
+        assert!(!is_sub(&named), "a surface ship that is called a submarine");
+        let mut boomer = sub.clone();
+        boomer.missile_damage = 70_000 * SCALE;
+        assert!(!is_sub(&boomer), "strategic missile subs are not hunted as attack subs");
+        assert!(!is_sub(&tank));
+        // Torpedoes: the weapon's anti-navy flag, whatever its label.
+        let mut torp = ship.clone();
+        assert!(!has_torpedo(&torp));
+        torp.weapons[0].label = "Weapon1".into();
+        torp.weapons[0].naval_only = true;
+        assert!(has_torpedo(&torp));
+        let mut labelled = ship;
+        labelled.weapons[0].label = "Torpedo".into();
+        assert!(!has_torpedo(&labelled), "a label alone is no torpedo");
+    }
+
+    /// SEB-37 on FA data (skips without an install): every faction's attack submarine is a
+    /// sub, its anti-sub ships and FA's torpedo bombers carry torpedoes.
+    #[test]
+    fn fa_subs_and_torpedo_bombers_by_capability() {
+        let gd = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&gd).join("units.scd").is_file() {
+            eprintln!("skipped: no Forged Alliance install");
+            return;
+        }
+        let cat = crate::skirmish::Catalog::load(&gd).expect("FA catalog");
+        // Attack subs (UEF, Cybran, Aeon, Seraphim T1) and the T3 strategic sub (not a target).
+        for id in ["UES0203", "URS0203", "UAS0203", "XSS0203"] {
+            let t = cat.get(id).unwrap_or_else(|| panic!("{id}"));
+            assert!(is_sub(t), "{id} {}", t.name);
+            assert!(has_torpedo(t), "{id} fires torpedoes");
+        }
+        assert!(!is_sub(cat.get("UES0304").expect("UES0304")), "strategic sub");
+        // Torpedo bombers (UEF, Aeon: the Aeon one's label never said torpedo).
+        for id in ["UEA0204", "UAA0204"] {
+            let t = cat.get(id).unwrap_or_else(|| panic!("{id}"));
+            assert!(has_torpedo(t), "{id} {}", t.name);
+        }
+        // Surface ships are no subs.
+        for id in ["UES0103", "UES0201"] {
+            assert!(!is_sub(cat.get(id).expect(id)), "{id}");
+        }
     }
 
     #[test]

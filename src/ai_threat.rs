@@ -295,6 +295,99 @@ impl ThreatMap {
     pub fn surface_threat(&self, p: (i64, i64), radius: i64) -> i64 {
         self.sum(&self.mobile, p, radius) + self.sum(&self.defense, p, radius)
     }
+
+    /// SEB-37: a flight route from `from` to `to` that passes the least remembered enemy
+    /// anti-air, and among routes with equal exposure the shortest. A cell's flak is the
+    /// anti-air within `reach` of its centre; a leg's exposure is its flak × the length flown
+    /// through it, so the route trades length for flak only where flak was seen. Returns the
+    /// waypoints after `from`, ending at `to` (just `[to]` when the straight line passes no
+    /// more flak than the best route, e.g. when no anti-air is known).
+    pub fn flight_route(&self, from: (i64, i64), to: (i64, i64), reach: i64) -> Vec<(i64, i64)> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let n = self.len();
+        let flak: Vec<i64> = (0..n).map(|i| self.sum(&self.anti_air, self.center(i), reach)).collect();
+        // Exposure of a straight leg, sampled every half cell.
+        let leg = |a: (i64, i64), b: (i64, i64)| -> i64 {
+            let len = isqrt(d2(a, b));
+            let steps = (len * 2 / self.cell.max(1)).max(1);
+            (0..steps)
+                .map(|k| {
+                    let t = 2 * k + 1;
+                    let p = (a.0 + (b.0 - a.0) * t / (2 * steps), a.1 + (b.1 - a.1) * t / (2 * steps));
+                    flak[self.index(p)] * (len / steps) / SCALE
+                })
+                .sum()
+        };
+        let direct = leg(from, to);
+        if direct == 0 {
+            return vec![to];
+        }
+        // Dijkstra over the cells, cost = (exposure, length), 8 neighbours.
+        let (s, t) = (self.index(from), self.index(to));
+        let mut best = vec![(i64::MAX, i64::MAX); n];
+        let mut prev = vec![usize::MAX; n];
+        let mut heap = BinaryHeap::new();
+        best[s] = (0, 0);
+        heap.push(Reverse((0i64, 0i64, s)));
+        while let Some(Reverse((e, l, i))) = heap.pop() {
+            if (e, l) > best[i] {
+                continue;
+            }
+            if i == t {
+                break;
+            }
+            let (cx, cy) = ((i as i64) % self.cols, (i as i64) / self.cols);
+            for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                let (nx, ny) = (cx + dx, cy + dy);
+                if nx < 0 || ny < 0 || nx >= self.cols || ny >= self.rows {
+                    continue;
+                }
+                let j = (ny * self.cols + nx) as usize;
+                let len = if dx != 0 && dy != 0 { self.cell * 1_414 / 1_000 } else { self.cell };
+                let cand = (e + (flak[i] + flak[j]) * len / 2 / SCALE, l + len);
+                if cand < best[j] {
+                    best[j] = cand;
+                    prev[j] = i;
+                    heap.push(Reverse((cand.0, cand.1, j)));
+                }
+            }
+        }
+        if prev[t] == usize::MAX && s != t {
+            return vec![to];
+        }
+        let mut cells = vec![t];
+        while let Some(&c) = cells.last() {
+            if c == s {
+                break;
+            }
+            cells.push(prev[c]);
+        }
+        cells.reverse();
+        let mut pts: Vec<(i64, i64)> = vec![from];
+        pts.extend(cells.iter().skip(1).take(cells.len().saturating_sub(2)).map(|&c| self.center(c)));
+        pts.push(to);
+        // The polyline's exposure up to each point, then pull the string: from each kept point
+        // jump to the furthest point whose straight leg passes no more flak than the path.
+        let mut cum = vec![0i64; pts.len()];
+        for k in 1..pts.len() {
+            cum[k] = cum[k - 1] + leg(pts[k - 1], pts[k]);
+        }
+        if direct <= cum[pts.len() - 1] {
+            return vec![to];
+        }
+        let mut out = Vec::new();
+        let mut a = 0;
+        while a < pts.len() - 1 {
+            let mut b = pts.len() - 1;
+            while b > a + 1 && leg(pts[a], pts[b]) > cum[b] - cum[a] {
+                b -= 1;
+            }
+            out.push(pts[b]);
+            a = b;
+        }
+        out
+    }
 }
 
 /// Bitset of path-grid cells reachable from a seed position.
@@ -411,6 +504,35 @@ mod tests {
             assert!(v <= prev, "decay must not grow: dt={dt} {v} > {prev}");
             prev = v;
         }
+    }
+
+    #[test]
+    fn flight_route_goes_round_known_anti_air() {
+        let mut tm = ThreatMap::new((1024 * SCALE, 1024 * SCALE));
+        let (from, to) = ((100 * SCALE, 500 * SCALE), (900 * SCALE, 500 * SCALE));
+        // Nothing known: fly straight.
+        assert_eq!(tm.flight_route(from, to, 40 * SCALE), vec![to]);
+        // A flak belt across the straight line at x = 500 m, open above y = 700 m.
+        tm.begin(1);
+        for y in (200..=650).step_by(16) {
+            tm.add_enemy((500 * SCALE, y * SCALE), Power { surface: 0, aa: 120 }, false, true, 0);
+        }
+        let route = tm.flight_route(from, to, 40 * SCALE);
+        assert!(route.len() >= 2, "{route:?}");
+        assert_eq!(*route.last().unwrap(), to);
+        let mut prev = from;
+        let mut exposed = 0;
+        for &p in &route {
+            for k in 0..=20 {
+                let q = (prev.0 + (p.0 - prev.0) * k / 20, prev.1 + (p.1 - prev.1) * k / 20);
+                exposed += tm.sum(&tm.anti_air, tm.center(tm.index(q)), 40 * SCALE);
+            }
+            prev = p;
+        }
+        assert_eq!(exposed, 0, "the route stays out of the flak: {route:?}");
+        assert!(route.iter().any(|p| p.1 > 650 * SCALE), "round the open end: {route:?}");
+        // Deterministic.
+        assert_eq!(route, tm.flight_route(from, to, 40 * SCALE));
     }
 
     #[test]

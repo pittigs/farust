@@ -275,13 +275,18 @@ fn diff(h: i64, a: i64, k: i64) -> i64 {
     (1_000 * (h - a) / (h + a + k.max(1) as i128)) as i64
 }
 
-/// Samples both sides of `me`'s match: opponents (alive enemies) and own team.
+/// Samples both sides of `me`'s match: opponents (alive enemies) and own team, averaged per
+/// army. SEB-39: armies the map script or game mode drives (a map's `ARMY_9` /
+/// `NEUTRAL_CIVILIAN`, a co-op scenario's scripted allies) are not players: they earn nothing
+/// and would halve the opponents' average in a 2v2 on most FA maps, so they are left out —
+/// unless every opponent is scripted (survival waves), then those are the opponents.
 pub fn sample(w: &Skirmish, me: ArmyId) -> Sample {
     let mut s = [Side::default(); 2];
     let mut n = [0i64; 2];
     let mut side_of: [Option<usize>; 256] = [None; 256];
+    let foes_scripted = !w.armies().iter().any(|a| !a.defeated && !w.are_allies(me, a.id) && !w.is_scripted_army(a.id));
     for a in w.armies() {
-        if a.defeated {
+        if a.defeated || (a.id != me && w.is_scripted_army(a.id) && (w.are_allies(me, a.id) || !foes_scripted)) {
             continue;
         }
         let k = if a.id == me || w.are_allies(me, a.id) { 1 } else { 0 };

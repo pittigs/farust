@@ -378,6 +378,12 @@ fn apply_work_facing(cur: &mut UnitSnap, prev: Option<&UnitSnap>, u: &Unit, worl
     let d = shortest_angle_delta(start, want);
     cur.heading = wrap_angle_pi(start + d.clamp(-turn, turn));
     cur.has_heading = true;
+    // A turret at rest sits on the hull in the sim (world yaw = sim heading); carry it along,
+    // or a commander's torso and arms keep pointing where the sim hull looks while only the
+    // legs turn. A turret that is off its rest (tracking a target) keeps the sim's aim.
+    if shortest_angle_delta(sim, cur.turret_yaw).abs() < 0.02 {
+        cur.turret_yaw = cur.heading;
+    }
     cur.work_facing = focus.is_some() || shortest_angle_delta(cur.heading, sim).abs() > 1e-3;
 }
 
@@ -935,6 +941,9 @@ mod tests {
             let (dx, dz) = (sx as f32 - u.pos.x as f32, sy as f32 - u.pos.y as f32);
             let want = dx.atan2(dz);
             if shortest_angle_delta(h, want).abs() < 0.05 {
+                // The resting turret (a commander's torso and arms) turns with the hull.
+                let ty = interp.unit_visual(u).turret_yaw;
+                assert!(shortest_angle_delta(ty, want).abs() < 0.05, "torso {ty} still off the site at {want}");
                 faced = true;
                 break;
             }

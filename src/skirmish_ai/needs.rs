@@ -802,6 +802,7 @@ impl Smart {
         // --- map ---
         let land_reach = !self.land_locked_any(v);
         let sea = self.naval_reach(v);
+        let small_sea = !sea && self.small_sea_contested(v);
         let (far, contested) = self.map_terms(v);
 
         // --- Phase 258: approaches ---
@@ -855,8 +856,15 @@ impl Smart {
         // Siege: the enemy's static defence, and its artillery (counter-battery).
         need[SIEGE] =
             wt.base_siege + wt.siege_vs_def * frac(seen[DEF]) / 1_000 + wt.siege_vs_siege * frac(seen[SIEGE]) / 1_000;
-        // Navy: only with a sea lane.
-        need[NAVY] = if sea { wt.base_navy + wt.navy_vs_navy * frac(seen[NAVY]) / 1_000 } else { 0 };
+        // Navy: with a sea lane; on a small sea (SEB-37) only against the enemy ships that came
+        // onto it.
+        need[NAVY] = if sea {
+            wt.base_navy + wt.navy_vs_navy * frac(seen[NAVY]) / 1_000
+        } else if small_sea {
+            wt.navy_vs_navy * frac(seen[NAVY]) / 1_000
+        } else {
+            0
+        };
         need[ECO] = wt.base_eco + wt.eco_free * self.free_mex_frac(v) / 1_000;
         // Phase 258: static defence where the enemy keeps coming through an approach past
         // the defence standing there (it pays back over the attacks that repeat), anti-air
@@ -1225,7 +1233,11 @@ impl Smart {
         // A land factory always stands: it makes the engineers.
         want.land = self.need_factories(v, Role::Factory, land_share).max(1);
         want.air = if air_ok { self.need_factories(v, Role::AirFactory, air_share) } else { 0 };
-        want.naval = if p.naval && has(w, &f.naval_factory) && lands >= 1 && self.naval_reach(v) {
+        want.naval = if p.naval
+            && has(w, &f.naval_factory)
+            && lands >= 1
+            && (self.naval_reach(v) || self.small_sea_contested(v))
+        {
             self.need_factories(v, Role::NavalFactory, rel(n.share[NAVY]))
         } else {
             0

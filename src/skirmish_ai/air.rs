@@ -23,6 +23,9 @@ const WAR_WING: usize = 2;
 const RUN_TICKS: u64 = 900;
 /// Ticks a drop may wait for its passengers before it is called off.
 const BOARD_TICKS: u64 = 600;
+/// SEB-37: anti-air within this distance of a point counts against a transport flying over
+/// it (the radius the drop zone's own anti-air check uses).
+const DROP_FLAK_REACH: i64 = 40 * U;
 /// Phase 205: the air war opens at the latest here (12 min) even if the land army never
 /// reached attack strength.
 const AIR_OPEN_TICK: u64 = 7_200;
@@ -47,6 +50,8 @@ pub(super) struct AirOps {
     pub landed: Vec<UnitId>,
     pub landed_target: Option<(i64, i64)>,
     pub drops_flown: u32,
+    /// SEB-37: drops whose transport was shot down with cargo aboard (statistics).
+    pub drops_lost: u32,
     /// Bomber runs and gunship raids started (statistics).
     pub runs: u32,
     pub raids: u32,
@@ -924,6 +929,9 @@ impl Smart {
             }
         };
         if !alive(d.transport) || d.cargo.is_empty() {
+            if d.stage == 1 && !alive(d.transport) {
+                self.air.drops_lost += 1;
+            }
             release(self, &d.cargo);
             return;
         }
@@ -941,12 +949,7 @@ impl Smart {
                         .collect();
                     release(self, &loose);
                     d.cargo.retain(|id| !loose.contains(id));
-                    if out.push(Command::Unload {
-                        transports: vec![d.transport],
-                        x: d.target.0,
-                        y: d.target.1,
-                        queue: false,
-                    }) {
+                    if self.fly_drop(out, d.transport, pos(tr), d.target) {
                         self.mark(&[d.transport], tick);
                         d.stage = 1;
                         d.since = tick;
@@ -971,23 +974,49 @@ impl Smart {
                     }) {
                         self.mark(&d.cargo, tick);
                     }
-                    if out.push(Command::Move { units: vec![d.transport], x: v.start.0, y: v.start.1, queue: false }) {
+                    if self.fly_route(out, d.transport, pos(tr), v.start, None) {
                         self.mark(&[d.transport], tick);
                     }
                 } else {
                     if tr.orders.is_empty() && !self.recent(d.transport, tick, p.reorder) {
-                        out.push(Command::Unload {
-                            transports: vec![d.transport],
-                            x: d.target.0,
-                            y: d.target.1,
-                            queue: false,
-                        });
+                        self.fly_drop(out, d.transport, pos(tr), d.target);
                         self.mark(&[d.transport], tick);
                     }
                     self.air.drop = Some(d);
                 }
             }
         }
+    }
+
+    /// SEB-37: the transport flies to the drop zone round the anti-air the army knows of
+    /// (the threat map's [`ThreatMap::flight_route`]) and unloads there.
+    fn fly_drop(&self, out: &mut Out, tr: UnitId, from: (i64, i64), target: (i64, i64)) -> bool {
+        self.fly_route(out, tr, from, target, Some(target))
+    }
+
+    /// SEB-37: `Move` legs along the flak-avoiding route to `to`, then (with `unload`) the
+    /// `Unload` there. With no anti-air known on the straight line this is the single order
+    /// the Phase 80 drop gave. All or nothing: the orders go out only if the budget holds them.
+    fn fly_route(
+        &self,
+        out: &mut Out,
+        tr: UnitId,
+        from: (i64, i64),
+        to: (i64, i64),
+        unload: Option<(i64, i64)>,
+    ) -> bool {
+        let route = self.tm().flight_route(from, to, DROP_FLAK_REACH);
+        let legs = route.len() - usize::from(unload.is_some());
+        if out.cmds.len() + route.len() > out.budget {
+            return false;
+        }
+        for (k, &(x, y)) in route.iter().take(legs).enumerate() {
+            out.push(Command::Move { units: vec![tr], x, y, queue: k > 0 });
+        }
+        if let Some((x, y)) = unload {
+            out.push(Command::Unload { transports: vec![tr], x, y, queue: legs > 0 });
+        }
+        true
     }
 
     fn start_drop(&mut self, v: &View, out: &mut Out) {
@@ -1057,7 +1086,7 @@ impl Smart {
             if !locked && d2(pt, enemy) <= sq(70 * U) {
                 continue;
             }
-            let aa = tm.sum(&tm.anti_air, pt, 40 * U);
+            let aa = tm.sum(&tm.anti_air, pt, DROP_FLAK_REACH);
             if tm.surface_threat(pt, 30 * U) * 100 > power * 60 || aa > 40 {
                 continue;
             }
@@ -1099,5 +1128,50 @@ impl Smart {
             .map(|u| u.id)
             .collect();
         self.push_group(out, ids, t, 0, tick);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SEB-37: a drop flies round the anti-air the army knows of instead of straight over it,
+    /// and with no anti-air known it is the single `Unload` the Phase 80 drop gave.
+    #[test]
+    fn drops_fly_round_known_anti_air() {
+        let mut ai = ScriptedAi::with_profile(0, Profile::of(Difficulty::Hard));
+        let Brain::Smart(s) = &mut ai.brain else { panic!() };
+        s.threat = Some(ThreatMap::new((640 * U, 640 * U)));
+        let (tr, from, to) = (7, (60 * U, 320 * U), (580 * U, 320 * U));
+        let orders = |s: &Smart| {
+            let mut out = Out { cmds: Vec::new(), budget: 40 };
+            assert!(s.fly_drop(&mut out, tr, from, to));
+            out.cmds
+        };
+        assert_eq!(
+            orders(s),
+            vec![Command::Unload { transports: vec![tr], x: to.0, y: to.1, queue: false }],
+            "nothing known: straight"
+        );
+        // Anti-air across the straight line, open to the south.
+        let tm = s.threat.as_mut().unwrap();
+        tm.begin(1);
+        for z in (150..=500).step_by(16) {
+            tm.add_enemy((320 * U, z * U), Power { surface: 0, aa: 150 }, false, true, 0);
+        }
+        let cmds = orders(s);
+        let n = cmds.len();
+        assert!(n >= 2, "{cmds:?}");
+        assert_eq!(cmds[n - 1], Command::Unload { transports: vec![tr], x: to.0, y: to.1, queue: true });
+        let mut legs = Vec::new();
+        for (k, c) in cmds[..n - 1].iter().enumerate() {
+            let Command::Move { units, x, y, queue } = c else { panic!("{c:?}") };
+            assert_eq!((units.as_slice(), *queue), (&[tr][..], k > 0));
+            legs.push((*x, *y));
+        }
+        assert!(legs.iter().any(|p| p.1 < 150 * U || p.1 > 500 * U), "round the belt: {legs:?}");
+        // No budget for the whole route: no order at all (the drop waits for the next think).
+        let mut out = Out { cmds: Vec::new(), budget: 1 };
+        assert!(!s.fly_drop(&mut out, tr, from, to) && out.cmds.is_empty());
     }
 }

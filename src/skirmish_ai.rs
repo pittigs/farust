@@ -583,9 +583,10 @@ pub struct Profile {
     /// anti-nuke coverage.
     pub nukes: bool,
     pub nuke_income: i64,
-    /// Phase 81 anti-nukes (SMD): as soon as an enemy launcher or missile is seen, or from
-    /// tick `smd_tick` once enemy T3 was seen (0 = only on sight), with energy storage to
-    /// keep them loaded.
+    /// Phase 81 anti-nukes (SMD): as soon as an enemy launcher or missile is seen, with energy
+    /// storage to keep them loaded. `smd_tick` > 0 also allows one before any launcher is
+    /// seen (0 = only on sight); SEB-38: no longer from that tick on, but once the scouted
+    /// enemy (T3 seen, its seen extractors' mass) could have a missile before ours is loaded.
     pub smd: bool,
     pub smd_tick: u64,
     /// Phase 81 heavy artillery: from `arty_income` mass/s when the enemy base is in range
@@ -1784,11 +1785,12 @@ impl ScriptedAi {
         }
     }
 
-    /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed]`.
-    pub fn ops(&self) -> [u32; 4] {
+    /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed,
+    /// drops lost in flight]` (the last one SEB-37: the transport died with its cargo aboard).
+    pub fn ops(&self) -> [u32; 5] {
         match &self.brain {
-            Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown],
-            Brain::Legacy(_) => [0; 4],
+            Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown, s.air.drops_lost],
+            Brain::Legacy(_) => [0; 5],
         }
     }
 

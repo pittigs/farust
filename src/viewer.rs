@@ -8139,8 +8139,10 @@ fn upload_terrain_bind_group(
         contents: bytemuck::bytes_of(&params),
         usage: wgpu::BufferUsages::UNIFORM,
     });
-    let tm0_view = upload_texture_2d(device, queue, &ts.tm0, wgpu::TextureFormat::Rgba8Unorm, "tm0");
-    let tm1_view = upload_texture_2d(device, queue, &ts.tm1, wgpu::TextureFormat::Rgba8Unorm, "tm1");
+    let tm0_view =
+        upload_texture_2d_mipped(device, queue, &MippedRgba::new(&ts.tm0), wgpu::TextureFormat::Rgba8Unorm, "tm0");
+    let tm1_view =
+        upload_texture_2d_mipped(device, queue, &MippedRgba::new(&ts.tm1), wgpu::TextureFormat::Rgba8Unorm, "tm1");
     let cap = |v: &[RgbaImage]| v.iter().map(|i| capped_rgba(i).into_owned()).collect::<Vec<_>>();
     // Phase 146: plain Unorm, not sRGB — FA's terrain shader works on the gamma
     // values directly and D3D9 filtered them in gamma space (see the terrain

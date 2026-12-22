@@ -210,8 +210,8 @@ pub struct Outcome {
     pub hash: u64,
     /// Phase 80: ship-vs-ship kills and naval units lost (both sides).
     pub naval: (u64, u64),
-    /// Phase 80: per side `[fleet sorties, bomber runs, gunship raids, drops]`.
-    pub ops: [[u32; 4]; 2],
+    /// Phase 80: per side `[fleet sorties, bomber runs, gunship raids, drops, drops lost]`.
+    pub ops: [[u32; 5]; 2],
     /// Phase 81: per side experimental / strategic-weapon counters.
     pub strat: [Strat; 2],
     /// Phase 82: per side adaptive-difficulty summary (`None` unless `adaptive`).
@@ -1479,7 +1479,7 @@ fn cmd_eval(
         }
     }
     for (k, c) in who.iter().enumerate() {
-        let mut ops = [0u32; 4];
+        let mut ops = [0u32; 5];
         for (g, o) in games.iter().zip(&out) {
             let side = if g.left == k { 0 } else { 1 };
             for (a, b) in ops.iter_mut().zip(o.ops[side]) {
@@ -1488,8 +1488,8 @@ fn cmd_eval(
         }
         if ops.iter().any(|x| *x > 0) {
             println!(
-                "  {} ops: {} fleet sorties, {} bomber runs, {} gunship raids, {} drops",
-                c.name, ops[0], ops[1], ops[2], ops[3]
+                "  {} ops: {} fleet sorties, {} bomber runs, {} gunship raids, {} drops ({} lost in flight)",
+                c.name, ops[0], ops[1], ops[2], ops[3], ops[4]
             );
         }
     }
