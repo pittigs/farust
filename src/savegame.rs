@@ -1047,6 +1047,34 @@ mod tests {
         assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
     }
 
+    /// SEB-39 (Phase 82 leftover "saves resume as normal"): an adaptive AI is saved as
+    /// `adaptive` and its controller is rebuilt by the load's re-simulation — the loaded
+    /// match resumes at the level the AI had reached (not at `normal`'s fixed profile, not at
+    /// the start level) and both runs keep adapting identically.
+    #[test]
+    fn save_load_resumes_the_adaptive_ai_where_it_was() {
+        use crate::skirmish_ai::{Difficulty, Personality};
+        let mut orig = PlaySession::new(test_world(4245), 0, false, 1);
+        orig.set_ais(vec![ScriptedAi::with_difficulty(1, Difficulty::Adaptive)]);
+        run(&mut orig, 1800);
+        let before = orig.ais[0].adaptive_status().expect("adaptive controller");
+        let evals = orig.ais[0].adaptive_history().len();
+        assert!(evals >= 5, "several evaluations before the save");
+        let save = orig.build_save("TEST", "Test").unwrap();
+        assert_eq!(save.ai_profiles, vec![(1, Difficulty::Adaptive, Personality::Balanced)]);
+        let decoded = SaveGame::from_bytes(&save.to_bytes()).unwrap();
+        let mut loaded = decoded.into_session(test_world(4245)).unwrap();
+        assert!(loaded.finish_load_blocking().unwrap().verified());
+        assert_eq!(loaded.ais, orig.ais, "same adaptive AI, same controller state");
+        assert_eq!(loaded.ais[0].adaptive_status(), Some(before));
+        assert_eq!(loaded.ais[0].adaptive_history(), orig.ais[0].adaptive_history());
+        run(&mut orig, 2700);
+        run(&mut loaded, 2700);
+        assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
+        assert_eq!(loaded.ais[0].adaptive_status(), orig.ais[0].adaptive_status());
+        assert!(loaded.ais[0].adaptive_history().len() > evals, "the loaded AI keeps adapting");
+    }
+
     /// SEB-93: a Nemesis match resumes from its save with the same opponent: the model, the
     /// plan, the seed and the strength slider survive the round trip (file bytes included),
     /// the reloaded AI equals the original and both play on to the same hash.

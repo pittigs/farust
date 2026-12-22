@@ -779,6 +779,22 @@ bumps `SIM_VERSION`, re-baselines golden hashes deliberately, and keeps
   ticks (339/339 tests). Default skirmish hash unchanged. Done.
 - Not done: difficulty-scaled resource cheats (need a per-army replay-header option),
   personalities in `ai-arena` matchups.
+- **SEB-18 (2026-12-22, branch `t3/issue/seb-18-ai-resource-bonus`, stacked on SEB-39):
+  difficulty-scaled AI income bonus — skipped, does not fit.** Written down why:
+  - *No level cheats today, and none should.* Every difficulty plays on equal resources by
+    design: Phase 82 "no resource changes anywhere" (adaptive moves only behaviour knobs),
+    Phase 155's ladder goal is that `hard` beats an average player "without cheating". A bonus that is off for
+    every level that plays fair today would need a new difficulty level.
+  - *It needs a format change.* An income bonus is a sim rule (the economy is lockstep
+    state), applied per army from tick 0, so replays, saves and lockstep peers must carry it.
+    The only income settings in the replay header, `GameOptions::mass_income_mult` /
+    `energy_income_mult` (Phase 277), are global; `Skirmish::mission_eco` is per army but is
+    set only by mission scripts; game modes have no economy rules; the replay header has no
+    per-army difficulty. A new difficulty or a per-army bonus means a new replay-header field
+    or command tag (replay / save format, protocol), which this round must not change.
+  - Leftover: if wanted later, a per-army `income_bonus` in the replay header and handshake
+    (with a `RULES_VERSION` / format bump), a separate `cheating` difficulty and the bonus shown
+    in the lobby slot and the difficulty description.
 
 ### Arc G — Scale, platforms & release (54–57)
 
@@ -2136,6 +2152,41 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   layer, so sub hunting is target priority only); transports fly straight (no AA-aware
   routing); drops and fleets ignore allies; small seas get no navy at all; per-map-type
   profiles (Phase 79 leftover) would let water maps get their own tuned economy.
+- **SEB-37 (2026-12-22, branch `t3/issue/seb-37-naval-air-ai`, on rules 52, AI only, rules not
+  bumped: rules 52 is not merged yet).** Leftovers re-checked on the current code:
+  - *Fixed:* **transports flew straight** — a drop now flies the route over the threat map
+    that passes the least remembered enemy anti-air (shortest among equal ones,
+    `ThreatMap::flight_route`), as `Move` legs and the `Unload`; the flight home too. With no
+    anti-air known on the straight line it is the old single `Unload`. hard vs hard on the six
+    held-out water maps (SCMP_008, 011, 029, 035, X1MP_003, 012 × seeds 1–6, mirror factions,
+    36 unique games — `ai-tune eval` lists each hard-vs-hard game twice): drops shot down in
+    flight 18 % → 11 % of the drops that took off (65 of 357 → 37 of 325 in the tool's doubled
+    totals), landed drops about equal (292 → 288). One map set, one seed range; noise not
+    measured.
+  - *Fixed:* **subs by name** — a sub is a `SUBMERSIBLE` naval unit without a strategic
+    missile, torpedo armament a weapon with the blueprint's anti-navy flag. On FA data this
+    newly recognises all four factions' torpedo bombers (none was recognised: they flew as
+    plain bombers), the torpedo launchers, and the submersible Tempest, Atlantis and Seraphim
+    destroyer as subs; the "attack subs wait for enemy subs" weighting applies only to subs
+    whose guns fire only at ships. The sim still has no sub layer (any surface weapon hits a
+    sub), so sub hunting stays target priority.
+  - *Fixed:* **small seas got no navy** — enemy ships seen on the army's own small sea
+    (below 0.19 km²) now open the navy want and the need model's navy arm, sized only by the
+    enemy navy seen (no base share); a quiet small sea still gets none. hard vs hard52 on the
+    ten small-sea maps (SCMP_019, 025, 032, 033, 034, 037, 039, X1MP_004, 005, 017 × seeds
+    1–4 × both sides, 80 games): 70-8-2 → 73-6-1 (88.8 → 91.9 % score, within noise), fleet
+    sorties 0 → 11, ship-vs-ship kills 0 → 38 (hard52 builds ships there; hard now answers).
+  - *Already fixed by later phases:* **outright wins below 60 %** — on the current code hard
+    beats hard52 44-2-2 on the six held-out water maps (seeds 1–4, both sides, 91.7 % wins)
+    and 70-8-2 on the small-sea maps, before this branch.
+  - *Still open:* **reach map splits dry maps** — SCMP_001's two starts lie in different land
+    components of the sim's own path hierarchy too (`NavHierarchy` of the land layer), so the
+    AI's reach map agrees with what units can walk; it is the sim's slope-blocked land grid, a
+    rules matter, not an AI one. Drops and fleets still ignore allies; per-map-type profiles
+    not done.
+  - Statistics: `ai-tune eval` prints drops lost in flight (`ScriptedAi::ops()[4]`). Golden pins
+    unchanged (the test catalog has no transports, subs or small seas); `sim.selftest_10k`
+    `35db8f2bd7a6faf2`.
 
 ### Phase 81 — Experimentals & artillery AI (done; nukes are rarely intercepted)
 - Planned: when to tech to experimentals, escort and target them; T3 artillery / nukes /
@@ -2236,6 +2287,33 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   avoidance); the sim loads launchers / SMDs whenever stored energy allows (no pause), so a
   silo can starve energy-hungry builds; the speculative SMD is a fixed 35-min timer; tuning the
   new knobs with `ai-tune --knobs` (they are in the search space) was not run.
+- **SEB-38 (2026-12-22, branch `t3/issue/seb-38-exp-nuke-ai`, stacked on SEB-37, AI only,
+  rules not bumped: rules 52 is not merged yet).** Leftovers re-checked on the current code:
+  - *Fixed:* **fixed SMD timer** — the speculative anti-nuke (no launcher seen yet) is no
+    longer built at minute 35. The AI remembers each scouted enemy unit's mass income; once it
+    has seen enemy T3, it builds the anti-nuke when the scouted enemy income over the time
+    since that sighting, plus the time our own income needs to build and load an SMD, pays for
+    the focus enemy faction's launcher and one missile, and when the base it would cover is
+    worth at least the SMD. Nothing scouted, no SMD; a seen launcher still answers at once.
+    `smd_tick` in the profiles is now only an on/off switch for the speculative SMD. hard vs
+    hard on SCMP_004, 006, 010, 016, 020 × seeds 1–4 (20 unique games): sides with an SMD 3 →
+    9, first SMD 46.8–54.2 min → 25.0–56.8 min; no missile flew in that sample. hard vs
+    fortress on the same 40 games: fortress builds an SMD in 2 → 8 games, incoming nukes
+    intercepted 0 of 1 → 2 of 2; score 78.8 → 75.0 % (30-7-3 → 27-7-6, within noise).
+  - *Fixed:* **experimentals walked alone into a base** — the fixed 3-min gather wait is
+    gone. An experimental leaves the gather when its escort is around it (the profile's
+    `exp_escort`, or every escort it has if the army has no one left to send); air
+    experimentals and base defence go at once. A land experimental that loses all its escort
+    on the way stops and waits for new escort, or walks back to the gather if none is left.
+    Same 20 hard-vs-hard games: 16 experimentals built, 1 lost, before and after.
+  - *Still open:* **nukes rarely intercepted** between hard AIs — no hard AI fired a nuke in
+    the sample, so interception could not be measured there; an attacker still does not
+    saturate or snipe anti-nukes. **Naval / air experimental limits** unchanged (naval
+    experimentals lose to amphibious land ones; air ones need T3 engineers). **No experimental
+    micro** beyond the escort wait (no kiting, no experimental-vs-experimental). **Knobs
+    untuned** — `ai-tune --knobs` not run.
+  - Golden pins unchanged (the test catalog has no T3, silo or experimental);
+    `sim.selftest_10k` `35db8f2bd7a6faf2`.
 
 ### Phase 82 — Adaptive difficulty (done on score / decisive games; the weak stand-in draws 40 %)
 - Planned: AI that tracks the player's performance in a match and adjusts aggression/eco.
@@ -2335,6 +2413,31 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   use per-army averages). A late army lead can still ease the AI off against a booming player
   (the SCMP_007 draw above). Savegames resume every AI as `normal` (pre-existing: difficulty
   and AI state are not saved), so a loaded adaptive game restarts as normal.
+- **SEB-39 (2026-12-22, branch `t3/issue/seb-39-adaptive-ai`, stacked on SEB-38, AI only,
+  rules not bumped: rules 52 is not merged yet).** Leftovers re-checked on the current code:
+  - *Already fixed by a later phase:* **saves resume as normal** — Phase 156's save v2 stores
+    each AI's difficulty, so a loaded game builds `adaptive` again and the load's
+    re-simulation rebuilds its controller. New test
+    `save_load_resumes_the_adaptive_ai_where_it_was`: the loaded AI equals the saved one
+    (level, lead, history), and both keep adapting to the same hash. Passes on the code before
+    this branch too.
+  - *Fixed:* **adaptive beyond 1v1 — scripted armies were counted as opponents.** Maps whose
+    script the game runs (`map_has_custom_script`) add the scenario's `ARMY_9` /
+    `NEUTRAL_CIVILIAN` as scripted armies with no income. The sample counted them as enemies,
+    so the opponents' per-army average was a half (2v2) or a third (1v1) of the real one,
+    and the AI eased off while it was losing. It now leaves scripted armies out unless every
+    opponent is scripted (survival waves). In-game 1v1s on such maps had the same problem;
+    `ai-tune` 1v1 worlds run no map script, so the Phase 82 numbers never saw it. 2v2
+    (`--teams 2`, both armies of a side the same contestant) on SCMP_009, 014, 015, 017, 022 ×
+    seeds 1–4 × both sides, 40 games each, stand-in's score: vs strong 87.5 % → 35.0 %
+    (adaptive's mean level 185 → 490); vs weak 72.5 % → 72.5 % (mean level 106 → 109). The
+    same maps 1v1 for reference: weak 48.8 %, strong 60.0 %.
+  - *Still open:* **2v2 is outside 40–60 % both ways** after the fix — the weak pair wins
+    72.5 % with the AIs at level ~70–110 (the `mercy` shift lets the player lead more than
+    two weak bots need to win together); the strong pair scores 35 %. The controller's
+    constants were tuned on 1v1 only; tuning them for teams is balance work and was not done.
+    40 games per matchup, one map set: about ±8 % noise. **40 % weak draws**, **bots not
+    people** unchanged (no people available here).
 
 ### Arc N — Online II (83–86)
 

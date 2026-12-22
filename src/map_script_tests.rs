@@ -1009,3 +1009,66 @@ fn tightened_completion_bar_rejects_early_or_prewave_collapses() {
     good_coop.report.objectives[0].status = crate::map_script::ScriptObjStatus::Failed;
     assert!(good_coop.completed(), "{:?}", good_coop.completion_failure_reason());
 }
+
+/// SEB-39: the adaptive AI compares the players, not the map's scripted extra armies. FA
+/// skirmish maps add `ARMY_9` / `NEUTRAL_CIVILIAN` as scripted armies with no income; counted
+/// as opponents they halved the enemy average in 2v2 and the adaptive AI eased off while it
+/// lost. When every opponent is scripted (survival waves) those are still the opponents.
+#[test]
+fn adaptive_sample_leaves_scripted_extra_armies_out() {
+    use crate::skirmish_ai::adaptive::sample;
+    let script = "function OnPopulate()\n    ScenarioUtils.InitializeArmies()\nend\nfunction OnStart(self)\nend\n";
+    let world = |names: [&str; 4], teams: [u8; 4], scripted: u16| {
+        let map = synth_map_context("FIX_EXTRA");
+        let starts = [(40, 40), (60, 40), (200, 200), (220, 200)];
+        let setups: Vec<ArmySetup> = (0..4)
+            .map(|i| ArmySetup {
+                name: names[i].into(),
+                faction: i % 2,
+                start: (starts[i].0 * SCALE, starts[i].1 * SCALE),
+                team: teams[i],
+            })
+            .collect();
+        let prepared = PreparedMapScript {
+            setups: setups.clone(),
+            army_names: names.iter().map(|n| n.to_string()).collect(),
+            scripted_mask: scripted,
+            player_mask: 0b1111 & !scripted,
+            has_script: true,
+        };
+        let mut w = Skirmish::new(synth_catalog(), map.grid.clone(), map.size, vec![], &setups, 5).unwrap();
+        w.attach_map(&map);
+        MapScriptRuntime::install_inline(
+            &mut w,
+            "FIX_EXTRA",
+            PathBuf::from("/nonexistent"),
+            PathBuf::from("/nonexistent"),
+            &prepared,
+            "",
+            "",
+            script,
+            Limits::default(),
+        )
+        .unwrap();
+        for _ in 0..40 {
+            w.step();
+        }
+        w
+    };
+
+    // 1v1 on a map with two scripted extra armies (teams 2 and 3, enemies of both players).
+    let w = world(["ARMY_1", "ARMY_2", "ARMY_9", "NEUTRAL_CIVILIAN"], [0, 1, 2, 3], 0b1100);
+    assert!(w.is_scripted_army(2) && w.is_scripted_army(3) && !w.is_scripted_army(1));
+    let (inc0, inc1) = (w.army(0).unwrap().income_mass, w.army(1).unwrap().income_mass);
+    assert!(inc1 > 0 && w.army(2).unwrap().income_mass == 0 && w.army(3).unwrap().income_mass == 0);
+    let smp = sample(&w, 0);
+    assert_eq!(smp.s[0].inc, inc1, "the opponent is ARMY_2 alone, not averaged with the civilians");
+    assert_eq!(smp.s[1].inc, inc0);
+
+    // Survival: both players allied, every opponent is a scripted wave army.
+    let mut w = world(["ARMY_1", "ARMY_2", "ARMY_WAVE", "ARMY_WAVE2"], [0, 0, 1, 1], 0b1100);
+    w.spawn_unit(2, "RT", (200 * SCALE, 200 * SCALE)).unwrap();
+    let smp = sample(&w, 0);
+    assert!(smp.s[0].army > 0, "the waves are the opponents when no player is: {:?}", smp.s[0]);
+    assert_eq!(smp.s[1].inc, (w.army(0).unwrap().income_mass + w.army(1).unwrap().income_mass) / 2);
+}
