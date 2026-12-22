@@ -1503,7 +1503,27 @@ impl RendezvousServer {
             // ranges (os error 10013) that can span many consecutive ports, and the failed
             // listeners are held until the loop ends so each try gets a new port.
             let mut rejected = Vec::new();
-            for _ in 0..64 {
+            let mut rejected_udp = Vec::new();
+            let ephemeral = addr.ends_with(":0");
+            for attempt in 0..64 {
+                // Every other try starts from the UDP side: a port the system hands out for UDP
+                // is outside the UDP exclusions, which a run of TCP ports can sit in for longer
+                // than this loop.
+                if ephemeral && attempt % 2 == 1 {
+                    let u = UdpSocket::bind(addr).map_err(|e| format!("cannot bind rendezvous UDP on {addr}: {e}"))?;
+                    let la = u.local_addr().map_err(|e| format!("local_addr: {e}"))?;
+                    match TcpListener::bind(la) {
+                        Ok(l) => {
+                            bound = Some((l, u, la));
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = format!("cannot bind rendezvous server on {la}: {e}");
+                            rejected_udp.push(u);
+                        }
+                    }
+                    continue;
+                }
                 let l = TcpListener::bind(addr).map_err(|e| format!("cannot bind rendezvous server on {addr}: {e}"))?;
                 let la = l.local_addr().map_err(|e| format!("local_addr: {e}"))?;
                 match UdpSocket::bind(la) {
@@ -1514,7 +1534,7 @@ impl RendezvousServer {
                     Err(e) => {
                         last_err = format!("cannot bind rendezvous UDP on {la}: {e}");
                         // Only retry if caller asked for an ephemeral port.
-                        if !addr.ends_with(":0") {
+                        if !ephemeral {
                             break;
                         }
                         rejected.push(l);
