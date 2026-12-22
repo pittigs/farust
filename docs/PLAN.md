@@ -21764,6 +21764,27 @@ b4758fb1c94397fa -> 590dc242a0522ffc. Legacy entry for rules 51: `da236617`. The
 fixtures (`tests/fixtures/compat`) had their recorded hash bytes re-pinned in place.
 `balance_parity` air duels now let shells in flight land before naming a winner.
 
+## Fix — veterancy from area weapons (done 2026-12-22; rules 53, no protocol change)
+
+Owner playtest: "only T1 units get upgrades from kills". Cause: in `step_projectiles` the area
+blast of a landing shell called `apply_shield_and_damage_kind(.., None, ..)`, dropping
+`p.shooter`, so `last_hit_by_unit` stayed empty and the kill never reached the veterancy
+award. T1 weapons are mostly direct fire (credited), higher tiers mostly have a damage radius.
+Fix: the blast (inner and outer ring) passes the shooter (if the unit still exists; a dead
+shooter is not credited, the award requires a live unit); silo and enhancement missiles and
+overcharge shells now carry `shooter` too. Checked and left: beams and hitscan, direct shells,
+AA shells and bombs (already credit), `splash_damage_kind(.., None, ..)` for death and crash
+blasts (a dying unit earns nothing), the bench nuke. Kills on allies are skipped by the blast
+as before. Thresholds are the blueprint `Veteran` levels (FA: UEL0201 3, UEL0202 6, UEL0303 9,
+UEL0401 25 kills for level 1), so higher tiers needing more kills is FA behaviour.
+Tests: `area_weapon_kills_level_up_t2_and_t3_shooters`, `direct_fire_kills_still_level_up`,
+`shell_landing_after_its_shooter_died_credits_nobody`.
+
+**Golden hashes.** Rules line 52 -> 53. No pin moved: `sim.selftest_10k` stays 35db8f2bd7a6faf2
+(`farust sim-run --ticks 10000 --hash` is the same), the two `ai.*` pins and the two compat
+fixtures are unchanged (no shell with a damage radius kills a unit in the pinned test-catalog
+matches). Legacy entry for rules 52: `e1b8a79e`.
+
 ## Phase 277 — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
 
 A game option that multiplies INCOME only, mass and energy separately: `GameOptions::mass_income_mult`

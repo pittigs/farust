@@ -2117,6 +2117,11 @@ struct ProjDraw {
     tint: [f32; 3],
 }
 
+/// Minimum on-screen size (px at 1080 lines) of a ground weapon's muzzle flash.
+const MUZZLE_FLASH_MIN_PX: f32 = 14.0;
+/// Minimum on-screen size (px at 1080 lines) of the mark a ground shell leaves.
+const IMPACT_MARK_MIN_PX: f32 = 12.0;
+
 /// Phase 181: camera metrics used for Phase 140 projectile / trail / beam pixel floors.
 #[derive(Clone, Copy, Debug)]
 struct ViewMetrics {
@@ -2755,6 +2760,8 @@ impl PaletteSegments {
 /// Read-only inputs of the per-unit pass of [`LivingBattlefield::begin_frame`] (shared by the
 /// worker threads).
 struct UnitPassCtx<'a> {
+    /// Camera metrics for the pixel floor of muzzle flashes.
+    vm: ViewMetrics,
     world: &'a crate::skirmish::Skirmish,
     scmap: &'a ScMap,
     interp: &'a crate::interp::RenderInterp,
@@ -2824,6 +2831,9 @@ impl<'a> UnitPassCtx<'a> {
 enum VfxOp<'a> {
     Emitters(&'a [crate::effects::CompiledEmitter], [f32; 3], [f32; 3], f32),
     MuzzleFlash([f32; 3], [f32; 3], f32),
+    /// The pixel-floor flash that rides along FA's own muzzle emitters (not FA's look, so the
+    /// weapon-fire parity audit does not count it as a generic flash).
+    FlashFloor([f32; 3], [f32; 3], f32),
     Explosion([f32; 3], f32),
     Contrail([f32; 3], f32),
     Wake([f32; 3], [f32; 3], f32),
@@ -2839,7 +2849,7 @@ impl VfxOp<'_> {
     fn apply(self, vfx: &mut crate::vfx::VfxSystem) {
         match self {
             VfxOp::Emitters(fx, p, d, s) => vfx.spawn_emitters(fx, p, d, s, None, crate::vfx::FxClass::Weapon),
-            VfxOp::MuzzleFlash(p, d, s) => vfx.spawn_muzzle_flash(p, d, s),
+            VfxOp::MuzzleFlash(p, d, s) | VfxOp::FlashFloor(p, d, s) => vfx.spawn_muzzle_flash(p, d, s),
             VfxOp::Explosion(p, s) => vfx.spawn_explosion(p, s),
             VfxOp::Contrail(p, s) => vfx.spawn_contrail(p, s),
             VfxOp::Wake(p, v, s) => vfx.spawn_wake(p, v, s),
@@ -3314,10 +3324,10 @@ fn update_unit_vis<'a>(
     let pos = [xy[0], terrain_y + 0.9 * zb + lift, xy[1]];
     if vis {
         st.vis_fx = Some(FxUnit { pos, radius, acu: u.role == Role::Commander, army: u.army });
-    } else if let Some(d) = st.vis_fx.take()
-        && primed
-    {
-        out.vanished.push((u.id, d));
+    } else {
+        // Hidden by the fog (or by a change of view), not dead: no death effects. A unit that
+        // dies leaves `world.units()` and is handled with the gone units.
+        st.vis_fx = None;
     }
 
     // Current-frame interpolated hull transform for exact zero-lag bone lookups (muzzles, build nozzles, attach points).
@@ -3600,18 +3610,31 @@ fn update_unit_vis<'a>(
                     // Muzzle flash ALWAYS spawns at the real muzzle bone. Phase 208: a per-weapon
                     // unit flashes with its firing weapon's FA emitters only (FA weapons with an
                     // empty `FxMuzzleFlash` show none), never the generic flash or glow.
+                    // Owner playtest: at play zoom FA's flash is a few pixels. A ground weapon
+                    // also gets a short additive flash lifted to a minimum on-screen size.
+                    let flash_s = if tgt.domain == NavDomain::Air {
+                        0.85
+                    } else {
+                        (ctx.vm.px_to_world(muzzle, MUZZLE_FLASH_MIN_PX) / 0.85).clamp(0.85, 4.0)
+                    };
                     if let Some(w) = wfx
                         && after_charge
                     {
                         if !w.flash.is_empty() {
                             out.vfx.push(VfxOp::Emitters(&w.flash, muzzle, dir, 0.85));
                         }
+                        if flash_s > 0.85 && !w.flash.is_empty() {
+                            out.vfx.push(VfxOp::FlashFloor(muzzle, dir, flash_s));
+                        }
                     } else if let Some(w) = wfx
                         && !w.muzzle.is_empty()
                     {
                         out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
+                        if flash_s > 0.85 {
+                            out.vfx.push(VfxOp::FlashFloor(muzzle, dir, flash_s));
+                        }
                     } else if !per_weapon {
-                        out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
+                        out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, flash_s));
                     }
                     if !per_weapon {
                         out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
@@ -6142,7 +6165,7 @@ impl UnitPassView<'_> {
         state: crate::strategic_icons::IconState,
     ) -> Option<IconAnchor> {
         let atlas = self.icon_atlas?;
-        Some(icon_anchor(atlas, self.icon_names, u, pos, rgb, state))
+        Some(icon_anchor(atlas, self.icon_names, &u.type_id, pos, rgb, state))
     }
 }
 
@@ -6721,6 +6744,7 @@ impl LivingBattlefield {
         drop(pre_span);
         let _sec = crate::profiler::scope("render.begin.units");
         let ctx = UnitPassCtx {
+            vm: self.view_metrics.get(),
             world,
             interp,
             scmap,
@@ -7860,6 +7884,12 @@ impl LivingBattlefield {
                             f.vfx.spawn_explosion(hit_pos, r);
                         }
                     }
+                    // A ground shell leaves a short-lived smoke and spark mark, never just
+                    // a one-frame flash; sized to stay readable at play zoom.
+                    if !pp.air_burst && !pp.nuke && r < 18.0 && !shielded {
+                        let min_m = vm.px_to_world(hit_pos, IMPACT_MARK_MIN_PX);
+                        f.vfx.spawn_impact_mark(hit_pos, (r * 0.5).max(0.5).max(min_m).min(6.0));
+                    }
                 }
             }
         }
@@ -8650,6 +8680,13 @@ impl LivingBattlefield {
         }
     }
 
+    /// The strategic icon of a remembered structure (fog memory): the resting texture of its
+    /// type, `None` when no atlas is loaded.
+    pub(crate) fn memory_icon(&self, type_id: &str, pos: [f32; 3], rgb: [f32; 3]) -> Option<IconAnchor> {
+        let atlas = self.icon_atlas.as_ref()?;
+        Some(icon_anchor(atlas, &self.icon_names, type_id, pos, rgb, crate::strategic_icons::IconState::Rest))
+    }
+
     /// Queues a strategic icon for `u` (far zoom). Returns `false` when no atlas is loaded.
     #[allow(dead_code)] // the unit pass uses `UnitPassView::strategic_icon`
     pub fn push_strategic_icon(&self, u: &crate::skirmish::Unit, pos: [f32; 3], rgb: [f32; 3], selected: bool) -> bool {
@@ -8657,7 +8694,7 @@ impl LivingBattlefield {
             return false;
         };
         let state = crate::strategic_icons::IconState::of(selected, false);
-        let icon = icon_anchor(atlas, &self.icon_names, u, pos, rgb, state);
+        let icon = icon_anchor(atlas, &self.icon_names, &u.type_id, pos, rgb, state);
         self.frame.borrow_mut().icons.push(icon);
         true
     }
@@ -9222,14 +9259,14 @@ fn skin_unit(
 fn icon_anchor(
     atlas: &crate::scene::StrategicIconAtlas,
     icon_names: &BTreeMap<String, String>,
-    u: &crate::skirmish::Unit,
+    type_id: &str,
     pos: [f32; 3],
     rgb: [f32; 3],
     state: crate::strategic_icons::IconState,
 ) -> IconAnchor {
     // Phase 141: FA's texture for the state at its native size, always in the army colour
     // (the overlay tint keeps the selection rim white and the outline black).
-    let name = icon_names.get(&u.type_id).map(String::as_str).unwrap_or("icon_land1_directfire");
+    let name = icon_names.get(type_id).map(String::as_str).unwrap_or("icon_land1_directfire");
     let r = atlas.rect(name, state);
     (pos, r.uv, [rgb[0], rgb[1], rgb[2], 1.0], r.size)
 }

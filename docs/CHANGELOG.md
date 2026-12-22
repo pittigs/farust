@@ -8,7 +8,18 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v52 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v53 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Veterancy from area weapons** (playtest: "only T1 units get upgrades from kills"; rules
+  bump; replays of rules 52 play in the archived build `e1b8a79e`). The blast of a landing
+  shell now credits the unit that fired it. Before, only direct fire and hitscan credited
+  the shooter, so kills by artillery, missiles, nukes, bombs, torpedoes and overcharge never
+  raised `vet_kills`, which left most T2, T3 and experimental units at level 0. A shooter
+  that died before its shell landed still earns nothing. The kill thresholds are still the
+  blueprint `Veteran` levels (higher tiers need more kills, as in FA). Details in
+  `docs/PLAN.md`.
+
+### rules v52 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Smooth movement and real anti-air shots** (SEB-134, SEB-55, SEB-132; rules bump; replays
   of rules 51 play in the archived build `da236617`). Ground units follow string-pulled

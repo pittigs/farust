@@ -113,6 +113,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "da236617677e7da777798cfe20f52f2ad5ee1e89",
         "main with the sim-leftovers batch, before smooth movement (rules 51)",
     ),
+    lb(
+        52,
+        "e1b8a79e67f8d774439a66bf3b607f8db7771c39",
+        "main with smooth movement, before area-weapon veterancy (rules 52)",
+    ),
 ];
 
 /// How a replay of `rules` is played.

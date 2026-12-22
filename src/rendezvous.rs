@@ -1503,7 +1503,27 @@ impl RendezvousServer {
             // ranges (os error 10013) that can span many consecutive ports, and the failed
             // listeners are held until the loop ends so each try gets a new port.
             let mut rejected = Vec::new();
-            for _ in 0..64 {
+            let mut rejected_udp = Vec::new();
+            let ephemeral = addr.ends_with(":0");
+            for attempt in 0..64 {
+                // Every other try starts from the UDP side: a port the system hands out for UDP
+                // is outside the UDP exclusions, which a run of TCP ports can sit in for longer
+                // than this loop.
+                if ephemeral && attempt % 2 == 1 {
+                    let u = UdpSocket::bind(addr).map_err(|e| format!("cannot bind rendezvous UDP on {addr}: {e}"))?;
+                    let la = u.local_addr().map_err(|e| format!("local_addr: {e}"))?;
+                    match TcpListener::bind(la) {
+                        Ok(l) => {
+                            bound = Some((l, u, la));
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = format!("cannot bind rendezvous server on {la}: {e}");
+                            rejected_udp.push(u);
+                        }
+                    }
+                    continue;
+                }
                 let l = TcpListener::bind(addr).map_err(|e| format!("cannot bind rendezvous server on {addr}: {e}"))?;
                 let la = l.local_addr().map_err(|e| format!("local_addr: {e}"))?;
                 match UdpSocket::bind(la) {
@@ -1514,7 +1534,7 @@ impl RendezvousServer {
                     Err(e) => {
                         last_err = format!("cannot bind rendezvous UDP on {la}: {e}");
                         // Only retry if caller asked for an ephemeral port.
-                        if !addr.ends_with(":0") {
+                        if !ephemeral {
                             break;
                         }
                         rejected.push(l);
@@ -2613,9 +2633,30 @@ pub enum RendezvousStream {
     Tcp(TcpStream),
 }
 
-/// Resolves an invite code on `rendezvous_addr`, attempts simultaneous UDP NAT hole punching
-/// first (unless `force_relay` or `FARUST_FORCE_RELAY=1`), and falls back seamlessly to
-/// direct TCP and finally a server-spliced TCP relay tunnel.
+/// SEB-138 (D6): which path game traffic takes when a rendezvous server is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathPref {
+    /// Every game connection is relayed through the rendezvous server; the client never opens a
+    /// connection to the host's own address. The default.
+    Relay,
+    /// LAN / owner's choice: try UDP hole punching and the host's direct addresses first, the
+    /// relay stays the fallback.
+    Direct,
+}
+
+/// The path in effect when the caller does not force one: [`PathPref::Relay`] unless
+/// `FARUST_DIRECT=1` is set.
+pub fn default_path_pref() -> PathPref {
+    if std::env::var("FARUST_DIRECT").is_ok_and(|v| v.trim() == "1") { PathPref::Direct } else { PathPref::Relay }
+}
+
+fn pref_for(force_relay: bool) -> PathPref {
+    if force_relay { PathPref::Relay } else { default_path_pref() }
+}
+
+/// Resolves an invite code on `rendezvous_addr`. With [`PathPref::Direct`] it attempts
+/// simultaneous UDP NAT hole punching first, then direct TCP, and finally a server-spliced TCP
+/// relay tunnel; the default (see [`default_path_pref`]) goes straight to the relay.
 pub fn connect_via_code_udp(
     rendezvous_addr: &str,
     code_raw: &str,
@@ -2624,6 +2665,25 @@ pub fn connect_via_code_udp(
     punch_timeout: Duration,
     direct_tcp_timeout: Duration,
 ) -> Result<(RendezvousStream, ConnectVia), String> {
+    connect_via_code_udp_pref(
+        rendezvous_addr,
+        code_raw,
+        pref_for(force_relay),
+        netem,
+        punch_timeout,
+        direct_tcp_timeout,
+    )
+}
+
+pub fn connect_via_code_udp_pref(
+    rendezvous_addr: &str,
+    code_raw: &str,
+    pref: PathPref,
+    netem: NetemConfig,
+    punch_timeout: Duration,
+    direct_tcp_timeout: Duration,
+) -> Result<(RendezvousStream, ConnectVia), String> {
+    let force_relay = pref == PathPref::Relay;
     let code = normalize_code(code_raw)
         .ok_or_else(|| format!("invalid invite code '{}' (expected 8 characters like XXXX-XXXX)", code_raw.trim()))?;
     let env_relay = crate::settings::force_relay();
@@ -2639,7 +2699,7 @@ pub fn connect_via_code_udp(
             }
         }
     }
-    let (stream, via) = connect_via_code(rendezvous_addr, &code, force_relay, direct_tcp_timeout)?;
+    let (stream, via) = connect_via_code_pref(rendezvous_addr, &code, pref, direct_tcp_timeout)?;
     Ok((RendezvousStream::Tcp(stream), via))
 }
 
@@ -2684,14 +2744,25 @@ fn try_udp_hole_punch(
     Ok((ch, punched_host))
 }
 
-/// Resolves an invite code on `rendezvous_addr`, tries direct host addresses first (unless
-/// `force_relay` or `FARUST_FORCE_RELAY=1`), and falls back seamlessly to a relayed TCP tunnel.
+/// Resolves an invite code on `rendezvous_addr` and connects through the relay tunnel (SEB-138,
+/// D6). Direct host addresses are tried first only with `FARUST_DIRECT=1`
+/// ([`default_path_pref`]); `force_relay` / `FARUST_FORCE_RELAY=1` always relay.
 pub fn connect_via_code(
     rendezvous_addr: &str,
     code_raw: &str,
     force_relay: bool,
     direct_timeout: Duration,
 ) -> Result<(TcpStream, ConnectVia), String> {
+    connect_via_code_pref(rendezvous_addr, code_raw, pref_for(force_relay), direct_timeout)
+}
+
+pub fn connect_via_code_pref(
+    rendezvous_addr: &str,
+    code_raw: &str,
+    pref: PathPref,
+    direct_timeout: Duration,
+) -> Result<(TcpStream, ConnectVia), String> {
+    let force_relay = pref == PathPref::Relay;
     let code = normalize_code(code_raw)
         .ok_or_else(|| format!("invalid invite code '{}' (expected 8 characters like XXXX-XXXX)", code_raw.trim()))?;
     let (mut q, rv_sa) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
@@ -3091,6 +3162,66 @@ mod tests {
         assert!(!looks_like_code("host:1234"));
     }
 
+    /// SEB-138 (D6): with a rendezvous in use the client relays through the server by default
+    /// and never opens a connection to the host's own listener; `PathPref::Direct` is the
+    /// explicit LAN / owner choice that still does.
+    #[test]
+    fn rendezvous_mode_relays_by_default_and_makes_no_direct_connection() {
+        assert_eq!(default_path_pref(), PathPref::Relay, "FARUST_DIRECT must be unset for this test");
+        let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let host_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        host_listener.set_nonblocking(true).unwrap();
+        let host_bound = host_listener.local_addr().unwrap();
+        let (tunnel_tx, tunnel_rx) = mpsc::channel();
+        let reg = HostRegistration::register(
+            &rv_addr,
+            host_bound,
+            "HostRelay",
+            "SCMP_001",
+            Duration::from_secs(2),
+            Box::new(move |s, a| {
+                let _ = tunnel_tx.send((s, a));
+            }),
+        )
+        .unwrap();
+        let code = reg.code.clone();
+
+        // The default path (force_relay = false) goes through the relay tunnel.
+        let (mut cs, via) = connect_via_code(&rv_addr, &code, false, Duration::from_millis(500)).unwrap();
+        assert!(via.is_relayed(), "default path must be the relay, got {via:?}");
+        let (mut hs, _) = tunnel_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        tcp_write_frame(&mut cs, b"game-frame").unwrap();
+        assert_eq!(tcp_read_frame(&mut hs).unwrap(), b"game-frame");
+
+        // The same for the UDP-capable entry point: no hole punch, no host address.
+        let (stream, via_udp) = connect_via_code_udp(
+            &rv_addr,
+            &code,
+            false,
+            NetemConfig::default(),
+            Duration::from_secs(1),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert!(via_udp.is_relayed(), "UDP entry point must relay by default, got {via_udp:?}");
+        assert!(matches!(stream, RendezvousStream::Tcp(_)));
+        let _second = tunnel_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Nothing ever reached the host's own address.
+        assert!(
+            matches!(host_listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "a client connected to the host directly in rendezvous mode"
+        );
+
+        // Direct mode is still there for LAN / explicit choice.
+        host_listener.set_nonblocking(false).unwrap();
+        let (_cd, via_d) = connect_via_code_pref(&rv_addr, &code, PathPref::Direct, Duration::from_secs(1)).unwrap();
+        assert!(!via_d.is_relayed());
+        let _ = host_listener.accept().unwrap();
+        drop(reg);
+    }
+
     #[test]
     fn rendezvous_direct_relay_and_expiry() {
         let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
@@ -3118,7 +3249,8 @@ mod tests {
 
         // 1. Direct path connects directly to host_listener.
         let (mut cs_direct, via) =
-            connect_via_code(&rv_addr, &code.to_ascii_lowercase(), false, Duration::from_secs(1)).unwrap();
+            connect_via_code_pref(&rv_addr, &code.to_ascii_lowercase(), PathPref::Direct, Duration::from_secs(1))
+                .unwrap();
         assert!(!via.is_relayed());
         let (mut hs_direct, _) = host_listener.accept().unwrap();
         tcp_write_frame(&mut cs_direct, b"ping-direct").unwrap();
@@ -3251,10 +3383,10 @@ mod tests {
             assert_eq!(ch.read_frame().unwrap(), b"hello-over-punched-udp");
             ch.write_frame(b"reply-over-punched-udp").unwrap();
         });
-        let (stream, via) = connect_via_code_udp(
+        let (stream, via) = connect_via_code_udp_pref(
             &rv_addr,
             &code,
-            false,
+            PathPref::Direct,
             NetemConfig::default(),
             Duration::from_secs(3),
             Duration::from_millis(400),
@@ -3302,10 +3434,10 @@ mod tests {
         )
         .unwrap();
         let tcp_code = reg_tcp.code.clone();
-        let (stream_fb, via_fb) = connect_via_code_udp(
+        let (stream_fb, via_fb) = connect_via_code_udp_pref(
             &rv_addr,
             &tcp_code,
-            false,
+            PathPref::Direct,
             NetemConfig::default(),
             Duration::from_secs(2),
             Duration::from_secs(1),
@@ -3648,7 +3780,8 @@ mod phase276_tests {
             other_msg => panic!("expected a version refusal, got {other_msg:?}"),
         }
         // Its own version resolves it (direct connect to the bound listener).
-        let (_stream, via) = connect_via_code(&rv, &new.code, false, Duration::from_millis(500)).unwrap();
+        let (_stream, via) =
+            connect_via_code_pref(&rv, &new.code, PathPref::Direct, Duration::from_millis(500)).unwrap();
         assert!(!via.is_relayed());
         old.close();
         new.close();

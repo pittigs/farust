@@ -1939,6 +1939,10 @@ pub struct CompiledEmitter {
     pub ramp: ColorRamp,
     /// Precomputed burst particle count per single trigger (clamped for particle budget).
     pub burst_count: usize,
+    /// What the sprite's border holds, set when the sprite layer is placed ([`sprites::place`]).
+    /// A textured emitter whose art sits on an opaque black border draws additively (see
+    /// `VfxSystem::spawn_emitter`), as FA's blend leaves no visible quad.
+    pub edge: SpriteEdge,
 }
 
 /// Ready-to-draw compiled FA `BeamBlueprint`.
@@ -2818,7 +2822,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
             ColorRamp::default()
         };
         let burst_count = emitter_burst_count(bp);
-        Some(CompiledEmitter { bp: (**bp).clone(), tex_layer, has_texture, ramp, burst_count })
+        Some(CompiledEmitter { bp: (**bp).clone(), tex_layer, has_texture, ramp, burst_count, edge: SpriteEdge::Other })
     };
     let compile_emitters = |paths: &[String], cap: usize| -> Vec<CompiledEmitter> {
         paths.iter().filter_map(|p| compile_emitter(p)).take(cap).collect()

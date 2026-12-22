@@ -501,6 +501,7 @@ impl Relay {
             for (army, stream) in &mut self.clients {
                 if to.contains(army) {
                     let _ = stream.write_frame(&encoded);
+                    stream.deliver_then_close();
                 }
             }
             for (_, stream) in &self.clients {
@@ -1497,9 +1498,15 @@ mod tests {
                         }
                         Start::Code => {
                             let rv = rv_addr.as_deref().unwrap();
-                            let (c, hs, _) =
-                                LockstepClient::connect_code_retry(rv, &target, false, Duration::from_secs(10))
-                                    .unwrap();
+                            // The original host listens on its own address only (it drops
+                            // relay tunnels), so the first connection is the direct one.
+                            let (c, hs, _) = LockstepClient::connect_code_retry_pref(
+                                rv,
+                                &target,
+                                crate::rendezvous::PathPref::Direct,
+                                Duration::from_secs(10),
+                            )
+                            .unwrap();
                             (c, hs)
                         }
                     };

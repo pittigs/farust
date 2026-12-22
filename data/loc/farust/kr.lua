@@ -1871,6 +1871,7 @@ ui.mp.hosting_code="{a}에서 호스팅 - 초대 코드: {c} (로비 목록에 �
 ui.mp.hosting_direct="{a}에서 호스팅 (직접 IP, 랑데부 서버 오프라인)"
 ui.mp.hosting_on="{a}에서 호스팅"
 ui.mp.code_label="코드: {c}"
+ui.mp.invite_code_title="초대 코드"
 ui.mp.relayed="릴레이 ({a})"
 ui.mp.direct="직접 ({a})"
 ui.mp.connecting_to="{a}에 연결 중"
