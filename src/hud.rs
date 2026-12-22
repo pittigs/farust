@@ -4099,8 +4099,11 @@ pub(crate) fn build_minimap_units(
         let (ux, uy) = at(u.pos.x, u.pos.y);
         // Phase 141: whole-pixel dots with a dark 1 px rim, so army colours read on any
         // terrain; commanders and structures larger than units (FA's minimap order).
+        // Playtest: mass extractors are bigger with a bright rim, so they stand out from the
+        // other structures on the minimap.
+        let extractor = u.role == Role::Extractor;
         let dot = (dot_scale
-            * if u.role == Role::Commander {
+            * if u.role == Role::Commander || extractor {
                 6.0
             } else if u.role.is_structure() {
                 4.0
@@ -4112,6 +4115,9 @@ pub(crate) fn build_minimap_units(
         let (x0, y0) = ((ux - dot * 0.5).round(), (uy - dot * 0.5).round());
         push_rect(fg_v, fg_i, x0 - 1.0, y0 - 1.0, dot + 2.0, dot + 2.0, ct::with_alpha(ct::BLACK, 0.8), w, h);
         push_rect(fg_v, fg_i, x0, y0, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
+        if extractor {
+            push_rect_outline(fg_v, fg_i, x0 - 2.0, y0 - 2.0, dot + 4.0, dot + 4.0, 1.0, [0.35, 1.0, 0.75, 0.95], w, h);
+        }
         if session.caster.follow == Some(u.id) {
             let r = 5.0 * dot_scale;
             push_rect_outline(fg_v, fg_i, ux - r, uy - r, 2.0 * r, 2.0 * r, 1.2, ct::with_alpha(ct::TEXT, 0.95), w, h);

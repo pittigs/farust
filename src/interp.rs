@@ -198,6 +198,9 @@ struct UnitSnap {
     gate_charge: u32,
     max_step_m: f32,
     has_heading: bool,
+    /// SEB-135: the drawn heading currently differs from the sim heading because the unit is
+    /// (or just was) turned toward its work.
+    work_facing: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -332,7 +335,50 @@ fn snapshot_unit(u: &Unit, prev: Option<&UnitSnap>) -> UnitSnap {
         gate_charge: u.lay.field.gate_charge,
         max_step_m: (u.speed as f32 / scale).max(0.0),
         has_heading,
+        work_facing: false,
     }
+}
+
+/// SEB-135: the point a stationary builder is working on (render-only: the sim does not turn
+/// builders, and its hash must not change).
+fn work_focus(u: &Unit, world: &Skirmish) -> Option<[f32; 2]> {
+    use crate::skirmish::UnitOrder as O;
+    if u.moving || u.cur_speed != 0 || u.is_immobile_structure() || u.domain == NavDomain::Air {
+        return None;
+    }
+    let scale = SCALE as f32;
+    match u.orders.front()? {
+        O::Build { x, y, .. } | O::Reclaim { x, y } => Some([*x as f32 / scale, *y as f32 / scale]),
+        O::Repair(t) | O::Assist(t) | O::Capture(t) => {
+            world.unit(*t).map(|t| [t.pos.x as f32 / scale, t.pos.y as f32 / scale])
+        }
+        _ => None,
+    }
+}
+
+/// SEB-135: eases the drawn heading of a working builder toward its work at the unit's turn
+/// rate, and back to the sim heading afterwards. The sim heading is untouched.
+fn apply_work_facing(cur: &mut UnitSnap, prev: Option<&UnitSnap>, u: &Unit, world: &Skirmish) {
+    let focus = work_focus(u, world);
+    let was = prev.is_some_and(|p| p.work_facing);
+    let Some(p) = prev else { return };
+    if focus.is_none() && !was {
+        return;
+    }
+    let sim = cur.heading;
+    let want = match focus {
+        Some(f) => {
+            let (dx, dz) = (f[0] - cur.xz[0], f[1] - cur.xz[1]);
+            if dx * dx + dz * dz < 1e-4 { sim } else { wrap_angle_pi(dx.atan2(dz)) }
+        }
+        None => sim,
+    };
+    let start = if p.has_heading { p.heading } else { sim };
+    let turn = if u.motion.turn_rate_mrad > 0 { u.motion.turn_rate_mrad as f32 / 1000.0 } else { 0.1 };
+    let d = shortest_angle_delta(start, want);
+    cur.heading = wrap_angle_pi(start + d.clamp(-turn, turn));
+    cur.has_heading = true;
+    cur.work_facing = focus.is_some() || shortest_angle_delta(cur.heading, sim).abs() > 1e-3;
 }
 
 fn fallback_unit_vel(u: &Unit) -> [f32; 2] {
@@ -627,7 +673,8 @@ impl RenderInterp {
                 pi += 1;
             }
             let prev = (pi < prev_len && self.prev_units[pi].id == u.id).then(|| &self.prev_units[pi]);
-            let cur = snapshot_unit(u, prev);
+            let mut cur = snapshot_unit(u, prev);
+            apply_work_facing(&mut cur, prev, u, world);
             let motion = build_unit_motion(prev, &cur, u);
             self.unit_ids.push(u.id);
             self.unit_motions.push(motion);
@@ -859,6 +906,42 @@ mod tests {
         assert_eq!(clock_jump.alpha(), 0.0);
     }
 
+    /// SEB-135: a stationary builder is drawn facing its build site, without the sim heading
+    /// (and so the state hash) changing for it.
+    #[test]
+    fn builder_is_drawn_facing_its_work_and_eases_back() {
+        let mut w = mini_world(1);
+        let acu = w.commander_of(0).unwrap().id;
+        let (px, py) = (w.unit(acu).unwrap().pos.x, w.unit(acu).unwrap().pos.y);
+        // A site to the side (+x, small +y) so facing it needs a visible turn.
+        let (sx, sy) = (px + 6 * SCALE, py + SCALE);
+        w.issue(0, Command::Build { builder: acu, unit_type: "RF".into(), x: sx, y: sy, queue: false });
+        let mut interp = RenderInterp::default();
+        interp.sync_world(&w);
+        let mut faced = false;
+        for _ in 0..400 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            let u = w.unit(acu).unwrap();
+            if u.moving
+                || u.cur_speed != 0
+                || !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Build { .. }))
+            {
+                continue;
+            }
+            interp.set_alpha(1.0);
+            let h = interp.unit_visual(u).heading;
+            let (dx, dz) = (sx as f32 - u.pos.x as f32, sy as f32 - u.pos.y as f32);
+            let want = dx.atan2(dz);
+            if shortest_angle_delta(h, want).abs() < 0.05 {
+                faced = true;
+                break;
+            }
+        }
+        assert!(faced, "the building ACU never turned to face its site");
+    }
+
     #[test]
     fn first_frame_and_consecutive_tick_interpolation_work_cleanly() {
         let mut w = mini_world(1);
@@ -911,6 +994,7 @@ mod tests {
             gate_charge: 0,
             max_step_m: 0.4,
             has_heading: true,
+            work_facing: false,
         };
         let mut c = p;
         c.xz = [120.0, 50.0];

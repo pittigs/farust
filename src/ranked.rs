@@ -317,13 +317,25 @@ fn play_match_window(
     Ok((report_from_world(&world, &hs), hs))
 }
 
-/// This install's matchmaking key (binds the ranked names it uses): `FARUST_MM_KEY`, else a
-/// random key kept in `<data>/matchmaking/player.key`.
+/// This install's matchmaking key handle (binds the ranked names it uses): `FARUST_MM_KEY`, else
+/// the random key kept in `<data>/matchmaking/player.key`.
+///
+/// Launcher plan phase 4b: the install's real secret is a 128-bit key that is never sent to a
+/// rendezvous (see `docs/AUTH-HANDSHAKE.md`). The `u64` returned here is its *handle* in the rest
+/// of the client: the 64-bit key a server that predates the handshake knows this install by (the
+/// install's old key after an upgrade, else a one-way derivative of the new key). The sign-in code
+/// finds the 128-bit key from the handle ([`crate::rendezvous::register_install_key`]).
 pub fn client_key() -> Result<u64, String> {
     if let Ok(v) = std::env::var("FARUST_MM_KEY")
         && !v.is_empty()
     {
         let v = v.trim();
+        if let Some(full) = v.strip_prefix("0x").and_then(parse_hex16) {
+            let legacy = crate::rendezvous::legacy_from_full(&full);
+            crate::rendezvous::register_install_key(legacy, full);
+            return Ok(legacy);
+        }
+        // A 64-bit developer key: its 128-bit key is derived from it (no more entropy).
         let parsed = match v.strip_prefix("0x") {
             Some(hex) => u64::from_str_radix(hex, 16).ok(),
             None => v.parse::<u64>().ok(),
@@ -338,19 +350,95 @@ pub fn key_file_path() -> std::path::PathBuf {
     crate::savegame::data_dir("matchmaking").join("player.key")
 }
 
-fn load_or_create_key_at(path: &std::path::Path) -> Result<u64, String> {
-    if let Ok(text) = std::fs::read_to_string(path)
-        && let Ok(k) = u64::from_str_radix(text.trim(), 16)
-    {
-        return Ok(k);
-    }
-    let key = crate::rendezvous::generate_token();
-    write_key_file(path, key)?;
-    Ok(key)
+/// The 64-bit key this install had before the 128-bit one (kept for servers that predate the
+/// handshake and for names still bound to it): `player.key.legacy` next to the key file.
+fn legacy_key_path(key_path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = key_path.file_name().map(std::ffi::OsString::from).unwrap_or_default();
+    name.push(".legacy");
+    key_path.with_file_name(name)
 }
 
-/// Writes the key file, readable by this user only where the OS has such a thing.
-fn write_key_file(path: &std::path::Path, key: u64) -> Result<(), String> {
+/// An install's keys: the 128-bit key and its 64-bit handle.
+struct InstallKey {
+    full: [u8; 16],
+    legacy: u64,
+}
+
+fn hex16(b: &[u8; 16]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Exactly 32 hex digits.
+fn parse_hex16(s: &str) -> Option<[u8; 16]> {
+    if s.len() != 32 || !s.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn read_legacy_key(key_path: &std::path::Path) -> Option<u64> {
+    let text = std::fs::read_to_string(legacy_key_path(key_path)).ok()?;
+    u64::from_str_radix(text.trim(), 16).ok()
+}
+
+/// What `player.key` holds, without changing anything: a 128-bit key (32 digits), a pre-4b
+/// 64-bit key (up to 16 digits), or nothing usable.
+enum KeyFile {
+    Full([u8; 16]),
+    Old(u64),
+    None,
+}
+
+fn peek_key_file(path: &std::path::Path) -> KeyFile {
+    let Ok(text) = std::fs::read_to_string(path) else { return KeyFile::None };
+    let t = text.trim();
+    if let Some(full) = parse_hex16(t) {
+        return KeyFile::Full(full);
+    }
+    match u64::from_str_radix(t, 16) {
+        Ok(k) => KeyFile::Old(k),
+        Err(_) => KeyFile::None,
+    }
+}
+
+fn load_install_key_at(path: &std::path::Path) -> Result<InstallKey, String> {
+    let ik = match peek_key_file(path) {
+        KeyFile::Full(full) => {
+            let legacy = read_legacy_key(path).unwrap_or_else(|| crate::rendezvous::legacy_from_full(&full));
+            InstallKey { full, legacy }
+        }
+        KeyFile::Old(old) => {
+            // An install from before the handshake: keep its key as the legacy key (written
+            // first, so a crash in between loses nothing), then give it a fresh 128-bit key.
+            // The old key is *replaced by fresh randomness*, never extended; names bound to it
+            // move to the new key the first time they sign in to a server with the handshake.
+            write_secret_file(&legacy_key_path(path), &format!("{old:016x}\n"))?;
+            let full = crate::rendezvous::generate_install_key();
+            write_secret_file(path, &format!("{}\n", hex16(&full)))?;
+            InstallKey { full, legacy: old }
+        }
+        KeyFile::None => {
+            let full = crate::rendezvous::generate_install_key();
+            write_secret_file(path, &format!("{}\n", hex16(&full)))?;
+            let legacy = read_legacy_key(path).unwrap_or_else(|| crate::rendezvous::legacy_from_full(&full));
+            InstallKey { full, legacy }
+        }
+    };
+    crate::rendezvous::register_install_key(ik.legacy, ik.full);
+    Ok(ik)
+}
+
+/// The install's key handle (see [`client_key`]), creating or upgrading the key file.
+fn load_or_create_key_at(path: &std::path::Path) -> Result<u64, String> {
+    load_install_key_at(path).map(|k| k.legacy)
+}
+
+/// Writes a secret file, readable by this user only where the OS has such a thing.
+fn write_secret_file(path: &std::path::Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -363,29 +451,83 @@ fn write_key_file(path: &std::path::Path, key: u64) -> Result<(), String> {
         opts.mode(0o600);
     }
     let mut f = opts.open(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    f.write_all(format!("{key:016x}\n").as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-const RECOVERY_MAGIC: &str = "FARUST-KEY-RECOVERY 1";
+const RECOVERY_MAGIC_V1: &str = "FARUST-KEY-RECOVERY 1";
+const RECOVERY_MAGIC: &str = "FARUST-KEY-RECOVERY 2";
 
-/// The text of a recovery file for `key`. Whoever holds this file can play as every name this
+/// `FR2-xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx-cccc`: the 128-bit key in groups, then a 16-bit check
+/// so a typo is caught on import.
+fn recovery_code(full: &[u8; 16]) -> String {
+    let h = hex16(full);
+    format!("FR2-{}-{}-{}-{}-{}", &h[0..8], &h[8..16], &h[16..24], &h[24..32], recovery_check(full))
+}
+
+fn recovery_check(full: &[u8; 16]) -> String {
+    let mut m = b"farust-recovery-check-v1\0".to_vec();
+    m.extend_from_slice(full);
+    let d = crate::sha256::digest(&m);
+    format!("{:02x}{:02x}", d[0], d[1])
+}
+
+fn parse_recovery_code(code: &str) -> Result<[u8; 16], String> {
+    let parts: Vec<&str> = code.trim().split('-').collect();
+    let typo = || "the recovery key has a typo (it does not match its check digits); copy it again".to_string();
+    let [tag, a, b, c, d, check] = parts.as_slice() else {
+        return Err("the recovery key must look like FR2-xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx-cccc".into());
+    };
+    if !tag.eq_ignore_ascii_case("FR2") {
+        return Err("the recovery key must start with FR2-".into());
+    }
+    let joined = format!("{a}{b}{c}{d}").to_ascii_lowercase();
+    let full = parse_hex16(&joined).ok_or_else(typo)?;
+    if !check.eq_ignore_ascii_case(&recovery_check(&full)) {
+        return Err(typo());
+    }
+    Ok(full)
+}
+
+/// The text of a recovery file for `ik`. Whoever holds this file can play as every name this
 /// install has bound, so it is a secret: keep it offline.
-fn recovery_text(key: u64) -> String {
+fn recovery_text(ik: &InstallKey) -> String {
     format!(
         "{RECOVERY_MAGIC}\n# Frontier Rift install key. It proves you own the player names this install registered.\n\
-         # Keep this file private and offline. Restore with: farust key import FILE\nkey={key:016x}\n"
+         # Keep this file private and offline. Restore with: farust key import FILE\n\
+         key={}\nlegacy={:016x}\n",
+        recovery_code(&ik.full),
+        ik.legacy
     )
 }
 
-fn parse_recovery(text: &str) -> Result<u64, String> {
+/// What a recovery file holds: the 128-bit key (v2 files) and/or the old 64-bit key.
+struct Recovery {
+    full: Option<[u8; 16]>,
+    legacy: Option<u64>,
+}
+
+fn parse_recovery(text: &str) -> Result<Recovery, String> {
     let mut lines = text.lines();
-    if lines.next().map(str::trim) != Some(RECOVERY_MAGIC) {
-        return Err(format!("not a recovery key file (it must start with '{RECOVERY_MAGIC}')"));
+    let magic = lines.next().map(str::trim);
+    let v2 = match magic {
+        Some(RECOVERY_MAGIC) => true,
+        Some(RECOVERY_MAGIC_V1) => false,
+        _ => return Err(format!("not a recovery key file (it must start with '{RECOVERY_MAGIC}')")),
+    };
+    let field = |name: &str| lines.clone().find_map(|l| l.trim().strip_prefix(name).map(str::trim));
+    let legacy16 = |h: &str| u64::from_str_radix(h, 16).ok().filter(|_| h.len() == 16);
+    if v2 {
+        let key = field("key=").ok_or("the recovery key file has no 'key=' line")?;
+        let full = parse_recovery_code(key)?;
+        let legacy = field("legacy=").and_then(legacy16);
+        Ok(Recovery { full: Some(full), legacy })
+    } else {
+        // The old form: one 16-digit key, which becomes this install's legacy key.
+        let legacy = field("key=")
+            .and_then(legacy16)
+            .ok_or_else(|| "the recovery key file has no 'key=' line with a 16-digit hex key".to_string())?;
+        Ok(Recovery { full: None, legacy: Some(legacy) })
     }
-    lines
-        .filter_map(|l| l.trim().strip_prefix("key="))
-        .find_map(|h| u64::from_str_radix(h.trim(), 16).ok().filter(|_| h.trim().len() == 16))
-        .ok_or_else(|| "the recovery key file has no 'key=' line with a 16-digit hex key".to_string())
 }
 
 /// Saves this install's key to `dest` (never overwrites a file).
@@ -394,7 +536,7 @@ pub fn export_recovery_key(dest: &std::path::Path) -> Result<(), String> {
 }
 
 fn export_recovery_key_from(key_path: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
-    let key = load_or_create_key_at(key_path)?;
+    let ik = load_install_key_at(key_path)?;
     if dest.exists() {
         return Err(format!("{} already exists; choose a new file name", dest.display()));
     }
@@ -407,7 +549,7 @@ fn export_recovery_key_from(key_path: &std::path::Path, dest: &std::path::Path) 
     }
     use std::io::Write;
     opts.open(dest)
-        .and_then(|mut f| f.write_all(recovery_text(key).as_bytes()))
+        .and_then(|mut f| f.write_all(recovery_text(&ik).as_bytes()))
         .map_err(|e| format!("cannot write {}: {e}", dest.display()))
 }
 
@@ -419,17 +561,44 @@ pub fn import_recovery_key(src: &std::path::Path, force: bool) -> Result<(), Str
 
 fn import_recovery_key_to(src: &std::path::Path, key_path: &std::path::Path, force: bool) -> Result<(), String> {
     let text = std::fs::read_to_string(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
-    let key = parse_recovery(&text)?;
-    if let Ok(old) = std::fs::read_to_string(key_path)
-        && let Ok(old) = u64::from_str_radix(old.trim(), 16)
-        && old != key
-        && !force
-    {
+    let rec = parse_recovery(&text)?;
+    // Is this install already the one the file came from?
+    let existing = peek_key_file(key_path);
+    let same = match (&existing, &rec.full) {
+        (KeyFile::None, _) => true,
+        (KeyFile::Full(have), Some(want)) => have == want,
+        (KeyFile::Full(_), None) => read_legacy_key(key_path) == rec.legacy,
+        (KeyFile::Old(have), _) => Some(*have) == rec.legacy,
+    };
+    if !same && !force {
         return Err("this install already has a different key; importing replaces it and the names it \
                     registered. Run again with --force to replace it (export the current key first)"
-            .to_string());
+            .into());
     }
-    write_key_file(key_path, key)
+    match rec.full {
+        Some(full) => {
+            // Legacy key first (a crash in between must not lose it), then the 128-bit key.
+            match rec.legacy.filter(|l| *l != crate::rendezvous::legacy_from_full(&full)) {
+                Some(l) => write_secret_file(&legacy_key_path(key_path), &format!("{l:016x}\n"))?,
+                None => {
+                    let _ = std::fs::remove_file(legacy_key_path(key_path));
+                }
+            }
+            write_secret_file(key_path, &format!("{}\n", hex16(&full)))
+        }
+        None => {
+            // An old-form file restores the old key; the install gets (or keeps) a 128-bit key
+            // and moves the names over the first time they sign in.
+            let old = rec.legacy.ok_or("the recovery key file has no key")?;
+            write_secret_file(&legacy_key_path(key_path), &format!("{old:016x}\n"))?;
+            let keep = match existing {
+                KeyFile::Full(f) if same => Some(f),
+                _ => None,
+            };
+            let full = keep.unwrap_or_else(crate::rendezvous::generate_install_key);
+            write_secret_file(key_path, &format!("{}\n", hex16(&full)))
+        }
+    }
 }
 
 /// `farust key path | export FILE | import FILE [--force]`.
@@ -742,14 +911,18 @@ pub(crate) mod tests {
         let a = d.join("a/player.key");
         let key = load_or_create_key_at(&a).unwrap();
         assert_eq!(load_or_create_key_at(&a).unwrap(), key, "the key is kept");
+        let full_a = load_install_key_at(&a).unwrap().full;
+        assert_eq!(std::fs::read_to_string(&a).unwrap().trim().len(), 32, "a new install has a 128-bit key");
         let rec = d.join("recovery.txt");
         export_recovery_key_from(&a, &rec).unwrap();
         assert!(export_recovery_key_from(&a, &rec).unwrap_err().contains("already exists"));
-        assert_eq!(parse_recovery(&std::fs::read_to_string(&rec).unwrap()).unwrap(), key);
+        let parsed = parse_recovery(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        assert_eq!(parsed.full, Some(full_a));
         // A new machine: import restores the same key; a different existing key needs --force.
         let b = d.join("b/player.key");
         import_recovery_key_to(&rec, &b, false).unwrap();
         assert_eq!(load_or_create_key_at(&b).unwrap(), key);
+        assert_eq!(load_install_key_at(&b).unwrap().full, full_a);
         let c = d.join("c/player.key");
         let other = load_or_create_key_at(&c).unwrap();
         assert_ne!(other, key);
@@ -765,6 +938,52 @@ pub(crate) mod tests {
                 assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600, "{}", f.display());
             }
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The recovery text round-trips with its check digits, and a typo is caught.
+    #[test]
+    fn recovery_code_has_check_digits_and_rejects_typos() {
+        let full = crate::rendezvous::generate_install_key();
+        let code = recovery_code(&full);
+        assert!(code.starts_with("FR2-") && code.len() == 4 + 4 * 8 + 3 + 1 + 4, "{code}");
+        assert_eq!(parse_recovery_code(&code).unwrap(), full);
+        assert_eq!(parse_recovery_code(&code.to_ascii_uppercase()).unwrap(), full, "case does not matter");
+        // Change one digit of the key part (not the check): rejected.
+        let mut bad = code.clone().into_bytes();
+        bad[5] = if bad[5] == b'0' { b'1' } else { b'0' };
+        let bad = String::from_utf8(bad).unwrap();
+        assert!(parse_recovery_code(&bad).unwrap_err().contains("typo"), "{bad}");
+        assert!(parse_recovery_code("FR2-1234").is_err());
+    }
+
+    /// Phase 4b exit test: a key file from before the change (16 hex digits) still works, its key
+    /// is kept as the legacy key, and the file is upgraded to a fresh 128-bit key.
+    #[test]
+    fn a_key_file_from_before_the_handshake_is_upgraded_and_keeps_its_old_key() {
+        let d = tmp_dir("upgrade");
+        let p = d.join("player.key");
+        std::fs::write(&p, "00000000deadbeef\n").unwrap();
+        let handle = load_or_create_key_at(&p).unwrap();
+        assert_eq!(handle, 0xdead_beef, "the old key stays this install's handle (what old servers know)");
+        let after = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(after.trim().len(), 32, "player.key now holds a 128-bit key: {after}");
+        assert_ne!(&after.trim()[..16], "00000000deadbeef", "the old key is replaced, not extended");
+        assert_eq!(std::fs::read_to_string(legacy_key_path(&p)).unwrap().trim(), "00000000deadbeef");
+        // Loading again changes nothing.
+        assert_eq!(load_or_create_key_at(&p).unwrap(), 0xdead_beef);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), after);
+        // The recovery file carries both; an old-form (v1) file restores the old key and upgrades.
+        let rec = d.join("rec.txt");
+        export_recovery_key_from(&p, &rec).unwrap();
+        let parsed = parse_recovery(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        assert_eq!(parsed.legacy, Some(0xdead_beef));
+        let v1 = d.join("v1.txt");
+        std::fs::write(&v1, "FARUST-KEY-RECOVERY 1\nkey=00000000deadbeef\n").unwrap();
+        let q = d.join("fresh/player.key");
+        import_recovery_key_to(&v1, &q, false).unwrap();
+        assert_eq!(load_or_create_key_at(&q).unwrap(), 0xdead_beef);
+        assert_eq!(std::fs::read_to_string(&q).unwrap().trim().len(), 32);
         let _ = std::fs::remove_dir_all(&d);
     }
 

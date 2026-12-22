@@ -62,6 +62,18 @@ pub fn server_options(args: &[String]) -> Result<(ServerOptions, Vec<String>), S
         Some(n) => return Err(format!("--lobbies-per-ip-per-min {n} out of range 1..=10000")),
         None => None,
     };
+    // Launcher plan phase 4b: which key flows the server serves (default: both).
+    let auth = match flag_str(args, "--auth") {
+        Some(v) => rendezvous::AuthMode::parse(v)?,
+        None => rendezvous::AuthMode::default(),
+    };
+    notes.push(match auth {
+        rendezvous::AuthMode::Both => {
+            "sign-in: secure and legacy (--auth both); old clients still send their key unprotected".to_string()
+        }
+        rendezvous::AuthMode::Require => "sign-in: secure only (--auth require); old clients are refused".to_string(),
+        rendezvous::AuthMode::Legacy => "sign-in: legacy only (--auth legacy); keys are sent unprotected".to_string(),
+    });
     // Phase 274: resource limits (flag beats the `FR_*` variable).
     let mut limits = rendezvous::ServerLimits::default();
     let num = |flag: &str, env: &str, dst: &mut usize| -> Result<(), String> {
@@ -116,6 +128,7 @@ pub fn server_options(args: &[String]) -> Result<(ServerOptions, Vec<String>), S
         slot_key: slot.map(|(k, _)| k),
         lobbies_per_ip_per_min: lobbies,
         limits,
+        auth,
     };
     Ok((opts, notes))
 }
@@ -252,6 +265,7 @@ const RENDEZVOUS_FLAGS: &[&str] = &[
     "--admin-token-file",
     "--relay-key-file",
     "--slot-key-file",
+    "--auth",
     "--lobbies-per-ip-per-min",
     "--max-connections",
     "--max-connections-per-ip",

@@ -2467,6 +2467,21 @@ pub(crate) fn build_skirmish_render_frame_ex(
             );
         }
 
+        // Playtest: mass extractors carry a steady ground ring (own, allied and visible enemy)
+        // so they can be found in the world without selecting them.
+        if u.role == Role::Extractor && on_screen && u.carried_by.is_none() && !hide_overlays && !is_sel {
+            let ov = bar_ctx.overlay_sizes([wx, wy, wz], radius_m, zoom_boost);
+            append_ring(
+                &mut out.verts,
+                &mut out.indices,
+                [wx, wy + 0.18, wz],
+                ov.ring_radius,
+                ov.ring_width,
+                [0.35, 1.0, 0.75, 0.55],
+                sel_ring_segs,
+            );
+        }
+
         // Phase 149 / 172: FA health and shield bars — thin, army-coloured
         // frame, green -> yellow -> red fill (zero specular so sunlight never
         // washes bars to flat white), shield bar stacked directly above health,
@@ -2638,6 +2653,10 @@ pub(crate) fn build_skirmish_render_frame_ex(
         &mut batches,
         &|id| meshes.mesh_for(id, Role::Mobile).albedo.is_some(),
     );
+    // SEB-24: the translucent mesh ghosts of the cursor placement and of queued builds.
+    crate::build_ghosts::push_meshes(session, scmap, &meshes.living, &mut batches, zoom_boost, &|id| {
+        meshes.mesh_for(id, Role::Mobile).albedo.is_some()
+    });
     drop(interp);
 
     // 5. Phase 60: rectangular build placement ghost (grid-snapped per-cell green/red box,
@@ -2776,6 +2795,9 @@ fn append_box_world(
     indices.extend(idx.into_iter().map(|i| base + i));
 }
 
+/// Edge scrolling starts this many pixels inside each window edge (was 4 px, too thin to hit).
+const EDGE_SCROLL_MARGIN_PX: f32 = 12.0;
+
 pub(crate) fn append_ring(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
@@ -2913,30 +2935,34 @@ pub(crate) fn append_beam(
 /// Phase 160: while a structure is being placed, a 1 m build grid around the cursor and the
 /// footprint of every structure of the player's army nearby, so new placements line up on whole
 /// metres with the base that is already there. Render only; the grid is drawn from the same
-/// cell rule the placement uses (`SCALE` sim units per metre).
+/// cell rule the placement uses (`SCALE` sim units per metre). `anchor` is a grid
+/// crossing near the cursor, shifted by a fraction of a metre so the lines start at the edges of
+/// the footprint being placed.
 pub(crate) fn append_build_grid(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
     scmap: &ScMap,
     world: &crate::skirmish::Skirmish,
     army: crate::skirmish::ArmyId,
-    hover: [f32; 3],
+    anchor: (f32, f32),
     zoom_boost: f32,
 ) {
     const R: i64 = 14;
+    // `anchor` is a grid crossing near the cursor: whole metres plus the footprint's fraction.
+    let phase = (anchor.0 - anchor.0.floor(), anchor.1 - anchor.1.floor());
     let scale = SCALE;
-    let cx = hover[0].round() as i64;
-    let cz = hover[2].round() as i64;
+    let cx = anchor.0.floor() as i64;
+    let cz = anchor.1.floor() as i64;
     let w = (0.03 * zoom_boost.sqrt()).clamp(0.025, 0.09);
     let col = [0.55, 0.85, 1.0, 0.20];
     let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
     for i in -R..=R {
         for k in -R..R {
             // Vertical grid line at x = cx + i, one metre segment.
-            let (x, za, zb) = ((cx + i) as f32, (cz + k) as f32, (cz + k + 1) as f32);
+            let (x, za, zb) = ((cx + i) as f32 + phase.0, (cz + k) as f32 + phase.1, (cz + k + 1) as f32 + phase.1);
             append_beam(verts, indices, pt(x, za), pt(x, zb), w, col);
             // Horizontal grid line at z = cz + i, one metre segment.
-            let (z, xa, xb) = ((cz + i) as f32, (cx + k) as f32, (cx + k + 1) as f32);
+            let (z, xa, xb) = ((cz + i) as f32 + phase.1, (cx + k) as f32 + phase.0, (cx + k + 1) as f32 + phase.0);
             append_beam(verts, indices, pt(xa, z), pt(xb, z), w, col);
         }
     }
@@ -2953,7 +2979,8 @@ pub(crate) fn append_build_grid(
     }
 }
 
-/// Phase 160: the build grid, drawn only while a structure is being placed with a cursor.
+/// Phase 160: the build grid while a structure is being placed with a cursor, and (owner
+/// playtest) a patch of it around every structure of the player that is under construction.
 pub(crate) fn append_build_grid_for_session(
     session: &PlaySession,
     scmap: &ScMap,
@@ -2961,8 +2988,77 @@ pub(crate) fn append_build_grid_for_session(
     indices: &mut Vec<u32>,
     zoom_boost: f32,
 ) {
-    if let (Some(_), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
-        append_build_grid(verts, indices, scmap, &session.world, session.human_army, hover, zoom_boost);
+    let placing = match (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        (Some(_), Some(hover), None) => Some(hover),
+        _ => None,
+    };
+    if let (Some(hover), Some(btype)) = (placing, &session.build_mode) {
+        // The grid is laid from the edges of the footprint under the cursor, so the building
+        // always covers whole squares (owner playtest: never half ones).
+        let world = &session.world;
+        let (sx, sz) = session.snap_single_build_pos(btype, world_f32_to_milli(hover));
+        let (hx, hz) = world.catalog().get(btype).map_or((0, 0), |t| t.box_half());
+        let frac = |v: i64| v.rem_euclid(SCALE) as f32 / SCALE as f32;
+        let phase = (frac(sx - hx), frac(sz - hz));
+        let anchor = (hover[0].round() + phase.0, hover[2].round() + phase.1);
+        append_build_grid(verts, indices, scmap, world, session.human_army, anchor, zoom_boost);
+    }
+    let sites = session.world.structure_site_boxes(session.human_army);
+    append_site_grids(verts, indices, scmap, &sites, placing, zoom_boost);
+}
+
+/// Sites that keep their grid at once; beyond this the nearest-to-first rule would cost more
+/// lines than it helps (a grid patch is about 200 short beams).
+const SITE_GRID_MAX: usize = 24;
+/// Metres of grid drawn around a site's footprint.
+const SITE_GRID_MARGIN: i64 = 3;
+
+/// Owner playtest: the build grid stays around every structure the player's builders are
+/// laying, until it is finished, so the next placement can still be lined up with it. The same
+/// 1 m lines as [`append_build_grid`], fainter, on a patch of the footprint plus
+/// [`SITE_GRID_MARGIN`] metres, with the footprint outlined. `skip_near` is the cursor cell while
+/// a structure is being placed: a site inside the cursor grid is already covered by it.
+pub(crate) fn append_site_grids(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    sites: &[crate::skirmish::RectBox],
+    skip_near: Option<[f32; 3]>,
+    zoom_boost: f32,
+) {
+    // Thinner and fainter than the cursor grid: many sites at once must not shout.
+    let w = (0.018 * zoom_boost.sqrt()).clamp(0.015, 0.05);
+    let col = [0.55, 0.85, 1.0, 0.07];
+    let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
+    for rect in sites.iter().take(SITE_GRID_MAX) {
+        // Lines start at the footprint's own edges, so the building always covers whole
+        // squares (owner playtest: never half ones), whatever metre it was placed on.
+        let m = SITE_GRID_MARGIN;
+        let (ox, oz) = (rect.x0 as f32 / SCALE as f32, rect.z0 as f32 / SCALE as f32);
+        let nx = -(-(rect.x1 - rect.x0)).div_euclid(SCALE) + m;
+        let nz = -(-(rect.z1 - rect.z0)).div_euclid(SCALE) + m;
+        let covered = skip_near.is_some_and(|h| {
+            let (cx, cz) = (h[0], h[2]);
+            ox - m as f32 >= cx - 14.0
+                && ox + nx as f32 <= cx + 14.0
+                && oz - m as f32 >= cz - 14.0
+                && oz + nz as f32 <= cz + 14.0
+        });
+        if !covered {
+            for i in -m..=nx {
+                for k in -m..nz {
+                    let (x, z) = (ox + i as f32, oz + k as f32);
+                    append_beam(verts, indices, pt(x, z), pt(x, z + 1.0), w, col);
+                }
+            }
+            for k in -m..=nz {
+                for i in -m..nx {
+                    let (x, z) = (ox + i as f32, oz + k as f32);
+                    append_beam(verts, indices, pt(x, z), pt(x + 1.0, z), w, col);
+                }
+            }
+        }
+        append_box_outline(verts, indices, scmap, *rect, 0.04, 0.12, [0.35, 1.0, 0.62, 0.38]);
     }
 }
 
@@ -3084,7 +3180,9 @@ pub(crate) fn append_build_box_ghost(
     let base_x = grid.rect.x0 as f32 / scale;
     let base_z = grid.rect.z0 as f32 / scale;
     let all_ok = grid.all_free();
-    let free_col = if highlight_ring { [0.16, 0.98, 0.64, 0.35] } else { [0.20, 0.92, 0.40, 0.30] };
+    // SEB-24: with a mesh ghost on top the filled cells only tint the floor.
+    let fill = crate::build_ghosts::cell_fill_scale();
+    let free_col = if highlight_ring { [0.16, 0.98, 0.64, 0.35 * fill] } else { [0.20, 0.92, 0.40, 0.30 * fill] };
     let blocked_col = [0.98, 0.16, 0.16, 0.35];
     let cross_col = [1.0, 0.32, 0.24, 0.40];
     let border_col = if all_ok {
@@ -4100,6 +4198,9 @@ struct PlayGpuState {
     clear_color: [f64; 4],
     modifiers: ModifiersState,
     cursor_px: Option<(f64, f64)>,
+    /// Last cursor position inside the window. Kept when the cursor leaves the window, so
+    /// edge scrolling continues toward the edge the cursor left through.
+    edge_px: Option<(f64, f64)>,
     lmb_down_px: Option<(f64, f64)>,
     rmb_down_px: Option<(f64, f64)>,
     rmb_last_px: Option<(f64, f64)>,
@@ -4518,6 +4619,7 @@ impl PlayApp {
             clear_color,
             modifiers: ModifiersState::empty(),
             cursor_px: None,
+            edge_px: None,
             lmb_down_px: None,
             rmb_down_px: None,
             rmb_last_px: None,
@@ -5637,14 +5739,14 @@ impl ApplicationHandler for PlayApp {
             && !st.mmb_drag
             && st.rmb_down_px.is_none()
             && crate::settings::edge_scroll_enabled()
-            && let Some((cx, cy)) = st.cursor_px
+            && let Some((cx, cy)) = st.edge_px
         {
             let (dx, dy) = crate::command_card::edge_scroll_dir(
                 cx as f32,
                 cy as f32,
                 st.config.width as f32,
                 st.config.height as f32,
-                4.0,
+                EDGE_SCROLL_MARGIN_PX,
             );
             if dx != 0.0 || dy != 0.0 {
                 self.session.caster.follow = None;
@@ -5840,6 +5942,7 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let cur = (position.x, position.y);
                 st.cursor_px = Some(cur);
+                st.edge_px = Some(cur);
                 // Phase 100: the ping wheel follows the cursor and swallows world hover.
                 if let Some(mut wheel) = self.session.ui.ping_wheel {
                     let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
@@ -6871,6 +6974,19 @@ impl ApplicationHandler for PlayApp {
 
 #[cfg(test)]
 mod tests {
+
+    /// Playtest: edge scrolling reaches 12 px inside the window edge (was 4 px), so a cursor
+    /// a few pixels off the border still pans the camera, and one well inside does not.
+    #[test]
+    fn edge_scroll_margin_reaches_twelve_px_inside_the_window() {
+        use crate::command_card::edge_scroll_dir;
+        assert_eq!(EDGE_SCROLL_MARGIN_PX, 12.0);
+        let m = EDGE_SCROLL_MARGIN_PX;
+        assert_eq!(edge_scroll_dir(10.0, 300.0, 800.0, 600.0, m), (-1.0, 0.0), "10 px in from the left pans left");
+        assert_eq!(edge_scroll_dir(790.0, 300.0, 800.0, 600.0, m), (1.0, 0.0), "10 px in from the right pans right");
+        assert_eq!(edge_scroll_dir(400.0, 590.0, 800.0, 600.0, m), (0.0, -1.0), "10 px above the bottom pans down");
+        assert_eq!(edge_scroll_dir(13.0, 300.0, 800.0, 600.0, m), (0.0, 0.0), "13 px in is outside the reach");
+    }
 
     /// SEB-67: a REPORT chip closes the score screen and turns chat into the report form.
     #[test]

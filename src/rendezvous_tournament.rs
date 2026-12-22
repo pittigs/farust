@@ -106,13 +106,13 @@ pub(super) struct HelloBody {
 }
 
 impl HelloBody {
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         write_str(&mut out, &self.name);
         out.extend_from_slice(&self.key.to_le_bytes());
         out
     }
-    fn decode(data: &[u8]) -> Result<Self, String> {
+    pub(super) fn decode(data: &[u8]) -> Result<Self, String> {
         let mut pos = 0;
         let b = Self { name: read_str(data, &mut pos)?, key: read_u64(data, &mut pos)? };
         if pos != data.len() {
@@ -1268,12 +1268,19 @@ fn hello_stream(rendezvous_addr: &str, name: &str, key: u64) -> Result<TcpStream
     if !name.is_empty() && !valid_name(name) {
         return Err(format!("invalid name '{name}' (1-24 letters, digits, '_', '-', '.')"));
     }
-    let (mut s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
-    let _ = s.set_nodelay(true);
-    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    let connect = || {
+        let (s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
+        let _ = s.set_nodelay(true);
+        let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+        Ok(s)
+    };
     let body = HelloBody { name: name.to_string(), key }.encode();
-    send_msg(&mut s, &RvMsg::Tourney(ToMsg::Hello { version: TOURNAMENT_VERSION, body }))?;
+    let mut s = auth::send_keyed(
+        rendezvous_addr,
+        &connect,
+        Some(Duration::from_secs(10)),
+        RvMsg::Tourney(ToMsg::Hello { version: TOURNAMENT_VERSION, body }),
+    )?;
     match recv_msg(&mut s)? {
         RvMsg::Tourney(ToMsg::Welcome { .. }) => Ok(s),
         RvMsg::Tourney(ToMsg::Refused { server_version, reason }) => Err(format!(

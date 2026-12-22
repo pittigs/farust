@@ -175,6 +175,9 @@ const MSG_MOD_SYNC_ACK: u8 = 6;
 const MSG_REJOIN: u8 = 7;
 /// Phase 45: precedes the turn history sent to a rejoining peer (`[8, count u64]`).
 const MSG_HISTORY: u8 = 8;
+/// A dedicated server closes a match that never filled: `[9, reason str]`, sent to every
+/// client already connected, in place of the first turn bundle (the client reports the reason).
+const MSG_MATCH_CLOSED: u8 = 9;
 /// Phase 157: prefix of the host-side error when a peer refuses the handshake (see
 /// [`peer_refusal`]).
 const PEER_REFUSED: &str = "peer refused the match: ";
@@ -803,6 +806,65 @@ fn host_send_handshake_and_sync(
     }
 }
 
+/// A way for another thread to call off a match that is still waiting for its clients (see
+/// [`LockstepHost::bind_players_abortable`]).
+#[derive(Clone, Default)]
+pub struct CloseSignal(Arc<Mutex<Option<String>>>);
+
+impl CloseSignal {
+    /// Closes the match; `reason` is shown to the waiting clients in plain words.
+    pub fn close(&self, reason: &str) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason.to_string());
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+/// Accepts the next connection, polling `close`. `Ok(None)` once it is closed: the clients
+/// connected so far (`clients`) have been told why and their links shut.
+fn accept_unless_closed(
+    listener: &TcpListener,
+    close: &CloseSignal,
+    clients: &mut Vec<(ArmyId, PeerStream)>,
+    slot: usize,
+) -> Result<Option<(TcpStream, SocketAddr)>, String> {
+    listener.set_nonblocking(true).map_err(|e| format!("accept slot {slot} failed: {e}"))?;
+    let result = loop {
+        if let Some(reason) = close.reason() {
+            let mut frame = vec![MSG_MATCH_CLOSED];
+            write_str(&mut frame, &reason);
+            for (_, ps) in clients.iter_mut() {
+                if ps.write_frame(&frame).is_ok() {
+                    // Closing a socket with unread data resets it and the notice is lost: let
+                    // the client read it and hang up first (bounded).
+                    if let PeerStream::Tcp(s) = ps {
+                        let _ = s.shutdown(Shutdown::Write);
+                    }
+                    ps.set_read_timeout(Some(Duration::from_millis(500)));
+                    while ps.read_frame().is_ok() {}
+                }
+                ps.shutdown();
+            }
+            clients.clear();
+            break Ok(None);
+        }
+        match listener.accept() {
+            Ok(accepted) => break Ok(Some(accepted)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => break Err(format!("accept slot {slot} failed: {e}")),
+        }
+    };
+    // The listener is shared with the rejoin spare: hand it back blocking, and the accepted
+    // socket too (some platforms inherit the flag).
+    let _ = listener.set_nonblocking(false);
+    if let Ok(Some((s, _))) = &result {
+        let _ = s.set_nonblocking(false);
+    }
+    result
+}
+
 /// Phase 157: [`host_send_handshake_and_sync`] that turns a refusing peer away: `Ok(false)`
 /// after logging the peer's reason and closing its connection, so the host keeps the slot
 /// open for the next player instead of aborting the match.
@@ -1076,7 +1138,11 @@ pub(crate) fn encode_turn_bundle(b: &TurnBundle) -> Vec<u8> {
 
 fn decode_turn_bundle(data: &[u8]) -> Result<TurnBundle, String> {
     let mut pos = 0;
-    if read_u8(data, &mut pos)? != MSG_TURN_BUNDLE {
+    let kind = read_u8(data, &mut pos)?;
+    if kind == MSG_MATCH_CLOSED {
+        return Err(read_str(data, &mut pos)?);
+    }
+    if kind != MSG_TURN_BUNDLE {
         return Err("expected turn bundle packet".to_string());
     }
     let turn = read_u64(data, &mut pos)?;
@@ -1487,12 +1553,25 @@ impl LockstepHost {
     pub fn bind_players(
         addr: &str,
         hs: &Handshake,
+        on_join: impl FnMut(ArmyId, SocketAddr),
+    ) -> Result<(Self, SocketAddr), String> {
+        Self::bind_players_abortable(addr, hs, &CloseSignal::default(), on_join)
+    }
+
+    /// [`Self::bind_players`] that another thread can call off: once `close` is given a reason
+    /// the accept loop sends it to every client already connected (they report it in words) and
+    /// returns it as the error.
+    pub fn bind_players_abortable(
+        addr: &str,
+        hs: &Handshake,
+        close: &CloseSignal,
         mut on_join: impl FnMut(ArmyId, SocketAddr),
     ) -> Result<(Self, SocketAddr), String> {
         let listener = TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
         let local_addr = listener.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
         let spare = listener.try_clone().ok();
-        let mut host = Self::accept_players(listener, hs, &mut on_join)?;
+        let host_mods = crate::mods::active()?;
+        let mut host = Self::accept_players_abortable(listener, hs, &host_mods, close, &mut on_join)?;
         host.rejoin.spare.tcp = spare;
         Ok((host, local_addr))
     }
@@ -2060,6 +2139,28 @@ impl LockstepHost {
         host_mods: &[crate::mods::Mod],
         on_join: &mut dyn FnMut(ArmyId, SocketAddr),
     ) -> Result<Self, String> {
+        Self::accept_players_inner(listener, hs, host_mods, None, on_join)
+    }
+
+    /// [`Self::accept_players_with_mods`] that `close` can call off (see
+    /// [`Self::bind_players_abortable`]).
+    pub fn accept_players_abortable(
+        listener: TcpListener,
+        hs: &Handshake,
+        host_mods: &[crate::mods::Mod],
+        close: &CloseSignal,
+        on_join: &mut dyn FnMut(ArmyId, SocketAddr),
+    ) -> Result<Self, String> {
+        Self::accept_players_inner(listener, hs, host_mods, Some(close), on_join)
+    }
+
+    fn accept_players_inner(
+        listener: TcpListener,
+        hs: &Handshake,
+        host_mods: &[crate::mods::Mod],
+        close: Option<&CloseSignal>,
+        on_join: &mut dyn FnMut(ArmyId, SocketAddr),
+    ) -> Result<Self, String> {
         let n = hs.player_count;
         // A seatless (dedicated) server has no army of its own: its clients are all `n` players.
         if !(2..=8).contains(&n) {
@@ -2071,7 +2172,13 @@ impl LockstepHost {
         let mut clients = Vec::with_capacity(n + hs.observers);
         let mut slot = usize::from(!hs.seatless);
         while slot < n + hs.observers {
-            let (stream, peer) = listener.accept().map_err(|e| format!("accept slot {slot} failed: {e}"))?;
+            let (stream, peer) = match close {
+                None => listener.accept().map_err(|e| format!("accept slot {slot} failed: {e}"))?,
+                Some(close) => match accept_unless_closed(&listener, close, &mut clients, slot)? {
+                    Some(accepted) => accepted,
+                    None => return Err(close.reason().unwrap_or_default()),
+                },
+            };
             let _ = stream.set_nodelay(true);
             let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
             let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
@@ -6342,6 +6449,32 @@ pub(crate) mod tests {
         assert_eq!(hash_map_dir(&chs.map_dir.unwrap()).unwrap(), edited);
         let t = cfg.progress.as_ref().unwrap().lock().unwrap().clone().expect("transfer");
         assert_eq!(t.finished, Some(Ok(())));
+    }
+
+    /// A dedicated match that is called off while it waits tells the clients already connected
+    /// why, in words, instead of leaving them on a dead link.
+    #[test]
+    fn a_closed_waiting_match_tells_its_clients_why() {
+        let mut hs = handshake(2, 2, 7, 0);
+        hs.seatless = true; // a dedicated server: both seats are for clients
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let close = CloseSignal::default();
+        let (c2, hs2) = (close.clone(), hs.clone());
+        let server = std::thread::spawn(move || {
+            LockstepHost::accept_players_abortable(listener, &hs2, &[], &c2, &mut |_, _| {}).map(|_| ())
+        });
+        let waiting = std::thread::spawn(move || {
+            let (mut c, _) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+            c.exchange(TurnPacket { turn: 0, hash: 0, commands: Vec::new(), controls: Vec::new() }).err()
+        });
+        // Give the client time to be accepted (it takes the first of two seats), then close.
+        std::thread::sleep(Duration::from_millis(500));
+        close.close("This match was closed: only 1 of 2 players arrived.");
+        let told = waiting.join().unwrap().expect("the client gets an error, not a turn");
+        assert_eq!(told, "This match was closed: only 1 of 2 players arrived.");
+        let ended = server.join().unwrap().unwrap_err();
+        assert!(ended.contains("was closed"), "{ended}");
     }
 
     /// Phase 157: a client whose FA data differs from the host's refuses the handshake and

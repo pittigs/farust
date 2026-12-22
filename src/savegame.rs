@@ -6,12 +6,19 @@
 //! .farust-save  = "FARSAV1\0" | u32 version | u8 human_army | u8 flags | u32 speed
 //!                 | u32 n_ai_events × (u64 tick, u8 army, u8 enabled)
 //!                 | v2: u32 n_ai_profiles × (u8 army, str difficulty, str personality)
+//!                 | v4: u32 n_ai_strengths × (u8 army, u16 permille)
 //!                 | str label
 //!                 | u32 replay_len | FARPL1 replay (final_tick = save tick, final_hash = state hash)
 //! ```
 //!
 //! Phase 156: version 2 adds each AI's difficulty and personality (`ai_profiles`); version 1
 //! saves load with the mission's own AI roster for mission saves and `normal` otherwise.
+//!
+//! SEB-93 (version 4): a Nemesis AI resumes with its model. The model snapshot, bandit plan,
+//! seed and micro policy already ride in the embedded replay header (`nemesis`); version 4 adds
+//! the strength slider (`ai_strengths`, only AIs below 100 %), and loading rebuilds each
+//! Nemesis army exactly as the menu set it up (`nemesis::session::equip`). Version 1-3 saves
+//! of a Nemesis match resume it as before (header model if present, strength 100 %).
 //!
 //! The embedded replay goes through the regular `replay.rs` codec, so every [`Command`]
 //! variant (including ones added later) round-trips. Loading rebuilds the tick-0 world from
@@ -38,7 +45,8 @@ use crate::skirmish_ai::{Difficulty, Personality, ScriptedAi};
 pub const SAVE_MAGIC: &[u8; 8] = b"FARSAV1\0";
 /// v3 (Phase 197): the embedded replay is v11 (economy-rank option in the header);
 /// the save header itself is unchanged and v1/v2 saves stay readable.
-pub const SAVE_VERSION: u32 = 3;
+/// v4 (SEB-93): adds the Nemesis strength per AI after the profiles; v1-v3 saves stay readable.
+pub const SAVE_VERSION: u32 = 4;
 pub const SAVE_EXT: &str = "farust-save";
 pub const REPLAY_EXT: &str = "farust-replay";
 pub const QUICKSAVE_FILE: &str = "quicksave.farust-save";
@@ -201,6 +209,8 @@ pub struct SaveGame {
     /// Phase 156: difficulty and personality of each AI army (save v2). Shadows and resumed
     /// AIs are rebuilt with these; armies not listed play `normal` / `balanced`.
     pub ai_profiles: Vec<AiProfile>,
+    /// SEB-93 (save v4): the Nemesis strength slider per AI army in permille, only below 1000.
+    pub ai_strengths: Vec<(ArmyId, u16)>,
     pub label: String,
 }
 
@@ -214,11 +224,59 @@ pub fn ai_profiles(ais: &[ScriptedAi]) -> Vec<AiProfile> {
     v
 }
 
-/// Phase 156: the AI for `army` with its saved profile (`normal` / `balanced` when unknown).
-fn profiled_ai(profiles: &[AiProfile], army: ArmyId) -> ScriptedAi {
-    match profiles.iter().find(|p| p.0 == army) {
-        Some(&(_, d, p)) => ScriptedAi::with_personality(army, d, p),
-        None => ScriptedAi::new(army),
+/// SEB-93: the strength (permille, below 1000) of each AI that plays below full strength.
+pub fn ai_strengths(ais: &[ScriptedAi]) -> Vec<(ArmyId, u16)> {
+    let mut v: Vec<(ArmyId, u16)> =
+        ais.iter().filter_map(|a| a.strength_permille().map(|s| (a.army, s.clamp(0, 999) as u16))).collect();
+    v.sort_by_key(|p| p.0);
+    v
+}
+
+/// What a resumed AI is rebuilt from: the saved profiles, the replay header's Nemesis entries
+/// and the saved strengths.
+#[derive(Debug, Clone, Default)]
+struct AiRoster {
+    profiles: Vec<AiProfile>,
+    nemesis: Vec<crate::replay::NemesisEntry>,
+    strengths: Vec<(ArmyId, u16)>,
+}
+
+impl AiRoster {
+    fn of(save: &SaveGame) -> Self {
+        Self {
+            profiles: save.ai_profiles.clone(),
+            nemesis: save.replay.header.nemesis.clone(),
+            strengths: save.ai_strengths.clone(),
+        }
+    }
+
+    /// Phase 156: the AI for `army` with its saved profile (`normal` / `balanced` when unknown).
+    /// SEB-93: a Nemesis army is set up as the menu did (model, plan, seed, micro policy and
+    /// strength; no entry = the base portfolio), so the resumed game plays the same opponent.
+    fn ai(&self, army: ArmyId) -> ScriptedAi {
+        match self.profiles.iter().find(|p| p.0 == army) {
+            Some(&(_, Difficulty::Nemesis, _)) => {
+                let pct = self.strengths.iter().find(|s| s.0 == army).map_or(100, |s| (s.1 / 10).min(100) as u8);
+                let entry = self.nemesis.iter().find(|e| e.army == army);
+                let setup = entry.and_then(|e| {
+                    let model = crate::nemesis::PlayerModel::from_bytes(&e.model).ok()?;
+                    Some(crate::nemesis::session::Setup {
+                        army,
+                        model,
+                        plan: e.plan.clone(),
+                        seed: e.seed,
+                        context: e.context.clone(),
+                    })
+                });
+                let ai = crate::nemesis::session::equip(army, setup.as_ref(), pct);
+                match (entry.and_then(|e| crate::nemesis::micro::from_blob(&e.model)), setup) {
+                    (Some(row), Some(_)) => ai.with_micro(row.params),
+                    _ => ai,
+                }
+            }
+            Some(&(_, d, p)) => ScriptedAi::with_personality(army, d, p),
+            None => ScriptedAi::new(army),
+        }
     }
 }
 
@@ -265,6 +323,11 @@ impl SaveGame {
             write_str(&mut out, d.name());
             write_str(&mut out, p.name());
         }
+        out.extend_from_slice(&(self.ai_strengths.len() as u32).to_le_bytes());
+        for &(army, permille) in &self.ai_strengths {
+            out.push(army);
+            out.extend_from_slice(&permille.to_le_bytes());
+        }
         write_str(&mut out, &self.label);
         out.extend_from_slice(&(rep.len() as u32).to_le_bytes());
         out.extend_from_slice(&rep);
@@ -287,6 +350,7 @@ impl SaveGame {
                 speed: 1,
                 ai_events,
                 ai_profiles: Vec::new(),
+                ai_strengths: Vec::new(),
                 label,
             });
         }
@@ -325,6 +389,19 @@ impl SaveGame {
                 ai_profiles.push((army, d, p));
             }
         }
+        let mut ai_strengths = Vec::new();
+        if ver >= 4 {
+            let n = read_u32(data, &mut pos)? as usize;
+            if n > 256 {
+                return Err(format!("save lists {n} AI strengths"));
+            }
+            for _ in 0..n {
+                let army = read_u8(data, &mut pos)?;
+                let lo = read_u8(data, &mut pos)?;
+                let hi = read_u8(data, &mut pos)?;
+                ai_strengths.push((army, u16::from_le_bytes([lo, hi]).min(999)));
+            }
+        }
         let label = read_str(data, &mut pos)?;
         let len = read_u32(data, &mut pos)? as usize;
         let end = pos
@@ -344,6 +421,7 @@ impl SaveGame {
             speed,
             ai_events,
             ai_profiles,
+            ai_strengths,
             label,
         })
     }
@@ -482,7 +560,7 @@ pub struct LoadJob {
     pub from_net: bool,
     pub started: Instant,
     /// Phase 156: the saved AI profiles (shadows and resumed AIs use them).
-    ai_profiles: Vec<AiProfile>,
+    roster: AiRoster,
 }
 
 /// Outcome of a finished load.
@@ -517,7 +595,7 @@ impl LoadJob {
             spectate: save.spectate,
             from_net: save.from_net,
             started: Instant::now(),
-            ai_profiles: save.ai_profiles.clone(),
+            roster: AiRoster::of(save),
         }
     }
 
@@ -529,7 +607,7 @@ impl LoadJob {
             self.ai_cursor += 1;
             if on {
                 if !self.shadows.iter().any(|a| a.army == army) {
-                    self.shadows.push(profiled_ai(&self.ai_profiles, army));
+                    self.shadows.push(self.roster.ai(army));
                     self.shadows.sort_by_key(|a| a.army);
                 }
             } else {
@@ -575,7 +653,7 @@ impl LoadJob {
             // Other humans of a networked match continue as fresh AI opponents.
             for a in world.armies() {
                 if a.id != self.human_army && !a.defeated && !ais.iter().any(|x| x.army == a.id) {
-                    ais.push(profiled_ai(&self.ai_profiles, a.id));
+                    ais.push(self.roster.ai(a.id));
                 }
             }
         }
@@ -667,6 +745,7 @@ impl PlaySession {
             speed: self.speed,
             ai_events: rec.ai_events.clone(),
             ai_profiles: ai_profiles(&self.ais),
+            ai_strengths: ai_strengths(&self.ais),
             label: format!("{} {}", map_name.to_uppercase(), fmt_clock(self.world.tick())),
         })
     }
@@ -966,6 +1045,93 @@ mod tests {
         run(&mut orig, 900);
         run(&mut loaded, 900);
         assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
+    }
+
+    /// SEB-93: a Nemesis match resumes from its save with the same opponent: the model, the
+    /// plan, the seed and the strength slider survive the round trip (file bytes included),
+    /// the reloaded AI equals the original and both play on to the same hash.
+    fn nemesis_save_round_trip(strength: u8, with_model: bool) {
+        use crate::nemesis::session::{Setup, entries, equip};
+        use crate::skirmish_ai::Difficulty;
+        let facts: Vec<_> = (0..3).map(|i| crate::nemesis::tests::fake_facts(&format!("g{i}"), &["a", "b"])).collect();
+        let model = crate::nemesis::build_model("tester", &facts);
+        let plan = crate::skirmish_ai::strategy_names()[0].to_string();
+        let setup = with_model.then(|| Setup { army: 1, model, plan, seed: 77, context: "ctx".into() });
+        let mut orig = PlaySession::new(test_world(4247), 0, false, 1);
+        orig.set_ais(vec![equip(1, setup.as_ref(), strength)]);
+        if let (Some(rec), Some(s)) = (orig.recorder.as_mut(), &setup) {
+            rec.nemesis = entries(std::slice::from_ref(s));
+        }
+        run(&mut orig, 500);
+        let save = orig.build_save("TEST", "Test").unwrap();
+        assert_eq!(save.ai_profiles[0].1, Difficulty::Nemesis);
+        assert_eq!(save.replay.header.nemesis.len(), usize::from(with_model));
+        let decoded = SaveGame::from_bytes(&save.to_bytes()).unwrap();
+        assert_eq!(decoded.ai_strengths, save.ai_strengths);
+        assert_eq!(decoded.ai_strengths.len(), usize::from(strength < 100));
+        assert_eq!(decoded.replay.header.nemesis, save.replay.header.nemesis);
+        let mut loaded = decoded.into_session(test_world(4247)).unwrap();
+        assert!(loaded.finish_load_blocking().unwrap().verified());
+        assert_eq!(loaded.ais, orig.ais, "same Nemesis AI, same state");
+        assert_eq!(loaded.ais[0].strength_permille(), orig.ais[0].strength_permille());
+        assert_eq!(loaded.ais[0].nemesis_seed(), orig.ais[0].nemesis_seed());
+        assert_eq!(loaded.recorder.as_ref().unwrap().nemesis, save.replay.header.nemesis, "a re-save keeps the model");
+        run(&mut orig, 900);
+        run(&mut loaded, 900);
+        assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
+    }
+
+    #[test]
+    fn nemesis_save_keeps_model_plan_and_seed() {
+        nemesis_save_round_trip(100, true);
+    }
+
+    #[test]
+    fn nemesis_save_keeps_strength_slider() {
+        nemesis_save_round_trip(60, true);
+    }
+
+    #[test]
+    fn nemesis_save_without_model_resumes_the_base_portfolio() {
+        nemesis_save_round_trip(100, false);
+        nemesis_save_round_trip(40, false);
+    }
+
+    /// SEB-93: version 3 saves (no strengths) still load, with the strength at 100 %.
+    #[test]
+    fn version_3_saves_still_load_without_strengths() {
+        let mut orig = PlaySession::new(test_world(4248), 0, false, 1);
+        orig.set_ais(vec![ScriptedAi::with_personality(1, Difficulty::Hard, Personality::Rush)]);
+        run(&mut orig, 200);
+        let save = orig.build_save("TEST", "Test").unwrap();
+        let v4 = save.to_bytes();
+        // Rebuild the v3 layout: version 3, no strengths block (an empty one is 4 bytes).
+        let mut v3 = Vec::new();
+        v3.extend_from_slice(SAVE_MAGIC);
+        v3.extend_from_slice(&3u32.to_le_bytes());
+        let mut pos = 12;
+        let head_end = {
+            let _ = read_u8(&v4, &mut pos).unwrap();
+            let _ = read_u8(&v4, &mut pos).unwrap();
+            let _ = read_u32(&v4, &mut pos).unwrap();
+            let n = read_u32(&v4, &mut pos).unwrap() as usize;
+            pos += n * 10;
+            let n = read_u32(&v4, &mut pos).unwrap() as usize;
+            for _ in 0..n {
+                let _ = read_u8(&v4, &mut pos).unwrap();
+                let _ = read_str(&v4, &mut pos).unwrap();
+                let _ = read_str(&v4, &mut pos).unwrap();
+            }
+            pos
+        };
+        v3.extend_from_slice(&v4[12..head_end]);
+        v3.extend_from_slice(&v4[head_end + 4..]);
+        let old = SaveGame::from_bytes(&v3).unwrap();
+        assert!(old.ai_strengths.is_empty());
+        assert_eq!(old.ai_profiles, save.ai_profiles);
+        let mut s = old.into_session(test_world(4248)).unwrap();
+        assert!(s.finish_load_blocking().unwrap().verified());
+        assert_eq!(s.ais, orig.ais);
     }
 
     /// Phase 156: version 1 saves (no AI profiles) still load, AIs as `normal`.

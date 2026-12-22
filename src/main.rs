@@ -41,6 +41,7 @@ mod bc_encode;
 mod blueprint;
 mod bomb_parity;
 mod branding;
+mod build_ghosts;
 mod build_looks;
 mod camera;
 mod campaign;
@@ -385,7 +386,7 @@ pub const USAGE: &[&str] = &[
     "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)",
     "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
     "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
-    "  farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--armies 1,2,3] [--factions uef,cybran] [--headless-ticks N] [--rejoin-grace SECS] [GAME_DIR]   (headless server without an army: N remote clients take armies 0..N-1)",
+    "  farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--armies 1,2,3] [--factions uef,cybran] [--headless-ticks N] [--rejoin-grace SECS] [--idle-timeout SECS] [--fill-timeout SECS] [GAME_DIR]   (headless server without an army: N remote clients take armies 0..N-1; closes after --idle-timeout without any client (default 600) or --fill-timeout with some but not all (default 180); 0 = never)",
     "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--mass-income-mult 1-4] [--energy-income-mult 1-4] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust key path | export FILE | import FILE [--force]   (install key: back it up; names are bound to it; docs/LAUNCHER-PLAN.md D3)",
@@ -393,7 +394,7 @@ pub const USAGE: &[&str] = &[
     "  farust match --spec FILE --result FILE [GAME_DIR]   (Phase 2 launcher plan: one headless match from a match spec; writes the result file; docs/LAUNCHER-PLAN.md)",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
-    "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N] [--max-connections N] [--max-connections-per-ip N] [--max-tunnels N] [--tunnel-idle-secs N] [--tunnel-max-mb N] [--broadcast-global-mb N] [--broadcast-per-mb N]",
+    "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--auth legacy|both|require] [--lobbies-per-ip-per-min N] [--max-connections N] [--max-connections-per-ip N] [--max-tunnels N] [--tunnel-idle-secs N] [--tunnel-max-mb N] [--broadcast-global-mb N] [--broadcast-per-mb N]",
     "  farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]   (Phase 113: relay node; docs/SELF-HOSTING.md)",
     "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
     "  farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30] [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]   (Phase 200: loopback round trips vs the turn time of the status line)",
@@ -2632,6 +2633,32 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                 .map(|u| u.id)
                 .collect();
         }
+        // SEB-24: show the build ghosts in a still (with `--snapshot-human`): `--snapshot-place
+        // TYPE[:dx:dz]` hovers a placement (metres from the commander), `--snapshot-queue
+        // TYPE:dx:dz[,TYPE:dx:dz...]` queues builds for the commander.
+        let spot = |spec: &str| -> Option<(String, (i64, i64))> {
+            let mut it = spec.split(':');
+            let ty = it.next()?.to_string();
+            let dx: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(8.0);
+            let dz: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let c = session.world.commander_of(session.human_army)?.pos;
+            let k = sim::SCALE as f32;
+            Some((ty, (c.x + (dx * k) as i64, c.y + (dz * k) as i64)))
+        };
+        let queued: Vec<(String, (i64, i64))> =
+            flag_str(args, "--snapshot-queue").map(|v| v.split(',').filter_map(&spot).collect()).unwrap_or_default();
+        let place = flag_str(args, "--snapshot-place").and_then(spot);
+        if let Some(builder) = session.world.commander_of(session.human_army).map(|u| u.id) {
+            for (ty, (x, y)) in queued {
+                let (x, y) = session.world.snap_build_pos(&ty, x, y);
+                session.issue_local(skirmish::Command::Build { builder, unit_type: ty, x, y, queue: true });
+            }
+        }
+        if let Some((ty, (x, y))) = place {
+            let k = sim::SCALE as f32;
+            session.build_mode = Some(ty);
+            session.hover_world = Some([x as f32 / k, 0.0, y as f32 / k]);
+        }
         let mut cam = play::battle_snapshot_camera(&session.world, &map.scmap, width as f32 / height as f32);
         if let Some(d) = flag_str(args, "--camera-dist").and_then(|s| s.parse::<f32>().ok()).filter(|v| *v > 5.0) {
             cam.distance = d;
@@ -3235,7 +3262,7 @@ pub(crate) fn run_host(args: &[String]) -> Result<Option<match_runner::PeerEnd>,
 }
 
 /// `farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--headless-ticks N]
-/// [--rejoin-grace SECS] [GAME_DIR]`: a headless server for a match that remote clients play.
+/// [--rejoin-grace SECS] [--idle-timeout SECS] [--fill-timeout SECS] [GAME_DIR]`: a headless server for a match that remote clients play.
 /// The server has no army (protocol v37, seatless): `N` clients take armies 0..N-1 in join
 /// order over the `farust host` lockstep protocol, the server relays and checks the hashes
 /// as an observer, and the match runs until it ends or `--headless-ticks`.
@@ -3245,7 +3272,7 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
         return dedicated_supervisor::run(&plan, &exe);
     }
-    const USAGE: &str = "usage: farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--headless-ticks N] [--rejoin-grace SECS] [--armies 1,2,3] [--factions uef,cybran] [GAME_DIR]";
+    const USAGE: &str = "usage: farust dedicated --bind ADDR:PORT [--map MAP] [--players N] [--seed S] [--headless-ticks N] [--rejoin-grace SECS] [--idle-timeout SECS] [--fill-timeout SECS] [--armies 1,2,3] [--factions uef,cybran] [GAME_DIR]";
     let bind = flag_str(args, "--bind").ok_or_else(|| USAGE.to_string())?;
     if !bind.contains(':') {
         return Err(format!("--bind '{bind}' needs ADDR:PORT. {USAGE}"));
@@ -3281,35 +3308,50 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
         hs.setups.len(),
         hs.seed
     );
-    // Launcher plan 6b/6c: list the waiting match at the rendezvous and close it when nobody comes.
+    // Launcher plan 6b/6c: list the waiting match at the rendezvous; close it when nobody comes
+    // (`--idle-timeout`) or when it has a client but not all of them (`--fill-timeout`).
     let joined = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let reporter = dedicated_slot_reporter(args, bind, &map.map_id, clients)?;
     let reporter = std::sync::Arc::new(std::sync::Mutex::new(reporter));
+    let close = net::CloseSignal::default();
     {
-        let (joined, reporter) = (joined.clone(), reporter.clone());
-        let idle = match flag_usize(args, "--idle-timeout") {
+        let (joined, reporter, close) = (joined.clone(), reporter.clone(), close.clone());
+        let secs = |name: &str, default: std::time::Duration| match flag_usize(args, name) {
             Some(secs) => std::time::Duration::from_secs(secs as u64),
-            None => dedicated_slots::IDLE_CLOSE,
+            None => default,
         };
+        let idle = secs("--idle-timeout", dedicated_slots::IDLE_CLOSE);
+        let fill = secs("--fill-timeout", dedicated_slots::FILL_CLOSE);
         std::thread::spawn(move || {
             let mut watch = dedicated_slots::IdleWatch::start(dedicated_slots::SystemClock::new(), idle);
+            let mut fill_watch = dedicated_slots::FillWatch::start(dedicated_slots::SystemClock::new(), fill, clients);
+            let free_slot = || {
+                if let Some(mut r) = reporter.lock().ok().and_then(|mut g| g.take()) {
+                    r.close();
+                }
+            };
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
-                match watch.poll(joined.load(std::sync::atomic::Ordering::Relaxed)) {
-                    dedicated_slots::IdleState::Waiting => {}
-                    dedicated_slots::IdleState::Active => return,
-                    dedicated_slots::IdleState::Expired => {
-                        println!("Dedicated server closed: no client joined within {} s", idle.as_secs());
-                        if let Some(mut r) = reporter.lock().ok().and_then(|mut g| g.take()) {
-                            r.close();
-                        }
-                        std::process::exit(0);
-                    }
+                let n = joined.load(std::sync::atomic::Ordering::Relaxed);
+                if fill_watch.poll(n) == dedicated_slots::FillState::Full {
+                    return;
+                }
+                if watch.poll(n) == dedicated_slots::IdleState::Expired {
+                    println!("Dedicated server closed: no client joined within {} s", idle.as_secs());
+                    free_slot();
+                    std::process::exit(0);
+                }
+                if fill_watch.poll(n) == dedicated_slots::FillState::Expired {
+                    let reason = dedicated_slots::fill_close_reason(fill, n, clients);
+                    println!("Dedicated server closed: {reason}");
+                    free_slot();
+                    close.close(&reason);
+                    return;
                 }
             }
         });
     }
-    let (mut host, bound) = net::LockstepHost::bind_players(bind, &hs, |army, peer| {
+    let bound = net::LockstepHost::bind_players_abortable(bind, &hs, &close, |army, peer| {
         println!("  army {army} joined from {peer}");
         let n = joined.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Ok(g) = reporter.lock()
@@ -3317,7 +3359,13 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
         {
             r.set_joined(n);
         }
-    })?;
+    });
+    let (mut host, bound) = match bound {
+        Ok(b) => b,
+        // The fill limit ran out: the clients have been told, the slot is freed.
+        Err(_) if close.reason().is_some() => return Ok(()),
+        Err(e) => return Err(e),
+    };
     println!("All players connected on {bound}");
     if let Some(mut r) = reporter.lock().ok().and_then(|mut g| g.take()) {
         r.close();
@@ -3329,12 +3377,13 @@ fn cmd_dedicated(args: &[String]) -> Result<(), String> {
 
 /// The game folder of `farust dedicated`: the first positional argument after the flags.
 fn dedicated_game_dir(args: &[String]) -> Option<PathBuf> {
-    const VALUE_FLAGS: [&str; 24] = [
+    const VALUE_FLAGS: [&str; 25] = [
         "--rendezvous",
         "--advertise-host",
         "--slot-key-file",
         "--server-id",
         "--idle-timeout",
+        "--fill-timeout",
         "--max-matches",
         "--matches",
         "--log-dir",
