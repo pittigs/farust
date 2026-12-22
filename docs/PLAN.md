@@ -779,6 +779,22 @@ bumps `SIM_VERSION`, re-baselines golden hashes deliberately, and keeps
   ticks (339/339 tests). Default skirmish hash unchanged. Done.
 - Not done: difficulty-scaled resource cheats (need a per-army replay-header option),
   personalities in `ai-arena` matchups.
+- **SEB-18 (2026-12-22, branch `t3/issue/seb-18-ai-resource-bonus`, stacked on SEB-39):
+  difficulty-scaled AI income bonus — skipped, does not fit.** Written down why:
+  - *No level cheats today, and none should.* Every difficulty plays on equal resources by
+    design: Phase 82 "no resource changes anywhere" (adaptive moves only behaviour knobs),
+    Phase 155's ladder goal is that `hard` beats an average player "without cheating". A bonus that is off for
+    every level that plays fair today would need a new difficulty level.
+  - *It needs a format change.* An income bonus is a sim rule (the economy is lockstep
+    state), applied per army from tick 0, so replays, saves and lockstep peers must carry it.
+    The only income settings in the replay header, `GameOptions::mass_income_mult` /
+    `energy_income_mult` (Phase 277), are global; `Skirmish::mission_eco` is per army but is
+    set only by mission scripts; game modes have no economy rules; the replay header has no
+    per-army difficulty. A new difficulty or a per-army bonus means a new replay-header field
+    or command tag (replay / save format, protocol), which this round must not change.
+  - Leftover: if wanted later, a per-army `income_bonus` in the replay header and handshake
+    (with a `RULES_VERSION` / format bump), a separate `cheating` difficulty and the bonus shown
+    in the lobby slot and the difficulty description.
 
 ### Arc G — Scale, platforms & release (54–57)
 
