@@ -347,10 +347,16 @@ fn work_focus(u: &Unit, world: &Skirmish) -> Option<[f32; 2]> {
         return None;
     }
     let scale = SCALE as f32;
+    let here = [u.pos.x as f32 / scale, u.pos.y as f32 / scale];
+    // Only work that is really under way turns the builder (the same reach the build beams
+    // use): a queued site it has yet to walk to must not, or the unit swings toward the far
+    // site in every short halt on the way and back again when it walks on.
+    let near = |p: [f32; 2], reach: f32| ((p[0] - here[0]).hypot(p[1] - here[1]) < reach).then_some(p);
     match u.orders.front()? {
-        O::Build { x, y, .. } | O::Reclaim { x, y } => Some([*x as f32 / scale, *y as f32 / scale]),
+        O::Build { .. } => u.build.as_ref().map(|job| [job.x as f32 / scale, job.y as f32 / scale]),
+        O::Reclaim { x, y } => near([*x as f32 / scale, *y as f32 / scale], 18.0),
         O::Repair(t) | O::Assist(t) | O::Capture(t) => {
-            world.unit(*t).map(|t| [t.pos.x as f32 / scale, t.pos.y as f32 / scale])
+            world.unit(*t).and_then(|t| near([t.pos.x as f32 / scale, t.pos.y as f32 / scale], 28.0))
         }
         _ => None,
     }
@@ -949,6 +955,43 @@ mod tests {
             }
         }
         assert!(faced, "the building ACU never turned to face its site");
+    }
+
+    /// Owner playtest: a builder on its way to a queued site is drawn with the sim heading. It
+    /// used to swing toward the far site in every short halt and back when it walked on.
+    #[test]
+    fn builder_walking_to_a_far_site_keeps_the_sim_heading() {
+        let mut w = mini_world(1);
+        let acu = w.commander_of(0).unwrap().id;
+        let (px, py) = (w.unit(acu).unwrap().pos.x, w.unit(acu).unwrap().pos.y);
+        w.issue(
+            0,
+            Command::Build {
+                builder: acu,
+                unit_type: "RP".into(),
+                x: px + 60 * SCALE,
+                y: py + 40 * SCALE,
+                queue: false,
+            },
+        );
+        let mut interp = RenderInterp::default();
+        interp.sync_world(&w);
+        let mut checked = 0;
+        for _ in 0..120 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            let u = w.unit(acu).unwrap();
+            if u.build.is_some() {
+                break;
+            }
+            interp.set_alpha(1.0);
+            let v = interp.unit_visual(u);
+            let sim = wrap_angle_pi(u.heading_mrad as f32 / 1000.0);
+            assert!(shortest_angle_delta(v.heading, sim).abs() < 1e-3, "drawn {} vs sim {sim}", v.heading);
+            checked += 1;
+        }
+        assert!(checked > 20, "the ACU started building at once; the site is not far enough");
     }
 
     #[test]
