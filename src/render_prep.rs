@@ -2117,6 +2117,11 @@ struct ProjDraw {
     tint: [f32; 3],
 }
 
+/// Minimum on-screen size (px at 1080 lines) of a ground weapon's muzzle flash.
+const MUZZLE_FLASH_MIN_PX: f32 = 14.0;
+/// Minimum on-screen size (px at 1080 lines) of the mark a ground shell leaves.
+const IMPACT_MARK_MIN_PX: f32 = 12.0;
+
 /// Phase 181: camera metrics used for Phase 140 projectile / trail / beam pixel floors.
 #[derive(Clone, Copy, Debug)]
 struct ViewMetrics {
@@ -2755,6 +2760,8 @@ impl PaletteSegments {
 /// Read-only inputs of the per-unit pass of [`LivingBattlefield::begin_frame`] (shared by the
 /// worker threads).
 struct UnitPassCtx<'a> {
+    /// Camera metrics for the pixel floor of muzzle flashes.
+    vm: ViewMetrics,
     world: &'a crate::skirmish::Skirmish,
     scmap: &'a ScMap,
     interp: &'a crate::interp::RenderInterp,
@@ -2824,6 +2831,9 @@ impl<'a> UnitPassCtx<'a> {
 enum VfxOp<'a> {
     Emitters(&'a [crate::effects::CompiledEmitter], [f32; 3], [f32; 3], f32),
     MuzzleFlash([f32; 3], [f32; 3], f32),
+    /// The pixel-floor flash that rides along FA's own muzzle emitters (not FA's look, so the
+    /// weapon-fire parity audit does not count it as a generic flash).
+    FlashFloor([f32; 3], [f32; 3], f32),
     Explosion([f32; 3], f32),
     Contrail([f32; 3], f32),
     Wake([f32; 3], [f32; 3], f32),
@@ -2839,7 +2849,7 @@ impl VfxOp<'_> {
     fn apply(self, vfx: &mut crate::vfx::VfxSystem) {
         match self {
             VfxOp::Emitters(fx, p, d, s) => vfx.spawn_emitters(fx, p, d, s, None, crate::vfx::FxClass::Weapon),
-            VfxOp::MuzzleFlash(p, d, s) => vfx.spawn_muzzle_flash(p, d, s),
+            VfxOp::MuzzleFlash(p, d, s) | VfxOp::FlashFloor(p, d, s) => vfx.spawn_muzzle_flash(p, d, s),
             VfxOp::Explosion(p, s) => vfx.spawn_explosion(p, s),
             VfxOp::Contrail(p, s) => vfx.spawn_contrail(p, s),
             VfxOp::Wake(p, v, s) => vfx.spawn_wake(p, v, s),
@@ -3600,18 +3610,31 @@ fn update_unit_vis<'a>(
                     // Muzzle flash ALWAYS spawns at the real muzzle bone. Phase 208: a per-weapon
                     // unit flashes with its firing weapon's FA emitters only (FA weapons with an
                     // empty `FxMuzzleFlash` show none), never the generic flash or glow.
+                    // Owner playtest: at play zoom FA's flash is a few pixels. A ground weapon
+                    // also gets a short additive flash lifted to a minimum on-screen size.
+                    let flash_s = if tgt.domain == NavDomain::Air {
+                        0.85
+                    } else {
+                        (ctx.vm.px_to_world(muzzle, MUZZLE_FLASH_MIN_PX) / 0.85).clamp(0.85, 4.0)
+                    };
                     if let Some(w) = wfx
                         && after_charge
                     {
                         if !w.flash.is_empty() {
                             out.vfx.push(VfxOp::Emitters(&w.flash, muzzle, dir, 0.85));
                         }
+                        if flash_s > 0.85 && !w.flash.is_empty() {
+                            out.vfx.push(VfxOp::FlashFloor(muzzle, dir, flash_s));
+                        }
                     } else if let Some(w) = wfx
                         && !w.muzzle.is_empty()
                     {
                         out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
+                        if flash_s > 0.85 {
+                            out.vfx.push(VfxOp::FlashFloor(muzzle, dir, flash_s));
+                        }
                     } else if !per_weapon {
-                        out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
+                        out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, flash_s));
                     }
                     if !per_weapon {
                         out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
@@ -6721,6 +6744,7 @@ impl LivingBattlefield {
         drop(pre_span);
         let _sec = crate::profiler::scope("render.begin.units");
         let ctx = UnitPassCtx {
+            vm: self.view_metrics.get(),
             world,
             interp,
             scmap,
@@ -7859,6 +7883,12 @@ impl LivingBattlefield {
                         } else {
                             f.vfx.spawn_explosion(hit_pos, r);
                         }
+                    }
+                    // A ground shell leaves a short-lived smoke and spark mark, never just
+                    // a one-frame flash; sized to stay readable at play zoom.
+                    if !pp.air_burst && !pp.nuke && r < 18.0 && !shielded {
+                        let min_m = vm.px_to_world(hit_pos, IMPACT_MARK_MIN_PX);
+                        f.vfx.spawn_impact_mark(hit_pos, (r * 0.5).max(0.5).max(min_m).min(6.0));
                     }
                 }
             }

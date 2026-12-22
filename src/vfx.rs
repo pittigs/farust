@@ -937,6 +937,47 @@ impl VfxSystem {
         );
     }
 
+    /// A ground shell's lingering mark: a smoke puff that outlives the flash plus a few sparks.
+    /// `size` is the world diameter of the puff's start (callers lift it to a pixel floor).
+    pub fn spawn_impact_mark(&mut self, pos: [f32; 3], size: f32) {
+        self.class = FxClass::Burst;
+        let s = size.clamp(0.3, 6.0);
+        self.push_particle(
+            Particle::from_two_colors(
+                [pos[0], pos[1] + 0.25, pos[2]],
+                [0.0, 0.9, 0.0],
+                0.3,
+                s * 0.7,
+                s * 2.0,
+                [0.30, 0.27, 0.24, 0.55],
+                [0.16, 0.15, 0.15, 0.0],
+                0.9 + s * 0.12,
+                1.0,
+            ),
+            false,
+        );
+        for _ in 0..4 {
+            let vx = self.rand_signed() * s * 2.2;
+            let vy = (0.8 + self.rand01()) * s * 2.0;
+            let vz = self.rand_signed() * s * 2.2;
+            let life = 0.3 + self.rand01() * 0.25;
+            self.push_particle(
+                Particle::from_two_colors(
+                    pos,
+                    [vx, vy, vz],
+                    -9.8,
+                    (s * 0.22).max(0.12),
+                    0.04,
+                    [1.0, 0.82, 0.35, 0.95],
+                    [0.95, 0.30, 0.05, 0.0],
+                    life,
+                    0.0,
+                ),
+                false,
+            );
+        }
+    }
+
     /// Phase 144: brief additive ground glow (the terrain light flash of an impact / death).
     pub fn spawn_ground_flash(&mut self, pos: [f32; 3], radius: f32) {
         self.class = FxClass::Burst;
@@ -2228,6 +2269,21 @@ mod tests {
         }
         assert!(vfx.active_count() > 0);
         for _ in 0..80 {
+            vfx.step(0.05);
+        }
+        assert_eq!(vfx.active_count(), 0);
+    }
+
+    #[test]
+    fn impact_mark_lingers_past_the_flash_then_expires() {
+        let mut vfx = VfxSystem::new();
+        vfx.spawn_impact_mark([4.0, 1.0, 4.0], 1.0);
+        assert_eq!(vfx.active_count(), 5, "one smoke puff and four sparks");
+        for _ in 0..8 {
+            vfx.step(0.05); // 0.4 s: the sparks are gone, the smoke is still there
+        }
+        assert!(vfx.active_count() >= 1, "the smoke outlives the sparks");
+        for _ in 0..60 {
             vfx.step(0.05);
         }
         assert_eq!(vfx.active_count(), 0);
