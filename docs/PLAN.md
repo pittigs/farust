@@ -2397,6 +2397,31 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   use per-army averages). A late army lead can still ease the AI off against a booming player
   (the SCMP_007 draw above). Savegames resume every AI as `normal` (pre-existing: difficulty
   and AI state are not saved), so a loaded adaptive game restarts as normal.
+- **SEB-39 (2026-12-22, branch `t3/issue/seb-39-adaptive-ai`, stacked on SEB-38, AI only,
+  rules not bumped: rules 52 is not merged yet).** Leftovers re-checked on the current code:
+  - *Already fixed by a later phase:* **saves resume as normal** — Phase 156's save v2 stores
+    each AI's difficulty, so a loaded game builds `adaptive` again and the load's
+    re-simulation rebuilds its controller. New test
+    `save_load_resumes_the_adaptive_ai_where_it_was`: the loaded AI equals the saved one
+    (level, lead, history), and both keep adapting to the same hash. Passes on the code before
+    this branch too.
+  - *Fixed:* **adaptive beyond 1v1 — scripted armies were counted as opponents.** Maps whose
+    script the game runs (`map_has_custom_script`) add the scenario's `ARMY_9` /
+    `NEUTRAL_CIVILIAN` as scripted armies with no income. The sample counted them as enemies,
+    so the opponents' per-army average was a half (2v2) or a third (1v1) of the real one,
+    and the AI eased off while it was losing. It now leaves scripted armies out unless every
+    opponent is scripted (survival waves). In-game 1v1s on such maps had the same problem;
+    `ai-tune` 1v1 worlds run no map script, so the Phase 82 numbers never saw it. 2v2
+    (`--teams 2`, both armies of a side the same contestant) on SCMP_009, 014, 015, 017, 022 ×
+    seeds 1–4 × both sides, 40 games each, stand-in's score: vs strong 87.5 % → 35.0 %
+    (adaptive's mean level 185 → 490); vs weak 72.5 % → 72.5 % (mean level 106 → 109). The
+    same maps 1v1 for reference: weak 48.8 %, strong 60.0 %.
+  - *Still open:* **2v2 is outside 40–60 % both ways** after the fix — the weak pair wins
+    72.5 % with the AIs at level ~70–110 (the `mercy` shift lets the player lead more than
+    two weak bots need to win together); the strong pair scores 35 %. The controller's
+    constants were tuned on 1v1 only; tuning them for teams is balance work and was not done.
+    40 games per matchup, one map set: about ±8 % noise. **40 % weak draws**, **bots not
+    people** unchanged (no people available here).
 
 ### Arc N — Online II (83–86)
 
