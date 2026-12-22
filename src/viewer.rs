@@ -982,9 +982,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             let sheen = (0.12 + 0.10 * pulse) * (1.0 - smoothstep(0.0, 0.4 * h, edge));
             lit = mix(lit, vec3<f32>(1.0, 0.96, 0.82), 0.22) + vec3<f32>(1.0, 0.95, 0.75) * (seam * 1.9 + sheen);
         } else {
+            // The built part keeps its own materials (a light nano tint); the slice edge glows.
             let seam = 1.0 - smoothstep(0.0, 0.06 * h, edge);
             let lattice = 0.5 + 0.5 * sin(in.local_y * 40.0 / h);
-            lit = mix(lit, vec3<f32>(0.25, 0.85, 1.0), 0.30 + 0.10 * lattice) + vec3<f32>(0.55, 0.95, 1.0) * seam * 1.4;
+            lit = mix(lit, vec3<f32>(0.25, 0.85, 1.0), 0.10 + 0.06 * lattice) + vec3<f32>(0.55, 0.95, 1.0) * seam * 1.8;
         }
     }
 
@@ -2125,6 +2126,11 @@ pub(crate) struct GpuSceneResources {
     shore_mesh: Option<DynamicMeshBuf>,
     /// Phase 153: contact-shadow blobs (shadows off only; [`crate::contact_shadows`]).
     contact_mesh: Option<DynamicMeshBuf>,
+    /// Construction sites / build grids: overlay lines that really alpha-blend (the plain
+    /// overlay pipeline reads vertex alpha as specular strength), drawn with the decal pipeline
+    /// and a white texel.
+    soft_overlay: Option<DynamicMeshBuf>,
+    soft_overlay_bg: wgpu::BindGroup,
     shore_scratch: Vec<crate::shore_waves::WaveSprite>,
     /// Phase 76: reflection view of the last unit upload: GPU cull view index, or CPU batches.
     refl_cull_view: Option<u32>,
@@ -4486,6 +4492,15 @@ impl GpuSceneResources {
         let (terrain_src, inst_src, decal_src) = scene_variant_sources(shadows_enabled);
 
         let white_img = RgbaImage { width: 1, height: 1, pixels: vec![255, 255, 255, 255] };
+        let soft_overlay_bg = create_rgba_bind_group(
+            device,
+            queue,
+            &bind_group_layout,
+            &uniform_buf,
+            &sampler_clamp,
+            &RgbaImage { width: 1, height: 1, pixels: vec![255; 4] },
+            "soft_overlay_white",
+        );
         let bind_group = create_material_bind_group(
             device,
             queue,
@@ -5571,6 +5586,8 @@ impl GpuSceneResources {
             wake_rev: u64::MAX,
             shore_mesh: None,
             contact_mesh: None,
+            soft_overlay: None,
+            soft_overlay_bg,
             shore_scratch: Vec::new(),
             refl_cull_view: None,
             refl_unit_batches: None,
@@ -6897,6 +6914,11 @@ impl GpuSceneResources {
         DynamicMeshBuf::upload(&mut self.shore_mesh, device, &self.queue, &v, &i, "shore_waves");
     }
 
+    /// This frame's alpha-blended site overlays (empty clears them).
+    pub(crate) fn set_soft_overlay(&mut self, device: &wgpu::Device, vertices: &[GpuVertex], indices: &[u32]) {
+        DynamicMeshBuf::upload(&mut self.soft_overlay, device, &self.queue, vertices, indices, "soft_overlay");
+    }
+
     /// Phase 153: this frame's contact-shadow blobs (empty clears them).
     pub(crate) fn set_contact_shadows(&mut self, device: &wgpu::Device, vertices: &[GpuVertex], indices: &[u32]) {
         DynamicMeshBuf::upload(&mut self.contact_mesh, device, &self.queue, vertices, indices, "contact_shadows");
@@ -7701,6 +7723,19 @@ impl GpuSceneResources {
                     rpass.draw_indexed(first..first + n, base, 0..1);
                 }
             }
+        }
+
+        // Construction frames and build grids: alpha-blended lines over the overlays.
+        if let Some((vb, ib, n)) = self.soft_overlay.as_ref().and_then(DynamicMeshBuf::active) {
+            rpass.set_pipeline(&self.scene_pipes.decal_pipeline);
+            if self.shadow_quality.enabled() {
+                rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            }
+            rpass.set_bind_group(0, &self.soft_overlay_bg, &[]);
+            rpass.set_vertex_buffer(0, vb.slice(..));
+            rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            st.add(n, 1);
+            rpass.draw_indexed(0..n, 0, 0..1);
         }
 
         // Translucent Bubble Shield Domes
