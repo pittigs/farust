@@ -4022,7 +4022,7 @@ fn push_minimap_units(
     // (or the rect / viewer / followed unit) changes and appended from the cache otherwise.
     let viewer = session.fog_viewer();
     let geom = [rect[0], rect[1], rect[2], rect[3], map_w, map_h, dot_scale, w, h].map(f32::to_bits);
-    let key = (WorldStamp::of(&session.world), viewer, session.caster.follow, geom);
+    let key = (WorldStamp::of(&session.world), viewer, session.caster.follow, geom, session.fog_memory.borrow().rev());
     let mut cache = session.hud_cache.borrow_mut();
     let layer = match cache.dots.iter().position(|d| d.key == key) {
         Some(k) => k,
@@ -4121,6 +4121,19 @@ pub(crate) fn build_minimap_units(
         if session.caster.follow == Some(u.id) {
             let r = 5.0 * dot_scale;
             push_rect_outline(fg_v, fg_i, ux - r, uy - r, 2.0 * r, 2.0 * r, 1.2, ct::with_alpha(ct::TEXT, 0.95), w, h);
+        }
+    }
+    // Fog of war: enemy structures seen earlier, now out of sight, as dimmed last-seen dots.
+    if viewer.is_some() {
+        for g in session.fog_memory.borrow().ghosts() {
+            let (ux, uy) = at(g.x, g.y);
+            let dot = (dot_scale * if g.role == Role::Extractor { 6.0 } else { 4.0 }).round();
+            let rgb = rgb_of(g.army);
+            let luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+            let dim = |c: f32| (0.4 * c + 0.6 * luma) * 0.75;
+            let (x0, y0) = ((ux - dot * 0.5).round(), (uy - dot * 0.5).round());
+            push_rect(fg_v, fg_i, x0 - 1.0, y0 - 1.0, dot + 2.0, dot + 2.0, ct::with_alpha(ct::BLACK, 0.6), w, h);
+            push_rect(fg_v, fg_i, x0, y0, dot, dot, [dim(rgb[0]), dim(rgb[1]), dim(rgb[2]), 0.85], w, h);
         }
     }
 }
@@ -6541,7 +6554,7 @@ impl WorldStamp {
 /// Phase 74: one cached minimap dot layer (both minimaps, keyed by their rect and viewer).
 #[derive(Debug, Clone)]
 struct DotLayer {
-    key: (WorldStamp, Option<crate::skirmish::ArmyId>, Option<crate::skirmish::UnitId>, [u32; 9]),
+    key: (WorldStamp, Option<crate::skirmish::ArmyId>, Option<crate::skirmish::UnitId>, [u32; 9], u64),
     mesh: Arc<DotMesh>,
 }
 

@@ -891,7 +891,11 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let tex_rgb = mix(tex.rgb, in.team_color.rgb, clamp(tex.a * in.flags.w, 0.0, 1.0));
     var base_rgb = mix(in.team_color.rgb, tex_rgb, use_tex);
 
-    if (in.flags.z > 0.5) {
+    if (in.flags.z > 1.5) {
+        // Fog memory ("last seen" structures, flags.z = 2): desaturated and dimmed, not charred.
+        let luma = dot(base_rgb, vec3<f32>(0.299, 0.587, 0.114));
+        base_rgb = mix(base_rgb, vec3<f32>(luma), 0.6) * 0.7;
+    } else if (in.flags.z > 0.5) {
         let luma = dot(base_rgb, vec3<f32>(0.299, 0.587, 0.114));
         base_rgb = vec3<f32>(luma * 0.28, luma * 0.25, luma * 0.24);
     }

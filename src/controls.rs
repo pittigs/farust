@@ -160,6 +160,8 @@ pub enum RmbDrag {
 pub struct UiState {
     pub groups: ControlGroups,
     pub hover_unit: Option<UnitId>,
+    /// Fog memory: the cursor is over a remembered enemy structure (attack cursor).
+    pub hover_ghost: bool,
     /// Formation drag in world milli `(start, end)`.
     pub formation_drag: Option<((i64, i64), (i64, i64))>,
     pub formation_preview: Vec<(i64, i64)>,
@@ -699,6 +701,51 @@ pub fn unit_pick_half_px(
     best
 }
 
+/// Fog memory: the remembered enemy structure (out of sight) under the cursor, as its sim
+/// position. Same pick centre and size rules as a drawn structure, without live data.
+pub fn pick_ghost_screen(
+    session: &PlaySession,
+    camera: &OrbitCamera,
+    scmap: &ScMap,
+    cursor_px: (f32, f32),
+    w: f32,
+    h: f32,
+) -> Option<(i64, i64)> {
+    session.fog_viewer()?;
+    let scale = SCALE as f32;
+    let mem = session.fog_memory.borrow();
+    let mut best: Option<(f32, (i64, i64))> = None;
+    for g in mem.ghosts() {
+        let t = session.world.catalog().get(&g.type_id);
+        let (wx, wz) = (g.x as f32 / scale, g.y as f32 / scale);
+        let half_h = t.map(|t| (t.size[1] as f32 / scale) * 0.5).unwrap_or(0.5).max(0.2);
+        let c = [wx, crate::play::sample_terrain_y(scmap, wx, wz) + g.dy + half_h, wz];
+        let Some((cx, cy)) = project_to_screen(camera, c, w, h) else { continue };
+        let d = (cx - cursor_px.0).hypot(cy - cursor_px.1);
+        let half_world = t
+            .map(|t| (t.selection_size[0].max(t.selection_size[1]) as f32 / scale) * 0.5)
+            .unwrap_or_else(|| (g.radius as f32 / scale).max(0.25));
+        let mut half = MIN_PICK_HALF_PX;
+        for off in [[half_world, 0.0, 0.0], [0.0, 0.0, half_world]] {
+            if let Some((px, py)) = project_to_screen(camera, [c[0] + off[0], c[1], c[2] + off[2]], w, h) {
+                half = half.max((px - cx).hypot(py - cy));
+            }
+        }
+        if camera.distance >= crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
+            && let Some(t) = t
+        {
+            let spec = crate::strategic_icons::parse_name(&crate::strategic_icons::icon_name_for(t, None))
+                .unwrap_or_else(|| crate::strategic_icons::classify(t, None));
+            let (iw, ih) = spec.drawn_size(false);
+            half = half.max(iw.max(ih) * 0.5);
+        }
+        if d <= half && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, (g.x, g.y)));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 /// Projects a world point to pixel coordinates; `None` if behind the camera.
 pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: f32) -> Option<(f32, f32)> {
     let m = camera.view_proj_matrix();
@@ -729,7 +776,25 @@ pub fn pick_unit_screen(
     army_filter: Option<ArmyId>,
     hostile_to: Option<ArmyId>,
 ) -> Option<UnitId> {
+    pick_unit_screen_ex(session, camera, scmap, cursor_px, width, height, army_filter, hostile_to, false)
+}
+
+/// [`pick_unit_screen`]; with `fog_filter` an enemy the viewing army cannot see right now is
+/// not a candidate (orders must not be aimed at what the player does not see).
+#[allow(clippy::too_many_arguments)]
+pub fn pick_unit_screen_ex(
+    session: &PlaySession,
+    camera: &OrbitCamera,
+    scmap: &ScMap,
+    cursor_px: (f32, f32),
+    width: f32,
+    height: f32,
+    army_filter: Option<ArmyId>,
+    hostile_to: Option<ArmyId>,
+    fog_filter: bool,
+) -> Option<UnitId> {
     let world = &session.world;
+    let viewer = if fog_filter { session.fog_viewer() } else { None };
     let mut best: Option<(u8, f32, UnitId)> = None;
     for u in world.units() {
         if !u.alive || u.carried_by.is_some() {
@@ -739,6 +804,9 @@ pub fn pick_unit_screen(
             continue;
         }
         if hostile_to.is_some_and(|ha| !world.are_enemies(ha, u.army)) {
+            continue;
+        }
+        if viewer.is_some_and(|v| world.intel_visibility(v, u) != IntelVisibility::Visible) {
             continue;
         }
         let c = unit_pick_center(session, scmap, u);
@@ -1947,8 +2015,11 @@ impl PlaySession {
                 })
             },
         );
-        let changed = new != self.ui.hover_unit;
+        let ghost = new.is_none()
+            && cursor_px.is_some_and(|px| pick_ghost_screen(self, camera, scmap, px, width, height).is_some());
+        let changed = new != self.ui.hover_unit || ghost != self.ui.hover_ghost;
         self.ui.hover_unit = new;
+        self.ui.hover_ghost = ghost;
         changed
     }
 
@@ -1974,8 +2045,11 @@ impl PlaySession {
         if self.selected.is_empty() {
             return false;
         }
-        let Some(target) = pick_unit_screen(self, camera, scmap, cursor_px, width, height, None, None) else {
-            return false;
+        let Some(target) = pick_unit_screen_ex(self, camera, scmap, cursor_px, width, height, None, None, true) else {
+            // A remembered structure out of sight: the same attack click, turned into an
+            // attack-move to where it was last seen (no unit id, so the order says nothing
+            // about whether it still stands).
+            return self.issue_attack_on_memory(camera, scmap, cursor_px, width, height, queue);
         };
         let Some(tu) = self.world.unit(target).map(|u| (u.army, u.hp, u.max_hp, u.role)) else {
             return false;
@@ -2017,6 +2091,37 @@ impl PlaySession {
         false
     }
 
+    /// Fog memory: attack click on a remembered enemy structure out of sight. The wire carries
+    /// a plain `AttackMove` to the remembered place: valid for every peer whatever it
+    /// remembers, never refused and never cancelled by the sim on a dead target. Units walk
+    /// there, engage what they acquire (the structure, if it still stands) and finish the
+    /// order on arrival. Returns whether the click was consumed.
+    fn issue_attack_on_memory(
+        &mut self,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        cursor_px: (f32, f32),
+        width: f32,
+        height: f32,
+        queue: bool,
+    ) -> bool {
+        let Some((x, y)) = pick_ghost_screen(self, camera, scmap, cursor_px, width, height) else {
+            return false;
+        };
+        let units: Vec<UnitId> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.speed > 0))
+            .collect();
+        if units.is_empty() {
+            return false;
+        }
+        self.issue_local(Command::AttackMove { units, x, y, queue });
+        self.status_banner = "Attack target".to_string();
+        true
+    }
+
     /// Phase 143: left-click action with the order target resolved on screen (aircraft
     /// at altitude, icons at strategic zoom); ground orders keep the terrain point.
     #[allow(clippy::too_many_arguments)]
@@ -2032,7 +2137,14 @@ impl PlaySession {
         height: f32,
     ) -> bool {
         if self.attack_move_mode {
-            let enemy = pick_unit_screen(self, camera, scmap, cursor_px, width, height, None, Some(self.human_army));
+            let enemy =
+                pick_unit_screen_ex(self, camera, scmap, cursor_px, width, height, None, Some(self.human_army), true);
+            if enemy.is_none() && self.issue_attack_on_memory(camera, scmap, cursor_px, width, height, queue) {
+                if !queue {
+                    self.attack_move_mode = false;
+                }
+                return true;
+            }
             if let Some(target) = enemy {
                 let units: Vec<UnitId> = self
                     .selected
@@ -2056,7 +2168,7 @@ impl PlaySession {
     /// Phase 143: what a right-click on the hovered target would do (cursor context).
     pub fn hover_context(&self) -> HoverContext {
         let Some(id) = self.ui.hover_unit else {
-            return HoverContext::None;
+            return if self.ui.hover_ghost { HoverContext::Attack } else { HoverContext::None };
         };
         let Some(u) = self.world.unit(id) else {
             return HoverContext::None;

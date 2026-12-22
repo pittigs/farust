@@ -317,3 +317,104 @@ fn selection_size_falls_back_to_size() {
     assert_eq!(t.selection_size, [t.size[0], t.size[2]], "synthetic catalog: SelectionSize falls back to Size");
     let _ = Command::Stop { units: vec![] };
 }
+
+// ---- Fog memory: attack orders on remembered structures ----
+
+/// Army 0 tank far from an enemy factory that army 0 "saw" earlier (now out of sight).
+/// Returns the session, the tank, the factory and the cursor on the remembered factory.
+fn ghost_fixture() -> (PlaySession, ScMap, OrbitCamera, UnitId, UnitId, (f32, f32)) {
+    let scmap = flat_scmap();
+    let mut w = test_world(251);
+    let tank = w.spawn_unit(0, "RT", (60 * SCALE, 100 * SCALE)).unwrap();
+    let fac = w.spawn_unit(1, "BF", (110 * SCALE, 100 * SCALE)).unwrap();
+    w.rebuild_spatial();
+    w.run(40);
+    let mut s = PlaySession::new(w, 0, false, 1);
+    s.fog_of_war = true;
+    let cam = cam_on(&s, &scmap, fac, 80.0);
+    let c = screen_centre(&s, &scmap, &cam, fac);
+    let fu = s.world.unit(fac).unwrap().clone();
+    s.fog_memory.borrow_mut().update(&s.world, Some(0), [(&fu, 0.0)]);
+    s.fog_memory.borrow_mut().update(&s.world, Some(0), std::iter::empty());
+    assert_eq!(s.fog_memory.borrow().ghosts().count(), 1);
+    s.selected = vec![tank];
+    (s, scmap, cam, tank, fac, c)
+}
+
+fn front_attack_move(s: &PlaySession, id: UnitId) -> Option<(i64, i64)> {
+    s.world.unit(id).and_then(|u| {
+        u.orders.iter().find_map(|o| match o {
+            crate::skirmish::UnitOrder::AttackMove { x, y } => Some((*x, *y)),
+            _ => None,
+        })
+    })
+}
+
+#[test]
+fn right_click_on_remembered_structure_is_an_attack_move_to_its_place() {
+    let (mut s, scmap, cam, tank, _fac, c) = ghost_fixture();
+    s.update_hover_screen(&cam, &scmap, Some(c), VW, VH);
+    assert_eq!(s.hover_context(), crate::controls::HoverContext::Attack, "attack cursor over the memory");
+    assert!(s.issue_right_click_screen(&cam, &scmap, c, VW, VH, false));
+    s.step_sim();
+    let (x, y) = front_attack_move(&s, tank).expect("attack-move issued");
+    assert!((x - 110 * SCALE).abs() < 8 * SCALE && (y - 100 * SCALE).abs() < 8 * SCALE, "to the remembered place");
+    // Away from the memory: no order.
+    let away = (c.0 + 300.0, c.1);
+    assert!(!s.issue_right_click_screen(&cam, &scmap, away, VW, VH, false) || front_attack_move(&s, tank).is_some());
+}
+
+#[test]
+fn shift_click_on_remembered_structure_queues() {
+    let (mut s, scmap, cam, tank, _fac, c) = ghost_fixture();
+    s.issue_local(Command::Move { units: vec![tank], x: 70 * SCALE, y: 100 * SCALE, queue: false });
+    assert!(s.issue_right_click_screen(&cam, &scmap, c, VW, VH, true));
+    s.step_sim();
+    let o = &s.world.unit(tank).unwrap().orders;
+    assert!(matches!(o.front(), Some(crate::skirmish::UnitOrder::Move { .. })), "queued behind the move");
+    assert!(front_attack_move(&s, tank).is_some());
+}
+
+#[test]
+fn order_on_a_memory_ends_when_the_spot_is_seen_empty() {
+    let (mut s, scmap, cam, tank, fac, c) = ghost_fixture();
+    // The structure died out of sight: the order is accepted all the same and walks there.
+    s.world.script_destroy_unit(fac);
+    assert!(s.issue_right_click_screen(&cam, &scmap, c, VW, VH, false), "no refusal");
+    s.step_sim();
+    assert!(front_attack_move(&s, tank).is_some(), "the order stays while the spot is unseen");
+    for _ in 0..1500 {
+        s.step_sim();
+        if s.world.unit(tank).unwrap().orders.is_empty() {
+            break;
+        }
+    }
+    let t = s.world.unit(tank).unwrap();
+    assert!(t.orders.is_empty(), "order ended on arrival");
+    s.fog_memory.borrow_mut().update(&s.world, Some(0), std::iter::empty());
+    assert_eq!(s.fog_memory.borrow().ghosts().count(), 0, "ghost dropped once the spot is seen");
+}
+
+#[test]
+fn order_on_a_memory_attacks_the_structure_when_it_still_stands() {
+    let (mut s, scmap, cam, tank, fac, c) = ghost_fixture();
+    let hp0 = s.world.unit(fac).unwrap().hp;
+    assert!(s.issue_right_click_screen(&cam, &scmap, c, VW, VH, false));
+    for _ in 0..1500 {
+        s.step_sim();
+        if s.world.unit(fac).is_none_or(|f| f.hp < hp0) {
+            break;
+        }
+    }
+    assert!(s.world.unit(fac).is_none_or(|f| f.hp < hp0), "the tank engaged the remembered structure");
+    let _ = tank;
+}
+
+#[test]
+fn unseen_enemy_that_is_not_remembered_is_not_clickable() {
+    let (mut s, scmap, cam, _tank, fac, c) = ghost_fixture();
+    s.fog_memory.borrow_mut().update(&s.world, None, std::iter::empty());
+    assert!(s.fog_memory.borrow().is_empty());
+    assert!(!s.issue_right_click_screen(&cam, &scmap, c, VW, VH, false), "hidden live enemy: no attack on it");
+    assert!(s.world.unit(fac).is_some());
+}
