@@ -103,10 +103,17 @@ The full command line (for running without containers):
 ```
 farust rendezvous [BIND_ADDR] [--data-dir DIR] [--name TEXT] [--motd TEXT]
                   [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE]
-                  [--lobbies-per-ip-per-min N] [--max-connections N]
+                  [--auth legacy|both|require] [--lobbies-per-ip-per-min N] [--max-connections N]
                   [--max-connections-per-ip N] [--max-tunnels N] [--tunnel-idle-secs N]
                   [--tunnel-max-mb N] [--broadcast-global-mb N] [--broadcast-per-mb N]
                   [...store and matchmaking options]
+```
+
+`--auth` chooses how players prove their ranked name (`docs/AUTH-HANDSHAKE.md`): `both` (default)
+serves new clients securely and old ones the old way, `require` refuses old clients (their key would
+cross the wire unprotected), `legacy` keeps the old behaviour only.
+
+```
 farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT]
              [--capacity N] [--tunnel-idle-secs N] [--tunnel-max-mb N]
              [--relay-key-file FILE] [--metrics ADDR]

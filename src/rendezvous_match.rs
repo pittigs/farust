@@ -74,8 +74,8 @@ pub const MAX_NAME_LEN: usize = 24;
 const OUTCOME_DRAW: u8 = 255;
 /// Resolved matches stay answerable (late reporters) this long.
 const RESOLVED_RETENTION: Duration = Duration::from_secs(10 * 60);
-const STORE_FILE: &str = "ratings.farust-ratings";
-const STORE_MAGIC: &str = "FARRT1";
+pub(super) const STORE_FILE: &str = "ratings.farust-ratings";
+pub(super) const STORE_MAGIC: &str = "FARRT1";
 const LOG_FILE: &str = "matches.log";
 /// Longest faction list a report may carry (one key per army).
 const MAX_REPORT_FACTIONS: usize = 16;
@@ -771,7 +771,7 @@ struct RatingStore {
 
 /// PBKDF2-HMAC-SHA256 rounds of a stored key binding. The key is 64 random bits, so the rounds
 /// are margin on top of an infeasible search, not the protection.
-const KEY_KDF_ROUNDS: u32 = 4096;
+pub(super) const KEY_KDF_ROUNDS: u32 = 4096;
 
 /// What the store keeps for a name: never the key, and (from v2) nothing that inverts to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -784,23 +784,23 @@ enum KeyBinding {
     V2 { salt: [u8; 16], hash: [u8; 32] },
 }
 
-fn legacy_key_hash(key: u64) -> u64 {
+pub(super) fn legacy_key_hash(key: u64) -> u64 {
     mix64(key ^ 0x5241_4e4b_4544_3833) // "RANKED83"
 }
 
 fn kdf(key: u64, salt: &[u8; 16]) -> [u8; 32] {
-    let mac = |msg: &[u8]| relay_node::hmac_sha256(&key.to_le_bytes(), msg);
-    let mut first = salt.to_vec();
-    first.extend_from_slice(&1u32.to_be_bytes());
-    let mut u = mac(&first);
-    let mut t = u;
-    for _ in 1..KEY_KDF_ROUNDS {
-        u = mac(&u);
-        for (a, b) in t.iter_mut().zip(u) {
-            *a ^= b;
-        }
-    }
-    t
+    auth::pbkdf2(&auth::key_bytes_64(key), salt, KEY_KDF_ROUNDS)
+}
+
+/// What the store knows about a name, for the secure sign-in (launcher plan phase 4b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AuthBinding {
+    /// Nobody has claimed the name: the first sign-in enrols a verifier.
+    Unbound,
+    /// A phase-83 binding (invertible hash): the owner upgrades it once with the old flow.
+    Legacy,
+    /// The salt and the verifier (`PBKDF2(key, salt)`, the stored hash) of the name's key.
+    Bound { salt: [u8; 16], verifier: [u8; 32] },
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -958,6 +958,11 @@ impl RatingStore {
     fn claim(&mut self, name: &str, key: u64) -> Result<(), String> {
         self.load()?;
         let lower = name.to_ascii_lowercase();
+        // Phase 4b: this connection already proved the name's key (the exchange enrolled or
+        // checked the binding); no key was sent, so none is compared.
+        if auth::is_proven(&lower) && matches!(self.keys.get(&lower), Some(KeyBinding::V2 { .. })) {
+            return Ok(());
+        }
         match self.keys.get(&lower) {
             Some(b) if b.verify(key) => {
                 if matches!(b, KeyBinding::Legacy(_)) {
@@ -973,6 +978,45 @@ impl RatingStore {
                 self.save()
             }
         }
+    }
+
+    /// The state of `name`'s binding for the secure sign-in.
+    fn auth_binding(&mut self, name: &str) -> Result<AuthBinding, String> {
+        self.load()?;
+        Ok(match self.keys.get(&name.to_ascii_lowercase()) {
+            None => AuthBinding::Unbound,
+            Some(KeyBinding::Legacy(_)) => AuthBinding::Legacy,
+            Some(KeyBinding::V2 { salt, hash }) => AuthBinding::Bound { salt: *salt, verifier: *hash },
+        })
+    }
+
+    /// First claim of `name` by the secure sign-in (the client's verifier, never its key).
+    fn auth_enrol(&mut self, name: &str, salt: [u8; 16], verifier: [u8; 32]) -> Result<(), String> {
+        self.load()?;
+        let lower = name.to_ascii_lowercase();
+        if self.keys.contains_key(&lower) {
+            return Err(format!("name '{name}' is already registered"));
+        }
+        self.keys.insert(lower, KeyBinding::V2 { salt, hash: verifier });
+        self.save()
+    }
+
+    /// Replaces the binding of `name` (the caller proved the old one).
+    fn auth_rekey(&mut self, name: &str, salt: [u8; 16], verifier: [u8; 32]) -> Result<(), String> {
+        self.load()?;
+        let lower = name.to_ascii_lowercase();
+        let Some(KeyBinding::V2 { .. }) = self.keys.get(&lower) else {
+            return Err(format!("name '{name}' has no binding to replace"));
+        };
+        let old = self.keys.insert(lower.clone(), KeyBinding::V2 { salt, hash: verifier });
+        if let Err(e) = self.save() {
+            // The binding is replaced atomically or not at all.
+            if let Some(old) = old {
+                self.keys.insert(lower, old);
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Phase 84: opt in / out after authenticating `key` for `name` (binds it on first use).
@@ -1009,7 +1053,8 @@ impl RatingStore {
         self.load()?;
         let lower = name.to_ascii_lowercase();
         let binding = self.keys.get(&lower);
-        if binding.is_some_and(|b| !b.verify(key)) {
+        let proven = auth::is_proven(&lower);
+        if !proven && binding.is_some_and(|b| !b.verify(key)) {
             return Err(format!("name '{name}' is registered to another player key"));
         }
         let bound = binding.map(KeyBinding::fingerprint);
@@ -1277,6 +1322,18 @@ impl Matchmaker {
     /// does; the mod index uses it for publisher names.
     pub(super) fn claim_name(&self, name: &str, key: u64) -> Result<(), String> {
         self.store().claim(name, key)
+    }
+
+    pub(super) fn auth_binding(&self, name: &str) -> Result<AuthBinding, String> {
+        self.store().auth_binding(name)
+    }
+
+    pub(super) fn auth_enrol(&self, name: &str, salt: [u8; 16], verifier: [u8; 32]) -> Result<(), String> {
+        self.store().auth_enrol(name, salt, verifier)
+    }
+
+    pub(super) fn auth_rekey(&self, name: &str, salt: [u8; 16], verifier: [u8; 32]) -> Result<(), String> {
+        self.store().auth_rekey(name, salt, verifier)
     }
 
     /// SEB-44: whether `name` has a key binding (queued, published or managed before).
@@ -2173,11 +2230,13 @@ impl QueueSession {
         if !valid_name(name) {
             return Err(format!("invalid name '{name}' (1-{MAX_NAME_LEN} letters, digits, '_', '-', '.')"));
         }
-        let (mut stream, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-        send_msg(&mut stream, &join)?;
+        let connect = || {
+            let (s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
+            let _ = s.set_nodelay(true);
+            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+            Ok(s)
+        };
+        let mut stream = auth::send_keyed(rendezvous_addr, &connect, Some(Duration::from_millis(250)), join)?;
         // The join that completes a pairing can be answered with the match before (or instead
         // of) the queue status: keep that match for `wait_matched` instead of failing the join.
         let mut early = None;
@@ -2339,10 +2398,12 @@ pub fn query_ratings(
 }
 
 fn profile_request(rendezvous_addr: &str, msg: MmMsg) -> Result<MmMsg, String> {
-    let (mut s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-    send_msg(&mut s, &RvMsg::Mm(msg))?;
+    let connect = || {
+        let (s, _) = connect_with_timeout(rendezvous_addr, Duration::from_secs(4))?;
+        let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+        Ok(s)
+    };
+    let mut s = auth::send_keyed(rendezvous_addr, &connect, Some(Duration::from_secs(10)), RvMsg::Mm(msg))?;
     match recv_msg(&mut s)? {
         RvMsg::Mm(m) => Ok(m),
         RvMsg::Error(e) => Err(e),
