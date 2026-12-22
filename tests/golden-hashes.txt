@@ -22,7 +22,7 @@ ai.hard52_vs_normal_4242 = 914bcd03ba772ed9
 ai.hard_vs_normal_4242 = 590dc242a0522ffc
 # Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
 shader.terrain_shadows_off = 891d5b040099d9d7
-shader.instanced_shadows_off = d932e5eb33e87773
+shader.instanced_shadows_off = 2f3a51d6c2b4a37a
 shader.decal_shadows_off = fdb44c4968236615
 
 # History (newest last). Before Phase 119 the pins lived in the tests themselves:
@@ -30,7 +30,7 @@ shader.decal_shadows_off = fdb44c4968236615
 # rules 26 (FA adjacency parity): ai.hard52_vs_normal_4242 was 0a80697c58e9cb92, ai.hard_vs_normal_4242 was 19fd8586e0d8c8dd
 # rules 27 (Phase 151 motion feel): ai.hard52_vs_normal_4242 was 001899b25fdb7ce0, ai.hard_vs_normal_4242 was 0bf81ce94dd4e4a2
 # Phase 140: shader.instanced re-pinned (FA ComputeLight); Phase 146: shader.terrain and shader.decal re-pinned
-# (FA terrain light); Phase 159: shader.instanced re-pinned (per-faction construction build-up).
+# (FA terrain light); Phase 159: shader.instanced re-pinned (per-faction construction build-up). Fog memory: shader.instanced re-pinned (last-seen structure dimming, flags.z == 2).
 # rules 30 -> 31 (2026-12-10, on f7aa732): ai.hard52_vs_normal_4242 was f9502286a3d8983f, ai.hard_vs_normal_4242 was 6458c9db98840f4c
 # rules 38 -> 39 (2026-12-13, Phase 190 merged onto roadmap 39fc06c9, pins unchanged by rules 35-38; Phase 190: structures and started sites block their footprints, movers steer round them, builders step off and take a straight last approach, group-move stand-ins stay apart, factory roll-offs never land in sealed pockets): ai.hard52_vs_normal_4242 was 3ec3a211ef82bf93, ai.hard_vs_normal_4242 was aab91d9762e6cd5b
 # rules 39 -> 40 (2026-12-13, Phase 203: builders build only what their blueprint allows): no pin moved (the ai.* matches play the hand-made test catalog, whose builders have no roster and never used the faction-slot hole)
