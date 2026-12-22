@@ -1,7 +1,8 @@
 # Unit movement smoothness (SEB-134, SEB-55 / P98): findings
 
-Status: investigated, **no sim change made**; every fix below changes unit trajectories, so it
-needs a rules bump (owner decision). Sim hash on this branch stays `35db8f2bd7a6faf2`.
+Status: **implemented in rules 52** (string-pulled paths, rounded corners with angle-based speed,
+standing units still pivot on the spot; see "Rules 52" at the end). Soft separation was not
+changed. The findings below are the analysis it was built from, as written before the change.
 
 ## Cause
 
@@ -37,3 +38,19 @@ i.e. one turn, so the jerkiness shows with obstacles and crowds, not on open ter
 Render-only mitigation (no hash change) already in place: `interp.rs` eases the drawn heading
 between ticks; a drawn-heading low-pass for the zig-zag could be added there, but it would hide
 rather than fix the speed dips.
+
+## Rules 52 (what was built)
+
+- `hpath::smooth_path`: greedy string-pull after A* (`formation::line_clear_wide`, a 0.75 m
+  margin on both sides of the line, so the pulled leg never touches a blocked cell or structure).
+- `advance_along_path`: a corner of up to 120 degrees is cut at the unit's turning radius once
+  the next leg is wide-clear; speed through a corner is `turn_speed` (full to 20 degrees, a third
+  at 60, a sixth at 120, stop beyond); the goal and corners above 120 degrees brake with
+  `path_speed_cap`. A unit that is (nearly) standing still turns on the spot above 60 degrees, as
+  in rules 28.
+- Measured by `src/skirmish/smooth52_tests.rs` (single tank, test world; rules 51 -> 52):
+  open diagonal 486 -> 447 ticks, 188.6 -> 174.4 m, 5 -> 0 direction jerks; wall corner
+  1098 -> 1008 ticks, 12 -> 0 slow ticks; staggered walls 1498 -> 1324 ticks, 72 -> 5 slow ticks.
+  No tick on a blocked cell, no reversals.
+- Soft separation (`step_separation`) is unchanged: no evidence from the measurements that the
+  pushes cause the visible jitter once the paths are straight.

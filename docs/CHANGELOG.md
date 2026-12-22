@@ -8,7 +8,19 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v51 — current (protocol v35, replay header v11, save v3, settings schema 21)
+### rules v52 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Smooth movement and real anti-air shots** (SEB-134, SEB-55, SEB-132; rules bump; replays
+  of rules 51 play in the archived build `da236617`). Ground units follow string-pulled
+  paths and turn only at real corners; a corner is rounded at the unit's turning radius and
+  costs speed by its angle instead of a stop at every cell. A unit that stands still still
+  turns on the spot first. Anti-air bullets and tracking missiles are projectiles now: they
+  fly at the weapon's muzzle velocity to a led aim point, missiles home at the blueprint
+  turn rate, flak bursts at its aim point, and a jet that turns away can make them miss.
+  The Hit and Run challenge starts the Pillars from the west and has a stand-off solution
+  that reaches gold. Details in `docs/PLAN.md`.
+
+### rules v51 (protocol v35, replay header v11, save v3, settings schema 21)
 
 - **Sim-leftovers batch** (SEB-5/7/8/9/10/11/33/46/54/56/60/136; rules bump; replays of
   rules 50 play in the archived build `b74d88b2`). Turrets respect their yaw limits and

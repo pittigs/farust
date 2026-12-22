@@ -974,8 +974,24 @@ pub fn measure_duel(cat: &Catalog, a: &str, b: &str, d: f64) -> Option<(String, 
         w.bench_hold(ia, pa, Some(pb), false);
         w.bench_hold(ib, pb, Some(pa), false);
         w.step();
-        let la = w.unit(ia).is_some_and(|u| u.alive && u.hp > 0);
-        let lb = w.unit(ib).is_some_and(|u| u.alive && u.hp > 0);
+        let mut la = w.unit(ia).is_some_and(|u| u.alive && u.hp > 0);
+        let mut lb = w.unit(ib).is_some_and(|u| u.alive && u.hp > 0);
+        // Rules 52: anti-air shots fly. A volley already in the air when its shooter dies still
+        // lands (two equal fighters trade within the flight-time difference of their rounds),
+        // so let the shells in flight finish before naming a winner.
+        let air = [a, b].iter().any(|id| cat.get(id).is_some_and(|t| t.domain == crate::flowfield::NavDomain::Air));
+        if air && (!la || !lb) && w.projectiles().next().is_some() {
+            for _ in 0..40 {
+                w.bench_hold(ia, pa, Some(pb), false);
+                w.bench_hold(ib, pb, Some(pa), false);
+                w.step();
+                if w.projectiles().next().is_none() {
+                    break;
+                }
+            }
+            la = w.unit(ia).is_some_and(|u| u.alive && u.hp > 0);
+            lb = w.unit(ib).is_some_and(|u| u.alive && u.hp > 0);
+        }
         let t = (w.tick() - t0) as f64 / TICKS_PER_SEC;
         match (la, lb) {
             (true, true) => {}

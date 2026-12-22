@@ -11804,6 +11804,12 @@ impl Skirmish {
             let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
             // Within 20°: full speed; 20°..120°: corner smoothly; beyond: pivot toward waypoint.
             let mut target_speed = Self::turn_speed(max_speed, rem_diff);
+            // A unit that is (nearly) standing still turns on the spot beyond 60° as before
+            // (rules 28); only a unit already rolling carves a wider corner.
+            let standing_turn = rem_diff > 1_047 && u.cur_speed * 4 < max_speed;
+            if standing_turn {
+                target_speed = 0;
+            }
             let accel = u.motion.accel_per_tick.max(1);
             let brake = u.motion.brake_per_tick.max(1);
             // Phase 151 (rules 28): brake into the goal and into corners it must pivot at with
@@ -11820,7 +11826,7 @@ impl Skirmish {
             // Turning on the spot: no travel along the path until within 60° (sub-step
             // corrections to a waypoint closer than one full-speed step still apply).
             let far = dist_sq((u.pos.x, u.pos.y), wp) > (max_speed as i128) * (max_speed as i128);
-            pivoting = rem_diff > CORNER_PIVOT_MRAD && far;
+            pivoting = (rem_diff > CORNER_PIVOT_MRAD || standing_turn) && far;
         }
         let mut budget = if pivoting { 0 } else { u.cur_speed.min(max_speed) };
         // Phase 151 (rules 28): a unit turning on the spot keeps its momentum along its hull

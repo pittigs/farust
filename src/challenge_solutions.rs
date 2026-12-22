@@ -288,7 +288,7 @@ impl Combat {
                 if reloading && d2(pos(th), pos(u)) <= (keep as i128).pow(2) {
                     let (dx, dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
                     let len = ((dx as f64).hypot(dz as f64)).max(1.0);
-                    let step = 6.0 * U as f64;
+                    let step = 16.0 * U as f64;
                     let x = u.pos.x + (dx as f64 / len * step) as i64;
                     let z = u.pos.y + (dz as f64 / len * step) as i64;
                     let (sx, sz) = w.size();
@@ -381,7 +381,7 @@ fn army_ids(w: &Skirmish, me: ArmyId) -> Vec<UnitId> {
 /// so every retreat costs a turn about and so does every volley after it, while a Pillar
 /// (2.7 m/s) closes the band in a second. The Auroras start facing the Pillars (the mission's
 /// `move` goal), fire the moment a Pillar is in reach but not yet in theirs, and step straight
-/// back (6 m) as soon as one is within 2 m of its own reach; once they are on their way the
+/// back (16 m: far enough to get up to speed after the turn about) as soon as one is within 2 m of its own reach; once they are on their way the
 /// Pillars trail them at 0.4 m/s less. A Pillar that has stopped at its post is approached to
 /// the middle of the band.
 #[derive(Default)]
@@ -404,7 +404,7 @@ impl Solver for HitAndRun {
                 // Inside it: straight back along the line from the threat.
                 let (dx, dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
                 let len = (dx as f64).hypot(dz as f64).max(1.0);
-                let step = 6.0 * U as f64;
+                let step = 16.0 * U as f64;
                 let (sx, sz) = w.size();
                 out.push(Command::Move {
                     units: vec![id],
