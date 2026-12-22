@@ -1341,6 +1341,21 @@ impl PeerStream {
         }
     }
 
+    /// Test fault injection for a host that dies right after a send: closes the sending half
+    /// and gives the peer a moment to read. An abrupt close with unread input resets the
+    /// connection, and on Windows a reset discards what the peer had not read yet.
+    #[cfg(test)]
+    pub(crate) fn deliver_then_close(&self) {
+        match self {
+            PeerStream::Tcp(s) => {
+                let _ = s.shutdown(Shutdown::Write);
+            }
+            PeerStream::Pinged(l) => l.shutdown_write(),
+            PeerStream::Udp(_) => return,
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
     /// UDP `(srtt_ms, rttvar_ms)` for the adaptive input delay. Phase 200 leaves TCP links out
     /// on purpose (their echo RTT is shown, not yet fed to the delay controller).
     pub fn rtt_stats(&self) -> Option<(f64, f64)> {
@@ -2299,6 +2314,7 @@ impl TurnTransport for LockstepHost {
             for (army, stream) in &mut self.clients {
                 if to.contains(army) {
                     let _ = stream.write_frame(&encoded);
+                    stream.deliver_then_close();
                 }
             }
             for (_, stream) in &self.clients {
