@@ -1615,6 +1615,14 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 137: the Nemesis strength in permille when it is below 1000 (`None` = full).
+    pub fn strength_permille(&self) -> Option<i64> {
+        match &self.brain {
+            Brain::Smart(s) => s.strength,
+            Brain::Legacy(_) => None,
+        }
+    }
+
     /// Phase 136 (Nemesis): play engagements with a learned micro policy (retreat timing,
     /// group retreat ratio, chase leash, target priority, commander respect, giving
     /// ground). Only AIs built this way change; ignored by the legacy AI.

@@ -7598,8 +7598,15 @@ model only changes between matches and its snapshot is part of the match setup.
     carried in the lobby protocol (a protocol bump) and is left for a later phase.
   - The "link to replay times" is the time printed on each row plus one button that opens
     the replay from its start; it does not seek to the row's tick.
-  - A save loaded from a Nemesis match resumes the AI as the base level without the model
-    (saves store only difficulty and personality per AI).
+  - ~~A save loaded from a Nemesis match resumes the AI as the base level without the model.~~
+    Fixed by SEB-93 (2026-12-21): the model, plan, seed and micro policy were already in the
+    embedded replay header; loading now rebuilds each Nemesis army from them
+    (`nemesis::session::equip`), and save format v4 adds the strength slider
+    (`ai_strengths`). v1-v3 saves still load (strength 100 %). Tests:
+    `nemesis_save_keeps_model_plan_and_seed`, `nemesis_save_keeps_strength_slider`,
+    `nemesis_save_without_model_resumes_the_base_portfolio`, `version_3_saves_still_load_without_strengths`.
+    Not covered: the personality of a Nemesis army (always balanced) and a Nemesis army
+    in a networked save (other humans come back as fresh AIs, as before).
   - The menu rebuild re-simulates up to 30 replays after every Nemesis match on a worker
     thread; there is no cache of extracted facts yet.
   - The slider's effect on win rate is not measured; only that it changes play and is
