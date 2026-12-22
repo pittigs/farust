@@ -760,8 +760,10 @@ impl VfxSystem {
         let strips = bp.texture_strip_count.max(1);
         let frames = bp.texture_frame_count.max(1);
 
+        // An alpha-blended sprite on an opaque black border (`electricity_06`: no alpha, the
+        // bolts in RGB) would draw its whole quad as a dark square; it draws additively.
         let mode = if em.has_texture {
-            if bp.blend_mode.is_additive() { 5.0 } else { 4.0 }
+            if bp.blend_mode.is_additive() || em.edge == crate::effects::SpriteEdge::BlackOpaque { 5.0 } else { 4.0 }
         } else if bp.flat {
             2.0
         } else if bp.blend_mode.is_additive() {
@@ -2516,6 +2518,48 @@ mod tests {
     }
 
     #[test]
+    fn alpha_blended_emitter_on_opaque_black_sprite_draws_additively() {
+        // `seraphim_polarix_cannon_projectile_hit_04`: Blendmode 1 on `electricity_06.dds`
+        // (opaque alpha, bolts in RGB) drew its whole quad as a dark square.
+        let bp_text = r#"
+EmitterBlueprint {
+    BlueprintId = 'unit_test_black_edge',
+    Lifetime = 1.0,
+    Repeattime = 1.0,
+    Blendmode = 1.0,
+    Texture = [[/textures/particles/electricity_06.dds]],
+    EmitRateCurve = { XRange = 1.0, Keys = { { x=0.5, y=3.0, z=0.0 } } },
+    LifetimeCurve = { XRange = 1.0, Keys = { { x=0.5, y=5.0, z=0.0 } } },
+    StartSizeCurve = { XRange = 1.0, Keys = { { x=0.5, y=1.0, z=0.0 } } },
+    EndSizeCurve = { XRange = 1.0, Keys = { { x=0.5, y=1.0, z=0.0 } } },
+}
+"#;
+        let crate::effects::EffectBp::Emitter(bp) = crate::effects::parse_effect_blueprint(bp_text).unwrap() else {
+            panic!("expected emitter");
+        };
+        assert_eq!(bp.blend_mode, crate::effects::BlendMode::Alpha);
+        for (edge, mode) in [
+            (crate::effects::SpriteEdge::BlackOpaque, 5.0),
+            (crate::effects::SpriteEdge::Other, 4.0),
+            (crate::effects::SpriteEdge::AlphaShape, 4.0),
+        ] {
+            let compiled = CompiledEmitter {
+                burst_count: crate::effects::emitter_burst_count(&bp),
+                bp: (*bp).clone(),
+                tex_layer: 3,
+                has_texture: true,
+                ramp: ColorRamp::default(),
+                edge,
+            };
+            let mut vfx = VfxSystem::new();
+            vfx.spawn_emitter(&compiled, [0.0; 3], [1.0, 0.0, 0.0], 1.0, None, FxClass::Burst);
+            let (verts, _) = vfx.build_billboards([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            assert!(!verts.is_empty());
+            assert_eq!(verts[0].mode, mode, "{edge:?}");
+        }
+    }
+
+    #[test]
     fn spawns_fa_emitter_with_curves_texture_layer_and_beam() {
         let bp_text = r#"
 EmitterBlueprint {
@@ -2546,6 +2590,7 @@ EmitterBlueprint {
             tex_layer: 7,
             has_texture: true,
             ramp: ColorRamp::default(),
+            edge: crate::effects::SpriteEdge::Other,
         };
         let mut vfx = VfxSystem::new();
         vfx.spawn_emitter(&compiled, [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], 1.0, None, FxClass::Weapon);
