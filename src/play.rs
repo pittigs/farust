@@ -4418,6 +4418,11 @@ pub(crate) struct PlayApp {
     pad_cfg: Option<(Instant, crate::gamepad::PadConfig)>,
     /// Phase 111: the pad is dispatching synthetic clicks (they do not count as mouse input).
     pad_dispatching: bool,
+    /// Owner playtest: the newest cursor position not handled yet. A fast mouse reports far more
+    /// often than a frame is drawn, and each move costs a unit pick; only the last one of a
+    /// batch is worked through (before any other input, and before the frame).
+    pending_cursor: Option<(WindowId, winit::dpi::PhysicalPosition<f64>)>,
+    cursor_flushing: bool,
     /// Phase 147: background playtest report writers (file IO off the render thread).
     playtest_jobs: Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
     /// Phase 117: opt-in per-session telemetry collector (no-op when telemetry is off).
@@ -4434,6 +4439,19 @@ impl Drop for PlayApp {
 }
 
 impl PlayApp {
+    /// Works through the newest cursor position of a batch of mouse reports (see
+    /// `pending_cursor`).
+    fn flush_pending_cursor(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((window_id, position)) = self.pending_cursor.take() else { return };
+        self.cursor_flushing = true;
+        self.window_event(
+            event_loop,
+            window_id,
+            WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position },
+        );
+        self.cursor_flushing = false;
+    }
+
     /// Builds the windowed play app (window is created on `resumed`); also used by the
     /// in-window lobby (`lobby.rs`) to switch into the game on the same event loop.
     pub(crate) fn new(
@@ -4461,6 +4479,8 @@ impl PlayApp {
             pads: crate::gamepad::Gamepads::new(),
             pad_cfg: None,
             pad_dispatching: false,
+            pending_cursor: None,
+            cursor_flushing: false,
             playtest_jobs: Vec::new(),
             telemetry: Some(crate::telemetry::SessionCollector::new("match")),
             telemetry_last_frame: None,
@@ -5645,6 +5665,7 @@ impl ApplicationHandler for PlayApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.flush_pending_cursor(event_loop);
         // Phase 147: background playtest writers finish into toasts.
         self.poll_playtest_jobs();
         // Phase 170: notices posted to the shared toast queue show on the match HUD too.
@@ -5954,6 +5975,14 @@ impl ApplicationHandler for PlayApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        if !self.cursor_flushing {
+            if let WindowEvent::CursorMoved { position, .. } = &event {
+                self.pending_cursor = Some((window_id, *position));
+                return;
+            }
+            // Every other event sees the cursor where it really is.
+            self.flush_pending_cursor(event_loop);
+        }
         crate::audio_play::window_event(&mut self.session, &event);
         // Phase 111: real keyboard / mouse input switches prompts back from pad glyphs.
         if !self.pad_dispatching
