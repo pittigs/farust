@@ -2467,6 +2467,21 @@ pub(crate) fn build_skirmish_render_frame_ex(
             );
         }
 
+        // Playtest: mass extractors carry a steady ground ring (own, allied and visible enemy)
+        // so they can be found in the world without selecting them.
+        if u.role == Role::Extractor && on_screen && u.carried_by.is_none() && !hide_overlays && !is_sel {
+            let ov = bar_ctx.overlay_sizes([wx, wy, wz], radius_m, zoom_boost);
+            append_ring(
+                &mut out.verts,
+                &mut out.indices,
+                [wx, wy + 0.18, wz],
+                ov.ring_radius,
+                ov.ring_width,
+                [0.35, 1.0, 0.75, 0.55],
+                sel_ring_segs,
+            );
+        }
+
         // Phase 149 / 172: FA health and shield bars — thin, army-coloured
         // frame, green -> yellow -> red fill (zero specular so sunlight never
         // washes bars to flat white), shield bar stacked directly above health,
@@ -2779,6 +2794,9 @@ fn append_box_world(
     }
     indices.extend(idx.into_iter().map(|i| base + i));
 }
+
+/// Edge scrolling starts this many pixels inside each window edge (was 4 px, too thin to hit).
+const EDGE_SCROLL_MARGIN_PX: f32 = 12.0;
 
 pub(crate) fn append_ring(
     verts: &mut Vec<GpuVertex>,
@@ -4106,6 +4124,9 @@ struct PlayGpuState {
     clear_color: [f64; 4],
     modifiers: ModifiersState,
     cursor_px: Option<(f64, f64)>,
+    /// Last cursor position inside the window. Kept when the cursor leaves the window, so
+    /// edge scrolling continues toward the edge the cursor left through.
+    edge_px: Option<(f64, f64)>,
     lmb_down_px: Option<(f64, f64)>,
     rmb_down_px: Option<(f64, f64)>,
     rmb_last_px: Option<(f64, f64)>,
@@ -4524,6 +4545,7 @@ impl PlayApp {
             clear_color,
             modifiers: ModifiersState::empty(),
             cursor_px: None,
+            edge_px: None,
             lmb_down_px: None,
             rmb_down_px: None,
             rmb_last_px: None,
@@ -5643,14 +5665,14 @@ impl ApplicationHandler for PlayApp {
             && !st.mmb_drag
             && st.rmb_down_px.is_none()
             && crate::settings::edge_scroll_enabled()
-            && let Some((cx, cy)) = st.cursor_px
+            && let Some((cx, cy)) = st.edge_px
         {
             let (dx, dy) = crate::command_card::edge_scroll_dir(
                 cx as f32,
                 cy as f32,
                 st.config.width as f32,
                 st.config.height as f32,
-                4.0,
+                EDGE_SCROLL_MARGIN_PX,
             );
             if dx != 0.0 || dy != 0.0 {
                 self.session.caster.follow = None;
@@ -5846,6 +5868,7 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let cur = (position.x, position.y);
                 st.cursor_px = Some(cur);
+                st.edge_px = Some(cur);
                 // Phase 100: the ping wheel follows the cursor and swallows world hover.
                 if let Some(mut wheel) = self.session.ui.ping_wheel {
                     let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
@@ -6877,6 +6900,19 @@ impl ApplicationHandler for PlayApp {
 
 #[cfg(test)]
 mod tests {
+
+    /// Playtest: edge scrolling reaches 12 px inside the window edge (was 4 px), so a cursor
+    /// a few pixels off the border still pans the camera, and one well inside does not.
+    #[test]
+    fn edge_scroll_margin_reaches_twelve_px_inside_the_window() {
+        use crate::command_card::edge_scroll_dir;
+        assert_eq!(EDGE_SCROLL_MARGIN_PX, 12.0);
+        let m = EDGE_SCROLL_MARGIN_PX;
+        assert_eq!(edge_scroll_dir(10.0, 300.0, 800.0, 600.0, m), (-1.0, 0.0), "10 px in from the left pans left");
+        assert_eq!(edge_scroll_dir(790.0, 300.0, 800.0, 600.0, m), (1.0, 0.0), "10 px in from the right pans right");
+        assert_eq!(edge_scroll_dir(400.0, 590.0, 800.0, 600.0, m), (0.0, -1.0), "10 px above the bottom pans down");
+        assert_eq!(edge_scroll_dir(13.0, 300.0, 800.0, 600.0, m), (0.0, 0.0), "13 px in is outside the reach");
+    }
 
     /// SEB-67: a REPORT chip closes the score screen and turns chat into the report form.
     #[test]
