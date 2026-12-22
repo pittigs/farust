@@ -7855,7 +7855,6 @@ mod tests {
 
     /// A hosted lobby shows its invite code large inside the lobby screen (not only in the
     /// small subtitle), clear of the slot rows, with the COPY CODE button still there.
-    /// `FARUST_TEST_PNG_DIR=dir` also writes the drawn screen for a look.
     #[test]
     fn hosted_lobby_shows_the_invite_code_large() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
@@ -7874,12 +7873,6 @@ mod tests {
         assert!(with > without + 40, "the code band drew nothing: {without} -> {with} indices");
         let ws = st.widgets(1280.0, 800.0);
         assert!(ws.iter().any(|(_, a)| *a == Action::MpCopyInviteCode), "the copy button stays");
-        if let Some(dir) = std::env::var_os("FARUST_TEST_PNG_DIR") {
-            let mut c = Canvas::new_scaled(1280.0, 800.0, 1.0, &st.fonts, &st.images, None);
-            st.draw(&mut c);
-            let img = crate::ui_audit::rasterize(&c.batches, &st.fonts, &st.images, 1280, 800);
-            let _ = crate::ui_snapshots::save_rgb_png(&img, &PathBuf::from(dir).join("mp-lobby-host-code.png"));
-        }
         st.close_mp_session();
     }
 
