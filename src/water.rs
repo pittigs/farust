@@ -247,13 +247,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let wet = max(depth, 0.0);
     // Distance to the shoreline from the depth gradient (2 m central differences): the foam
     // band keeps its width on cliffs and on flats alike.
-    let de = w2.depth_uv.xy * 2.0;
-    let gx = textureSampleLevel(t_depth, s_clamp, duv + vec2<f32>(de.x, 0.0), 0.0).r
-        - textureSampleLevel(t_depth, s_clamp, duv - vec2<f32>(de.x, 0.0), 0.0).r;
-    let gz = textureSampleLevel(t_depth, s_clamp, duv + vec2<f32>(0.0, de.y), 0.0).r
-        - textureSampleLevel(t_depth, s_clamp, duv - vec2<f32>(0.0, de.y), 0.0).r;
+    // Pixel footprint on the water in metres (a pixel covers ~1 m up close, ~5 m zoomed far
+    // out): the shore terms below are band-limited by it, because the 4.5 m surge period, the
+    // 0.8 m contact line and the texel-sized depth gradient alias into white speckle once a
+    // pixel spans several of them. `far` is 0 up close and 1 once a pixel exceeds ~3.4 m.
+    let fw = max(length(dpdx(xz)), length(dpdy(xz)));
+    let far = smoothstep(1.6, 3.4, fw);
+    let de = w2.depth_uv.xy * max(2.0, fw);
+    let dxp = textureSampleLevel(t_depth, s_clamp, duv + vec2<f32>(de.x, 0.0), 0.0).r;
+    let dxm = textureSampleLevel(t_depth, s_clamp, duv - vec2<f32>(de.x, 0.0), 0.0).r;
+    let dzp = textureSampleLevel(t_depth, s_clamp, duv + vec2<f32>(0.0, de.y), 0.0).r;
+    let dzm = textureSampleLevel(t_depth, s_clamp, duv - vec2<f32>(0.0, de.y), 0.0).r;
+    let gx = dxp - dxm;
+    let gz = dzp - dzm;
     let slope = length(vec2<f32>(gx, gz)) * 0.25;
-    let shore_dist = wet / max(slope, 0.03);
+    // Far out the single centre texel is one sample of a pixel-sized patch: use the mean of the
+    // taps (already fetched, one footprint apart) so the shoreline distance does not pop per pixel.
+    let wet_f = max(0.2 * (depth + dxp + dxm + dzp + dzm), 0.0);
+    let shore_dist = mix(wet, wet_f, far) / max(slope, 0.03);
     let span = max(w2.levels.x - w2.levels.y, 4.0);
     let screen_uv = in.clip_pos.xy * w2.screen.xy;
 
@@ -307,9 +318,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let fp = foam_pattern(xz, t);
     let zone = 1.0 - smoothstep(0.0, 6.0, shore_dist);
     let surge = 0.5 + 0.5 * sin(shore_dist * 1.4 + t * 1.3 + fp * 3.0);
-    let band = zone * smoothstep(0.66, 0.92, fp * 0.65 + surge * 0.45);
-    let contact = (1.0 - smoothstep(0.0, 0.8, shore_dist)) * smoothstep(0.4, 0.65, fp);
-    let foam = clamp(band * 0.6 + contact * 0.8, 0.0, 1.0) * (1.0 - object);
+    let band_near = zone * smoothstep(0.66, 0.92, fp * 0.65 + surge * 0.45);
+    let contact_near = (1.0 - smoothstep(0.0, 0.8, shore_dist)) * smoothstep(0.4, 0.65, fp);
+    // Far out (`far` -> 1) the noise-driven break-up is replaced by its mean coverage and the
+    // 0.8 m contact line by a pixel-wide one of the same energy: a smooth surf line, no speckle.
+    let contact_w = max(0.8, fw);
+    let band_far = zone * 0.04;
+    let contact_far = (1.0 - smoothstep(0.0, contact_w, shore_dist)) * 0.15 * (0.8 / contact_w);
+    let band = mix(band_near, band_far, far);
+    let contact = mix(contact_near * 0.8, contact_far, far);
+    let foam = clamp(band * 0.6 + contact, 0.0, 1.0) * (1.0 - object);
     col = mix(col, foam_col, foam);
 
     let fog_start = max(u.fog_params.x, max(u.eye_pos.y, 40.0) * 1.35 + 280.0);
