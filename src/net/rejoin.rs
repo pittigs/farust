@@ -862,15 +862,21 @@ mod tests {
         let rv_addr = rv.local_addr().to_string();
         let (code, host) = code_udp_host(&rv_addr, &hs, Duration::from_secs(20));
         let netem = NetemConfig::default();
-        let (c, chs, via) =
-            LockstepClient::connect_code_udp_retry(&rv_addr, &code, false, netem.clone(), Duration::from_secs(15))
-                .unwrap();
+        // The punched UDP path is the explicit direct choice (the default relays).
+        let (c, chs, via) = LockstepClient::connect_code_udp_retry_pref(
+            &rv_addr,
+            &code,
+            crate::rendezvous::PathPref::Direct,
+            netem.clone(),
+            Duration::from_secs(15),
+        )
+        .unwrap();
         assert!(via.is_udp(), "expected a punched UDP link, got {via:?}");
         play_until(c, &chs, 300);
         let target = Reconnect::Code { rendezvous: rv_addr.clone(), code, relay: false, udp: true, netem };
         let (mut c, rhs) = LockstepClient::connect_rejoin_via_retry(&target, 1, Duration::from_secs(30)).unwrap();
         assert_eq!(rhs.assigned_army, 1);
-        assert_eq!(c.link_kind(), "UDP", "the rejoin punches through the code's UDP registration again");
+        assert_eq!(c.link_kind(), "TCP", "the rejoin takes the default path, the relay (SEB-138)");
         assert!(rhs.join_turn >= 100, "joins where it left (turn {})", rhs.join_turn);
         let (h_client, t_client) = play(&mut c, &rhs);
         let (h_host, t_host, rejoins) = host.join().unwrap();

@@ -77,6 +77,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_STRICT_PERF` | enforce the wall-clock budgets inside unit tests (latency probes, loopback pings; the nightly perf step sets it) |
 | `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
 | `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |
+| `FARUST_DIRECT` | =1 tries the host's direct addresses / UDP punching before the relay (default: relay, D6) |
 | `FARUST_FORCE_TCP_FALLBACK` | =1 skips UDP hole punching (tests the TCP relay path) |
 | `FARUST_FUZZ_TRACE` | print every fuzz case |
 | `FARUST_MM_KEY` | matchmaking identity key (overrides the generated one) |

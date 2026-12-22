@@ -2516,12 +2516,26 @@ impl LockstepClient {
         netem: NetemConfig,
         timeout: Duration,
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
+        let pref =
+            if force_relay { crate::rendezvous::PathPref::Relay } else { crate::rendezvous::default_path_pref() };
+        Self::connect_code_udp_retry_pref(rendezvous_addr, code, pref, netem, timeout)
+    }
+
+    /// [`Self::connect_code_udp_retry`] with an explicit path (SEB-138: the default is the relay;
+    /// [`crate::rendezvous::PathPref::Direct`] tries UDP hole punching first).
+    pub fn connect_code_udp_retry_pref(
+        rendezvous_addr: &str,
+        code: &str,
+        pref: crate::rendezvous::PathPref,
+        netem: NetemConfig,
+        timeout: Duration,
+    ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
         let t0 = Instant::now();
         loop {
-            match crate::rendezvous::connect_via_code_udp(
+            match crate::rendezvous::connect_via_code_udp_pref(
                 rendezvous_addr,
                 code,
-                force_relay,
+                pref,
                 netem.clone(),
                 Duration::from_secs(3),
                 Duration::from_millis(800),
@@ -2551,9 +2565,22 @@ impl LockstepClient {
         force_relay: bool,
         timeout: Duration,
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
+        let pref =
+            if force_relay { crate::rendezvous::PathPref::Relay } else { crate::rendezvous::default_path_pref() };
+        Self::connect_code_retry_pref(rendezvous_addr, code, pref, timeout)
+    }
+
+    /// [`Self::connect_code_retry`] with an explicit path (SEB-138: the default is the relay;
+    /// [`crate::rendezvous::PathPref::Direct`] tries the host's own address first).
+    pub fn connect_code_retry_pref(
+        rendezvous_addr: &str,
+        code: &str,
+        pref: crate::rendezvous::PathPref,
+        timeout: Duration,
+    ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
         let t0 = Instant::now();
         loop {
-            match crate::rendezvous::connect_via_code(rendezvous_addr, code, force_relay, Duration::from_millis(800)) {
+            match crate::rendezvous::connect_via_code_pref(rendezvous_addr, code, pref, Duration::from_millis(800)) {
                 Ok((stream, via)) => match Self::from_stream(stream) {
                     Ok((c, hs)) => return Ok((c, hs, via)),
                     Err(e) if t0.elapsed() >= timeout || handshake_refused(&e) => return Err(e),
@@ -6282,8 +6309,14 @@ pub(crate) mod tests {
         });
 
         let code = code_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (mut client, c_hs, via) =
-            LockstepClient::connect_code_udp_retry(&rv_addr, &code, false, lossy, Duration::from_secs(10)).unwrap();
+        let (mut client, c_hs, via) = LockstepClient::connect_code_udp_retry_pref(
+            &rv_addr,
+            &code,
+            crate::rendezvous::PathPref::Direct,
+            lossy,
+            Duration::from_secs(10),
+        )
+        .unwrap();
         assert!(via.is_udp(), "expected punched UDP connection, got {via:?}");
         let mut w_c = world(&c_hs.setups, c_hs.seed);
         let mut core_c = LockstepCore::from_handshake(&w_c, &c_hs);

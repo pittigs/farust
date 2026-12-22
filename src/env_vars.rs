@@ -222,6 +222,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         "enforce the wall-clock budgets inside unit tests (latency probes, loopback pings; the nightly perf step sets it)",
     ),
     env("FARUST_NET_LOG", Class::Dev, "log lockstep turn traffic every 100 turns"),
+    env(
+        "FARUST_DIRECT",
+        Class::Dev,
+        "=1 tries the host's direct addresses / UDP punching before the relay (default: relay, D6)",
+    ),
     env("FARUST_FORCE_TCP_FALLBACK", Class::Dev, "=1 skips UDP hole punching (tests the TCP relay path)"),
     env("FARUST_FUZZ_TRACE", Class::Dev, "print every fuzz case"),
     env("FARUST_MM_KEY", Class::Dev, "matchmaking identity key (overrides the generated one)"),

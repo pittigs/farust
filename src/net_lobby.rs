@@ -2198,6 +2198,9 @@ pub struct ClientOptions {
     /// Phase 88: where the host's map is looked up / cached (`None` = the process-wide game
     /// dir and the per-user synced-map cache).
     pub map_sync: Option<crate::map_pack::MapSyncCfg>,
+    /// SEB-138: try the host's direct addresses before the relay when joining by invite code
+    /// (`false` = relay through the rendezvous server, the default).
+    pub direct: bool,
 }
 
 #[derive(Default)]
@@ -2348,8 +2351,15 @@ impl NetLobbyClient {
         let cd = code.to_string();
         let nm = name.to_string();
         let wr = writer.clone();
+        let pref = if force_relay
+            || !(opts.direct || crate::rendezvous::default_path_pref() == crate::rendezvous::PathPref::Direct)
+        {
+            crate::rendezvous::PathPref::Relay
+        } else {
+            crate::rendezvous::PathPref::Direct
+        };
         std::thread::spawn(move || {
-            match crate::rendezvous::connect_via_code(&rv, &cd, force_relay, Duration::from_millis(800)) {
+            match crate::rendezvous::connect_via_code_pref(&rv, &cd, pref, Duration::from_millis(800)) {
                 Ok((stream, via)) => {
                     let _ = tx.send(ClientEvent::Connected { relayed: via.is_relayed() });
                     run_client_stream(LobbyStream::Tcp(stream), nm, opts, wr, tx);
@@ -3420,8 +3430,9 @@ mod tests {
             let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
             let code = host.register_invite(&rv_addr, Duration::from_secs(2)).unwrap();
 
-            let mut a = NetLobbyClient::connect_code(&rv_addr, &code, force_relay, "Alice");
-            let mut b = NetLobbyClient::connect_code(&rv_addr, &code, force_relay, "Bob");
+            let opts = ClientOptions { direct: !force_relay, ..ClientOptions::default() };
+            let mut a = NetLobbyClient::connect_code_with(&rv_addr, &code, force_relay, "Alice", opts.clone());
+            let mut b = NetLobbyClient::connect_code_with(&rv_addr, &code, force_relay, "Bob", opts);
             pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
                 h.state.peers.len() == 3 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 3))
             });
@@ -3631,6 +3642,7 @@ mod tests {
                         search_mods_dir: false,
                     }),
                     map_sync: None,
+                    direct: false,
                 };
                 NetLobbyClient::connect_code_with(&rv_addr, &code, false, n, opts)
             })
@@ -3830,8 +3842,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("farust_lobby2_bans_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bans = dir.join("bans.txt");
-        let opts =
-            |install: u64, pw: &str| ClientOptions { password: pw.into(), install, mod_sync: None, map_sync: None };
+        let opts = |install: u64, pw: &str| ClientOptions {
+            password: pw.into(),
+            install,
+            mod_sync: None,
+            map_sync: None,
+            direct: false,
+        };
         let st = NetLobbyState::new("LOOP", "Loop", 4, 1, 4, "Host", 0);
         let mut host = NetLobbyHost::bind("127.0.0.1:0", st.clone()).unwrap();
         host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());

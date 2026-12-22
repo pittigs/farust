@@ -190,7 +190,10 @@ pub fn run_matches(rv: &str, cfg: &BenchConfig, force_relay: bool, seed_base: u6
         let client = std::thread::spawn(move || -> PeerResult {
             let code =
                 code_rx.recv_timeout(Duration::from_secs(60)).map_err(|_| "host never registered".to_string())?;
-            let (c, chs, via) = LockstepClient::connect_code_retry(&rv_c, &code, force_relay, Duration::from_secs(60))?;
+            // SEB-138: an invite code relays by default, so the direct arm asks for the direct path.
+            let pref =
+                if force_relay { crate::rendezvous::PathPref::Relay } else { crate::rendezvous::PathPref::Direct };
+            let (c, chs, via) = LockstepClient::connect_code_retry_pref(&rv_c, &code, pref, Duration::from_secs(60))?;
             if via.is_relayed() != force_relay {
                 return Err(format!("client connected via {} (wanted relay={force_relay})", via.label()));
             }
