@@ -7760,6 +7760,11 @@ impl LivingBattlefield {
                             let dz = hit_pos[2] - s.1[2];
                             dx * dx + dz * dz <= s.2 * s.2
                         });
+                    // Owner playtest: a flak shell bursts in the air with a puff that reads from
+                    // play zoom, on top of the weapon's own (small) FA impact emitters.
+                    if pp.air_burst && !shielded {
+                        f.vfx.spawn_flak_burst(hit_pos, r);
+                    }
                     if let Some(w) = bomb_fx.filter(|_| !shielded) {
                         f.vfx.spawn_emitters(
                             &w.impact,
@@ -7769,6 +7774,8 @@ impl LivingBattlefield {
                             None,
                             crate::vfx::FxClass::Burst,
                         );
+                    } else if pp.air_burst && !shielded {
+                        // The puff above is the burst.
                     } else if pp.bomb && shielded {
                         // Absorbed by a dome: the ripple/flash comes from the shield HP diff.
                     } else if pp.nuke && crate::nuke_fx::enabled() {
@@ -7887,6 +7894,11 @@ impl LivingBattlefield {
                         .map(|w| w.impact.as_slice())
                     {
                         f.vfx.spawn_emitters(imp, vs.target, [0.0, 1.0, 0.0], 0.75, None, crate::vfx::FxClass::Burst);
+                        if !vs.is_sam {
+                            f.vfx.spawn_flak_burst(vs.target, 1.2);
+                        }
+                    } else if !vs.is_sam {
+                        f.vfx.spawn_flak_burst(vs.target, 1.2);
                     } else {
                         f.vfx.spawn_explosion(vs.target, 0.85);
                     }

@@ -2935,30 +2935,34 @@ pub(crate) fn append_beam(
 /// Phase 160: while a structure is being placed, a 1 m build grid around the cursor and the
 /// footprint of every structure of the player's army nearby, so new placements line up on whole
 /// metres with the base that is already there. Render only; the grid is drawn from the same
-/// cell rule the placement uses (`SCALE` sim units per metre).
+/// cell rule the placement uses (`SCALE` sim units per metre). `anchor` is a grid
+/// crossing near the cursor, shifted by a fraction of a metre so the lines start at the edges of
+/// the footprint being placed.
 pub(crate) fn append_build_grid(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
     scmap: &ScMap,
     world: &crate::skirmish::Skirmish,
     army: crate::skirmish::ArmyId,
-    hover: [f32; 3],
+    anchor: (f32, f32),
     zoom_boost: f32,
 ) {
     const R: i64 = 14;
+    // `anchor` is a grid crossing near the cursor: whole metres plus the footprint's fraction.
+    let phase = (anchor.0 - anchor.0.floor(), anchor.1 - anchor.1.floor());
     let scale = SCALE;
-    let cx = hover[0].round() as i64;
-    let cz = hover[2].round() as i64;
+    let cx = anchor.0.floor() as i64;
+    let cz = anchor.1.floor() as i64;
     let w = (0.03 * zoom_boost.sqrt()).clamp(0.025, 0.09);
     let col = [0.55, 0.85, 1.0, 0.20];
     let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
     for i in -R..=R {
         for k in -R..R {
             // Vertical grid line at x = cx + i, one metre segment.
-            let (x, za, zb) = ((cx + i) as f32, (cz + k) as f32, (cz + k + 1) as f32);
+            let (x, za, zb) = ((cx + i) as f32 + phase.0, (cz + k) as f32 + phase.1, (cz + k + 1) as f32 + phase.1);
             append_beam(verts, indices, pt(x, za), pt(x, zb), w, col);
             // Horizontal grid line at z = cz + i, one metre segment.
-            let (z, xa, xb) = ((cz + i) as f32, (cx + k) as f32, (cx + k + 1) as f32);
+            let (z, xa, xb) = ((cz + i) as f32 + phase.1, (cx + k) as f32 + phase.0, (cx + k + 1) as f32 + phase.0);
             append_beam(verts, indices, pt(xa, z), pt(xb, z), w, col);
         }
     }
@@ -2975,7 +2979,8 @@ pub(crate) fn append_build_grid(
     }
 }
 
-/// Phase 160: the build grid, drawn only while a structure is being placed with a cursor.
+/// Phase 160: the build grid while a structure is being placed with a cursor, and (owner
+/// playtest) a patch of it around every structure of the player that is under construction.
 pub(crate) fn append_build_grid_for_session(
     session: &PlaySession,
     scmap: &ScMap,
@@ -2983,8 +2988,77 @@ pub(crate) fn append_build_grid_for_session(
     indices: &mut Vec<u32>,
     zoom_boost: f32,
 ) {
-    if let (Some(_), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
-        append_build_grid(verts, indices, scmap, &session.world, session.human_army, hover, zoom_boost);
+    let placing = match (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        (Some(_), Some(hover), None) => Some(hover),
+        _ => None,
+    };
+    if let (Some(hover), Some(btype)) = (placing, &session.build_mode) {
+        // The grid is laid from the edges of the footprint under the cursor, so the building
+        // always covers whole squares (owner playtest: never half ones).
+        let world = &session.world;
+        let (sx, sz) = session.snap_single_build_pos(btype, world_f32_to_milli(hover));
+        let (hx, hz) = world.catalog().get(btype).map_or((0, 0), |t| t.box_half());
+        let frac = |v: i64| v.rem_euclid(SCALE) as f32 / SCALE as f32;
+        let phase = (frac(sx - hx), frac(sz - hz));
+        let anchor = (hover[0].round() + phase.0, hover[2].round() + phase.1);
+        append_build_grid(verts, indices, scmap, world, session.human_army, anchor, zoom_boost);
+    }
+    let sites = session.world.structure_site_boxes(session.human_army);
+    append_site_grids(verts, indices, scmap, &sites, placing, zoom_boost);
+}
+
+/// Sites that keep their grid at once; beyond this the nearest-to-first rule would cost more
+/// lines than it helps (a grid patch is about 200 short beams).
+const SITE_GRID_MAX: usize = 24;
+/// Metres of grid drawn around a site's footprint.
+const SITE_GRID_MARGIN: i64 = 3;
+
+/// Owner playtest: the build grid stays around every structure the player's builders are
+/// laying, until it is finished, so the next placement can still be lined up with it. The same
+/// 1 m lines as [`append_build_grid`], fainter, on a patch of the footprint plus
+/// [`SITE_GRID_MARGIN`] metres, with the footprint outlined. `skip_near` is the cursor cell while
+/// a structure is being placed: a site inside the cursor grid is already covered by it.
+pub(crate) fn append_site_grids(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    sites: &[crate::skirmish::RectBox],
+    skip_near: Option<[f32; 3]>,
+    zoom_boost: f32,
+) {
+    // Thinner and fainter than the cursor grid: many sites at once must not shout.
+    let w = (0.018 * zoom_boost.sqrt()).clamp(0.015, 0.05);
+    let col = [0.55, 0.85, 1.0, 0.07];
+    let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
+    for rect in sites.iter().take(SITE_GRID_MAX) {
+        // Lines start at the footprint's own edges, so the building always covers whole
+        // squares (owner playtest: never half ones), whatever metre it was placed on.
+        let m = SITE_GRID_MARGIN;
+        let (ox, oz) = (rect.x0 as f32 / SCALE as f32, rect.z0 as f32 / SCALE as f32);
+        let nx = -(-(rect.x1 - rect.x0)).div_euclid(SCALE) + m;
+        let nz = -(-(rect.z1 - rect.z0)).div_euclid(SCALE) + m;
+        let covered = skip_near.is_some_and(|h| {
+            let (cx, cz) = (h[0], h[2]);
+            ox - m as f32 >= cx - 14.0
+                && ox + nx as f32 <= cx + 14.0
+                && oz - m as f32 >= cz - 14.0
+                && oz + nz as f32 <= cz + 14.0
+        });
+        if !covered {
+            for i in -m..=nx {
+                for k in -m..nz {
+                    let (x, z) = (ox + i as f32, oz + k as f32);
+                    append_beam(verts, indices, pt(x, z), pt(x, z + 1.0), w, col);
+                }
+            }
+            for k in -m..=nz {
+                for i in -m..nx {
+                    let (x, z) = (ox + i as f32, oz + k as f32);
+                    append_beam(verts, indices, pt(x, z), pt(x + 1.0, z), w, col);
+                }
+            }
+        }
+        append_box_outline(verts, indices, scmap, *rect, 0.04, 0.12, [0.35, 1.0, 0.62, 0.38]);
     }
 }
 
