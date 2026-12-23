@@ -51,6 +51,12 @@ impl FogMemory {
         self.items.values().filter(|r| !r.live)
     }
 
+    /// SEB-141: ids of every remembered structure. A remembered structure that is now only a
+    /// radar blip is drawn as its ghost alone; the blip is skipped (main view and minimap).
+    pub fn remembered_ids(&self) -> std::collections::HashSet<UnitId> {
+        self.items.keys().copied().collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

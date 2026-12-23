@@ -2333,6 +2333,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
     // workers write their records in place and nothing is merged afterwards.
     let unit_rec_base = batches.records.len();
     batches.records.resize(unit_rec_base + alive.len(), crate::gpu_cull::DEAD_RECORD);
+    // SEB-141: structures with a remembered ghost are not drawn as radar blips as well.
+    let remembered = session.fog_memory.borrow().remembered_ids();
     let unit_body = |view: &crate::render_prep::UnitPassView<'_>,
                      out: &mut UnitChunk,
                      i: usize,
@@ -2375,7 +2377,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
         let color = army_colors.get(usize::from(u.army)).copied().unwrap_or_else(|| army_color(world, u.army));
 
         if vis == IntelVisibility::RadarBlip {
-            if u.carried_by.is_some() {
+            if u.carried_by.is_some() || (u.is_immobile_structure() && remembered.contains(&u.id)) {
                 return;
             }
             let r = 1.8 * zoom_boost.sqrt();
