@@ -1987,14 +1987,21 @@ impl HudLayout {
             }
             let mut c =
                 crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom);
-            // Phase 100: the graph panel stops above the unit view's reserved rect.
+            // Phase 100: the graph panel stops above the unit view's reserved rect; SEB-140:
+            // when that leaves too little room it collapses rather than growing back up
+            // over the observer table.
             if let Some((g, plot)) = &mut c.graph
                 && g[0] + g[2] > uv_rect[0]
                 && g[1] + g[3] > uv_rect[1] - 8.0
             {
-                let gh = (uv_rect[1] - 8.0 - g[1]).max(90.0);
-                plot[3] = (plot[3] - (g[3] - gh)).max(20.0);
-                g[3] = gh;
+                let gh = uv_rect[1] - 8.0 - g[1];
+                if gh >= crate::caster::GRAPH_MIN_H {
+                    plot[3] = (plot[3] - (g[3] - gh)).max(20.0);
+                    g[3] = gh;
+                } else {
+                    c.graph = None;
+                    c.tabs.clear();
+                }
             }
             c
         });
@@ -4068,6 +4075,8 @@ pub(crate) fn build_minimap_units(
         push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, ct::with_alpha(ct::GOOD, 0.75), w, h);
     }
     let viewer = session.fog_viewer();
+    // SEB-141: a remembered structure that is now a radar blip shows its ghost dot only.
+    let remembered = if viewer.is_some() { session.fog_memory.borrow().remembered_ids() } else { Default::default() };
     let mut army_rgbs = [[0.0f32; 3]; 8];
     for (a, rgb) in army_rgbs.iter_mut().enumerate() {
         *rgb = army_rgb(&session.world, a as crate::skirmish::ArmyId);
@@ -4084,6 +4093,9 @@ pub(crate) fn build_minimap_units(
             match session.world.intel_visibility(v, u) {
                 IntelVisibility::Hidden => continue,
                 IntelVisibility::RadarBlip => {
+                    if u.is_immobile_structure() && remembered.contains(&u.id) {
+                        continue;
+                    }
                     let (ux, uy) = at(u.pos.x, u.pos.y);
                     let d = 4.0 * dot_scale;
                     let blip = crate::colorblind::hud_palette().radar_blip;
@@ -6736,7 +6748,7 @@ fn draw_observer_panel_ttf(
     }
     let st = ttf_body(12.5);
     let hdr = ttf_bold(12.5);
-    let lh = 16.5f32;
+    let lh = crate::caster::OBSERVER_ROW_H;
     let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0, w);
     let wuv = fonts.white_uv();
     let (bg, brd, hdr_col) = match pal {
@@ -7530,6 +7542,41 @@ mod tests {
             areas: Default::default(),
             script_info: None,
         }
+    }
+
+    #[test]
+    fn remembered_structure_seen_only_as_radar_blip_draws_its_ghost_only() {
+        // SEB-141: army 0 saw the enemy factory once; it is now only a radar contact.
+        let mut w = test_world(251);
+        w.spawn_unit(0, "RT", (60 * SCALE, 100 * SCALE)).unwrap();
+        w.spawn_unit(0, "RRAD", (60 * SCALE, 110 * SCALE)).unwrap();
+        let fac = w.spawn_unit(1, "BF", (110 * SCALE, 100 * SCALE)).unwrap();
+        w.rebuild_spatial();
+        w.run(40);
+        assert_eq!(w.intel_visibility(0, w.unit(fac).unwrap()), IntelVisibility::RadarBlip, "fixture: radar contact");
+        let mut s = PlaySession::new(w, 0, false, 1);
+        s.fog_of_war = true;
+        let dots = |s: &PlaySession| {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            push_minimap_units(s, [0.0, 0.0, 256.0, 256.0], (256.0, 256.0), 1.0, &mut v, &mut i, None, 1280.0, 800.0);
+            v.len()
+        };
+        let blip_only = dots(&s);
+        let fu = s.world.unit(fac).unwrap().clone();
+        s.fog_memory.borrow_mut().update(&s.world, Some(0), [(&fu, 0.0)]);
+        s.fog_memory.borrow_mut().update(&s.world, Some(0), std::iter::empty());
+        assert_eq!(s.fog_memory.borrow().ghosts().count(), 1);
+        assert!(s.fog_memory.borrow().remembered_ids().contains(&fac));
+        // Blip (2 quads: fill + rim outline of 4) replaced by the ghost (2 quads): never both.
+        let with_ghost = dots(&s);
+        let (mut gv, mut gi) = (Vec::new(), Vec::new());
+        push_rect(&mut gv, &mut gi, 0.0, 0.0, 4.0, 4.0, [1.0; 4], 1280.0, 800.0);
+        let rect_verts = gv.len();
+        assert_eq!(
+            with_ghost,
+            blip_only - 5 * rect_verts + 2 * rect_verts,
+            "blip (fill + 4 rim quads) swapped for 2 ghost quads"
+        );
     }
 
     #[test]
