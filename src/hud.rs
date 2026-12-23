@@ -1987,14 +1987,21 @@ impl HudLayout {
             }
             let mut c =
                 crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom);
-            // Phase 100: the graph panel stops above the unit view's reserved rect.
+            // Phase 100: the graph panel stops above the unit view's reserved rect; SEB-140:
+            // when that leaves too little room it collapses rather than growing back up
+            // over the observer table.
             if let Some((g, plot)) = &mut c.graph
                 && g[0] + g[2] > uv_rect[0]
                 && g[1] + g[3] > uv_rect[1] - 8.0
             {
-                let gh = (uv_rect[1] - 8.0 - g[1]).max(90.0);
-                plot[3] = (plot[3] - (g[3] - gh)).max(20.0);
-                g[3] = gh;
+                let gh = uv_rect[1] - 8.0 - g[1];
+                if gh >= crate::caster::GRAPH_MIN_H {
+                    plot[3] = (plot[3] - (g[3] - gh)).max(20.0);
+                    g[3] = gh;
+                } else {
+                    c.graph = None;
+                    c.tabs.clear();
+                }
             }
             c
         });
@@ -6736,7 +6743,7 @@ fn draw_observer_panel_ttf(
     }
     let st = ttf_body(12.5);
     let hdr = ttf_bold(12.5);
-    let lh = 16.5f32;
+    let lh = crate::caster::OBSERVER_ROW_H;
     let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0, w);
     let wuv = fonts.white_uv();
     let (bg, brd, hdr_col) = match pal {

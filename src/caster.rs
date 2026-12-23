@@ -279,10 +279,19 @@ pub fn army_census(world: &Skirmish) -> Vec<ArmyCensus> {
 // ---------------------------------------------------------------------------
 
 /// Top of the Phase 38 observer panel and the largest row height it uses (TTF variant).
-const OBSERVER_TOP: f32 = 52.0;
-const OBSERVER_ROW_H: f32 = 16.5;
+pub(crate) const OBSERVER_TOP: f32 = 52.0;
+pub(crate) const OBSERVER_ROW_H: f32 = 16.5;
 pub const GRAPH_W: f32 = 380.0;
 pub const GRAPH_H: f32 = 178.0;
+/// Smallest graph panel that still reads (tabs, a short plot, the legend).
+pub const GRAPH_MIN_H: f32 = 90.0;
+
+/// Bottom edge of the observer table for `armies` rows: the same arithmetic
+/// `hud::observer_panel_rect` draws (header + one row per army at the TTF row height + padding).
+/// SEB-140: the graph panel is placed from this, never from its own copy of the numbers.
+pub fn observer_table_bottom(armies: usize) -> f32 {
+    OBSERVER_TOP + (armies + 1) as f32 * OBSERVER_ROW_H + 12.0
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CasterLayout {
@@ -298,8 +307,25 @@ impl CasterLayout {
     pub fn compute(state: &CasterState, armies: usize, w: f32, h: f32, top: f32, bottom_limit: f32) -> Self {
         let mut out = CasterLayout { graph: None, tabs: Vec::new(), pip: None };
         if state.graphs {
-            let gy = OBSERVER_TOP + (armies + 1) as f32 * OBSERVER_ROW_H + 12.0 + 8.0;
-            let gh = GRAPH_H.min((bottom_limit - gy - 8.0).max(90.0));
+            let gy = observer_table_bottom(armies) + 8.0;
+            // No room under the table: collapse the graph instead of covering the table
+            // (or the bottom HUD cluster).
+            let gh = GRAPH_H.min(bottom_limit - gy - 8.0);
+            if gh >= GRAPH_MIN_H {
+                Self::place_graph(&mut out, gy, gh, w);
+            }
+        }
+        if state.pip {
+            let size = (h * 0.40).min(w * 0.30).clamp(150.0, 340.0);
+            let y = top + 22.0;
+            let size = size.min((bottom_limit - y - 40.0).max(120.0));
+            out.pip = Some([12.0, y, size, size]);
+        }
+        out
+    }
+
+    fn place_graph(out: &mut CasterLayout, gy: f32, gh: f32, w: f32) {
+        {
             let panel = [(w - GRAPH_W - 6.0).max(4.0), gy, GRAPH_W.min(w - 8.0), gh];
             let mut tx = panel[0] + 8.0;
             for (s, label) in GRAPH_TABS {
@@ -312,13 +338,6 @@ impl CasterLayout {
             let plot = [panel[0] + 40.0, panel[1] + 47.0, panel[2] - 50.0, (panel[3] - 47.0 - 36.0).max(20.0)];
             out.graph = Some((panel, plot));
         }
-        if state.pip {
-            let size = (h * 0.40).min(w * 0.30).clamp(150.0, 340.0);
-            let y = top + 22.0;
-            let size = size.min((bottom_limit - y - 40.0).max(120.0));
-            out.pip = Some([12.0, y, size, size]);
-        }
-        out
     }
 
     pub fn contains(&self, px: f32, py: f32) -> bool {
@@ -883,6 +902,30 @@ mod tests {
             CasterLayout::compute(&CasterState { graphs: false, ..Default::default() }, 2, 1280.0, 800.0, 48.0, 560.0);
         assert!(off.graph.is_none() && off.pip.is_none() && off.tabs.is_empty());
         assert_eq!(next_series(Series::UnitCount), Series::ArmyValue);
+    }
+
+    #[test]
+    fn graph_panel_never_overlaps_the_observer_table_or_collapses() {
+        // SEB-140: 2..=16 armies, several window sizes; the table rect is the one hud.rs draws.
+        for (w, h) in [(1280.0f32, 720.0f32), (1600.0, 900.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            for armies in 2..=16usize {
+                let st = CasterState { pip: true, ..Default::default() };
+                let l = CasterLayout::compute(&st, armies, w, h, 48.0, h * 0.62);
+                let table =
+                    [(w - 480.0 - 6.0).max(4.0), OBSERVER_TOP, 480.0, observer_table_bottom(armies) - OBSERVER_TOP];
+                match l.graph {
+                    Some((g, _)) => {
+                        assert!(g[1] >= table[1] + table[3], "{armies} armies at {w}x{h}: graph under the table");
+                        assert!(g[3] >= GRAPH_MIN_H);
+                    }
+                    None => assert!(l.tabs.is_empty(), "collapsed graph leaves no tabs"),
+                }
+            }
+        }
+        // Eight armies fit at 720p; sixteen collapse there instead of overlapping.
+        let st = CasterState::default();
+        assert!(CasterLayout::compute(&st, 8, 1280.0, 720.0, 48.0, 450.0).graph.is_some());
+        assert!(CasterLayout::compute(&st, 16, 1280.0, 720.0, 48.0, 450.0).graph.is_none());
     }
 
     #[test]
