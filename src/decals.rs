@@ -7,7 +7,7 @@
 //! in a fixed-size ring ([`BUDGET`]), so long battles stay within a bounded decal count;
 //! timed marks fade out over [`LIFE_TICKS`].
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::flowfield::NavDomain;
 use crate::scene::GpuVertex;
@@ -126,7 +126,10 @@ pub struct Mark {
 pub struct DecalTracker {
     pub marks: [VecDeque<Mark>; KINDS],
     last_tick: u64,
-    wrecks_seen: BTreeSet<UnitId>,
+    /// The wreck ids of the last observed tick, ascending (the sim keeps wrecks in a
+    /// BTreeMap): a wreck missing here is new.
+    wrecks_seen: Vec<UnitId>,
+    scratch_wrecks: Vec<UnitId>,
     /// Phase 144: last seen commander position per army (for the death-nuke scorch).
     cmdr_last: BTreeMap<crate::skirmish::ArmyId, (f32, f32)>,
     /// Splash shells in flight: (id, (target x, z, splash radius)), ascending id.
@@ -213,13 +216,28 @@ impl DecalTracker {
 
         // Craters under new wrecks (not for the wrecks that already existed on first sight).
         let fa_deaths = crate::death_fx::enabled();
+        // One merge walk of this tick's wrecks against the last tick's finds the new ones; the
+        // seen list then becomes this tick's (so gone wrecks drop out).
+        let mut seen_now = std::mem::take(&mut self.scratch_wrecks);
+        seen_now.clear();
+        let mut new_wrecks = Vec::new();
+        {
+            let mut si = 0usize;
+            for wr in w.wrecks() {
+                while si < self.wrecks_seen.len() && self.wrecks_seen[si] < wr.id {
+                    si += 1;
+                }
+                if self.wrecks_seen.get(si) != Some(&wr.id) && !first {
+                    new_wrecks.push(wr);
+                }
+                seen_now.push(wr.id);
+            }
+        }
+        self.scratch_wrecks = std::mem::replace(&mut self.wrecks_seen, seen_now);
         if fa_deaths {
             // Phase 217: FA leaves no crater when a unit dies; its scalable explosion burns one
             // scorch on the `Land` layer, sized and timed by FA's rules.
-            for wr in w.wrecks() {
-                if !self.wrecks_seen.insert(wr.id) || first {
-                    continue;
-                }
+            for &wr in &new_wrecks {
                 let Some(t) = w.catalog().get(&wr.type_id) else { continue };
                 // FA's `Land` layer only: no scorch for ships, nor where land units cannot
                 // stand (deep water: hover / seabed / sinking deaths). Shallow water is land.
@@ -237,22 +255,20 @@ impl DecalTracker {
                 self.nuke_due.push((due, kind, Mark { x, z, radius: m.width * 0.5, yaw: m.heading, born: due }));
             }
         }
-        for wr in w.wrecks().filter(|_| !fa_deaths) {
-            if self.wrecks_seen.insert(wr.id) && !first {
-                let id = wr.id;
-                let r = w.catalog().get(&wr.type_id).map_or(1.0, |t| t.radius as f32 / s);
-                let (x, z, r) = (wr.pos.x as f32 / s, wr.pos.y as f32 / s, (r * 3.5).clamp(2.5, 16.0));
-                self.push(CRATER, Mark { x, z, radius: r, yaw: (id % 628) as f32 / 100.0, born: tick });
-                // Phase 144: large wrecks (structures, experimentals) also burn a scorch
-                // mark into the ground; small mobiles only crater.
-                if r >= 6.0 {
-                    self.push(
-                        SCORCH,
-                        Mark { x, z, radius: (r * 1.25).clamp(4.0, 34.0), yaw: (id % 628) as f32 / 100.0, born: tick },
-                    );
-                }
-                changed = true;
+        for &wr in new_wrecks.iter().filter(|_| !fa_deaths) {
+            let id = wr.id;
+            let r = w.catalog().get(&wr.type_id).map_or(1.0, |t| t.radius as f32 / s);
+            let (x, z, r) = (wr.pos.x as f32 / s, wr.pos.y as f32 / s, (r * 3.5).clamp(2.5, 16.0));
+            self.push(CRATER, Mark { x, z, radius: r, yaw: (id % 628) as f32 / 100.0, born: tick });
+            // Phase 144: large wrecks (structures, experimentals) also burn a scorch
+            // mark into the ground; small mobiles only crater.
+            if r >= 6.0 {
+                self.push(
+                    SCORCH,
+                    Mark { x, z, radius: (r * 1.25).clamp(4.0, 34.0), yaw: (id % 628) as f32 / 100.0, born: tick },
+                );
             }
+            changed = true;
         }
 
         // Phase 219: FA's tarmac pads (build start, upgrades, death).
@@ -282,13 +298,6 @@ impl DecalTracker {
                     changed = true;
                 }
             }
-        }
-        // Forget wrecks that are gone. (Before, the live set came from the crater list, which
-        // is empty under FA deaths: past 512 wrecks the whole set was wiped and every wreck
-        // burned its scorch again on the next tick.)
-        if self.wrecks_seen.len() > 4 * BUDGET[CRATER] {
-            let live: BTreeSet<UnitId> = w.wrecks().map(|wr| wr.id).collect();
-            self.wrecks_seen.retain(|id| live.contains(id));
         }
 
         // Phase 207: a strategic missile that landed leaves its controller's permanent decals;
@@ -648,15 +657,15 @@ mod tests {
             }
         }
         assert!(wrecks > 0, "the fight left a wreck");
-        // Past 4 × the crater budget of remembered wrecks, the gone ones are forgotten; the
-        // live wrecks stay known (before, under FA deaths, the whole set was wiped and every
-        // wreck burned its scorch again).
+        // Gone wrecks are forgotten and the live ones stay known (before, past 512 remembered
+        // wrecks under FA deaths, the whole set was wiped and every wreck burned its scorch
+        // again on the next tick).
         t.wrecks_seen.extend((0..4 * BUDGET[CRATER] as u32 + 8).map(|k| u32::MAX - k));
+        t.wrecks_seen.sort_unstable();
         let due = t.nuke_due.len();
         w.step();
         t.observe(&w);
-        assert!(w.wrecks().all(|wr| t.wrecks_seen.contains(&wr.id)));
-        assert!(t.wrecks_seen.len() <= w.wrecks().count() + 1);
+        assert_eq!(t.wrecks_seen, w.wrecks().map(|wr| wr.id).collect::<Vec<_>>());
         w.step();
         t.observe(&w);
         assert!(t.nuke_due.len() <= due, "no second scorch for the known wrecks");
