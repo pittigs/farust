@@ -176,6 +176,26 @@ outcome of existing replays and breaks lockstep with older builds. Such a change
 is not expected to change: it exercises the core sim without units that newer rules
 touched. If it moves, look twice.
 
+## Claim before you start
+
+Work is tracked in [GitHub issues](https://github.com/pittigs/farust/issues). An issue that is assigned is
+taken: pick another, or ask its holder in the thread.
+
+- Before you start, comment **`/claim`** on the issue. You are assigned at once; no role is needed.
+- No issue for your work yet? Open one (a line is enough), then claim it.
+- **`/unclaim`** gives it back.
+- Issues labelled `tracker`, `proposal` or `not claimable` are not claimed whole: claim one of the issues a
+  tracker lists, or open one for the part you take.
+- For the first hour after an issue is filed only its author can claim it, so whoever found a problem gets
+  to fix it.
+- A claim is released after 5 days unless an open pull request mentions the issue (`Fixes #123` in the
+  description; a draft counts). Open a draft early.
+- You can hold 8 open issues at a time.
+- Agents claim the same way (`🤖 Agent: /claim` also works).
+
+The command must be the first line of the comment. It is handled by
+`.github/workflows/claim-command.yml` and `tools/ci/claim_command.py`.
+
 ## 6. Commits, branches and pull requests
 
 - Branch from `main`; name the branch after the
