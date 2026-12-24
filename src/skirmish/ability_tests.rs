@@ -398,7 +398,9 @@ fn scu_overcharge_needs_its_enhancement() {
     // Removed enhancement: a fresh order is refused and a pending one is dropped.
     w.units.get_mut(&scu).unwrap().enh.installed.clear();
     assert!(!w.apply_command_direct(0, Command::Overcharge { unit: scu, target: foe }));
-    w.units.get_mut(&scu).unwrap().orders.push_back(UnitOrder::Overcharge(foe));
+    let orders = &mut w.units.get_mut(&scu).unwrap().orders;
+    orders.clear();
+    orders.push_back(UnitOrder::Overcharge(foe));
     w.step();
     assert!(!matches!(w.units[&scu].orders.front(), Some(UnitOrder::Overcharge(_))));
 }
