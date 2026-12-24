@@ -2515,6 +2515,7 @@ impl PlaySession {
             let mut has_passengers = false;
             let mut has_transports = false;
             let mut has_commander = false;
+            let mut has_oc = false;
             let mut has_silo = false;
             let mut has_teleport = false;
             let mut has_armed = false;
@@ -2571,6 +2572,9 @@ impl PlaySession {
                 }
                 if u.role == Role::Commander {
                     has_commander = true;
+                }
+                if self.world.can_overcharge(u) {
+                    has_oc = true;
                 }
                 if u.role == Role::MissileSilo || u.enh.missile.is_some() {
                     has_silo = true;
@@ -2649,7 +2653,7 @@ impl PlaySession {
             push(OrderKind::Load, has_passengers);
             push(OrderKind::Unload, has_transports);
             push(OrderKind::Ferry, has_transports);
-            push(OrderKind::Overcharge, has_commander);
+            push(OrderKind::Overcharge, has_oc);
             push(OrderKind::LaunchMissile, has_silo);
             push(OrderKind::Teleport, has_teleport);
             // Phase 124: fully charged mutating units.
@@ -2949,7 +2953,7 @@ impl PlaySession {
                 }
             }
             OrderKind::Overcharge => {
-                let acu = self.selected_with(|u| u.role == Role::Commander).first().copied();
+                let acu = self.selected_with(|u| self.world.can_overcharge(u)).first().copied();
                 match (acu, enemy_at) {
                     (Some(unit), Some(target)) => {
                         (Some(Command::Overcharge { unit, target }), format!("OVERCHARGE -> #{target}"))

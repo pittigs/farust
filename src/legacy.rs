@@ -118,6 +118,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "e1b8a79e67f8d774439a66bf3b607f8db7771c39",
         "main with smooth movement, before area-weapon veterancy (rules 52)",
     ),
+    lb(
+        53,
+        "d57d96d9f7db9af61e3114248a2f3e1f7d188d90",
+        "main with area-weapon veterancy, before intel-gated targeting (rules 53)",
+    ),
 ];
 
 /// How a replay of `rules` is played.

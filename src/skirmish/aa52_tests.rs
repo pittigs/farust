@@ -44,6 +44,8 @@ fn arena(tweak: impl FnOnce(&mut WeaponType)) -> (Skirmish, UnitId, UnitId) {
     .unwrap();
     w.set_domain_grids(grid.clone(), grid, Vec::new());
     w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+    // Rules 54: these tests measure the shots, not scouting.
+    w.grant_full_intel_for_harness();
     let gun = w.spawn_unit(0, "RAAG", (100 * SCALE, 100 * SCALE)).unwrap();
     // Out of range to the west, flying east along z = 150 m, passing 50 m from the gun.
     let jet = w.spawn_unit(1, "BJET", (0, 150 * SCALE)).unwrap();
