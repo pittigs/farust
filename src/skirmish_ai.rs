@@ -2398,6 +2398,8 @@ struct Smart {
     threat: Option<ThreatMap>,
     amph: Option<Reach>,
     land: Option<Reach>,
+    /// Issue #47: water connected to the naval home (ships' reach in a hunt).
+    water: Option<Reach>,
     naval_home: Option<(i64, i64)>,
     naval_enemy: Vec<(ArmyId, (i64, i64))>,
     tasks: BTreeMap<UnitId, Task>,
@@ -2537,6 +2539,7 @@ impl Smart {
             threat: None,
             amph: None,
             land: None,
+            water: None,
             naval_home: None,
             naval_enemy: Vec::new(),
             tasks: BTreeMap::new(),
@@ -2688,6 +2691,7 @@ impl Smart {
             let water = Reach::flood(ng, home);
             if water.count >= 150 {
                 self.naval_home = Some(home);
+                self.water = Some(water.clone());
                 for a in w.armies() {
                     if w.are_allies(self.army, a.id) {
                         continue;
@@ -2861,6 +2865,7 @@ impl Smart {
         if p.exps {
             self.plan_experimentals(&v, &bt, &mut out);
         }
+        self.plan_room(&v, &mut out);
         self.plan_factories(&mut v, &mut out);
         if self.fort.is_some() {
             self.fort_crew(&mut v, &bt, &mut out);
@@ -3460,7 +3465,13 @@ impl Smart {
         // SEB-143: in a supremacy / annihilation hunt, what is left of the enemy may stand
         // where only amphibious / hover units get (island extractors).
         if hunt::sweeping(v.w) {
-            let known: Vec<(i64, i64)> = self.known_places(v, v.start).into_iter().map(|x| x.0).collect();
+            // Places the land army got stuck short of do not hold the switch back.
+            let known: Vec<(i64, i64)> = self
+                .known_places(v, v.start)
+                .into_iter()
+                .map(|x| x.0)
+                .filter(|p| !self.stuck_for(*p, NavDomain::Land, v.tick))
+                .collect();
             return !known.is_empty()
                 && self.land.as_ref().is_some_and(|r| known.iter().all(|p| !r.near_world(*p, ISLAND_REACH)))
                 && self.amph.as_ref().is_some_and(|r| known.iter().any(|p| r.near_world(*p, ISLAND_REACH)));
@@ -3825,7 +3836,11 @@ impl Smart {
     }
 
     fn task_units<'a>(&self, v: &View<'a>, t: Task) -> Vec<&'a Unit> {
-        v.combat.iter().copied().filter(|u| self.tasks.get(&u.id) == Some(&t)).collect()
+        v.combat
+            .iter()
+            .copied()
+            .filter(|u| self.tasks.get(&u.id) == Some(&t) && !self.hunt.retire.contains(&u.id))
+            .collect()
     }
 
     // ----- placement ----------------------------------------------------------
@@ -6447,7 +6462,7 @@ impl Smart {
         }
         cands.extend(mass_cands);
         if sweep && cands.is_empty() {
-            let best = self.sweep_places(v, from).into_iter().next()?;
+            let best = self.sweep_places(v, from, hunt::LAND_ONLY, 0).into_iter().next()?;
             return Some((best.0, self.tm().surface_threat(best.0, 48 * U)));
         }
         let mut best_ok: Option<(i64, (i64, i64), i64)> = None;
@@ -6701,7 +6716,8 @@ impl Smart {
                 // of the enemy it remembers (or knows nothing left) splits up: detachments
                 // take the known targets and sweep the ground it knows least about.
                 if hunt::sweeping(v.w) && (!self.hunt_known(v) || self.detachments(v, power) >= 2) {
-                    self.plan_sweep(v, &army, out);
+                    self.plan_omni(v, out);
+                    self.plan_sweep(v, &army, v.gather, true, out);
                     return;
                 }
                 let front: Vec<&Unit> = army.iter().copied().filter(|u| d2(pos(u), v.gather) > sq(50 * U)).collect();
@@ -7075,7 +7091,15 @@ impl Smart {
         } else {
             self.plan_air_phase19(v, bt, out);
         }
-        if p.navy {
+        // Issue #47: in a supremacy / annihilation hunt the ships take their share of the
+        // known targets and the water-side cells nobody has looked at.
+        if hunt::sweeping(v.w) && self.phase == Phase::Attack {
+            let navy = self.task_units(v, Task::Naval);
+            if !navy.is_empty() {
+                let home = self.sea.as_ref().and_then(|s| s.home).or(self.naval_home).unwrap_or(v.start);
+                self.plan_sweep(v, &navy, home, false, out);
+            }
+        } else if p.navy {
             self.plan_fleet(v, out);
         } else {
             self.plan_navy_phase19(v, out);
