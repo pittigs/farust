@@ -1032,8 +1032,11 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   45/51 (19 clip, 26 bone heuristic), transport attach bones 9/9. `farust anim
   --snapshots DIR [--map M] [--size WxH]` renders `construction.png`, `firing.png` and
   `banking.png` offscreen (verified visually). Done.
-- Limits: only 6/54 aircraft have gear clips or gear bones (the rest touch down by
-  altitude only); `AnimationFire` exists on 2 units, reload clips on 2; tracked units get
+- Limits: FA ships landing clips for 5 aircraft only (UEA0104, UEA0107, URA0104, URA0107,
+  URA0401; XEA0306 names UEA0104's clip, which binds no bone of its skeleton, so FA shows
+  nothing there either) and all 5 play (`anim --coverage`: `gear_clips(FA provides/resolved)=5/5`,
+  test `every_fa_aircraft_with_landing_data_resolves_its_gear_clip`); the other 75 of 80
+  roster aircraft have no gear data and touch down by altitude only, by design; `AnimationFire` exists on 2 units, reload clips on 2; tracked units get
   chassis motion but no tread-texture scroll; bone positions use the previous frame's
   hull transform (one frame of lag on muzzle / nozzle origins).
 
