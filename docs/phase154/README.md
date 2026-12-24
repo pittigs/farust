@@ -31,7 +31,7 @@ felled slots alone, and a felled tree that was reclaimed stays hidden when its p
   `/proc/self/task/*/schedstat` (all threads). A frame counts as *contended* when the main
   thread waited ≥ 2 ms or all threads together ≥ 10 ms for a core. This separates the
   game's own cost from a busy machine.
-- Stutters: interval over `--stutter-ms` (33.3) or 2.5× the recent median and a full
+- Stutters: interval over `--stutter-ms` (33.3; 20 since issue #39) or 2.5× the recent median and a full
   frame over it. Each stutter is written with the frame's profiler spans (heaviest ten).
 - Load time to first frame, by stage. RSS, open files, threads and GPU memory / object
   counts (wgpu's `counters` feature, per device) sampled over time.

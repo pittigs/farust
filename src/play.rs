@@ -807,6 +807,8 @@ pub struct PlaySession {
     pub notifications: crate::notifications::NotificationQueue,
     /// Phase 267: the notification history panel (last 50) is open.
     pub notif_history_open: bool,
+    /// Issue #39: the window loop's off-thread sim driver (off for headless callers).
+    pub sim_async: crate::sim_async::SimAsync,
 }
 
 impl PlaySession {
@@ -974,6 +976,7 @@ impl PlaySession {
             caster: Default::default(),
             hud_cache: Default::default(),
             hud_motion: Default::default(),
+            sim_async: Default::default(),
         }
     }
 
@@ -1035,6 +1038,7 @@ impl PlaySession {
             caster: Default::default(),
             hud_cache: Default::default(),
             hud_motion: Default::default(),
+            sim_async: Default::default(),
         }
     }
 
@@ -1059,6 +1063,7 @@ impl PlaySession {
     /// Phase 156: replaces the session's AI armies at match start and records them as the
     /// AIs from this tick (saves rebuild exactly these, with their difficulty / personality).
     pub fn set_ais(&mut self, ais: Vec<ScriptedAi>) {
+        self.finish_sim_job();
         let tick = self.world.tick();
         if let Some(rec) = self.recorder.as_mut() {
             rec.ai_events.retain(|e| e.0 != tick);
@@ -1073,6 +1078,8 @@ impl PlaySession {
         if self.replay.is_some() {
             return;
         }
+        // Issue #39: the AI roster is on the sim worker while a tick runs.
+        self.finish_sim_job();
         self.spectate = !self.spectate;
         let tick = self.world.tick();
         if self.spectate {
@@ -4651,6 +4658,8 @@ impl PlayApp {
     }
 
     fn init_window(&mut self, event_loop: &ActiveEventLoop) -> Result<PlayGpuState, String> {
+        // Issue #39: the window loop runs sim ticks on the sim worker.
+        self.session.sim_async.enabled = crate::sim_async::off_thread_enabled();
         let title = self.session.window_title(&self.map.map_name);
         let attrs = Window::default_attributes()
             .with_title(title)
@@ -4935,6 +4944,7 @@ impl PlayApp {
             Ok(mut loaded) => {
                 loaded.muted = self.session.muted;
                 loaded.auto_record = self.session.auto_record;
+                loaded.sim_async.enabled = self.session.sim_async.enabled;
                 self.session = loaded;
                 if let Some(st) = self.state.as_mut() {
                     st.sim_clock.reset();
@@ -4958,6 +4968,7 @@ impl PlayApp {
                 let muted = self.session.muted;
                 let mut sess = PlaySession::new_replay(origin, rep, 1);
                 sess.muted = muted;
+                sess.sim_async.enabled = self.session.sim_async.enabled;
                 self.session = sess;
                 if let Some(st) = self.state.as_mut() {
                     st.sim_clock.reset();
@@ -5755,26 +5766,19 @@ impl ApplicationHandler for PlayApp {
         let sim_active = self.session.sim_active();
         let net_paused = sim_active && self.session.net.as_ref().is_some_and(|n| n.is_paused());
         let mut animating_sim = false;
-        if sim_active && !net_paused {
-            st.net_pause_accum = 0.0;
-            let adv = st.sim_clock.advance(
-                dt,
-                self.session.speed,
-                true,
-                self.session.world.tick(),
-                |_tick_before, will_be_last| {
-                    if will_be_last {
-                        self.session.interp.borrow_mut().capture_before_step(&self.session.world);
-                    }
-                    let t_sim = Instant::now();
-                    let _p = crate::profiler::scope("sim.step_sim");
-                    self.session.step_sim();
-                    if let Some(col) = self.telemetry.as_mut() {
-                        col.record_sim_tick(t_sim.elapsed().as_secs_f64() * 1000.0);
-                    }
-                    self.session.world.tick()
-                },
-            );
+        // Issue #39: ticks run on the sim worker (single player, replays, lockstep); a job
+        // that is still running finishes (and installs) even while the game is paused.
+        let job_running = self.session.sim_async.in_flight();
+        if (sim_active && !net_paused) || job_running {
+            if sim_active && !net_paused {
+                st.net_pause_accum = 0.0;
+            }
+            let telemetry = &mut self.telemetry;
+            let adv = self.session.drive_sim(&mut st.sim_clock, dt, sim_active && !net_paused, |ms| {
+                if let Some(col) = telemetry.as_mut() {
+                    col.record_sim_tick(ms);
+                }
+            });
             if adv.discontinuity {
                 self.session.interp.borrow_mut().reset();
             } else {

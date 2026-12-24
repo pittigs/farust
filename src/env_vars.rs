@@ -223,6 +223,11 @@ pub const ENV_VARS: &[EnvVar] = &[
     ),
     env("FARUST_NET_LOG", Class::Dev, "log lockstep turn traffic every 100 turns"),
     env(
+        "FARUST_SIM_INLINE",
+        Class::Dev,
+        "1 = run sim ticks inside the frame (the pre-#39 path) instead of on the sim worker",
+    ),
+    env(
         "FARUST_DIRECT",
         Class::Dev,
         "=1 tries the host's direct addresses / UDP punching before the relay (default: relay, D6)",

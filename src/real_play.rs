@@ -45,6 +45,9 @@ use crate::skirmish_ai::{Difficulty, ScriptedAi};
 use crate::viewer::{self, GpuSceneResources};
 use crate::{jobs, scd, soak};
 
+/// Default stutter threshold (ms): a frame that misses a 60 Hz vsync by more than jitter.
+pub const DEFAULT_STUTTER_MS: f64 = 20.0;
+
 /// Frame-time thresholds every report counts (ms).
 pub const THRESHOLDS_MS: [f64; 3] = [16.7, 33.3, 50.0];
 
@@ -419,6 +422,11 @@ pub struct RunConfig {
     pub quiet: bool,
     /// The synthetic 512×512 map and catalog (no FA install; tests).
     pub synthetic: bool,
+    /// Issue #39: run the ticks inside the frame (the old path) instead of on the sim worker.
+    pub sim_inline: bool,
+    /// Issue #39: re-simulate the match's recorded command stream headless at the end and
+    /// compare the final hash with the windowed world (AI scenario only).
+    pub verify_replay: bool,
 }
 
 impl Default for RunConfig {
@@ -432,7 +440,8 @@ impl Default for RunConfig {
             fps: 60.0,
             size: (1920, 1080),
             speed: 1,
-            stutter_ms: 33.3,
+            // Issue #39: 20 ms (a missed 60 Hz vsync plus jitter); 33.3 hid single-tick hitches.
+            stutter_ms: DEFAULT_STUTTER_MS,
             warmup_s: 1.0,
             orders: true,
             window_events: false,
@@ -443,6 +452,8 @@ impl Default for RunConfig {
             label: String::new(),
             quiet: false,
             synthetic: false,
+            sim_inline: false,
+            verify_replay: false,
         }
     }
 }
@@ -581,6 +592,16 @@ pub struct RunReport {
     pub big_units: u32,
     pub big: Pacing,
     pub big_uncontended: Pacing,
+    /// Issue #39: `worker` (ticks on the sim worker) or `inline` (ticks inside the frame).
+    pub sim_mode: &'static str,
+    /// Wall time of every sim step (ms), wherever it ran.
+    pub step_ms: Vec<f64>,
+    /// Render-copy time per finished worker job (ms).
+    pub copy_ms: Vec<f64>,
+    /// Final state hash of the windowed world.
+    pub final_hash: u64,
+    /// `--verify-replay`: the headless re-simulation of the recorded commands.
+    pub replay_verify: Option<Result<String, String>>,
 }
 
 /// The frame waited for a core: ≥ 2 ms on the main thread's run queue or ≥ 10 ms summed over
@@ -763,6 +784,8 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     session.auto_record = false;
     session.muted = true;
     session.selected.clear();
+    session.sim_async.enabled = !cfg.sim_inline && crate::sim_async::off_thread_enabled();
+    let sim_mode = if session.sim_async.enabled { "worker" } else { "inline" };
     stage("world + session", &mut stages);
 
     let (mut width, mut height) = cfg.size;
@@ -848,6 +871,8 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     let mut ended = false;
     let mut last_tick_seen = session.world.tick();
     let mut lost_dpi = false;
+    let mut step_ms: Vec<f64> = Vec::new();
+    let mut copy_ms: Vec<f64> = Vec::new();
 
     for u in session.world.units() {
         prev_pos.insert(u.id, session.unit_visual_xz(u));
@@ -1088,22 +1113,18 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
             tags |= tag::SELECT;
         }
 
-        // --- about_to_wait: sim on the window loop's clock ---
+        // --- about_to_wait: sim on the window loop's clock (issue #39: on the sim worker) ---
         let t_sim = Instant::now();
-        let mut sim_ms = 0.0;
         let active = session.sim_active();
-        let adv = clock.advance(dt, session.speed, active, session.world.tick(), |_before, last| {
-            if last {
-                session.interp.borrow_mut().capture_before_step(&session.world);
-            }
-            let ts = Instant::now();
-            {
-                let _p = profiler::scope("sim.step_sim");
-                session.step_sim();
-            }
-            sim_ms += ts.elapsed().as_secs_f64() * 1000.0;
-            session.world.tick()
-        });
+        let adv = {
+            let _p = profiler::scope("sim.drive");
+            session.drive_sim(&mut clock, dt, active, |ms| step_ms.push(ms))
+        };
+        if adv.steps > 0 && !adv.inline {
+            copy_ms.push(session.sim_async.last_copy_ms);
+        }
+        // Frame-thread time of the sim: the whole step inline, the hand-over on the worker path.
+        let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
         if adv.discontinuity {
             session.interp.borrow_mut().reset();
         } else {
@@ -1354,6 +1375,22 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     }
     profiler::set_enabled(was_enabled);
     let wall_total = wall0.elapsed().as_secs_f64();
+    let final_hash = session.world.state_hash();
+    let replay_verify = (cfg.verify_replay && matches!(cfg.scenario, Scenario::Ai { .. })).then(|| {
+        let rec = session.recorder.as_ref().ok_or_else(|| "no recorder".to_string())?;
+        let rep = rec.to_replay(&map.map_id, &session.world);
+        let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
+        let t = Instant::now();
+        let (_, r) = rep.resimulate(catalog.clone(), &map, Some(pool), &mut |_| {})?;
+        Ok(format!(
+            "{} ticks, {} commands, {} checkpoints, final hash {:016x} = windowed world ({:.0} s)",
+            r.ticks,
+            r.commands,
+            r.checkpoints_verified,
+            r.final_hash,
+            t.elapsed().as_secs_f64()
+        ))
+    });
     let in_match: Vec<FrameSample> = frames.iter().filter(|f| f.wall_s >= cfg.warmup_s).cloned().collect();
     let by_tag = pacing_by_tag(&in_match);
     drop(in_match);
@@ -1396,6 +1433,11 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
         big: Pacing::of(&big_iv),
         big_uncontended: Pacing::of(&big_calm_iv),
         frames,
+        sim_mode,
+        step_ms,
+        copy_ms,
+        final_hash,
+        replay_verify,
     })
 }
 
@@ -1500,6 +1542,20 @@ impl RunReport {
             println!("    gpu wait      {}", p(&wait));
             println!("    encode+submit {}", p(&sub));
             println!("    gpu frame     {}", p(&g));
+            println!(
+                "  sim ({}): {} steps, {:.1} ticks per wall s | step {} | render copy {}",
+                self.sim_mode,
+                self.step_ms.len(),
+                self.step_ms.len() as f64 / self.wall_s.max(1e-9),
+                p(&self.step_ms),
+                p(&self.copy_ms)
+            );
+        }
+        println!("  final state hash {:016x} at tick {}", self.final_hash, self.end_tick);
+        match &self.replay_verify {
+            Some(Ok(s)) => println!("  replay verify: ok, {s}"),
+            Some(Err(e)) => println!("  replay verify: FAILED: {e}"),
+            None => {}
         }
         if let (Some(a), Some(b)) = (self.memory.first(), self.memory.last()) {
             let peak = self.memory.iter().map(|m| m.rss_kb).max().unwrap_or(0);
@@ -1584,7 +1640,7 @@ impl RunReport {
             _ => (0, 0, 0, 0, 0, 0),
         };
         format!(
-            "{{\"label\":\"{}\",\"map\":\"{}\",\"scenario\":\"{}\",\"adapter\":\"{}\",\"size\":[{},{}],\"settings\":\"{}\",\"load_to_first_frame_ms\":{:.1},\"first_frame_ms\":{:.1},\"load_stages\":[{}],\"game_s\":{:.1},\"wall_s\":{:.1},\"end_tick\":{},\"peak_units\":{},\"ended\":{},\"frames\":{},\"warmup\":{},\"pacing\":{},\"by_tag\":{{{}}},\"stutters\":{},\"rss_kb\":[{},{},{}],\"gpu_bytes\":[{},{},{}],\"after_load_rss_kb\":{},\"after_load_gpu_bytes\":{},\"window\":[{}],\"gpu_errors\":{},\"load_avg\":[{},{}],\"cores\":{},\"contended_frames\":{},\"contended_stutters\":{},\"uncontended\":{},\"big_units\":{},\"big\":{},\"big_uncontended\":{}}}",
+            "{{\"label\":\"{}\",\"map\":\"{}\",\"scenario\":\"{}\",\"adapter\":\"{}\",\"size\":[{},{}],\"settings\":\"{}\",\"load_to_first_frame_ms\":{:.1},\"first_frame_ms\":{:.1},\"load_stages\":[{}],\"game_s\":{:.1},\"wall_s\":{:.1},\"end_tick\":{},\"peak_units\":{},\"ended\":{},\"frames\":{},\"warmup\":{},\"pacing\":{},\"by_tag\":{{{}}},\"stutters\":{},\"rss_kb\":[{},{},{}],\"gpu_bytes\":[{},{},{}],\"after_load_rss_kb\":{},\"after_load_gpu_bytes\":{},\"window\":[{}],\"gpu_errors\":{},\"load_avg\":[{},{}],\"cores\":{},\"contended_frames\":{},\"contended_stutters\":{},\"uncontended\":{},\"big_units\":{},\"big\":{},\"big_uncontended\":{},\"sim_mode\":\"{}\",\"sim_steps\":{},\"step_p50_ms\":{:.3},\"step_p99_ms\":{:.3},\"step_max_ms\":{:.3},\"copy_p99_ms\":{:.3},\"final_hash\":\"{:016x}\",\"replay_verify\":{}}}",
             self.label.replace('"', "'"),
             self.map,
             self.scenario,
@@ -1623,7 +1679,19 @@ impl RunReport {
             self.uncontended.json(),
             self.big_units,
             self.big.json(),
-            self.big_uncontended.json()
+            self.big_uncontended.json(),
+            self.sim_mode,
+            self.step_ms.len(),
+            profiler::percentile(&self.step_ms, 50.0),
+            profiler::percentile(&self.step_ms, 99.0),
+            self.step_ms.iter().copied().fold(0.0, f64::max),
+            profiler::percentile(&self.copy_ms, 99.0),
+            self.final_hash,
+            match &self.replay_verify {
+                None => "null".to_string(),
+                Some(Ok(_)) => "true".to_string(),
+                Some(Err(e)) => format!("\"{}\"", e.replace('"', "'")),
+            }
         )
     }
 
@@ -1752,12 +1820,14 @@ fn parse_common(args: &[String]) -> Result<RunConfig, String> {
     cfg.orders = !args.iter().any(|a| a == "--no-orders");
     cfg.window_events = args.iter().any(|a| a == "--window-events");
     cfg.synthetic = args.iter().any(|a| a == "--synthetic");
+    cfg.sim_inline = args.iter().any(|a| a == "--sim-inline");
+    cfg.verify_replay = args.iter().any(|a| a == "--verify-replay");
     Ok(cfg)
 }
 
 /// `farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N]
 /// [--minutes M | --seconds S] [--fps F] [--size WxH] [--speed N] [--seed S] [--stutter-ms MS]
-/// [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]]
+/// [--sim-inline] [--verify-replay] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]]
 /// [--max-frame-ms MS] [--check-units N]`
 pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
     let mut cfg = parse_common(args)?;
