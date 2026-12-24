@@ -125,7 +125,7 @@ impl OrbitCamera {
         let x = m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0];
         let y = m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1];
         let w = m[0][3] * p[0] + m[1][3] * p[1] + m[2][3] * p[2] + m[3][3];
-        (w > 1e-5).then(|| [x / w, y / w])
+        (w > 1e-5).then_some([x / w, y / w])
     }
 
     /// Returns the column-major right-handed view matrix (`m[col][row]`).

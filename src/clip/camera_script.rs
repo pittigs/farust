@@ -571,7 +571,7 @@ fn weighted_death_centroid(deaths: &[(f64, f32, f32, f32)]) -> Option<(f32, f32)
         sz += f64::from(z) * f64::from(w);
         sw += f64::from(w);
     }
-    (sw > 1e-6).then(|| ((sx / sw) as f32, (sz / sw) as f32))
+    (sw > 1e-6).then_some(((sx / sw) as f32, (sz / sw) as f32))
 }
 
 fn frontline_focus(world: &Skirmish, bounds: (f32, f32)) -> (f32, f32) {
