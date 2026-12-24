@@ -8,7 +8,18 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v53 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v54 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Weapons need intel to pick a target** (SEB-139, playtest: "artillery fires without
+  vision"; rules bump; replays of rules 53 play in the archived build `d57d96d9`). As in FA, a
+  weapon acquires an enemy on its own only when your army or an ally sees it or has it on radar
+  or sonar. Artillery and long-range units need a scout or radar; stealth and cloak now protect
+  against them. Attack orders, ground fire and missile launches work as before.
+- **Seraphim SCU Overcharge** (SEB-46). The SCU's Overcharge enhancement unlocks the OC order
+  (12 000 damage, radius 2.5, range 25, 5 000 energy), as in FA.
+- AI-vs-AI games run about a fifth longer; details and the measured numbers in `docs/PLAN.md`.
+
+### rules v53 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Veterancy from area weapons** (playtest: "only T1 units get upgrades from kills"; rules
   bump; replays of rules 52 play in the archived build `e1b8a79e`). The blast of a landing

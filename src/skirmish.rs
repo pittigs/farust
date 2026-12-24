@@ -1546,7 +1546,14 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      (before, only direct fire and hitscan levelled a unit up, which left almost every T2,
 ///      T3 and experimental unit at level 0). Changes every game in which a shell with a
 ///      damage radius kills a unit.
-pub const RULES_VERSION: u32 = 53;
+/// 54 = intel-gated targeting (SEB-139) and the Seraphim SCU Overcharge (SEB-46): a weapon
+///      acquires on its own (fire at will, return fire, attack-move, patrol, guard) only
+///      enemies its army or an ally sees or holds as a radar / sonar blip, as in FA;
+///      explicit attack, ground fire and missile launches are unchanged. A non-commander
+///      with an `OverCharge` weapon (the Seraphim SCU) may Overcharge once its `Overcharge`
+///      enhancement is installed. Changes every game in which a weapon outranges its
+///      army's intel.
+pub const RULES_VERSION: u32 = 54;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.

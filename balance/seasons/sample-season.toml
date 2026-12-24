@@ -9,7 +9,7 @@
 [season]
 id = "sample-season"
 title = "Sample season: control vs the sample Striker patch"
-base_rules = 53
+base_rules = 54
 status = "sample"
 starts = ""
 ends = ""
