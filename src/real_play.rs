@@ -1059,7 +1059,12 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
         let game_now = game_s + alpha_now / crate::sim::TICK_HZ as f64;
         let sel_before = session.selected.len();
         let dist_before = camera.distance;
-        for a in script.due(game_now) {
+        // No input reaches an occluded window: the player's due actions wait for the first
+        // visible frame (so they land on a presented frame however long the occlusion covers
+        // in game time; on a slow machine it can cover several seconds of the script).
+        let hidden = occluded_until.is_some_and(|u| wall_s < u);
+        let due = if hidden { Vec::new() } else { script.due(game_now) };
+        for a in due {
             match a {
                 Action::GlideHot(d) => {
                     let p = hot.or_else(|| army_centroid(&session, 0)).unwrap_or((bounds.0 / 2.0, bounds.1 / 2.0));

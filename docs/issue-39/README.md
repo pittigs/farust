@@ -160,3 +160,11 @@ that could be proven inside this change.
   loop's per-step work (end of game, title) runs on that frame;
   `net::rejoin::tests::interactive_rejoin_on_the_sim_worker_ends_on_the_host_hash`.
 * Telemetry's per-tick sim time comes from the worker's step times, not `sim_ms`.
+* `play-perf`'s scripted player no longer acts while the window is occluded: its due
+  actions wait for the first visible frame. On a slow renderer (the Windows CI runner
+  renders in software) the occluded stretch covered the script's selections at game 10.0
+  and 10.5 s: the worker path shows the world one job behind the inline path, so the
+  in-flight job, the last slow frame's debt and the Suspend event all landed inside the
+  0.24 s occlusion. The selections then ran in frames that were never presented, and
+  `short_synthetic_match_renders_without_gpu_errors` saw no SELECT frame (reproduced
+  locally with 250–600 ms frames on the worker path only).
