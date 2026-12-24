@@ -9361,6 +9361,12 @@ pub struct UnitAnimAudit {
     pub has_muzzle_bones: bool,
     pub has_build_bones: bool,
     pub has_gear_anim: bool,
+    /// FA provides a landing / take-off clip for this aircraft (blueprint `AnimationLand` /
+    /// `AnimationTakeOff` or a `_aland` / `_atakeoff` clip in the unit folder) that binds to at
+    /// least one bone of its mesh. Independent of what the rig resolved (`has_gear_clip`).
+    pub fa_gear_clip_expected: bool,
+    /// The rig resolved a land or take-off clip (gear bones not counted).
+    pub has_gear_clip: bool,
     pub has_transport_open: bool,
     pub has_transport_attach: bool,
     pub has_water_clip: bool,
@@ -9576,6 +9582,21 @@ pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, Stri
             has_gear_anim: rig
                 .as_ref()
                 .is_some_and(|r| r.land.is_some() || r.takeoff.is_some() || !r.controls.gear_bones.is_empty()),
+            fa_gear_clip_expected: is_air
+                && scm.as_ref().is_some_and(|m| {
+                    let names: Vec<&str> = m.bones.iter().map(|b| b.name.as_str()).collect();
+                    let binds = |p: &str| {
+                        anims.get(&lc_norm(p)).is_some_and(|a| crate::sca::AnimClip::new(a.clone(), &names).is_some())
+                    };
+                    let bp = infos[i]
+                        .as_ref()
+                        .is_some_and(|inf| [&inf.land_anim, &inf.takeoff_anim].into_iter().flatten().any(|p| binds(p)));
+                    bp || fscas.iter().any(|p| {
+                        let base = p.rsplit('/').next().unwrap_or(p);
+                        (base.contains("_aland") || base.contains("_atakeoff")) && binds(p)
+                    })
+                }),
+            has_gear_clip: rig.as_ref().is_some_and(|r| r.land.is_some() || r.takeoff.is_some()),
             has_transport_open: rig.as_ref().is_some_and(|r| r.transport_open.is_some()),
             has_transport_attach: rig.as_ref().is_some_and(|r| !r.controls.transport_attach_bones.is_empty()),
             has_water_clip: rig.as_ref().is_some_and(|r| r.water.is_some()),
@@ -9707,6 +9728,8 @@ pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
     let death_n = count(|u| u.has_death);
     let air_n = count(|u| u.is_air);
     let air_gear_clip_n = count(|u| u.is_air && u.has_gear_anim);
+    let air_gear_exp_n = count(|u| u.fa_gear_clip_expected);
+    let air_gear_res_n = count(|u| u.is_air && u.has_gear_clip);
     let trans_n = count(|u| u.is_transport);
     let trans_open_n = count(|u| u.is_transport && u.has_transport_open);
     let trans_attach_n = count(|u| u.is_transport && u.has_transport_attach);
@@ -9737,7 +9760,7 @@ pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
         "  weapons: muzzle_bones={muzzle_n}/{armed_n}  turret_aim={turret_n}/{armed_n}  recoil={recoil_n}/{armed_n}  fire_clip={fire_n}  unpack_clip={unpack_n}  reload_clip={reload_n}"
     );
     println!(
-        "  air / transports / naval / death: takeoff+landing={flight_n}/{air_n}  landing_gear(clip/bones)={air_gear_clip_n}/{air_n}  transports_attach={trans_attach_n}/{trans_n} (open_clips={trans_open_n})  naval_rocking={naval_n}/{naval_n}  water_clips={water_n}  idle_clips={idle_n}  death_clips={death_n}  wreck_settle={tot}/{tot}"
+        "  air / transports / naval / death: takeoff+landing={flight_n}/{air_n}  landing_gear(clip/bones)={air_gear_clip_n}/{air_n}  gear_clips(FA provides/resolved)={air_gear_exp_n}/{air_gear_res_n}  transports_attach={trans_attach_n}/{trans_n} (open_clips={trans_open_n})  naval_rocking={naval_n}/{naval_n}  water_clips={water_n}  idle_clips={idle_n}  death_clips={death_n}  wreck_settle={tot}/{tot}"
     );
 
     // Per-faction table.
@@ -12184,5 +12207,55 @@ mod tests {
                 rig.palette_from_pose_ex(&pose, crate::sca::ProceduralPose { door_open: 1.0, ..Default::default() });
             assert_eq!(still, open, "{id}: door_open must not deform an FA factory without a door clip");
         }
+    }
+
+    /// Phase 61 (SEB-25): every FA aircraft whose data carries a landing / take-off clip that
+    /// binds to its skeleton resolves that clip in the rig. FA ships five (UEA0104, UEA0107,
+    /// URA0104, URA0107, URA0401); XEA0306 names UEA0104's clip, which binds no bone of its
+    /// own skeleton, so FA shows nothing there either.
+    #[test]
+    fn every_fa_aircraft_with_landing_data_resolves_its_gear_clip() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let rep = compute_anim_coverage(&game_dir).unwrap();
+        let mut expected: Vec<&str> =
+            rep.units.iter().filter(|u| u.fa_gear_clip_expected).map(|u| u.id.as_str()).collect();
+        let mut resolved: Vec<&str> =
+            rep.units.iter().filter(|u| u.is_air && u.has_gear_clip).map(|u| u.id.as_str()).collect();
+        expected.sort_unstable();
+        resolved.sort_unstable();
+        assert_eq!(expected, resolved, "an FA landing clip is not played by the rig");
+        assert_eq!(expected.len(), 5, "FA ships five aircraft with landing clips: {expected:?}");
+    }
+
+    /// Clip time of the gear layer at the ends of the gear travel: landed = the gear-down end of
+    /// the clip, airborne = the stowed end, for each clip layout FA uses.
+    #[test]
+    fn gear_clip_phase_at_landed_and_airborne_ends() {
+        use crate::clip_moments::{GearClip, gear_clip};
+        // `t` = fraction of the clip; land clip: 0 stowed .. 1 down; take-off clip (and the reversed
+        // one UEA0104 names as its land clip): 0 down .. 1 stowed.
+        let down = |c: Option<GearClip>, rev: Option<bool>| match c {
+            Some(GearClip::Land(t)) if rev == Some(true) => 1.0 - t,
+            Some(GearClip::Land(t)) => t,
+            Some(GearClip::TakeOff(t)) => 1.0 - t,
+            None => f32::NAN,
+        };
+        // (land_rev, has_takeoff): URA0104-like, land-only, UEA0104 (reversed take-off clip), take-off-only.
+        for (rev, tk) in [(Some(false), true), (Some(false), false), (Some(true), true), (None, true)] {
+            for rising in [false, true] {
+                assert!((down(gear_clip(1.0, rising, rev, tk), rev) - 1.0).abs() < 1e-6, "{rev:?} {tk} landed");
+                assert!(down(gear_clip(0.0, rising, rev, tk), rev).abs() < 1e-6, "{rev:?} {tk} airborne");
+            }
+            // Gear travel is monotonic: more deploy = more down.
+            let a = down(gear_clip(0.3, false, rev, tk), rev);
+            let b = down(gear_clip(0.7, false, rev, tk), rev);
+            assert!(a < b, "{rev:?} {tk}: {a} < {b}");
+        }
+        // Descending plays the land clip, climbing the take-off clip when both exist.
+        assert!(matches!(gear_clip(0.5, false, Some(false), true), Some(GearClip::Land(_))));
+        assert!(matches!(gear_clip(0.5, true, Some(false), true), Some(GearClip::TakeOff(_))));
     }
 }
