@@ -1,0 +1,140 @@
+# Issue #39: sim ticks off the frame thread
+
+A sim tick must never make a frame late. Before this change the window loop ran
+`PlaySession::step_sim` inside `about_to_wait` (`SimClock::advance`, up to 8 steps per
+frame), so a tick that costs 15–35 ms late in a match (path solves, AI think) made that
+frame late. Now the ticks run on one persistent worker thread (`farust-sim`,
+`src/sim_async.rs`) and frames keep drawing (camera, cursor, UI, interpolation) while a
+tick computes.
+
+## Findings (step 1)
+
+* Ticks are driven only from `about_to_wait` (`play.rs`): `SimClock::advance` →
+  `step_sim` → single player (`step_recorded`: AI think, record, step, achievements,
+  checkpoint hash, score sample), replay playback (the tick's replay commands, step, score
+  sample) or lockstep (`NetHandle::step_session`).
+* Between ticks the frame thread changes the world in two ways only: `world.issue`
+  (orders go to `pending`) and draining the render-side event queues (audio, effects).
+  Seek, save load and a rejoin catch-up replace or step the world synchronously.
+* The sim is `Send` (no `Rc` / `Cell`, no thread locals, no settings reads), its pool is
+  separate from the render pool, and the profiler is thread-aware.
+* `play-perf X1MP_010 --scenario ai --armies 4 --minutes 14 --speed 4 --window-events
+  --stutter-ms 20` on main, quiet machine: 56 frames over 20 ms, all 56 with a sim tick on
+  the frame thread; frame p99 16.6 ms, max 27.5 ms.
+
+## Design
+
+* **Two worlds.** The worker owns the authoritative world `S` while it steps; between
+  ticks `S` waits in `SimAsync` (the *shadow*). The frame thread draws, picks and plays
+  audio from `PlaySession::world`, a render copy `R` that the worker clones from `S` right
+  after its last step. Between ticks both hold the same state (checked in debug builds).
+* **Input.** Orders issued on the frame thread go to `R.pending`. The next job moves them
+  into `S` first, in the order `step_sim` used. Orders issued while a job runs are carried
+  to the new render copy and enter the next job, on the tick they would have entered before
+  (the old loop could not read input during a tick at all).
+* **Clock.** `SimClock::accrue` / `begin_steps` / `finish_steps` do `advance`'s arithmetic
+  in `advance`'s order (one `- 1.0` per step, the 8-step cap, the debt rule). When every job
+  lands on the next frame, the steps fall on exactly the frames and ticks `advance` would
+  give them (`worker_matches_inline_path_tick_for_tick`). While a job runs, `alpha` holds at
+  `1.0`, as during a lockstep stall. Debt is bounded, so a machine that cannot keep up runs
+  the sim flat out on the worker and the game slows down instead of queueing ticks.
+* **Bookkeeping.** Everything that needs every intermediate world (AI think, recorder
+  deltas, checkpoint hashes, score samples, achievements) runs per tick on the worker. The
+  UI reactions (alerts, notifications, selection pruning, order markers) run once on the
+  frame thread when a job is installed. The old render copy is freed on the worker.
+* **Lockstep.** `LockstepCore::tick` is split into `tick_begin` (turn start: bundle
+  controls, bundle commands into `pending`), `NetStep::run` (shared AI slots, record,
+  step, hash) and `tick_finish` (hash trail, checkpoints, turn end, packets). The frame
+  thread runs the network pump, chat, local orders and the turn start under the network
+  lock (`step_session_begin`); the worker runs `NetStep`; the frame thread then runs the
+  turn end and the rest of `step_session` (`step_session_finish`). A lockstep job never
+  crosses a turn end (`TURN_TICKS` = 3), so packets are built only where `R` is the
+  turn's end state. While the F1 assist AI decides for the local army (every tick, on the
+  frame thread), jobs are one tick.
+* `FARUST_SIM_INLINE=1` (and `play-perf --sim-inline`) keeps the old in-frame path.
+
+The shadow is the smallest change that keeps results bit-identical: the sim code, the
+rules, pathfinding and tick order are untouched; only *where* the same calls run changed.
+The alternative, spreading path solves over ticks, would change results and is out of
+scope.
+
+## Modes
+
+| Mode | Ticks on the worker |
+|---|---|
+| Single player, local spectate (F1) | yes |
+| Replay playback | yes |
+| Lockstep host, client, dedicated-server client, spectator | yes |
+| Synchronized pause (null turns, no step) | in the frame, as before (no sim step) |
+| Rejoin catch-up burst | in the frame, as before (invalidates the shadow) |
+| Replay seek, save load | in the frame, as before (wait for a running job, invalidate) |
+| Headless (`sim-run`, `lockstep`, dedicated server, AI matches) | unchanged (no window loop) |
+
+## Determinism evidence
+
+* `farust sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2` on main and on this branch.
+* `tests/golden-hashes.txt` is unchanged; its pin tests (`sim.*`, `ai.*`, `rules`,
+  `shader.*`) pass.
+* `sim_async::tests::worker_matches_inline_path_tick_for_tick`: a scripted windowed match
+  (speed changes, a 250 ms hitch, a pause, ACU orders every 23 frames, 1300 frames) on the
+  old path and on the worker: the render copy lags exactly one frame, and the final state
+  hash, recorded command stream, checkpoints, score samples and achievements are equal.
+* `worker_recording_resimulates_to_the_same_state`: the worker with real timing; the
+  recording re-simulates headless to the windowed world's exact hash.
+* `replay_playback_on_the_worker_reaches_the_final_hash`.
+* `net::tests::worker_window_peer_matches_host_and_inline_peer`: a TCP lockstep match with
+  a headless host, a window peer on the old path and a window peer on the worker
+  (multi-tick jobs, orders issued while jobs run): both peers end on the host's hash with
+  the same command stream, checkpoints and score samples.
+* `play-perf --verify-replay` re-simulates the run's recording headless and compares the
+  final hash with the windowed world (see the numbers below).
+
+## Numbers
+
+`farust play-perf X1MP_010 GAME_DIR --scenario ai --armies 4 --minutes 14 --speed S
+--window-events --stutter-ms 20` (head with `--verify-replay`), RTX 5080, 1920x1080, 60 Hz,
+20 cores, 1-min load average 2–5, runs one after another with nothing else building.
+Base = `origin/main` fd49d1d9.
+
+| Run | Frames | > 20 ms (with a tick on the frame thread) | Frame p99 | p99.9 | Max | Ticks/s | Frame-thread sim p99 / max | Peak RSS |
+|---|---|---|---|---|---|---|---|---|
+| base, speed 4 | 11 917 | 27 (27) | 16.58 | 22.49 | 28.2 ms | 40.02 | 12.22 / 23.7 ms | 3549 MiB |
+| head, speed 4 | 11 934 | **0** (0) | 16.56 | 16.77 | **16.8 ms** | 40.02 | 0.26 / 0.5 ms | 3633 MiB |
+| base, speed 1 | 49 711 | 32 (32) | 16.59 | 18.54 | 29.3 ms | 10.00 | 12.52 / 24.3 ms | 3547 MiB |
+| head, speed 1 | 49 729 | **0** (0) | 16.58 | 16.59 | **17.9 ms** | 10.00 | 0.18 / 0.3 ms | 3627 MiB |
+
+Head, worker side: step p50 1.94 / p99 12.90 / max 25.68 ms (speed 4) and 1.95 / 12.71 /
+21.33 ms (speed 1); render copy p50 1.31 / p99 1.84 / max 3.56 ms, on the worker. The one
+17.9 ms frame at speed 1 is a contended frame (uncontended max 16.8 ms). Replay verify: ok
+at both speeds (8400 ticks, 28 checkpoints, final hash = windowed world). Memory: one more
+world copy, about +80 MiB (+2.3 %) peak RSS.
+
+CI perf gates, base vs head on this machine (`CARGO_BUILD_JOBS=8`):
+
+* `scripts/perf-gate.sh` (headless `sim-profile`, one thread): base 1146.7 → head 1114.2
+  ticks/s, −2.8 % (limit −10 %), PASS. Same hash; the headless sim does not use the worker,
+  so this is run-to-run noise.
+* `scripts/perf-budget-gate.sh --timing ceiling --no-build --rounds 5 --pin-core none`:
+  PASS. Frame ms base → head: sim_battle 1.222 → 1.220, render_crowd 0.649 → 0.636,
+  content_factions 0.975 → 0.966, menu_shell 3.329 → 3.334; heap unchanged.
+* `farust cold-start --headless --runs 3`: median 390 ms (base) / 398 ms (head), budget
+  5000 ms.
+
+## Default stutter threshold
+
+`play-perf --stutter-ms` defaults to 20 ms now (was 33.3 ms). 33.3 ms hid the sim hitches
+of this issue (a 27 ms frame at 60 Hz is two refreshes late but was not counted).
+
+## Open
+
+* First frame after load: 264–297 ms in these runs on both base and head (shader /
+  pipeline warm-up, first render prep). Not part of the tick path.
+* Late tarmac texture decode on the frame thread (first time a structure with a tarmac
+  appears).
+* Bone buffer growth (GPU buffer reallocation when the animated unit count grows).
+* About 37 ms on a window resize or DPI change (surface and target reallocation).
+* A rejoin catch-up burst still runs in the frame (by design: a one-off re-simulation
+  with its own budget).
+
+These are listed, not fixed: none is caused by the sim tick, and none had a cheap fix
+that could be proven inside this change.
