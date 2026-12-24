@@ -5421,8 +5421,9 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         // Long enough for the two AIs to trade unit hits: under rules 41 (Phase 204) the
         // first hit on a unit in this match lands after tick 4500. Under rules 46 (Phase 250)
         // the first terrain hits come after tick 6000 and the Titan, out at 8 600, first
-        // fires at 9 084.
-        let ticks = 10_500;
+        // fires at 9 084. Under rules 55 (SEB-143) the game runs another course; 12 000 ticks
+        // cover the Titan's first shot again.
+        let ticks = 12_000;
         let mut plain = PlaySession::new(world(catalog.clone()), 0, true, 1);
         for _ in 0..ticks {
             if plain.world.result().is_none() {

@@ -8,7 +8,17 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v54 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v55 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **The AI scouts on purpose** (SEB-143; AI only, rules bump; replays of rules 54 play in the
+  archived build `fd49d1d9`). A push whose units shoot farther than they see (artillery)
+  takes a land scout along as its eyes. In supremacy and annihilation the AI attacks what it
+  knows of, splits its army once it clearly outguns everything it remembers of the enemy,
+  and checks the parts of the map it has seen least lately instead of crossing the map to
+  empty mass points; when only water leads to what is left it builds amphibious units.
+  It only uses what its own units see or have on radar. Numbers in `docs/PLAN.md`.
+
+### rules v54 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Weapons need intel to pick a target** (SEB-139, playtest: "artillery fires without
   vision"; rules bump; replays of rules 53 play in the archived build `d57d96d9`). As in FA, a

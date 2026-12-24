@@ -21862,6 +21862,77 @@ shot goes at a unit its army sees). Legacy entry for rules 53: `d57d96d9`.
 return fire, attack-move, mask == `intel_visibility` over 150 random units),
 `scu_overcharge_needs_its_enhancement`, `fa_seraphim_scu_overcharge_enhancement`.
 
+## SEB-143 — AI intel: hunting and spotters (done 2026-12-24; rules 55, no protocol change)
+
+Since rules 54 weapons pick targets only with intel, so the AI has to find what it fights.
+Diagnosis on the annihilation exit game (`phase103_exit_annihilation`, synthetic catalog, 46 063
+ticks): (1) mid game, the winner's army repeatedly crossed the map to mass points in the two
+empty corners: in a hunt mode every mass point nobody had looked at was a zero-risk attack
+target, so whenever the real base was too strong the army went sightseeing; (2) its pushes
+stood blind in front of the defences: its 130 T1 artillery (range 32, sight 22) cannot fire
+at point defences it does not see; (3) endgame (base dead at 37 000), 908 units walked as one
+blob to one place at a time for ~9 000 ticks to find one extractor next to an empty start. The
+hurt-unit guards growing to 266 by the end are a symptom of the long game, not a cause.
+
+What changed (`src/skirmish_ai/hunt.rs`, `intel.rs`):
+- **Swept cells** (supremacy / annihilation only). A threat-map cell counts as swept only when
+  all of it lay inside an own / allied unit's vision, or inside a radar's reach with no contact
+  in it (the threat map's own sight flag only needs the cell centre).
+- **Known targets first.** Remembered structures, units in sight, radar contacts and enemy
+  starts never swept are the attack targets; mass points and ground are not while anything is
+  known. An enemy start whose cell was swept is no longer a target of its own.
+- **Detachments.** Once every enemy start was swept, the army splits into as many detachments
+  as its power carries, each worth the strongest enemy surface force seen at once (fading at
+  the threat map's structure half-life) or remembered now, at the profile's attack ratio and
+  at least its `min_attack_power`. They take the known targets first, then the cells known
+  least about (never swept, then longest unseen, weighted by the mass points and starts in the
+  cell, per metre of the way). A unit only takes a place it can get within weapon range of
+  (land / amphibious reach).
+- **Island remnants.** When every known target is out of land reach but amphibious-reachable,
+  the existing Phase 68 `water_locked` switch makes land factories build amphibious units.
+- **Spotter** (every intel level with real land scouts). A push whose units outrange their own
+  sight takes the scout with the farthest vision / radar along with the unit nearest the
+  target; one extra scout is kept while it is needed.
+- Tried and dropped: a forward radar sited between the push and its target when no scout can
+  spot. A/B on the same games: assassination seeds 1-10 average 15 849 ticks with it, 15 664
+  without (2 draws vs 0); annihilation seeds 1-6 32 590 vs 28 859; the exit game 44 635 vs
+  30 651.
+
+Measured with `ai-arena --maps SCMP_009,SCMP_016 --matchups hard:normal,hard:hard` (FA data),
+base `653e02a1` (rules 54; main moved to `fd49d1d9` since, render / tooling only, same
+`sim-run` hash), average over games:
+
+| | rules 54 | rules 55 |
+|---|---|---|
+| seeds 1-3, 36 000 cap: hard beats normal | 1/6 | 1/6 |
+| seeds 1-3: hard vs hard decided | 6/6 | 6/6 |
+| seeds 1-3: average length | 18 374 | 18 225 |
+| seeds 1-10: hard beats normal | 3/20 (1 draw) | 4/20 (0 draws) |
+| seeds 1-10: hard vs hard decided | 20/20 | 20/20 |
+| seeds 1-10: average length | 17 543 | 15 948 |
+| annihilation seeds 1-6, 54 000 cap: hard beats normal | 3/12 (3 draws) | 1/12 (7 draws) |
+| annihilation: hard vs hard decided | 10/12 | 12/12 |
+| annihilation: average length | 28 688 | 31 752 |
+| annihilation exit game (synthetic) | 46 063 | 30 607 (same winner) |
+
+Open: annihilation hard vs normal draws more. SCMP_009: the hard AI's amphibious engineers
+leave extractors on the island; a normal AI at its unit cap with a land-only army cannot build
+the amphibious units the switch asks for. SCMP_016 seeds 3 / 6: a beaten normal AI's last two
+land scouts (URL0101) outrun the hunt for 30 000+ ticks. Both need interception / unit-cap
+handling, not more intel.
+
+Tests: `hunt::tests::sweep_prefers_the_cell_known_least_about` (strict sweep; never swept,
+then longest unseen), `hunt::tests::hunt_finds_a_hidden_last_extractor_within_a_map_bound`
+(the enemy's only unit, an extractor in a far corner, dies at tick 2 170, bound 4 x (w + h) /
+tank speed = 5 120). `phase155_hard_plays_varga_pass_and_winter_duel_on_fa_data`: a side razed
+to its last structure counts as beaten (Varga side 0, 14 extractors at peak, falls by 20:00).
+
+**Golden hashes.** Rules 54 -> 55 (AI decisions change on FA data, as the Phase 204 AI bump
+did). No pin moved: the test-catalog `ai.*` matches are assassination games without real
+scouts. `sim.selftest_10k` stays 35db8f2bd7a6faf2. Legacy entry for rules 54: `fd49d1d9`.
+Perf: `scripts/perf-gate.sh` sim-profile median 1 177 -> 1 186 ticks/s, `ai.decide` 0.0162 ->
+0.0163 ms/tick; `perf-budget-gate.sh` PASS (all scenes within +-5 %).
+
 ## Phase 277 — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
 
 A game option that multiplies INCOME only, mass and energy separately: `GameOptions::mass_income_mult`
