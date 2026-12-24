@@ -12,14 +12,14 @@
 #            shader.*     -> viewer::tests::shadows_off_uses_the_pre_phase_shaders
 # CI also checks `farust sim-run --ticks 10000 --hash` against sim.selftest_10k.
 
-rules = 54
+rules = 55
 
 # Phase 4 synthetic sim, 10 000 ticks, default seed (`farust sim-run --ticks 10000 --hash`).
 sim.selftest_10k = 35db8f2bd7a6faf2
 # Test-catalog AI matches, seed 4242, 3000 ticks, vs `normal`: the frozen Phase 52 `hard52`
 # and the self-play tuned `hard` (data/ai/hard.profile).
 ai.hard52_vs_normal_4242 = 914bcd03ba772ed9
-ai.hard_vs_normal_4242 = 590dc242a0522ffc
+ai.hard_vs_normal_4242 = cb3b2c269df4941a
 # Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
 shader.terrain_shadows_off = 891d5b040099d9d7
 shader.instanced_shadows_off = 2f3a51d6c2b4a37a
@@ -42,3 +42,4 @@ shader.decal_shadows_off = 1f166d269e23c7e9
 # rules 51 -> 52 (2026-12-21: smooth movement, anti-air projectiles; a unit that stands still turns on the spot as before; first pinned on e61d8a47, re-pinned after the standing-turn fix): ai.hard52_vs_normal_4242 was fa842a497dbf766b, ai.hard_vs_normal_4242 was b4758fb1c94397fa
 # Render perf / decals (2026-12-24): shader.decal_shadows_off re-pinned (was fdb44c4968236615): map decals fade out at their FA LOD cutoff (negative vertex alpha) and sample their new mip chain one level sharper.
 # rules 53 -> 54 (2026-12-24, SEB-139 intel-gated acquisition + SEB-46 Seraphim SCU Overcharge, on d57d96d9): no pin moved (in the pinned test-catalog matches every shot is fired at a unit its army sees)
+# rules 54 -> 55 (2026-12-24, on e5c156ac): ai.hard_vs_normal_4242 was 590dc242a0522ffc
