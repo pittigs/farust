@@ -110,6 +110,9 @@ pub fn budget(kind: usize) -> usize {
     if s >= 1.0 { BUDGET[kind] } else { ((BUDGET[kind] as f32 * s) as usize).max(16) }
 }
 
+/// The 3×3 terrain-draped corners (position, normal) of one mark, row by row.
+type Drape = [([f32; 3], [f32; 3]); 9];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mark {
     pub x: f32,
@@ -126,17 +129,43 @@ pub struct DecalTracker {
     wrecks_seen: BTreeSet<UnitId>,
     /// Phase 144: last seen commander position per army (for the death-nuke scorch).
     cmdr_last: BTreeMap<crate::skirmish::ArmyId, (f32, f32)>,
-    /// Splash shells in flight: id → (target x, z, splash radius).
-    shells: BTreeMap<u32, (f32, f32, f32)>,
-    tread_last: BTreeMap<UnitId, (f32, f32)>,
-    /// Phase 207: strategic missiles in flight: id → (target x, z, army, flight fraction).
-    nukes: BTreeMap<u32, (f32, f32, crate::skirmish::ArmyId, f32)>,
+    /// Splash shells in flight: (id, (target x, z, splash radius)), ascending id.
+    shells: Vec<(u32, (f32, f32, f32))>,
+    /// Last tread spot per live land unit: (id, (x, z)), ascending id.
+    tread_last: Vec<(UnitId, (f32, f32))>,
+    /// Phase 207: strategic missiles in flight: (id, (target x, z, army, flight fraction)),
+    /// ascending id.
+    nukes: Vec<(u32, (f32, f32, crate::skirmish::ArmyId, f32))>,
+    /// Scratch buffers reused every tick (no per-tick allocation).
+    scratch_shells: Vec<(u32, (f32, f32, f32))>,
+    scratch_treads: Vec<(UnitId, (f32, f32))>,
     /// Phase 207: nuke marks waiting for their FA delay: (due tick, kind, mark).
     nuke_due: Vec<(u64, usize, Mark)>,
     /// Phase 219: FA's tarmac pads under structures (drawn by their own textures).
     pub pads: crate::tarmacs::PadTracker,
     /// Bumped whenever the visible decal set changes (adds / expiry / fade step).
     pub revision: u64,
+    /// The [`Self::revision`] at which each kind last changed, so the renderer rebuilds only
+    /// the kinds that did.
+    pub kind_rev: [u64; KINDS],
+    /// Kinds changed during the current [`Self::observe`] (bit per kind).
+    dirty: u32,
+    /// Per kind: the terrain-draped corners of the marks drawn last time (in mark order), so
+    /// a rebuild samples the height map only for new marks.
+    geo_cache: [Vec<(Mark, Drape)>; KINDS],
+}
+
+/// Calls `f` for every entry of `old` whose id is missing from `now` (both ascending by id).
+fn vanished<T>(old: &[(u32, T)], now: &[(u32, T)], mut f: impl FnMut(&(u32, T))) {
+    let mut j = 0usize;
+    for e in old {
+        while j < now.len() && now[j].0 < e.0 {
+            j += 1;
+        }
+        if now.get(j).is_none_or(|n| n.0 != e.0) {
+            f(e);
+        }
+    }
 }
 
 impl DecalTracker {
@@ -154,6 +183,7 @@ impl DecalTracker {
     }
 
     fn push(&mut self, kind: usize, m: Mark) {
+        self.dirty |= 1 << kind;
         let cap = budget(kind);
         let q = &mut self.marks[kind];
         while q.len() >= cap {
@@ -169,26 +199,20 @@ impl DecalTracker {
         if tick < self.last_tick {
             let mut pads = std::mem::take(&mut self.pads);
             pads.reset();
-            *self = Self { revision: self.revision + 1, pads, ..Self::default() };
+            let revision = self.revision + 1;
+            *self = Self { revision, kind_rev: [revision; KINDS], pads, ..Self::default() };
         }
         if tick == self.last_tick && tick != 0 {
             return;
         }
         let first = self.last_tick == 0 && self.revision == 0;
         self.last_tick = tick;
+        self.dirty = 0;
         let s = crate::sim::SCALE as f32;
         let mut changed = false;
 
         // Craters under new wrecks (not for the wrecks that already existed on first sight).
         let fa_deaths = crate::death_fx::enabled();
-        let wrecks: Vec<(UnitId, f32, f32, f32)> = w
-            .wrecks()
-            .filter(|_| !fa_deaths)
-            .map(|wr| {
-                let r = w.catalog().get(&wr.type_id).map_or(1.0, |t| t.radius as f32 / s);
-                (wr.id, wr.pos.x as f32 / s, wr.pos.y as f32 / s, (r * 3.5).clamp(2.5, 16.0))
-            })
-            .collect();
         if fa_deaths {
             // Phase 217: FA leaves no crater when a unit dies; its scalable explosion burns one
             // scorch on the `Land` layer, sized and timed by FA's rules.
@@ -213,8 +237,11 @@ impl DecalTracker {
                 self.nuke_due.push((due, kind, Mark { x, z, radius: m.width * 0.5, yaw: m.heading, born: due }));
             }
         }
-        for &(id, x, z, r) in &wrecks {
-            if self.wrecks_seen.insert(id) && !first {
+        for wr in w.wrecks().filter(|_| !fa_deaths) {
+            if self.wrecks_seen.insert(wr.id) && !first {
+                let id = wr.id;
+                let r = w.catalog().get(&wr.type_id).map_or(1.0, |t| t.radius as f32 / s);
+                let (x, z, r) = (wr.pos.x as f32 / s, wr.pos.y as f32 / s, (r * 3.5).clamp(2.5, 16.0));
                 self.push(CRATER, Mark { x, z, radius: r, yaw: (id % 628) as f32 / 100.0, born: tick });
                 // Phase 144: large wrecks (structures, experimentals) also burn a scorch
                 // mark into the ground; small mobiles only crater.
@@ -256,8 +283,11 @@ impl DecalTracker {
                 }
             }
         }
+        // Forget wrecks that are gone. (Before, the live set came from the crater list, which
+        // is empty under FA deaths: past 512 wrecks the whole set was wiped and every wreck
+        // burned its scorch again on the next tick.)
         if self.wrecks_seen.len() > 4 * BUDGET[CRATER] {
-            let live: BTreeSet<UnitId> = wrecks.iter().map(|w| w.0).collect();
+            let live: BTreeSet<UnitId> = w.wrecks().map(|wr| wr.id).collect();
             self.wrecks_seen.retain(|id| live.contains(id));
         }
 
@@ -265,7 +295,7 @@ impl DecalTracker {
         // one shot down mid-air (vanished before 80 % of its flight, the renderer's rule) none.
         let staged = crate::nuke_fx::enabled();
         if staged {
-            let now: BTreeMap<u32, (f32, f32, crate::skirmish::ArmyId, f32)> = w
+            let now: Vec<(u32, (f32, f32, crate::skirmish::ArmyId, f32))> = w
                 .projectiles()
                 .filter(|p| p.is_nuke)
                 .map(|p| {
@@ -273,8 +303,8 @@ impl DecalTracker {
                     (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.army, frac))
                 })
                 .collect();
-            let landed: Vec<(u32, (f32, f32, crate::skirmish::ArmyId, f32))> =
-                self.nukes.iter().filter(|(id, _)| !now.contains_key(id)).map(|(id, v)| (*id, *v)).collect();
+            let mut landed = Vec::new();
+            vanished(&self.nukes, &now, |e| landed.push(*e));
             for (id, (x, z, army, frac)) in landed {
                 if frac >= NUKE_REACHED_FRAC {
                     self.queue_nuke(crate::nuke_fx::NukeLook::of_army(w, army), x, z, tick, id);
@@ -300,44 +330,64 @@ impl DecalTracker {
 
         // Scorch where splash shells vanished. AA flak bursts detonate in the
         // air and never mark the ground (SEB-3).
-        let now: BTreeMap<u32, (f32, f32, f32)> = w
-            .projectiles()
-            .filter(|p| p.splash_radius > 0 && !p.target_air && !(staged && p.is_nuke))
-            .map(|p| (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.splash_radius as f32 / s)))
-            .collect();
-        let landed: Vec<(u32, (f32, f32, f32))> =
-            self.shells.iter().filter(|(id, _)| !now.contains_key(id)).map(|(id, v)| (*id, *v)).collect();
-        for (id, (x, z, splash)) in landed {
-            self.push(
-                SCORCH,
-                Mark { x, z, radius: (splash * 2.0).clamp(2.0, 30.0), yaw: (id % 628) as f32 / 100.0, born: tick },
-            );
-            changed = true;
+        // Both lists ascend by id (the sim keeps projectiles in a BTreeMap), so the shells that
+        // vanished fall out of one merge walk.
+        let mut now = std::mem::take(&mut self.scratch_shells);
+        now.clear();
+        now.extend(
+            w.projectiles()
+                .filter(|p| p.splash_radius > 0 && !p.target_air && !(staged && p.is_nuke))
+                .map(|p| (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.splash_radius as f32 / s))),
+        );
+        let old = std::mem::replace(&mut self.shells, now);
+        let mut scorches = Vec::new();
+        vanished(&old, &self.shells, |&(id, (x, z, splash))| {
+            scorches.push(Mark {
+                x,
+                z,
+                radius: (splash * 2.0).clamp(2.0, 30.0),
+                yaw: (id % 628) as f32 / 100.0,
+                born: tick,
+            });
+        });
+        self.scratch_shells = old;
+        changed |= !scorches.is_empty();
+        for m in scorches {
+            self.push(SCORCH, m);
         }
-        self.shells = now;
 
-        // Treads behind moving land units.
-        for u in w.units().filter(|u| u.alive && u.moving && u.domain == NavDomain::Land && u.carried_by.is_none()) {
+        // Treads behind moving land units. One merge walk over the live units (ascending id)
+        // and the last tread spots (ascending id) keeps the spot of every live unit, so the
+        // spots of dead units drop out.
+        let old = std::mem::take(&mut self.tread_last);
+        let mut next = std::mem::take(&mut self.scratch_treads);
+        next.clear();
+        let mut treads = Vec::new();
+        let mut oi = 0usize;
+        for u in w.units().filter(|u| u.alive) {
+            while oi < old.len() && old[oi].0 < u.id {
+                oi += 1;
+            }
+            let prev = old.get(oi).filter(|e| e.0 == u.id).map(|e| e.1);
+            let walks = u.moving && u.domain == NavDomain::Land && u.carried_by.is_none();
             let (x, z) = (u.pos.x as f32 / s, u.pos.y as f32 / s);
-            match self.tread_last.get(&u.id).copied() {
-                Some((px, pz)) if ((x - px).powi(2) + (z - pz).powi(2)).sqrt() >= TREAD_SPACING => {
+            match prev {
+                Some((px, pz)) if walks && ((x - px).powi(2) + (z - pz).powi(2)).sqrt() >= TREAD_SPACING => {
                     let yaw = (x - px).atan2(z - pz);
-                    self.push(
-                        TREAD,
-                        Mark { x, z, radius: (u.radius as f32 / s * 1.6).clamp(0.6, 4.0), yaw, born: tick },
-                    );
-                    self.tread_last.insert(u.id, (x, z));
-                    changed = true;
+                    treads.push(Mark { x, z, radius: (u.radius as f32 / s * 1.6).clamp(0.6, 4.0), yaw, born: tick });
+                    next.push((u.id, (x, z)));
                 }
-                Some(_) => {}
-                None => {
-                    self.tread_last.insert(u.id, (x, z));
-                }
+                Some(p) => next.push((u.id, p)),
+                None if walks => next.push((u.id, (x, z))),
+                None => {}
             }
         }
-        // Keep the tread state of every live unit (`w.unit` only yields live units, and every
-        // unit that moved above is one of them).
-        self.tread_last.retain(|id, _| w.unit(*id).is_some());
+        self.tread_last = next;
+        self.scratch_treads = old;
+        changed |= !treads.is_empty();
+        for m in treads {
+            self.push(TREAD, m);
+        }
 
         // Phase 159: no mark under live structures any more. The Phase 41 "footprint" drew FA's
         // `_global/scorch_mark.dds` (a burnt-earth star) at 55 % under every structure; FA's
@@ -345,16 +395,25 @@ impl DecalTracker {
         // kind and its texture stay: the Phase 153 contact shadows use them.
 
         // Expiry.
-        for (q, &life) in self.marks.iter_mut().zip(LIFE_TICKS.iter()) {
+        let fade_step = tick.is_multiple_of(5);
+        for (k, (q, &life)) in self.marks.iter_mut().zip(LIFE_TICKS.iter()).enumerate() {
             if life == 0 {
                 continue;
             }
             let before = q.len();
             q.retain(|m| tick.saturating_sub(m.born) < life);
-            changed |= q.len() != before;
+            // Aging marks fade: their alpha steps every fifth tick.
+            if q.len() != before || (fade_step && !q.is_empty()) {
+                self.dirty |= 1 << k;
+            }
         }
-        if changed || tick.is_multiple_of(5) {
+        if changed || self.dirty != 0 || fade_step {
             self.revision += 1;
+            for k in 0..KINDS {
+                if self.dirty & (1 << k) != 0 {
+                    self.kind_rev[k] = self.revision;
+                }
+            }
         }
     }
 
@@ -364,10 +423,15 @@ impl DecalTracker {
     }
 
     /// Terrain-draped 3×3 quads for every mark of `kind`, alpha fading with age.
-    pub fn geometry(&self, kind: usize, scmap: &ScMap) -> (Vec<GpuVertex>, Vec<u32>) {
+    pub fn geometry(&mut self, kind: usize, scmap: &ScMap) -> (Vec<GpuVertex>, Vec<u32>) {
         let marks = &self.marks[kind];
         let mut v = Vec::with_capacity(marks.len() * 9);
         let mut idx = Vec::with_capacity(marks.len() * 24);
+        // Marks keep their order (pushed at the back, dropped from the front or by age), so
+        // the cache of the last build is walked once alongside them.
+        let old = std::mem::take(&mut self.geo_cache[kind]);
+        let mut cache = Vec::with_capacity(marks.len());
+        let mut oi = 0usize;
         for m in marks {
             let alpha = match LIFE_TICKS[kind] {
                 0 if kind >= NUKE_BASE => 0.95,
@@ -377,28 +441,22 @@ impl DecalTracker {
                     (1.0 - age).clamp(0.0, 1.0).powf(0.7)
                 }
             };
-            let (sy, cy) = m.yaw.sin_cos();
-            let (sx, sz) = if kind == TREAD { (m.radius, m.radius * 0.6) } else { (m.radius * 2.0, m.radius * 2.0) };
+            // A miss (a new mark) leaves the walk where it was; new marks come last, so the
+            // scan on a miss covers only what is left of the cache.
+            let hit = old[oi..].iter().position(|(c, _)| c == m).map(|j| {
+                oi += j + 1;
+                old[oi - 1].1
+            });
+            let corners = hit.unwrap_or_else(|| Self::drape(kind, m, scmap));
+            cache.push((*m, corners));
             let base = v.len() as u32;
-            for iz in 0..3u32 {
-                let vv = iz as f32 * 0.5;
-                let lz = (vv - 0.5) * sz;
-                for ix in 0..3u32 {
-                    let u = ix as f32 * 0.5;
-                    let lx = (u - 0.5) * sx;
-                    let wx = m.x + lx * cy + lz * sy;
-                    let wz = m.z - lx * sy + lz * cy;
-                    v.push(GpuVertex {
-                        position: [
-                            wx,
-                            crate::scene::sample_scmap_height(scmap, wx, wz) + 0.06 + kind as f32 * 0.01,
-                            wz,
-                        ],
-                        normal: crate::scene::sample_scmap_normal(scmap, wx, wz),
-                        uv: [u, vv],
-                        color: [1.0, 1.0, 1.0, alpha],
-                    });
-                }
+            for (c, &(position, normal)) in corners.iter().enumerate() {
+                v.push(GpuVertex {
+                    position,
+                    normal,
+                    uv: [(c % 3) as f32 * 0.5, (c / 3) as f32 * 0.5],
+                    color: [1.0, 1.0, 1.0, alpha],
+                });
             }
             for iz in 0..2u32 {
                 for ix in 0..2u32 {
@@ -407,7 +465,28 @@ impl DecalTracker {
                 }
             }
         }
+        self.geo_cache[kind] = cache;
         (v, idx)
+    }
+
+    /// The 3×3 terrain-draped corners (position, normal) of mark `m` of `kind`, row by row.
+    fn drape(kind: usize, m: &Mark, scmap: &ScMap) -> Drape {
+        let (sy, cy) = m.yaw.sin_cos();
+        let (sx, sz) = if kind == TREAD { (m.radius, m.radius * 0.6) } else { (m.radius * 2.0, m.radius * 2.0) };
+        let mut out = [([0.0; 3], [0.0; 3]); 9];
+        for iz in 0..3usize {
+            let lz = (iz as f32 * 0.5 - 0.5) * sz;
+            for ix in 0..3usize {
+                let lx = (ix as f32 * 0.5 - 0.5) * sx;
+                let wx = m.x + lx * cy + lz * sy;
+                let wz = m.z - lx * sy + lz * cy;
+                out[iz * 3 + ix] = (
+                    [wx, crate::scene::sample_scmap_height(scmap, wx, wz) + 0.06 + kind as f32 * 0.01, wz],
+                    crate::scene::sample_scmap_normal(scmap, wx, wz),
+                );
+            }
+        }
+        out
     }
 }
 
@@ -457,7 +536,8 @@ mod tests {
         t.observe(&w);
         let id = w.bench_spawn_nuke(0, (40_000, 60_000), (100_000, 60_000));
         // A second missile "vanishes" at 30 % of its flight: shot down, no mark.
-        t.nukes.insert(id + 1_000, (10.0, 10.0, 0, 0.3));
+        t.nukes.push((id + 1_000, (10.0, 10.0, 0, 0.3)));
+        t.nukes.sort_by_key(|e| e.0);
         let mut landed_at = None;
         for _ in 0..600 {
             w.step();
@@ -511,5 +591,74 @@ mod tests {
         let rev = t.revision;
         t.observe(&w);
         assert_eq!(t.revision, rev, "observing the same tick twice changes nothing");
+    }
+
+    #[test]
+    fn cached_geometry_matches_a_fresh_build_and_only_changed_kinds_move() {
+        let scmap = crate::ground_audit::synthetic_scmap(8.0);
+        let mut w = crate::skirmish::tests::test_world(5);
+        let mut t = DecalTracker::default();
+        let tanks: Vec<UnitId> = (0..6).map(|i| w.spawn_unit(0, "RA", (60_000 + i * 3_000, 60_000)).unwrap()).collect();
+        for i in 0..6 {
+            w.spawn_unit(1, "BT", (60_000 + i * 3_000, 110_000)).unwrap();
+        }
+        w.spawn_unit(0, "RP", (40_000, 60_000)).unwrap();
+        w.issue(0, crate::skirmish::Command::Move { units: tanks, x: 70_000, y: 85_000, queue: false });
+        let mut uploaded = [u64::MAX; KINDS];
+        for _ in 0..120 {
+            w.step();
+            t.observe(&w);
+            // As the renderer does: rebuild (through the cache) only the kinds that moved.
+            for k in 0..KINDS {
+                if uploaded[k] != t.kind_rev[k] {
+                    let _ = t.geometry(k, &scmap);
+                    uploaded[k] = t.kind_rev[k];
+                }
+            }
+        }
+        assert!(!t.marks[TREAD].is_empty(), "the tanks left treads");
+        let mut fresh = t.clone();
+        fresh.geo_cache = Default::default();
+        for k in 0..KINDS {
+            let (a, b) = (t.geometry(k, &scmap), fresh.geometry(k, &scmap));
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "kind {k}");
+        }
+        // A tick that changes nothing of a permanent kind leaves its revision alone.
+        let nuke_rev = t.kind_rev[NUKE_BASE];
+        w.step();
+        t.observe(&w);
+        assert_eq!(t.kind_rev[NUKE_BASE], nuke_rev);
+    }
+
+    #[test]
+    fn many_wrecks_are_not_scorched_again() {
+        let mut w = crate::skirmish::tests::test_world(5);
+        let mut t = DecalTracker::default();
+        for i in 0..6 {
+            w.spawn_unit(0, "RA", (60_000 + i * 3_000, 60_000)).unwrap();
+            w.spawn_unit(1, "BT", (60_000 + i * 3_000, 70_000)).unwrap();
+        }
+        let mut wrecks = 0;
+        for _ in 0..600 {
+            w.step();
+            t.observe(&w);
+            wrecks = w.wrecks().count();
+            if wrecks > 0 {
+                break;
+            }
+        }
+        assert!(wrecks > 0, "the fight left a wreck");
+        // Past 4 × the crater budget of remembered wrecks, the gone ones are forgotten; the
+        // live wrecks stay known (before, under FA deaths, the whole set was wiped and every
+        // wreck burned its scorch again).
+        t.wrecks_seen.extend((0..4 * BUDGET[CRATER] as u32 + 8).map(|k| u32::MAX - k));
+        let due = t.nuke_due.len();
+        w.step();
+        t.observe(&w);
+        assert!(w.wrecks().all(|wr| t.wrecks_seen.contains(&wr.id)));
+        assert!(t.wrecks_seen.len() <= w.wrecks().count() + 1);
+        w.step();
+        t.observe(&w);
+        assert!(t.nuke_due.len() <= due, "no second scorch for the known wrecks");
     }
 }

@@ -2136,7 +2136,8 @@ pub(crate) struct GpuSceneResources {
     /// tracker revision the geometry was built from.
     dyn_decal_bgs: Vec<Option<wgpu::BindGroup>>,
     dyn_decal_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
-    pub dyn_decal_rev: u64,
+    /// Per decal kind: the tracker's `kind_rev` last uploaded.
+    pub dyn_decal_rev: [u64; crate::decals::KINDS],
     /// Phase 219: FA's tarmac pads — texture paths, their bind groups (`None`: not in the
     /// install), the geometry per texture, and the (pad revision, camera fade) last uploaded.
     tarmac_textures: Vec<String>,
@@ -5583,7 +5584,7 @@ impl GpuSceneResources {
             tarmac_geo: Vec::new(),
             tarmac_key: (u64::MAX, 0),
             tarmac_preloaded: false,
-            dyn_decal_rev: u64::MAX,
+            dyn_decal_rev: [u64::MAX; crate::decals::KINDS],
             trees_rev: u64::MAX,
             static_overlay,
             props,
@@ -6391,7 +6392,7 @@ impl GpuSceneResources {
             })
             .collect();
         self.dyn_decal_geo = (0..images.len()).map(|_| None).collect();
-        self.dyn_decal_rev = u64::MAX;
+        self.dyn_decal_rev = [u64::MAX; crate::decals::KINDS];
     }
 
     /// Phase 219: the tarmac texture paths uploaded so far (in bind-group order).

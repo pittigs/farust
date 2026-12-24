@@ -7218,6 +7218,9 @@ impl LivingBattlefield {
         let shutter_secs = if f.primed && dt > 0.0 { dt.clamp(0.025, 0.08) } else { 0.05 };
         let projs: Vec<&crate::skirmish::Projectile> = world.projectiles().collect();
         let proj_count = projs.len();
+        // Aircraft aloft (army, x, z, altitude), gathered once on the first new flak shell of the
+        // frame instead of a scan over every unit per shell.
+        let mut aloft: Option<Vec<(crate::skirmish::ArmyId, f32, f32, f32)>> = None;
         for p in &projs {
             if let std::collections::hash_map::Entry::Vacant(e) = f.proj_kind.entry(p.id) {
                 let (k, shooter_tid) = self.resolve_projectile_key(world, p);
@@ -7239,12 +7242,21 @@ impl LivingBattlefield {
                 // point when it appears (a usual flight height when none is there any more).
                 if p.target_air && !p.direct && p.drop_alt == 0 {
                     let (tx, tz) = (p.target.x as f32 / scale, p.target.y as f32 / scale);
-                    let alt = world
-                        .units()
-                        .filter(|o| o.alive && o.army != p.army && o.domain == NavDomain::Air && o.altitude > 0)
-                        .map(|o| {
-                            let (dx, dz) = (o.pos.x as f32 / scale - tx, o.pos.y as f32 / scale - tz);
-                            (dx * dx + dz * dz, o.altitude as f32 / scale)
+                    let air = aloft.get_or_insert_with(|| {
+                        world
+                            .units()
+                            .filter(|o| o.alive && o.domain == NavDomain::Air && o.altitude > 0)
+                            .map(|o| {
+                                (o.army, o.pos.x as f32 / scale, o.pos.y as f32 / scale, o.altitude as f32 / scale)
+                            })
+                            .collect()
+                    });
+                    let alt = air
+                        .iter()
+                        .filter(|o| o.0 != p.army)
+                        .map(|&(_, ox, oz, oalt)| {
+                            let (dx, dz) = (ox - tx, oz - tz);
+                            (dx * dx + dz * dz, oalt)
                         })
                         .filter(|&(d2, _)| d2 <= 40.0 * 40.0)
                         .min_by(|a, b| a.0.total_cmp(&b.0))
