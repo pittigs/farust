@@ -1918,6 +1918,16 @@ pub(crate) fn sample_scmap_normal(scmap: &ScMap, wx: f32, wz: f32) -> [f32; 3] {
     normalize_or_up([-dh_dx, 1.0, -dh_dz])
 }
 
+/// The vertex alpha of a map decal with FA LOD cutoff `cutoff_lod` (m from the eye): the decal
+/// shader reads a negative alpha as a map decal and its cutoff, and fades the decal out over
+/// the cutoff's ±10 % band; a decal without a usable cutoff gets one no camera reaches.
+pub fn decal_lod_alpha(cutoff_lod: f32) -> f32 {
+    if cutoff_lod.is_finite() && cutoff_lod > 1.0 { -cutoff_lod } else { -NO_DECAL_CUTOFF }
+}
+
+/// The cutoff of a map decal without one (`cutoff_lod` 0 or unusable): beyond any camera.
+pub const NO_DECAL_CUTOFF: f32 = 1.0e7;
+
 /// Loads terrain-draped albedo decals from `scmap`, grouped by texture path (top 24 by count),
 /// subdivided into `2x2` terrain-sampled quads lifted `+0.08m` above the terrain.
 #[allow(dead_code)]
@@ -1977,6 +1987,7 @@ pub fn load_map_decals(game_dir: &Path, scmap: &ScMap) -> Vec<DecalBatch> {
             let Ok(base) = u32::try_from(vertices.len()) else {
                 break;
             };
+            let alpha = decal_lod_alpha(d.cutoff_lod);
             for iz in 0..3u32 {
                 let v = iz as f32 * 0.5;
                 let lz = (v - 0.5) * sz;
@@ -1991,7 +2002,7 @@ pub fn load_map_decals(game_dir: &Path, scmap: &ScMap) -> Vec<DecalBatch> {
                         position: [wx, wy, wz],
                         normal,
                         uv: [u, v],
-                        color: [1.0, 1.0, 1.0, 1.0],
+                        color: [1.0, 1.0, 1.0, alpha],
                     });
                 }
             }
@@ -2979,6 +2990,15 @@ mod tests {
         assert!(atlas.rects.contains_key("icon_custom_cruiser:selover"));
         assert_eq!(atlas.rect("unknown_unit_icon", IconState::Rest), atlas.default_rect);
         assert!(atlas.digit_uvs().is_some());
+    }
+
+    #[test]
+    fn map_decals_carry_their_lod_cutoff_as_negative_alpha() {
+        assert_eq!(decal_lod_alpha(150.0), -150.0);
+        // No usable cutoff: still a map decal (negative), never reached by a camera.
+        for none in [0.0, -5.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(decal_lod_alpha(none), -NO_DECAL_CUTOFF);
+        }
     }
 
     #[test]
