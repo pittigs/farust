@@ -21788,6 +21788,80 @@ Tests: `area_weapon_kills_level_up_t2_and_t3_shooters`, `direct_fire_kills_still
 fixtures are unchanged (no shell with a damage radius kills a unit in the pinned test-catalog
 matches). Legacy entry for rules 52: `e1b8a79e`.
 
+## Batch SEB-139/11/46/9 — intel-gated targeting and the Seraphim SCU Overcharge (done 2026-12-24; rules 54, no protocol change)
+
+One branch (`t3/rules-54-sim-batch`), one commit per item, one rules bump.
+
+**SEB-139 (owner playtest: "weapons fire at enemies we have no intel on").** Before, every
+weapon acquired any enemy in range, so artillery (and every unit that outranges its own sight:
+FA's Aurora sees 20 m and shoots 26 m) fired into the fog. Now automatic acquisition needs
+intel, as in FA: the firer's army, or an ally sharing intel, must see the unit or hold it as a
+radar / sonar blip. The rule mirrors `Skirmish::intel_visibility` (!= Hidden) bit for bit:
+vision (not cloaked), omni, radar and sonar (not radar-stealthed; sonar naval only), the Eye of
+Rhianne's satellite, control fields / Listening Arrays; sensors off while upkeep stalls. Each
+spatial rebuild gathers the sensors into an `IntelOracle` (`src/skirmish/intel_gate.rs`); an
+entry's sight / radar bits are worked out the first time an acquisition query reaches it and
+cached (a pure function of the rebuild, so any worker may compute it), and both acquisition
+filters ask it last, only for a candidate that would win. It gates fire at will, return fire,
+attack-move / patrol acquisition and guard engagement in one place. An eager per-rebuild mask
+cost the CI perf gate -11.3 % (`sim.spatial` 0.044 -> 0.178 ms/tick) and the `content_factions`
+budget scene +158 % (control-field detection rescanned every unit per army and entry); the
+lazy oracle and a once-per-rebuild field / Listening Array list keep the same answers (same
+hashes, tested against the sensor-centric reference form) at -3.7 % (`sim.spatial` 0.035 ->
+0.043) and +3 % (0.97 -> 1.00 ms). Explicit
+attack orders, ground fire and missile launches are not gated (a player or AI aims them only at
+what it knows of; ground fire aims at a place). The AI was already fog-honest (its contacts are
+`VIS_SIGHT` units only). Measuring harnesses (balance / artillery / bomb parity bench world, a
+few mechanic tests) call `grant_full_intel_for_harness` — they measure weapons, not scouting;
+no game, command, replay or save sets it.
+
+Fallout fixed, no balance re-tune: the hard AI's annihilation / supremacy hunt swept a threat-map
+cell centre and then ruled out every mass point within 40 m of it, so an extractor 18 m from the
+centre and out of sight kept the loser alive forever. Mass points are exact places, so only a
+sweep of that very point rules one out now. The `hit_and_run` solution starts its retreat 2 m
+outside the shorter of the Pillar's reach and sight and steps back at 45° off the Pillar's line
+of advance (Gold, 0 lost; straight back lost 1). Coach synthetic case 18 ends at 03:28 now; its
+idle window moves to 00:30 and the overflow ends inside it. `phase159` gives the enemy guns a
+radar.
+
+Measured (`ai-arena --maps SCMP_009,SCMP_016 --seeds 1,2,3 --matchups hard:normal,hard:hard
+--max-ticks 36000`, FA data, against main `d57d96d9`): hard vs normal hard 1/6 (rules 53: 2/6);
+hard vs hard 6/6 decided (rules 53: 5/6, one 60-minute draw); average length 18 243 ticks
+(rules 53: 15 301, +19 %). Annihilation exit game (`phase103_exit_annihilation`): same winner at
+tick 46 063 (rules 53: 14 905). Reported, not tuned. `bench-scale --units 2048`: 98 -> 95
+ticks/s at 1 thread, 147 -> 142 at 20 (the mask is skipped on the end-of-tick rebuild; exact
+`1t == 20t`).
+
+**SEB-11 (Phase 35).** Skipped: already done in rules 51 (`TargetPriorities` acquisition,
+stop-and-shoot, winged air dive and hover per FA data; see the rules-51 batch above). Nothing
+left open in the code or here.
+
+**SEB-46 (Phase 89).** The Seraphim SCU's `Overcharge` enhancement now does what FA's script does
+(`XSL0301_script.lua`: `CreateEnhancement('Overcharge')` adds `RULEUCC_Overcharge`): a non-commander
+with a blueprint `OverCharge` weapon may be ordered to Overcharge once it is installed (12 000
+damage, radius 2.5, range 25, 5 000 E; the same pause and drain as the ACU's); removing it drops a
+pending order. XSL0301 is FA's only such unit (pinned by test). The order card's OC button and the
+order follow `Skirmish::can_overcharge`. Manual Overcharge, shoulder pods and EMP were already
+done (rules 51). Skipped: Sacrifice (see SEB-9); `RegenAssistMult` (no FA Lua reads it, so its
+meaning is engine-side and unknown); AI enhancement buying for normal / hard (not FA data; an AI
+behaviour that needs its own gate — the Fortress personality already buys engineering and shield
+upgrades).
+
+**SEB-9 (Phase 33).** Nothing taken; what stays open: Sacrifice (Aeon T1/T2 engineers and the
+SCU's `Sacrifice` enhancement; FA data gives `SacrificeMassMult` / `SacrificeEnergyMult` 0.6 but
+the mechanic is engine-side, and it needs a new player command — wire tag and protocol bump, the
+owner's decision); sonar / torpedo / submersible / depth-charge partials need a submarine layer
+and the Dive command (owner's decision); crushing (`massive`) has no blueprint keys.
+
+**Golden hashes.** Rules line 53 -> 54. No pin moved: `sim.selftest_10k` stays 35db8f2bd7a6faf2
+(`farust sim-run --ticks 10000 --hash`), `ai.hard52_vs_normal_4242` 914bcd03ba772ed9 and
+`ai.hard_vs_normal_4242` 590dc242a0522ffc are unchanged (in those test-catalog matches every
+shot goes at a unit its army sees). Legacy entry for rules 53: `d57d96d9`.
+
+**Tests.** `intel_gate_tests` (no intel no fire, radar blip, allied sight, stealth, ground fire,
+return fire, attack-move, mask == `intel_visibility` over 150 random units),
+`scu_overcharge_needs_its_enhancement`, `fa_seraphim_scu_overcharge_enhancement`.
+
 ## Phase 277 — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
 
 A game option that multiplies INCOME only, mass and energy separately: `GameOptions::mass_income_mult`

@@ -59,6 +59,9 @@ mod enhancement_audit_tests;
 #[cfg(test)]
 mod field_tests;
 pub mod fields;
+mod intel_gate;
+#[cfg(test)]
+mod intel_gate_tests;
 #[cfg(test)]
 mod layer_tests;
 pub mod layers;
@@ -1543,7 +1546,14 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      (before, only direct fire and hitscan levelled a unit up, which left almost every T2,
 ///      T3 and experimental unit at level 0). Changes every game in which a shell with a
 ///      damage radius kills a unit.
-pub const RULES_VERSION: u32 = 53;
+/// 54 = intel-gated targeting (SEB-139) and the Seraphim SCU Overcharge (SEB-46): a weapon
+///      acquires on its own (fire at will, return fire, attack-move, patrol, guard) only
+///      enemies its army or an ally sees or holds as a radar / sonar blip, as in FA;
+///      explicit attack, ground fire and missile launches are unchanged. A non-commander
+///      with an `OverCharge` weapon (the Seraphim SCU) may Overcharge once its `Overcharge`
+///      enhancement is installed. Changes every game in which a weapon outranges its
+///      army's intel.
+pub const RULES_VERSION: u32 = 54;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -5109,6 +5119,8 @@ struct UnitSpatialSnap {
     /// Phase 18: cloaked, and the armies whose omni reveals it.
     cloaked: bool,
     omni_mask: u16,
+    /// Rules 54 (SEB-139): radar-stealthed (no radar / sonar blip).
+    radar_stealth: bool,
     /// Phase 98: moved last tick, and that tick's displacement (crowd yielding / sidestep).
     moving: bool,
     vel: (i64, i64),
@@ -5120,7 +5132,8 @@ struct UnitSpatialSnap {
 }
 
 impl UnitSpatialSnap {
-    /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it.
+    /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it. Rules 54:
+    /// acquisition also needs intel ([`intel_gate::IntelOracle::has`], asked last).
     fn hidden_from(&self, army: ArmyId) -> bool {
         self.untargetable || (self.cloaked && (self.omni_mask >> (army & 15)) & 1 == 0)
     }
@@ -5735,6 +5748,8 @@ pub struct Skirmish {
     group_fields: BTreeMap<(u32, NavLayer), Arc<flowfield::FlowField>>,
     spatial: Arc<SpatialGrid>,
     spatial_snap: Arc<Vec<UnitSpatialSnap>>,
+    /// Rules 54 (SEB-139): who has intel on each `spatial_snap` entry.
+    intel_oracle: Arc<intel_gate::IntelOracle>,
     /// SEB-11: `[list][type]` first-match priority classes, shared with Pass A workers.
     target_priority_classes: Arc<Vec<Vec<u8>>>,
     pool: Option<Arc<WorkerPool>>,
@@ -5785,6 +5800,10 @@ pub struct Skirmish {
     layers: Option<Box<LayerState>>,
     /// Phase 125: salvage / deploy / hardpoint pass active (false for FA & Bloom games).
     salvage_active: bool,
+    /// Rules 54 (SEB-139): armies (bit = army id) with intel on every unit, for measuring
+    /// harnesses only (weapon parity duels measure weapons, not scouting). No game, replay,
+    /// save or command sets it; hashed only when set.
+    full_intel: u16,
 }
 
 /// Phase 38: rolling window of the observer APM readout (one minute).
@@ -5978,6 +5997,7 @@ impl Skirmish {
             script_unit_deaths: Vec::new(),
             layers: None,
             salvage_active: false,
+            full_intel: 0,
             playable: None,
             scripting: false,
             mission_eco: Vec::new(),
@@ -5987,6 +6007,7 @@ impl Skirmish {
             group_fields: BTreeMap::new(),
             spatial,
             spatial_snap: Arc::new(Vec::new()),
+            intel_oracle: Arc::new(intel_gate::IntelOracle::off()),
             target_priority_classes,
             pool: None,
             size,
@@ -7603,6 +7624,16 @@ impl Skirmish {
         true
     }
 
+    /// Whether `u` can be ordered to Overcharge: every commander, and (rules 54, SEB-46) a
+    /// unit whose blueprint carries an `OverCharge` weapon once its `Overcharge` enhancement is
+    /// installed (FA `XSL0301_script.lua`: `CreateEnhancement('Overcharge')` adds
+    /// `RULEUCC_Overcharge`; the Seraphim SCU is the only such unit in FA).
+    pub fn can_overcharge(&self, u: &Unit) -> bool {
+        u.role == Role::Commander
+            || (u.enh.installed.iter().any(|(_, n)| n == "Overcharge")
+                && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.overcharge.is_some()))
+    }
+
     /// Fog-of-War & Radar classification from `viewer_army`'s perspective (shares allied intel).
     ///
     /// Phase 18 Intel II: omni reveals everything in range; cloaked units are invisible to
@@ -8819,9 +8850,8 @@ impl Skirmish {
                 !ids.is_empty()
             }
             Command::Overcharge { unit, target } => {
-                let ok_u = self
-                    .unit(unit)
-                    .is_some_and(|u| u.army == army && u.role == Role::Commander && u.carried_by.is_none());
+                let ok_u =
+                    self.unit(unit).is_some_and(|u| u.army == army && self.can_overcharge(u) && u.carried_by.is_none());
                 let ok_t = self.unit(target).is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
                 if !ok_u || !ok_t {
                     return false;
@@ -9572,8 +9602,19 @@ impl Skirmish {
     }
 
     pub fn rebuild_spatial(&mut self) {
+        self.rebuild_spatial_with(true);
+    }
+
+    /// Rules 54: `intel` = also build the intel oracle (needed by the acquisition passes; the
+    /// end-of-tick rebuild skips it, the next tick rebuilds before anything reads it).
+    fn rebuild_spatial_with(&mut self, intel: bool) {
         let mut snaps = Vec::with_capacity(self.units.len());
+        let allies = if intel { self.intel_allies() } else { [0; MAX_ARMIES] };
+        let mut sens = Vec::with_capacity(if intel { self.units.len() } else { 0 });
         for u in self.units.values().filter(|u| u.alive && u.carried_by.is_none()) {
+            if intel {
+                sens.push(intel_gate::Sensor::of(u, allies.get(u.army as usize).copied().unwrap_or(0)));
+            }
             let team = self.armies.get(u.army as usize).map(|a| a.team).unwrap_or(u.army);
             // One catalog lookup per unit (it feeds type_idx and tpl), not one per field.
             let ct = self.catalog.get(&u.type_id);
@@ -9600,6 +9641,7 @@ impl Skirmish {
                 min_range: u.weapons.iter().map(|w| w.fire.min_range).min().unwrap_or(0),
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
+                radar_stealth: u.radar_stealth,
                 moving: u.moving,
                 vel: u.vel,
                 type_idx: ct.map(|t| t.type_idx).unwrap_or(u32::MAX),
@@ -9608,6 +9650,13 @@ impl Skirmish {
         }
         let spatial = Arc::make_mut(&mut self.spatial);
         spatial.rebuild_with_teams(snaps.iter().enumerate().map(|(i, s)| (i as u32, s.x, s.y, s.team)));
+        // Rules 54 (SEB-139): who has intel on each entry (automatic acquisition needs it).
+        self.intel_oracle = Arc::new(if intel {
+            let _p = crate::profiler::scope("spatial.intel");
+            self.intel_oracle(&snaps, sens, allies)
+        } else {
+            intel_gate::IntelOracle::off()
+        });
         self.spatial_snap = Arc::new(snaps);
     }
 
@@ -9866,7 +9915,7 @@ impl Skirmish {
         }
         {
             let _p = scope("sim.spatial");
-            self.rebuild_spatial();
+            self.rebuild_spatial_with(false);
         }
     }
 
@@ -12331,6 +12380,7 @@ impl Skirmish {
         Self::nearest_enemy_in(
             &self.spatial,
             &self.spatial_snap,
+            &self.intel_oracle,
             team,
             army,
             p,
@@ -12346,6 +12396,7 @@ impl Skirmish {
     fn nearest_enemy_in(
         spatial: &SpatialGrid,
         snap: &[UnitSpatialSnap],
+        intel: &intel_gate::IntelOracle,
         team: u8,
         army: ArmyId,
         p: (i64, i64),
@@ -12378,7 +12429,10 @@ impl Skirmish {
             } else {
                 &mut best_mobile
             };
-            if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid)) {
+            // Rules 54: intel last (and only for a candidate that would win): pure filters.
+            if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid))
+                && intel.has(idx as usize, army, snap, spatial)
+            {
                 *slot = Some((d, u.id));
             }
         };
@@ -12410,17 +12464,18 @@ impl Skirmish {
             })
             .collect();
         let alliances = self.alliances;
-        let solve = move |sp: &SpatialGrid, sn: &[UnitSpatialSnap], r: &AcquireReq| {
-            Self::nearest_enemy_in(sp, sn, r.1, r.2, r.3, r.4, r.5, r.6, alliances.as_ref())
+        let solve = move |sp: &SpatialGrid, sn: &[UnitSpatialSnap], io: &intel_gate::IntelOracle, r: &AcquireReq| {
+            Self::nearest_enemy_in(sp, sn, io, r.1, r.2, r.3, r.4, r.5, r.6, alliances.as_ref())
         };
         let results: Vec<Option<UnitId>> = match self.pool.as_ref() {
             Some(pool) if pool.threads() > 1 && reqs.len() >= 128 => {
                 let sp = Arc::clone(&self.spatial);
                 let sn = Arc::clone(&self.spatial_snap);
+                let io = Arc::clone(&self.intel_oracle);
                 let items = Arc::new(reqs.clone());
-                pool.par_map_ordered_arc(items, Arc::new(move |_: usize, r: &AcquireReq| solve(&sp, &sn, r)))
+                pool.par_map_ordered_arc(items, Arc::new(move |_: usize, r: &AcquireReq| solve(&sp, &sn, &io, r)))
             }
-            _ => reqs.iter().map(|r| solve(&self.spatial, &self.spatial_snap, r)).collect(),
+            _ => reqs.iter().map(|r| solve(&self.spatial, &self.spatial_snap, &self.intel_oracle, r)).collect(),
         };
         reqs.iter().map(|r| r.0).zip(results).collect()
     }
@@ -14171,6 +14226,7 @@ impl Skirmish {
         idx: usize,
         snap: &[UnitSpatialSnap],
         grid: &SpatialGrid,
+        intel: &intel_gate::IntelOracle,
         alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
         classes: &[Vec<u8>],
     ) -> (UnitId, Option<UnitId>) {
@@ -14211,7 +14267,8 @@ impl Skirmish {
                 0
             };
             let key = (class, layer, d, o.id);
-            if best.is_none_or(|b| key < b) {
+            // Rules 54: intel last (and only for a candidate that would win): pure filters.
+            if best.is_none_or(|b| key < b) && intel.has(oidx as usize, u.army, snap, grid) {
                 best = Some(key);
             }
         };
@@ -14236,20 +14293,22 @@ impl Skirmish {
         {
             let snap_arc = Arc::clone(&self.spatial_snap);
             let grid_arc = Arc::clone(&self.spatial);
+            let intel_arc = Arc::clone(&self.intel_oracle);
             let classes_arc = Arc::clone(&self.target_priority_classes);
             pool.par_map_ordered_arc(
                 Arc::new(armed_snaps),
                 Arc::new(move |_: usize, &sidx: &usize| {
-                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, alliances.as_ref(), &classes_arc)
+                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, &intel_arc, alliances.as_ref(), &classes_arc)
                 }),
             )
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
+            let intel = &self.intel_oracle;
             let classes = &self.target_priority_classes;
             armed_snaps
                 .iter()
-                .map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, alliances.as_ref(), classes))
+                .map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, intel, alliances.as_ref(), classes))
                 .collect()
         };
 
@@ -14296,6 +14355,12 @@ impl Skirmish {
                 .or_else(|| {
                     self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).and_then(|t| t.ext.overcharge)
                 });
+            // Rules 54 (SEB-46): an Overcharge order left over after its enhancement was
+            // removed is dropped (FA removes `RULEUCC_Overcharge` with `OverchargeRemove`).
+            if overcharge.is_some() && !self.can_overcharge(&self.units[&id]) {
+                self.units.get_mut(&id).unwrap().orders.pop_front();
+                continue;
+            }
             if let Some(oc) = oc_spec
                 && let Some(tid) = overcharge
                 && let Some(t) = self.unit(tid).filter(|t| t.targetable_by(army))
@@ -14376,6 +14441,8 @@ impl Skirmish {
                 FireState::FireAtWill => target_map.get(&id).copied().filter(|t| self.unit(*t).is_some()),
                 FireState::ReturnFire => last_attacker.filter(|t| {
                     self.unit(*t).is_some_and(|e| e.alive && e.targetable_by(army) && !self.are_allies(army, e.army))
+                        // Rules 54 (SEB-139): returning fire needs intel on the attacker too.
+                        && self.army_has_intel_on(army, *t)
                         && self.in_weapon_range(&self.units[&id], *t)
                 }),
                 FireState::HoldFire => None,
@@ -16562,6 +16629,9 @@ impl Skirmish {
         }
         // Phase 195: share settings (only when any is set).
         self.mix_team_shares(&mut h);
+        if self.full_intel != 0 {
+            m(&mut h, &self.full_intel.to_le_bytes());
+        }
         for c in &self.mass_claims {
             m(&mut h, &c.unwrap_or(0).to_le_bytes());
         }

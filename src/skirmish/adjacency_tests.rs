@@ -211,6 +211,8 @@ fn adj_world(seed: u64) -> Skirmish {
     .unwrap();
     w.spawn_unit(0, "RBANK", (16 * SCALE, 16 * SCALE)).unwrap();
     w.bench_set_resources(0, 25_000_000 * SCALE, 250_000_000 * SCALE);
+    // Rules 54: these tests measure adjacency, not scouting.
+    w.grant_full_intel_for_harness();
     w
 }
 

@@ -6381,6 +6381,10 @@ impl Smart {
             }
             cands.push((s, if a == focus_id { 400 } else { 150 }));
         }
+        // Rules 54 (SEB-139): mass points are exact places (an extractor stands on the point),
+        // so only a sweep of that very point rules one out; a swept threat-map cell nearby
+        // does not, because the army may have stopped out of sight of an extractor in it.
+        let mut mass_cands: Vec<((i64, i64), i64)> = Vec::new();
         if hunt {
             for k in v.contacts.iter().filter(|k| !k.air) {
                 cands.push((k.pos, if k.structure { 120 } else { 80 }));
@@ -6393,8 +6397,9 @@ impl Smart {
                         v.w.mass_claim(i)
                             .and_then(|id| v.w.unit(id))
                             .is_some_and(|u| v.w.are_allies(self.army, u.army));
-                    if !ours {
-                        cands.push((m, 40));
+                    let swept = self.unreachable.iter().any(|(b, until)| v.tick < *until && *b == m);
+                    if !ours && !swept {
+                        mass_cands.push((m, 40));
                     }
                 }
             }
@@ -6406,6 +6411,10 @@ impl Smart {
         if cands.iter().any(|(pt, _)| !blocked(pt)) {
             cands.retain(|(pt, _)| !blocked(pt));
         }
+        if mass_cands.iter().any(|(pt, _)| v.w.in_playable(pt.0, pt.1)) {
+            mass_cands.retain(|(pt, _)| v.w.in_playable(pt.0, pt.1));
+        }
+        cands.extend(mass_cands);
         let mut best_ok: Option<(i64, (i64, i64), i64)> = None;
         let mut safest: Option<(i64, (i64, i64))> = None;
         for (pt, mut val) in cands {

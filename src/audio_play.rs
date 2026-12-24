@@ -5488,7 +5488,8 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         for i in 0..4 {
             w.spawn_unit(0, "UEL0201", (at.0 + (14 + 2 * i) * SCALE, at.1 + 3 * SCALE)).expect("tank");
         }
-        w.rebuild_spatial();
+        // Rules 54: the test is about the beam's sound, not about what the Monkeylord sees.
+        w.grant_full_intel_for_harness();
         ga.set_map(&map.scmap);
         let mut s = PlaySession::new(w, 0, true, 1);
         let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;

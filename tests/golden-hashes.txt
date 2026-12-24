@@ -12,7 +12,7 @@
 #            shader.*     -> viewer::tests::shadows_off_uses_the_pre_phase_shaders
 # CI also checks `farust sim-run --ticks 10000 --hash` against sim.selftest_10k.
 
-rules = 53
+rules = 54
 
 # Phase 4 synthetic sim, 10 000 ticks, default seed (`farust sim-run --ticks 10000 --hash`).
 sim.selftest_10k = 35db8f2bd7a6faf2
@@ -40,3 +40,4 @@ shader.decal_shadows_off = fdb44c4968236615
 # rules 47, second pass (2026-12-15, Phase 255b on f60a638b, rules unchanged because Phase 255 is not merged: power under construction left out of the power target, power projects weighed with their own output, expansion held for factories only while the army cannot spend its income, upgrades at the horizon when mass would overflow, stuck builders drop their order; hard's fac_slack / fac_press / eco_payback_s; hard52 moves because its opponent normal changed): ai.hard52_vs_normal_4242 was 9528af7bee0267bc, ai.hard_vs_normal_4242 was ee16affdde27df6a
 # rules 49 -> 50 (2026-12-16, SEB-3 flak bursts are air-only, on 923e4919): no pin moved (no splash shell fired at an aircraft bursts over an enemy surface unit in the pinned matches)
 # rules 51 -> 52 (2026-12-21: smooth movement, anti-air projectiles; a unit that stands still turns on the spot as before; first pinned on e61d8a47, re-pinned after the standing-turn fix): ai.hard52_vs_normal_4242 was fa842a497dbf766b, ai.hard_vs_normal_4242 was b4758fb1c94397fa
+# rules 53 -> 54 (2026-12-24, SEB-139 intel-gated acquisition + SEB-46 Seraphim SCU Overcharge, on d57d96d9): no pin moved (in the pinned test-catalog matches every shot is fired at a unit its army sees)

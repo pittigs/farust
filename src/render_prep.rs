@@ -11441,6 +11441,8 @@ mod tests {
         for dx in [-1_500, 0, 1_500] {
             w.spawn_unit(1, "BA", (60 * crate::sim::SCALE + dx, 89 * crate::sim::SCALE + 500)).unwrap();
         }
+        // Rules 54: the guns fire at what their radar picks up (they cannot see the target).
+        w.spawn_unit(1, "BRAD", (60 * crate::sim::SCALE, 130 * crate::sim::SCALE)).unwrap();
         let _ = target;
         let (fog, clear, own) =
             (LivingBattlefield::default(), LivingBattlefield::default(), LivingBattlefield::default());
