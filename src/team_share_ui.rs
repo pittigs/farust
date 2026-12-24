@@ -138,7 +138,7 @@ impl ShareView {
                 ),
             };
             let eff = [a.eff_mass_ppm, a.eff_energy_ppm];
-            let stall = eff.map(|e| (e < EFF_FULL).then(|| (e.max(0) * 100 / EFF_FULL) as u8));
+            let stall = eff.map(|e| (e < EFF_FULL).then_some((e.max(0) * 100 / EFF_FULL) as u8));
             let ask = [SHARE_MASS, SHARE_ENERGY].map(|r| ts.ask_of(a.id, r).map(|k| (k.amount, k.got)));
             let gift = match &viewer_eco {
                 Some(mine) => {

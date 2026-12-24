@@ -415,7 +415,7 @@ fn siege_win(g: &Game) -> bool {
 }
 
 fn us_per_update(s: &Side) -> Option<f64> {
-    (s.ai_updates > 0).then(|| s.ai_ns as f64 / 1000.0 / s.ai_updates as f64)
+    (s.ai_updates > 0).then_some(s.ai_ns as f64 / 1000.0 / s.ai_updates as f64)
 }
 
 fn mmss(t: u64) -> String {
