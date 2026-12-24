@@ -5121,10 +5121,6 @@ struct UnitSpatialSnap {
     omni_mask: u16,
     /// Rules 54 (SEB-139): radar-stealthed (no radar / sonar blip).
     radar_stealth: bool,
-    /// Rules 54 (SEB-139): armies (bit = army id) that see this unit or hold it as a radar /
-    /// sonar blip right now, allies' intel shared ([`Skirmish::intel_visibility`] != Hidden).
-    /// Automatic target acquisition needs the firer's bit.
-    intel: u16,
     /// Phase 98: moved last tick, and that tick's displacement (crowd yielding / sidestep).
     moving: bool,
     vel: (i64, i64),
@@ -5136,11 +5132,10 @@ struct UnitSpatialSnap {
 }
 
 impl UnitSpatialSnap {
-    /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it.
+    /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it. Rules 54:
+    /// acquisition also needs intel ([`intel_gate::IntelOracle::has`], asked last).
     fn hidden_from(&self, army: ArmyId) -> bool {
-        self.untargetable
-            || (self.cloaked && (self.omni_mask >> (army & 15)) & 1 == 0)
-            || (self.intel >> (army & 15)) & 1 == 0
+        self.untargetable || (self.cloaked && (self.omni_mask >> (army & 15)) & 1 == 0)
     }
 }
 
@@ -5753,6 +5748,8 @@ pub struct Skirmish {
     group_fields: BTreeMap<(u32, NavLayer), Arc<flowfield::FlowField>>,
     spatial: Arc<SpatialGrid>,
     spatial_snap: Arc<Vec<UnitSpatialSnap>>,
+    /// Rules 54 (SEB-139): who has intel on each `spatial_snap` entry.
+    intel_oracle: Arc<intel_gate::IntelOracle>,
     /// SEB-11: `[list][type]` first-match priority classes, shared with Pass A workers.
     target_priority_classes: Arc<Vec<Vec<u8>>>,
     pool: Option<Arc<WorkerPool>>,
@@ -6010,6 +6007,7 @@ impl Skirmish {
             group_fields: BTreeMap::new(),
             spatial,
             spatial_snap: Arc::new(Vec::new()),
+            intel_oracle: Arc::new(intel_gate::IntelOracle::off()),
             target_priority_classes,
             pool: None,
             size,
@@ -9607,11 +9605,16 @@ impl Skirmish {
         self.rebuild_spatial_with(true);
     }
 
-    /// Rules 54: `intel` = also fill each entry's intel mask (needed by the acquisition passes;
-    /// the end-of-tick rebuild skips it, the next tick rebuilds before anything reads it).
+    /// Rules 54: `intel` = also build the intel oracle (needed by the acquisition passes; the
+    /// end-of-tick rebuild skips it, the next tick rebuilds before anything reads it).
     fn rebuild_spatial_with(&mut self, intel: bool) {
         let mut snaps = Vec::with_capacity(self.units.len());
+        let allies = if intel { self.intel_allies() } else { [0; MAX_ARMIES] };
+        let mut sens = Vec::with_capacity(if intel { self.units.len() } else { 0 });
         for u in self.units.values().filter(|u| u.alive && u.carried_by.is_none()) {
+            if intel {
+                sens.push(intel_gate::Sensor::of(u, allies.get(u.army as usize).copied().unwrap_or(0)));
+            }
             let team = self.armies.get(u.army as usize).map(|a| a.team).unwrap_or(u.army);
             // One catalog lookup per unit (it feeds type_idx and tpl), not one per field.
             let ct = self.catalog.get(&u.type_id);
@@ -9639,7 +9642,6 @@ impl Skirmish {
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
                 radar_stealth: u.radar_stealth,
-                intel: 0,
                 moving: u.moving,
                 vel: u.vel,
                 type_idx: ct.map(|t| t.type_idx).unwrap_or(u32::MAX),
@@ -9649,12 +9651,12 @@ impl Skirmish {
         let spatial = Arc::make_mut(&mut self.spatial);
         spatial.rebuild_with_teams(snaps.iter().enumerate().map(|(i, s)| (i as u32, s.x, s.y, s.team)));
         // Rules 54 (SEB-139): who has intel on each entry (automatic acquisition needs it).
-        if intel {
-            let masks = self.intel_masks(&snaps);
-            for (s, m) in snaps.iter_mut().zip(masks) {
-                s.intel = m;
-            }
-        }
+        self.intel_oracle = Arc::new(if intel {
+            let _p = crate::profiler::scope("spatial.intel");
+            self.intel_oracle(&snaps, sens, allies)
+        } else {
+            intel_gate::IntelOracle::off()
+        });
         self.spatial_snap = Arc::new(snaps);
     }
 
@@ -12378,6 +12380,7 @@ impl Skirmish {
         Self::nearest_enemy_in(
             &self.spatial,
             &self.spatial_snap,
+            &self.intel_oracle,
             team,
             army,
             p,
@@ -12393,6 +12396,7 @@ impl Skirmish {
     fn nearest_enemy_in(
         spatial: &SpatialGrid,
         snap: &[UnitSpatialSnap],
+        intel: &intel_gate::IntelOracle,
         team: u8,
         army: ArmyId,
         p: (i64, i64),
@@ -12425,7 +12429,10 @@ impl Skirmish {
             } else {
                 &mut best_mobile
             };
-            if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid)) {
+            // Rules 54: intel last (and only for a candidate that would win): pure filters.
+            if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid))
+                && intel.has(idx as usize, army, snap, spatial)
+            {
                 *slot = Some((d, u.id));
             }
         };
@@ -12457,17 +12464,18 @@ impl Skirmish {
             })
             .collect();
         let alliances = self.alliances;
-        let solve = move |sp: &SpatialGrid, sn: &[UnitSpatialSnap], r: &AcquireReq| {
-            Self::nearest_enemy_in(sp, sn, r.1, r.2, r.3, r.4, r.5, r.6, alliances.as_ref())
+        let solve = move |sp: &SpatialGrid, sn: &[UnitSpatialSnap], io: &intel_gate::IntelOracle, r: &AcquireReq| {
+            Self::nearest_enemy_in(sp, sn, io, r.1, r.2, r.3, r.4, r.5, r.6, alliances.as_ref())
         };
         let results: Vec<Option<UnitId>> = match self.pool.as_ref() {
             Some(pool) if pool.threads() > 1 && reqs.len() >= 128 => {
                 let sp = Arc::clone(&self.spatial);
                 let sn = Arc::clone(&self.spatial_snap);
+                let io = Arc::clone(&self.intel_oracle);
                 let items = Arc::new(reqs.clone());
-                pool.par_map_ordered_arc(items, Arc::new(move |_: usize, r: &AcquireReq| solve(&sp, &sn, r)))
+                pool.par_map_ordered_arc(items, Arc::new(move |_: usize, r: &AcquireReq| solve(&sp, &sn, &io, r)))
             }
-            _ => reqs.iter().map(|r| solve(&self.spatial, &self.spatial_snap, r)).collect(),
+            _ => reqs.iter().map(|r| solve(&self.spatial, &self.spatial_snap, &self.intel_oracle, r)).collect(),
         };
         reqs.iter().map(|r| r.0).zip(results).collect()
     }
@@ -14218,6 +14226,7 @@ impl Skirmish {
         idx: usize,
         snap: &[UnitSpatialSnap],
         grid: &SpatialGrid,
+        intel: &intel_gate::IntelOracle,
         alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
         classes: &[Vec<u8>],
     ) -> (UnitId, Option<UnitId>) {
@@ -14258,7 +14267,8 @@ impl Skirmish {
                 0
             };
             let key = (class, layer, d, o.id);
-            if best.is_none_or(|b| key < b) {
+            // Rules 54: intel last (and only for a candidate that would win): pure filters.
+            if best.is_none_or(|b| key < b) && intel.has(oidx as usize, u.army, snap, grid) {
                 best = Some(key);
             }
         };
@@ -14283,20 +14293,22 @@ impl Skirmish {
         {
             let snap_arc = Arc::clone(&self.spatial_snap);
             let grid_arc = Arc::clone(&self.spatial);
+            let intel_arc = Arc::clone(&self.intel_oracle);
             let classes_arc = Arc::clone(&self.target_priority_classes);
             pool.par_map_ordered_arc(
                 Arc::new(armed_snaps),
                 Arc::new(move |_: usize, &sidx: &usize| {
-                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, alliances.as_ref(), &classes_arc)
+                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, &intel_arc, alliances.as_ref(), &classes_arc)
                 }),
             )
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
+            let intel = &self.intel_oracle;
             let classes = &self.target_priority_classes;
             armed_snaps
                 .iter()
-                .map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, alliances.as_ref(), classes))
+                .map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, intel, alliances.as_ref(), classes))
                 .collect()
         };
 

@@ -170,3 +170,74 @@ fn intel_masks_match_intel_visibility() {
     }
     assert!(checked >= 300);
 }
+
+/// Compares the fast `intel_masks` with the sensor-centric reference on the live snapshot.
+fn assert_fast_form_matches(w: &Skirmish, what: &str) {
+    let snap = w.spatial_snap.clone();
+    let fast = w.intel_masks(&snap);
+    let reference = w.intel_masks_reference(&snap);
+    assert_eq!(fast.len(), reference.len(), "{what}");
+    for (i, (f, r)) in fast.iter().zip(&reference).enumerate() {
+        assert_eq!(f, r, "{what}: entry {i} (unit {})", snap[i].id);
+    }
+}
+
+#[test]
+fn intel_masks_fast_form_equals_the_reference() {
+    for (seed, one_way) in [(0x5EB1_3901u64, false), (0x5EB1_3902, true)] {
+        let mut w = world3();
+        let mut rng = seed;
+        let mut next = |m: i64| {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((rng >> 33) as i64).rem_euclid(m)
+        };
+        let kinds = ["RT", "RA", "RRAD", "RENG", "RAIR"];
+        let mut ids = Vec::new();
+        for i in 0..240 {
+            let army = (i % 3) as ArmyId;
+            let k = kinds[next(kinds.len() as i64) as usize];
+            let k = if army == 1 { k.replacen('R', "B", 1) } else { k.to_string() };
+            if let Some(id) = w.spawn_unit(army, &k, (next(300) * SCALE + 3 * SCALE, next(300) * SCALE + 3 * SCALE)) {
+                ids.push(id);
+            }
+        }
+        for (n, id) in ids.iter().enumerate() {
+            let roll = next(100);
+            let u = w.bench_unit_mut(*id).unwrap();
+            match n % 9 {
+                0 => u.cloaked = true,
+                1 => u.radar_stealth = true,
+                2 => u.omni_radius = (10 + roll) * SCALE,
+                3 => u.sonar_radius = (20 + roll) * SCALE,
+                4 => u.maint_stalled = true,
+                5 => u.vision_radius = (30 + roll) * SCALE, // both sides of the grid limit
+                6 => u.vision_radius = 0,
+                _ => {}
+            }
+            if n % 11 == 0 {
+                u.domain = NavDomain::Naval;
+            }
+            u.weapons.clear();
+        }
+        if one_way {
+            // An alliance matrix (no team layers) and a one-sided pact.
+            w.set_alliance(0, 1, ALLIANCE_ALLY);
+            w.set_alliance_one_way(2, 0, ALLIANCE_ENEMY);
+        }
+        w.rebuild_spatial();
+        assert_fast_form_matches(&w, &format!("seed {seed:#x}"));
+    }
+}
+
+#[test]
+fn intel_masks_fast_form_equals_the_reference_with_control_fields() {
+    // The perf-budget content scene: Bloom, Lattice and Rustborn with fields and radars.
+    let (_map, mut w) = crate::perf_budget::build_content_factions_world().expect("content scene");
+    assert!(w.fields().is_some(), "the content scene has control fields");
+    for t in 0..120 {
+        w.step();
+        if t % 20 == 0 {
+            assert_fast_form_matches(&w, &format!("tick {t}"));
+        }
+    }
+}

@@ -21798,10 +21798,17 @@ FA's Aurora sees 20 m and shoots 26 m) fired into the fog. Now automatic acquisi
 intel, as in FA: the firer's army, or an ally sharing intel, must see the unit or hold it as a
 radar / sonar blip. The rule mirrors `Skirmish::intel_visibility` (!= Hidden) bit for bit:
 vision (not cloaked), omni, radar and sonar (not radar-stealthed; sonar naval only), the Eye of
-Rhianne's satellite, control fields / Listening Arrays; sensors off while upkeep stalls. It is
-computed once per spatial rebuild as a per-entry army mask (`src/skirmish/intel_gate.rs`;
-`UnitSpatialSnap::hidden_from` refuses entries without the firer's bit), so it gates fire at
-will, return fire, attack-move / patrol acquisition and guard engagement in one place. Explicit
+Rhianne's satellite, control fields / Listening Arrays; sensors off while upkeep stalls. Each
+spatial rebuild gathers the sensors into an `IntelOracle` (`src/skirmish/intel_gate.rs`); an
+entry's sight / radar bits are worked out the first time an acquisition query reaches it and
+cached (a pure function of the rebuild, so any worker may compute it), and both acquisition
+filters ask it last, only for a candidate that would win. It gates fire at will, return fire,
+attack-move / patrol acquisition and guard engagement in one place. An eager per-rebuild mask
+cost the CI perf gate -11.3 % (`sim.spatial` 0.044 -> 0.178 ms/tick) and the `content_factions`
+budget scene +158 % (control-field detection rescanned every unit per army and entry); the
+lazy oracle and a once-per-rebuild field / Listening Array list keep the same answers (same
+hashes, tested against the sensor-centric reference form) at -3.7 % (`sim.spatial` 0.035 ->
+0.043) and +3 % (0.97 -> 1.00 ms). Explicit
 attack orders, ground fire and missile launches are not gated (a player or AI aims them only at
 what it knows of; ground fire aims at a place). The AI was already fog-honest (its contacts are
 `VIS_SIGHT` units only). Measuring harnesses (balance / artillery / bomb parity bench world, a

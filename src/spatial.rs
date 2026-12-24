@@ -45,6 +45,7 @@ impl SpatialGrid {
     }
 
     /// Cell edge length (milli-units).
+    #[cfg(test)]
     pub fn cell_size(&self) -> i64 {
         self.cell_size
     }
@@ -160,6 +161,60 @@ impl SpatialGrid {
                 }
             }
         }
+    }
+
+    /// Rules 54: like [`Self::for_each_in_radius`] (same order) but stops at the first entry
+    /// for which `f` returns true; returns whether one did.
+    #[inline]
+    pub fn any_in_radius<F: FnMut(u32) -> bool>(&self, cx: i64, cy: i64, radius: i64, mut f: F) -> bool {
+        Self::sweep_until(&self.cells, self.width, self.cell_rect(cx, cy, radius), &mut f)
+    }
+
+    /// Rules 54: like [`Self::for_each_enemy_in_radius`] (same order) but stops at the first
+    /// entry for which `f` returns true; returns whether one did.
+    #[inline]
+    pub fn any_enemy_in_radius<F: FnMut(u32) -> bool>(
+        &self,
+        cx: i64,
+        cy: i64,
+        radius: i64,
+        team: u8,
+        mut f: F,
+    ) -> bool {
+        if self.teams.is_empty() {
+            return self.any_in_radius(cx, cy, radius, f);
+        }
+        let rect = self.cell_rect(cx, cy, radius);
+        for &t in &self.teams {
+            if t == team {
+                continue;
+            }
+            if let Some(Some((cells, _))) = self.team_layers.get(t as usize)
+                && Self::sweep_until(cells, self.width, rect, &mut f)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn sweep_until<F: FnMut(u32) -> bool>(
+        cells: &[Vec<u32>],
+        width: usize,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+        f: &mut F,
+    ) -> bool {
+        for gy in y0..=y1 {
+            for cell in &cells[gy * width + x0..=gy * width + x1] {
+                for &val in cell {
+                    if f(val) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Visits every entry *not* on `team` in the query square. Visiting order differs from
