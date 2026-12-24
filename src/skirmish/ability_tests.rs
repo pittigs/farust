@@ -370,3 +370,75 @@ fn fa_acu_enhancements_enable_weapons_launchers_and_teleport() {
     let heavy = aeon.ext.enhancement("ShieldHeavy").unwrap().shield.clone().unwrap();
     assert_eq!((heavy.max_hp, heavy.personal, heavy.timing.recharge_ticks), (44_000 * SCALE, true, 2000));
 }
+
+/// Rules 54 (SEB-46): a non-commander with an `OverCharge` weapon may Overcharge only while
+/// its `Overcharge` enhancement is installed; removing it drops a pending order.
+#[test]
+fn scu_overcharge_needs_its_enhancement() {
+    let mut cat = test_catalog();
+    cat.types.get_mut("RT").unwrap().ext.overcharge = Some(OverchargeSpec::FA_ACU);
+    let mut w = world(cat);
+    let scu = w.spawn_unit(0, "RT", (100 * SCALE, 100 * SCALE)).unwrap();
+    let foe = w.spawn_unit(1, "BT", (110 * SCALE, 100 * SCALE)).unwrap();
+    w.armies[0].energy = 100_000 * SCALE;
+    w.rebuild_spatial();
+    assert!(!w.apply_command_direct(0, Command::Overcharge { unit: scu, target: foe }), "no enhancement, no OC");
+    w.units.get_mut(&scu).unwrap().enh.installed.push(("RCH".into(), "Overcharge".into()));
+    assert!(w.can_overcharge(&w.units[&scu]));
+    w.units.get_mut(&scu).unwrap().weapons.clear();
+    assert!(w.apply_command_direct(0, Command::Overcharge { unit: scu, target: foe }));
+    let e0 = w.armies[0].energy;
+    for _ in 0..40 {
+        w.step();
+        if !w.projectiles.is_empty() || w.unit(foe).is_none_or(|u| u.hp < u.max_hp) {
+            break;
+        }
+    }
+    assert!(w.units[&scu].oc_debt > 0 || w.armies[0].energy < e0, "the Overcharge shot went out");
+    // Removed enhancement: a fresh order is refused and a pending one is dropped.
+    w.units.get_mut(&scu).unwrap().enh.installed.clear();
+    assert!(!w.apply_command_direct(0, Command::Overcharge { unit: scu, target: foe }));
+    w.units.get_mut(&scu).unwrap().orders.push_back(UnitOrder::Overcharge(foe));
+    w.step();
+    assert!(!matches!(w.units[&scu].orders.front(), Some(UnitOrder::Overcharge(_))));
+}
+
+/// FA data: the Seraphim SCU's `Overcharge` enhancement unlocks its blueprint OverCharge
+/// weapon (12000 damage, radius 2.5, range 25, 5000 E).
+#[test]
+fn fa_seraphim_scu_overcharge_enhancement() {
+    let game_dir = crate::scd::default_game_dir();
+    if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+        return;
+    }
+    let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+        return;
+    };
+    let oc = cat.get("XSL0301").and_then(|t| t.ext.overcharge).expect("XSL0301 OverCharge weapon");
+    assert_eq!((oc.damage, oc.splash, oc.range), (12_000 * SCALE, 2_500, 25 * SCALE));
+    assert!(cat.get("XSL0301").unwrap().ext.enhancement("Overcharge").is_some());
+    // No other non-commander in FA has an OverCharge weapon.
+    let others: Vec<&str> = cat
+        .types
+        .values()
+        .filter(|t| t.role != Role::Commander && t.ext.overcharge.is_some())
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(others, ["XSL0301"]);
+    let mut w = world(cat);
+    let scu = w.spawn_unit(0, "XSL0301", (60 * SCALE, 60 * SCALE)).unwrap();
+    let foe = w.spawn_unit(1, "UEL0201", (220 * SCALE, 220 * SCALE)).unwrap();
+    w.rebuild_spatial();
+    assert!(!w.apply_command_direct(0, Command::Overcharge { unit: scu, target: foe }));
+    assert!(w.apply_command_direct(0, Command::Enhance { unit: scu, name: "Overcharge".into() }));
+    for _ in 0..20_000 {
+        w.armies[0].mass = 1_000_000 * SCALE;
+        w.armies[0].energy = 10_000_000 * SCALE;
+        w.step();
+        if !matches!(w.units[&scu].orders.front(), Some(UnitOrder::Enhance(_))) {
+            break;
+        }
+    }
+    assert!(w.units[&scu].enh.installed.iter().any(|(_, n)| n == "Overcharge"));
+    assert!(w.apply_command_direct(0, Command::Overcharge { unit: scu, target: foe }));
+}

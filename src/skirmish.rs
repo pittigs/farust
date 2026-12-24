@@ -7619,6 +7619,16 @@ impl Skirmish {
         true
     }
 
+    /// Whether `u` can be ordered to Overcharge: every commander, and (rules 54, SEB-46) a
+    /// unit whose blueprint carries an `OverCharge` weapon once its `Overcharge` enhancement is
+    /// installed (FA `XSL0301_script.lua`: `CreateEnhancement('Overcharge')` adds
+    /// `RULEUCC_Overcharge`; the Seraphim SCU is the only such unit in FA).
+    pub fn can_overcharge(&self, u: &Unit) -> bool {
+        u.role == Role::Commander
+            || (u.enh.installed.iter().any(|(_, n)| n == "Overcharge")
+                && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.overcharge.is_some()))
+    }
+
     /// Fog-of-War & Radar classification from `viewer_army`'s perspective (shares allied intel).
     ///
     /// Phase 18 Intel II: omni reveals everything in range; cloaked units are invisible to
@@ -8835,9 +8845,8 @@ impl Skirmish {
                 !ids.is_empty()
             }
             Command::Overcharge { unit, target } => {
-                let ok_u = self
-                    .unit(unit)
-                    .is_some_and(|u| u.army == army && u.role == Role::Commander && u.carried_by.is_none());
+                let ok_u =
+                    self.unit(unit).is_some_and(|u| u.army == army && self.can_overcharge(u) && u.carried_by.is_none());
                 let ok_t = self.unit(target).is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
                 if !ok_u || !ok_t {
                     return false;
@@ -14327,6 +14336,12 @@ impl Skirmish {
                 .or_else(|| {
                     self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).and_then(|t| t.ext.overcharge)
                 });
+            // Rules 54 (SEB-46): an Overcharge order left over after its enhancement was
+            // removed is dropped (FA removes `RULEUCC_Overcharge` with `OverchargeRemove`).
+            if overcharge.is_some() && !self.can_overcharge(&self.units[&id]) {
+                self.units.get_mut(&id).unwrap().orders.pop_front();
+                continue;
+            }
             if let Some(oc) = oc_spec
                 && let Some(tid) = overcharge
                 && let Some(t) = self.unit(tid).filter(|t| t.targetable_by(army))
