@@ -167,6 +167,13 @@ pub(super) struct Intel {
     /// Last tick each threat-map cell was in sight (0 = never): idle scouts explore the
     /// stalest reachable cells when the interest list has nothing due.
     pub cell_seen: Vec<u64>,
+    /// SEB-143: the land scout riding with the push as its eyes (see [`Smart::plan_spotter`]),
+    /// and whether the push wanted one at the last think (one more scout is kept then).
+    pub spotter: Option<UnitId>,
+    pub spotter_wanted: bool,
+    /// SEB-143: a push that out-ranges its own sight and has no spotter, `(target, the
+    /// longest such weapon range)`: a radar is wanted that covers the target.
+    pub blind_push: Option<((i64, i64), i64)>,
 }
 
 impl Intel {
@@ -570,7 +577,87 @@ impl Smart {
         // three quarters of its vision) cost the Fortress on small maps — the picket died
         // and was replaced over and over — so every land scout works the interest list.
         for s in scouts {
+            if self.intel.spotter == Some(s.id) {
+                continue;
+            }
             self.steer_scout(v, s, false, out);
+        }
+    }
+
+    /// SEB-143: the eyes of a push. Weapons fire only at what their army sees or has on
+    /// radar, so units that shoot farther than they see (artillery: FA's T1 pieces shoot 30 m
+    /// and see 18 m) are blind at their own range. While such units are in the push `front`
+    /// heading for `t`, the land scout that sees or senses farthest rides with the unit
+    /// nearest the target, and is put back on the interest list when no longer needed.
+    pub(super) fn plan_spotter(&mut self, v: &View, front: &[&Unit], t: (i64, i64), out: &mut Out) {
+        let reach_of = |u: &Unit| u.vision_radius.max(u.radar_radius);
+        let range_of = |u: &Unit| u.weapons.iter().map(|w| isqrt(w.range_sq) as i64).max().unwrap_or(0);
+        let outrange = front.iter().filter(|u| range_of(u) > u.vision_radius).map(|u| range_of(u)).max();
+        self.intel.spotter_wanted = outrange.is_some() && v.p.intel > 0 && self.real_land_scouts();
+        self.intel.blind_push = outrange.map(|r| (t, r));
+        let Some(range) = outrange.filter(|_| self.intel.spotter_wanted) else {
+            self.release_spotter();
+            return;
+        };
+        let Some(lead) = front.iter().min_by_key(|u| (d2(pos(u), t), u.id)) else { return };
+        let spot = pos(lead);
+        let free = |u: &&&Unit| u.carried_by.is_none() && reach_of(u) > 0;
+        let current = self.intel.spotter.and_then(|id| v.scouts.iter().find(|u| u.id == id && free(u)).copied());
+        let Some(s) = current.or_else(|| {
+            v.scouts
+                .iter()
+                .filter(free)
+                .max_by_key(|u| (reach_of(u), std::cmp::Reverse(d2(pos(u), spot)), std::cmp::Reverse(u.id)))
+                .copied()
+        }) else {
+            return;
+        };
+        self.intel.blind_push = None;
+        if self.intel.spotter != Some(s.id) {
+            self.release_spotter();
+            self.intel.spotter = Some(s.id);
+        }
+        // Close enough while the units at the lead still have their whole reach covered.
+        let tol = (reach_of(s) - range).max(U);
+        if self.needs(s, spot, tol, v.tick, v.p.reorder) {
+            self.push_group(out, vec![s.id], spot, 1, v.tick);
+        }
+    }
+
+    /// SEB-143: a radar for a blind push ([`Intel::blind_push`]): sited on the way from the
+    /// target home, as far from the target as covering it allows less the push's longest
+    /// weapon range (so the radar stands no nearer the enemy than the guns it serves), while
+    /// radars are wanted at all and no own radar covers the target or is being placed.
+    pub(super) fn forward_radar_job(&self, v: &mut View, b: &Unit) -> Option<Work> {
+        let (t, range) = self.intel.blind_push?;
+        let (w, f) = (v.w, v.f);
+        if v.want.radar == 0 || v.planned[Role::Radar.code() as usize] > 0 || !builder_may_build(w, f, b, &f.radar) {
+            return None;
+        }
+        let reach = w.catalog().get(&f.radar).map(|r| r.radar_radius)?;
+        let covered = w.units().any(|u| {
+            u.alive && w.are_allies(self.army, u.army) && u.radar_radius > 0 && d2(pos(u), t) <= sq(u.radar_radius)
+        });
+        if covered || reach <= range {
+            return None;
+        }
+        let back = (reach - range).max(range);
+        let d = dist(t, v.start).max(1);
+        if d <= back {
+            return None;
+        }
+        let anchor = (t.0 + (v.start.0 - t.0) * back / d, t.1 + (v.start.1 - t.1) * back / d);
+        let ty = f.radar.clone();
+        let site = self.find_site(v, &ty, clamp_map(w, anchor), 10).filter(|s| d2(*s, t) <= sq(reach))?;
+        Some(Work::Build(vec![(ty, site)]))
+    }
+
+    /// The spotter goes back to scouting.
+    pub(super) fn release_spotter(&mut self) {
+        if let Some(id) = self.intel.spotter.take() {
+            for p in self.intel.pois.iter_mut().filter(|p| p.claim == Some(id)) {
+                p.claim = None;
+            }
         }
     }
 
@@ -587,8 +674,9 @@ impl Smart {
         if lvl <= 0 || fac.role != Role::Factory {
             return None;
         }
-        let want = land_scouts_for(v);
-        if v.scouts.len() >= want || self.intel.built_land.len() >= scout_budget(lvl, false) {
+        let extra = usize::from(self.intel.spotter_wanted);
+        let want = land_scouts_for(v) + extra;
+        if v.scouts.len() >= want || self.intel.built_land.len() >= scout_budget(lvl, false) + extra {
             return None;
         }
         if self.intel.land_lost > 0 && v.tick < self.intel.land_lost + replace_wait(lvl, false) {
