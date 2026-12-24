@@ -584,8 +584,12 @@ mod tests {
 
     /// 256 m duel, annihilation: army 0 at (50, 50), army 1's start at (200, 200).
     fn duel(mass: Vec<(i64, i64)>) -> Skirmish {
+        duel_with(test_catalog(), mass)
+    }
+
+    fn duel_with(cat: crate::skirmish::Catalog, mass: Vec<(i64, i64)>) -> Skirmish {
         let w = Skirmish::new(
-            test_catalog(),
+            cat,
             crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
             (256 * SCALE, 256 * SCALE),
             mass,
@@ -679,5 +683,157 @@ mod tests {
             w.tick()
         );
         eprintln!("hidden extractor destroyed at tick {} (bound {bound})", w.tick());
+    }
+
+    /// Issue #47: the enemy's last unit is a cloaked scout faster than every tank, running to
+    /// the corner farthest from the hunters whenever they come near. Radar shows it as a
+    /// blip; only omni (here the commander's) lets a weapon pick it. It dies within the time
+    /// the commander needs to cross the map four times.
+    #[test]
+    fn a_fleeing_cloaked_scout_is_caught_within_a_map_bound() {
+        let mut cat = test_catalog();
+        let tank = cat.types["RT"].speed_per_tick;
+        let mut scout = cat.types["BT"].clone();
+        scout.id = "BSC".into();
+        scout.weapons.clear();
+        scout.speed_per_tick = tank * 3 / 2;
+        scout.motion = crate::skirmish::MotionSpec::default_for(NavDomain::Land, scout.speed_per_tick, false);
+        scout.ext.intel.cloak = true;
+        cat.types.insert("BSC".into(), scout);
+        cat.types.get_mut("RC").unwrap().ext.intel.omni_radius = 26 * U;
+        cat.types.get_mut("RRAD").unwrap().radar_radius = 400 * U;
+        let mut w = duel_with(cat, vec![]);
+        let ids: Vec<UnitId> = w.units().filter(|u| u.army == 1).map(|u| u.id).collect();
+        for id in ids {
+            w.kill_unit_for_test(id);
+        }
+        w.remove_initial_commander(1);
+        let scout = w.spawn_unit(1, "BSC", (200 * U, 200 * U)).unwrap();
+        w.spawn_unit(0, "RRAD", (40 * U, 40 * U)).unwrap();
+        for i in 0..12 {
+            w.spawn_unit(0, "RT", ((40 + (i % 4) * 6) * U, (60 + (i / 4) * 6) * U)).unwrap();
+        }
+        w.rebuild_spatial();
+        let (mw, mh) = w.size();
+        let acu = w.catalog().get("RC").unwrap().speed_per_tick.max(1);
+        let bound = 4 * (mw + mh) / acu;
+        let corners = [(8 * U, 8 * U), (mw - 8 * U, 8 * U), (8 * U, mh - 8 * U), (mw - 8 * U, mh - 8 * U)];
+        let mut ai = smart(&w);
+        while w.result().is_none() && w.tick() < bound as u64 {
+            ai.think(&mut w);
+            if w.tick().is_multiple_of(10)
+                && let Some(s) = w.unit(scout)
+            {
+                // Away from the nearest hunter, to the corner it is farthest from.
+                let sp = pos(s);
+                let near = w.units().filter(|u| u.army == 0 && u.speed > 0).map(pos).min_by_key(|p| (d2(*p, sp), *p));
+                if let Some(h) = near
+                    && d2(h, sp) <= sq(60 * U)
+                {
+                    let c = corners.iter().copied().max_by_key(|c| (d2(*c, h), *c)).unwrap();
+                    w.issue(1, Command::Move { units: vec![scout], x: c.0, y: c.1, queue: false });
+                }
+            }
+            w.step();
+        }
+        assert!(
+            matches!(w.result(), Some(GameResult::Victory(0))),
+            "the cloaked scout still runs after {} ticks (bound {bound})",
+            w.tick()
+        );
+        eprintln!("cloaked scout caught at tick {} (bound {bound})", w.tick());
+    }
+
+    /// Issue #47: the enemy's last structure stands on an island no land unit gets within
+    /// range of, and the hard AI's army fills its unit cap with land units. Its engineers
+    /// reclaim line units to make room, a factory builds an amphibious unit, and that unit
+    /// crosses the water and destroys the structure — within the time the amphibious unit
+    /// needs to cross the map four times, plus its own build time.
+    #[test]
+    fn at_the_unit_cap_an_amphibious_unit_still_crosses_to_an_island() {
+        use crate::roster::{BuildGroup, BuildKind, BuildOption};
+        let mut cat = test_catalog();
+        let mut amph = cat.types["RT"].clone();
+        amph.id = "RAMPH".into();
+        amph.domain = NavDomain::Amphibious;
+        amph.motion = crate::skirmish::MotionSpec::default_for(NavDomain::Amphibious, amph.speed_per_tick, false);
+        cat.types.insert("RAMPH".into(), amph);
+        cat.factions[0].category = "RED".into();
+        let mut roster = (*cat.roster).clone();
+        roster.playable = vec![std::collections::BTreeSet::from(["RAMPH".to_string()]), Default::default()];
+        for fac in ["RF", "RF2"] {
+            roster.options.insert(
+                fac.into(),
+                vec![BuildOption { id: "RAMPH".into(), tier: 1, kind: BuildKind::Produce, group: BuildGroup::Land }],
+            );
+        }
+        cat.roster = std::sync::Arc::new(roster);
+        // A 256 m map; the island (radius 15 m) round army 1's start lies inside 60 m of water.
+        let island = (200 * U, 200 * U);
+        let cell = 4 * SCALE;
+        let mut land = crate::pathfinding::PathGrid::new(64, 64, cell);
+        let mut naval = crate::pathfinding::PathGrid::new(64, 64, cell);
+        for cz in 0..64u32 {
+            for cx in 0..64u32 {
+                let c = (cx as i64 * cell + cell / 2, cz as i64 * cell + cell / 2);
+                let wet = d2(c, island) > sq(15 * U) && d2(c, island) <= sq(75 * U);
+                land.set_blocked(cx, cz, wet);
+                naval.set_blocked(cx, cz, !wet);
+            }
+        }
+        let amph_grid = crate::pathfinding::PathGrid::new(64, 64, cell);
+        let mut w = Skirmish::new(
+            cat,
+            land,
+            (256 * SCALE, 256 * SCALE),
+            vec![island],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: island, team: 1 },
+            ],
+            7,
+        )
+        .unwrap()
+        .with_options(GameOptions { victory: VictoryCondition::Annihilation, ..GameOptions::default() });
+        w.set_domain_grids(naval, amph_grid, vec![]);
+        let ids: Vec<UnitId> = w.units().filter(|u| u.army == 1).map(|u| u.id).collect();
+        for id in ids {
+            w.kill_unit_for_test(id);
+        }
+        w.remove_initial_commander(1);
+        w.spawn_unit(1, "BM", island).unwrap();
+        w.spawn_unit(0, "RF", (40 * U, 70 * U)).unwrap();
+        for i in 0..2 {
+            w.spawn_unit(0, "RENG", ((60 + i * 4) * U, 40 * U)).unwrap();
+        }
+        // Enough line units for the hard profile's smallest push.
+        for i in 0..40 {
+            w.spawn_unit(0, "RT", ((30 + (i % 8) * 6) * U, (90 + (i / 8) * 6) * U)).unwrap();
+        }
+        w.rebuild_spatial();
+        let cap = w.army_unit_count(0);
+        w.set_army_unit_cap(0, cap);
+        assert!(w.at_unit_cap(0));
+        let t = w.catalog().get("RAMPH").unwrap();
+        let (speed, build) = (t.speed_per_tick.max(1), t.build_work / w.catalog().get("RF").unwrap().build_rate.max(1));
+        let (mw, mh) = w.size();
+        let bound = 4 * (mw + mh) / speed + build;
+        let mut ai = smart(&w);
+        while w.result().is_none() && w.tick() < bound as u64 {
+            ai.think(&mut w);
+            w.step();
+        }
+        assert!(
+            w.units().any(|u| u.army == 0 && u.type_id == "RAMPH"),
+            "no amphibious unit after {} ticks (bound {bound}, {} units, cap {cap})",
+            w.tick(),
+            w.army_unit_count(0)
+        );
+        assert!(
+            matches!(w.result(), Some(GameResult::Victory(0))),
+            "the island structure stands after {} ticks (bound {bound})",
+            w.tick()
+        );
+        eprintln!("island structure destroyed at tick {} (bound {bound})", w.tick());
     }
 }

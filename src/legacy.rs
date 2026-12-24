@@ -128,6 +128,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "fd49d1d93488becf7dcafde08cc26d625f407c84",
         "main with intel-gated targeting, before the AI intel hunt (rules 54)",
     ),
+    lb(
+        55,
+        "9e93ebcf558817bd558eee07f71e882ff811fe5a",
+        "main with the AI intel hunt, before omni, naval and unit-cap hunting (rules 55)",
+    ),
 ];
 
 /// How a replay of `rules` is played.
