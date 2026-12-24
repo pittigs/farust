@@ -1276,7 +1276,9 @@ mod tests {
                 // expansion alone — its end income only says how long it lasted. On Winter
                 // Duel side 0 wins before 20 minutes under rules 42 (side 1 had 21 m/s left)
                 // and rules 43 (1 m/s left; peak 8 extractors).
-                let beaten = s.structures_end == 0;
+                // Rules 55 (SEB-143): pushes with a spotter break bases sooner; on Varga Pass
+                // side 0 (14 extractors at its peak) is razed to its last structure by 20:00.
+                let beaten = s.structures_end <= 1;
                 assert!(
                     s.mex_peak >= 6 && (beaten || s.income_end >= 10),
                     "{what} side {i} expanded (mex peak {}, income {} m/s): {s:?}",

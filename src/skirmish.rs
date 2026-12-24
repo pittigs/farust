@@ -1553,11 +1553,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      with an `OverCharge` weapon (the Seraphim SCU) may Overcharge once its `Overcharge`
 ///      enhancement is installed. Changes every game in which a weapon outranges its
 ///      army's intel.
-/// Rules 55 (SEB-143, AI only): the normal / hard AIs gather intel on purpose. A push whose
-///      units outrange their own sight takes a land scout along (or gets a forward radar
-///      when there is none); in supremacy / annihilation the army attacks only what it
-///      knows of, splits into detachments once it outguns everything remembered of the
-///      enemy, and sweeps the cells it has seen least lately. Moves the `ai.*` pins.
+/// Rules 55 (SEB-143, AI only): the AIs with the Phase 206 intel layer gather intel on
+///      purpose. A push whose units outrange their own sight takes a land scout along as
+///      its eyes; in supremacy / annihilation the army attacks only what it knows of,
+///      splits into detachments once it outguns everything remembered of the enemy, sweeps
+///      the cells it has seen least lately, and builds amphibious units when only water
+///      leads to what is left. Changes AI games on FA data; the test-catalog `ai.*` pins
+///      (no real scouts, assassination) are unchanged.
 pub const RULES_VERSION: u32 = 55;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more

@@ -2662,7 +2662,6 @@ impl Smart {
                 // SEB-143: the push's spotter goes back to scouting.
                 self.release_spotter();
                 self.intel.spotter_wanted = false;
-                self.intel.blind_push = None;
             }
             match p {
                 Phase::Attack => self.behaviour.attacks += 1,
@@ -4930,9 +4929,6 @@ impl Smart {
             for (i, r) in slots.into_iter().zip(rows) {
                 wants[i] = r;
             }
-        }
-        if !is_acu && let Some(job) = self.forward_radar_job(v, b) {
-            return Some(job);
         }
         for (role, ty, want, anchor, ring) in wants {
             let Some(anchor) = anchor else { continue };

@@ -47,7 +47,7 @@ pub(super) struct Hunt {
 /// Half the diagonal of a square cell of edge `cell` (rounded up): a point in the cell is at
 /// most this far from its centre.
 fn half_diag(cell: i64) -> i64 {
-    isqrt((cell as i128) * (cell as i128) / 2) as i64 + 1
+    isqrt((cell as i128) * (cell as i128) / 2) + 1
 }
 
 impl Smart {
@@ -155,7 +155,7 @@ impl Smart {
     /// amphibious and hover units by either, aircraft anywhere): an island extractor is in
     /// reach of artillery on the shore.
     fn reaches(&self, u: &Unit, p: (i64, i64)) -> bool {
-        let range = u.weapons.iter().map(|w| isqrt(w.range_sq) as i64).max().unwrap_or(0);
+        let range = u.weapons.iter().map(|w| isqrt(w.range_sq)).max().unwrap_or(0);
         let slack = range.max(self.tm().cell / 2);
         let reach = |r: &Option<Reach>| r.as_ref().is_none_or(|r| r.near_world(p, slack));
         match u.domain {
