@@ -29,7 +29,6 @@ You need:
 ```sh
 git clone https://github.com/pittigs/farust.git
 cd farust
-git switch roadmap-28-57          # the development line; `main` only receives merges from it
 cargo build --release --locked
 ```
 
@@ -144,7 +143,7 @@ outcome of existing replays and breaks lockstep with older builds. Such a change
    what changed (see the existing entries).
 2. **Add the legacy entry** for the version you replaced to `LEGACY_BUILDS` in
    `src/legacy.rs`: `lb(N, "<full commit id>", "<what it was>")`, where the commit is the
-   last commit of the development line (`roadmap-28-57`) that still simulated rules `N`
+   last commit on `main` that still simulated rules `N`
    (usually your branch's merge base). Old replays are then played by that archived build.
    The test `legacy::tests` fails until the table covers every earlier version.
 3. **Bump `PROTOCOL_VERSION`** (`src/net.rs`) too if the wire format changed.
@@ -179,7 +178,7 @@ touched. If it moves, look twice.
 
 ## 6. Commits, branches and pull requests
 
-- Branch from the development line `roadmap-28-57` (not `main`); name the branch after the
+- Branch from `main`; name the branch after the
   work, e.g. `fix/short-description` or `feature/short-description`.
 - Commit in logical steps. Messages start with the phase or area:
   `Phase 119: golden-hash re-baseline helper`, `PLAN: Phase 119 done`, `Fix: ...`.
@@ -187,7 +186,7 @@ touched. If it moves, look twice.
   `PROTOCOL_VERSION` change.
 - Before you open a pull request: `cargo fmt --all`, clippy clean with `-D warnings`, the
   default test command green, `sim-run` golden unchanged (or re-baselined as in §5).
-- Pull requests target `roadmap-28-57`. Describe what changed, how you tested it (commands
+- Pull requests target `main`. Describe what changed, how you tested it (commands
   and results), and what is still open. Screenshots for visual changes.
 - Roadmap work updates its phase heading and status in `docs/PLAN.md` honestly: what is
   verified, what is not.

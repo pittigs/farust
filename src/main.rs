@@ -4235,9 +4235,12 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
     let pool = std::sync::Arc::new(jobs::WorkerPool::new(threads));
     let mut w_nt = build_army_world(Some(std::sync::Arc::clone(&pool)))?;
     profiler::reset();
+    let nt_start_tick = w_nt.tick();
     let t1 = Instant::now();
     w_nt.run(ticks);
     let sim_nt_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    // `run` stops when the match is decided: judge the release target on the ticks really simulated.
+    let nt_ticks_done = w_nt.tick() - nt_start_tick;
     if profiler::enabled() {
         profiler::end_frame(None);
         println!("profile ({threads}t, per tick):\n{}", profiler::report_table(Some(ticks)));
@@ -4289,16 +4292,33 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
 
     let sim_speedup = sim_1t_ms / sim_nt_ms.max(0.001);
     let rp_speedup = rp_1t_ms / rp_nt_ms.max(0.001);
+    // Release verdict (SEB-126): throughput over the ticks that ran, on all threads.
+    let release_tps = nt_ticks_done as f64 / (sim_nt_ms / 1000.0);
+    let release_pass = nt_ticks_done == ticks && release_tps >= RELEASE_TICKS_PER_S;
+    let release_err = || {
+        if nt_ticks_done < ticks {
+            format!("release target not judged: the match ended after {nt_ticks_done} of {ticks} ticks")
+        } else {
+            format!("release target missed: {release_tps:.0} ticks/s, target >= {RELEASE_TICKS_PER_S:.0}")
+        }
+    };
     if has_flag(args, "--json") {
+        let release_json = if release_target {
+            format!(
+                ",\"ticks_done\":{nt_ticks_done},\"release_ticks_per_s\":{release_tps:.1},\"release_pass\":{release_pass}"
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "{{\"map\":\"{}\",\"units\":{},\"ticks\":{ticks},\"threads\":{threads},\"sim_1t_ms\":{sim_1t_ms:.2},\"sim_nt_ms\":{sim_nt_ms:.2},\"sim_speedup\":{sim_speedup:.2},\"render_1t_ms\":{rp_1t_ms:.3},\"render_nt_ms\":{rp_nt_ms:.3},\"render_speedup\":{rp_speedup:.2},\"paths\":{},\"shots\":{},\"kills\":{},\"hash\":\"{hash_nt:016x}\"}}",
+            "{{\"map\":\"{}\",\"units\":{},\"ticks\":{ticks},\"threads\":{threads},\"sim_1t_ms\":{sim_1t_ms:.2},\"sim_nt_ms\":{sim_nt_ms:.2},\"sim_speedup\":{sim_speedup:.2},\"render_1t_ms\":{rp_1t_ms:.3},\"render_nt_ms\":{rp_nt_ms:.3},\"render_speedup\":{rp_speedup:.2},\"paths\":{},\"shots\":{},\"kills\":{},\"hash\":\"{hash_nt:016x}\"{release_json}}}",
             map.map_id,
             snaps_arc.len(),
             w_nt.paths_solved(),
             w_nt.shots_fired(),
             w_nt.kills()
         );
-        return Ok(());
+        return if release_target && !release_pass { Err(release_err()) } else { Ok(()) };
     }
 
     println!(
@@ -4323,12 +4343,14 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
         w_nt.kills()
     );
     if release_target {
-        let tps = ticks as f64 / (sim_nt_ms / 1000.0);
         println!(
-            "release:     {} ({tps:.0} ticks/s on {threads} threads at {} units; target >= {RELEASE_TICKS_PER_S:.0})",
-            if tps >= RELEASE_TICKS_PER_S { "PASS" } else { "FAIL" },
+            "release:     {} ({release_tps:.0} ticks/s over {nt_ticks_done} ticks on {threads} threads at {} units; target >= {RELEASE_TICKS_PER_S:.0})",
+            if release_pass { "PASS" } else { "FAIL" },
             unit_count
         );
+        if !release_pass {
+            return Err(release_err());
+        }
     }
     Ok(())
 }
