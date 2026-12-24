@@ -102,6 +102,9 @@ pub struct FrameSample {
     pub interval_ms: f64,
     /// CPU time of the frame: sim + camera + prep + wait for the previous GPU frame + encode.
     pub work_ms: f64,
+    /// Frame-thread time of the sim on frames that installed steps: the whole steps on the
+    /// inline path, the job hand-over (install, UI reactions, next dispatch) on the worker
+    /// path (issue #39). Per-tick sim time is [`RunReport::step_ms`] in both modes.
     pub sim_ms: f64,
     pub prep_ms: f64,
     pub gpu_wait_ms: f64,
@@ -1376,21 +1379,8 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     profiler::set_enabled(was_enabled);
     let wall_total = wall0.elapsed().as_secs_f64();
     let final_hash = session.world.state_hash();
-    let replay_verify = (cfg.verify_replay && matches!(cfg.scenario, Scenario::Ai { .. })).then(|| {
-        let rec = session.recorder.as_ref().ok_or_else(|| "no recorder".to_string())?;
-        let rep = rec.to_replay(&map.map_id, &session.world);
-        let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
-        let t = Instant::now();
-        let (_, r) = rep.resimulate(catalog.clone(), &map, Some(pool), &mut |_| {})?;
-        Ok(format!(
-            "{} ticks, {} commands, {} checkpoints, final hash {:016x} = windowed world ({:.0} s)",
-            r.ticks,
-            r.commands,
-            r.checkpoints_verified,
-            r.final_hash,
-            t.elapsed().as_secs_f64()
-        ))
-    });
+    let replay_verify = (cfg.verify_replay && matches!(cfg.scenario, Scenario::Ai { .. }))
+        .then(|| verify_recording(&session, &map.map_id, catalog.clone(), &map));
     let in_match: Vec<FrameSample> = frames.iter().filter(|f| f.wall_s >= cfg.warmup_s).cloned().collect();
     let by_tag = pacing_by_tag(&in_match);
     drop(in_match);
@@ -1537,7 +1527,7 @@ impl RunReport {
             };
             println!("  frame parts (ms):");
             println!("    cpu work      {}", p(&wk));
-            println!("    sim (stepped) {}", p(&sim));
+            println!("    sim on frame  {}", p(&sim));
             println!("    prep/upload   {}", p(&prep));
             println!("    gpu wait      {}", p(&wait));
             println!("    encode+submit {}", p(&sub));
@@ -1846,9 +1836,10 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
         telem_col.set_adapter(&gpu.adapter_info(), cfg.size.0, cfg.size.1);
         for f in &report.frames {
             telem_col.record_frame(f.interval_ms);
-            if f.steps > 0 {
-                telem_col.record_sim_tick(f.sim_ms / f64::from(f.steps));
-            }
+        }
+        // Per-tick sim time (on the worker or inline); `FrameSample::sim_ms` is frame-thread time.
+        for ms in &report.step_ms {
+            telem_col.record_sim_tick(*ms);
         }
         if gpu.error_count() > 0 {
             telem_col.record_crash(crate::telemetry::format_crash_signature(
@@ -1871,6 +1862,7 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
             println!("  written: {}", dir.display());
         }
     }
+    let verify_failed = replay_verify_failure(&report.replay_verify);
     if check {
         // `--check-uncontended` judges only the frames that did not wait for a core (a shared
         // machine); the default judges every frame outside loading.
@@ -1896,6 +1888,7 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
         if let Some(w) = report.window.iter().find(|w| !w.ok) {
             fails.push(format!("window check failed: {}", w.name));
         }
+        fails.extend(verify_failed.clone());
         if fails.is_empty() {
             println!(
                 "check: PASS ({what}: max frame {:.1} ms <= {max_frame:.0} ms over {} frames, 0 GPU errors)",
@@ -1905,7 +1898,37 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
             return Err(format!("check FAILED: {}", fails.join("; ")));
         }
     }
-    Ok(())
+    // A requested replay verification that failed fails the run (the report is written).
+    match verify_failed {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// `--verify-replay`: re-simulates the session's recording headless; `Err` on a checkpoint or
+/// final-state mismatch with the windowed world, or without a recording.
+fn verify_recording(session: &PlaySession, map_id: &str, catalog: Catalog, map: &MapContext) -> Result<String, String> {
+    let rec = session.recorder.as_ref().ok_or_else(|| "no recorder".to_string())?;
+    let rep = rec.to_replay(map_id, &session.world);
+    let pool = Arc::new(jobs::WorkerPool::new(jobs::default_thread_count()));
+    let t = Instant::now();
+    let (_, r) = rep.resimulate(catalog, map, Some(pool), &mut |_| {})?;
+    Ok(format!(
+        "{} ticks, {} commands, {} checkpoints, final hash {:016x} = windowed world ({:.0} s)",
+        r.ticks,
+        r.commands,
+        r.checkpoints_verified,
+        r.final_hash,
+        t.elapsed().as_secs_f64()
+    ))
+}
+
+/// `--verify-replay` failed (a checkpoint or final-state mismatch, or no recording).
+fn replay_verify_failure(v: &Option<Result<String, String>>) -> Option<String> {
+    match v {
+        Some(Err(e)) => Some(format!("replay verify FAILED: {e}")),
+        _ => None,
+    }
 }
 
 /// Leak verdict of a soak: after-load memory of the first vs the last match on each map.
@@ -2106,6 +2129,52 @@ pub fn cmd_play_soak(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--verify-replay` passes on an honest recording and fails the run (non-zero exit) on
+    /// a tampered checkpoint, a tampered final state or a missing recording.
+    #[test]
+    fn replay_verification_failures_fail_the_run() {
+        use crate::skirmish::{ArmySetup, Command};
+        let (map, catalog) = crate::sim_profile::synthetic_map_and_catalog();
+        let setups = vec![
+            ArmySetup { name: "A".into(), faction: 0, start: map.starts[0].1, team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: map.starts[1].1, team: 1 },
+        ];
+        let mut w =
+            Skirmish::new(catalog.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, 5).unwrap();
+        w.attach_map(&map);
+        let mut s = PlaySession::new(w, 0, false, 1);
+        s.muted = true;
+        let acu = s.world.commander_of(0).map(|u| u.id).unwrap();
+        for t in 0..700u64 {
+            if t % 50 == 7 {
+                s.issue_local(Command::Move { units: vec![acu], x: map.size.0 / 2, y: map.size.1 / 2, queue: false });
+            }
+            s.step_sim();
+        }
+        let id = crate::sim_profile::SYNTH_MAP_ID;
+        let ok = verify_recording(&s, id, catalog.clone(), &map);
+        assert!(ok.is_ok(), "{ok:?}");
+        assert_eq!(replay_verify_failure(&Some(ok)), None);
+        assert_eq!(replay_verify_failure(&None), None);
+
+        let mut bad = s.clone();
+        let rec = bad.recorder.as_mut().unwrap();
+        assert!(!rec.checkpoints.is_empty());
+        rec.checkpoints[0].1 ^= 1;
+        let r = verify_recording(&bad, id, catalog.clone(), &map);
+        assert!(r.is_err(), "tampered checkpoint must fail: {r:?}");
+        assert!(replay_verify_failure(&Some(r)).is_some_and(|e| e.contains("FAILED")));
+
+        let mut bad = s.clone();
+        bad.recorder.as_mut().unwrap().commands.retain(|c| c.0 > 300);
+        let r = verify_recording(&bad, id, catalog.clone(), &map);
+        assert!(r.is_err(), "dropped commands must fail: {r:?}");
+
+        let mut bad = s.clone();
+        bad.recorder = None;
+        assert!(replay_verify_failure(&Some(verify_recording(&bad, id, catalog, &map))).is_some());
+    }
 
     #[test]
     fn low_fps_averages_the_slowest_fraction() {

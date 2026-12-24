@@ -1341,9 +1341,10 @@ pub fn cmd_telemetry(args: &[String]) -> Result<(), String> {
             let report = real_play::run_match(&cfg, &gpu)?;
             for f in &report.frames {
                 col.record_frame(f.interval_ms);
-                if f.steps > 0 {
-                    col.record_sim_tick(f.sim_ms / f64::from(f.steps));
-                }
+            }
+            // Per-tick sim time (on the sim worker or inline), not the frame-thread share.
+            for ms in &report.step_ms {
+                col.record_sim_tick(*ms);
             }
             if !s.telemetry {
                 let p = col.build_payload(&s, Vec::new(), None);

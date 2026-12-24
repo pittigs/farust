@@ -29,6 +29,11 @@
 //!   trail, packets) in `step_session_finish`. A lockstep job never crosses a turn end, so
 //!   packets are built only where the world on screen is the turn's end state; it runs one
 //!   tick while the F1 assist AI decides for the local army (every tick, on the frame thread).
+//! * The AI roster works the same way: the worker's AIs are authoritative and
+//!   `PlaySession::ais` is a copy the worker makes after each job, so saves, the Nemesis
+//!   handoff and the HUD read the roster of the tick on screen while the next job runs.
+//!   `set_ais` and `F1` wait for the job, change the frame copy and drop the worker's
+//!   (`SimAsync::invalidate_ais`); the next job starts from the frame copy.
 //! * Commands issued while a job is in flight stay in `R.pending`, are carried over to the
 //!   new render copy and enter the next job: the tick they apply on is the one they would
 //!   have applied on before (the old loop could not even read input during a tick).
@@ -95,6 +100,9 @@ struct TickDone {
     /// Copy of `S` for the frame thread (`R`).
     render: Box<Skirmish>,
     ais: Vec<ScriptedAi>,
+    /// Copy of `ais` for the frame thread (saves, the Nemesis handoff, the adaptive-AI
+    /// overlay read the roster while the next job runs).
+    ais_copy: Vec<ScriptedAi>,
     stats: Option<ScoreSampler>,
     achievements: Option<Tracker>,
     /// The lockstep step and the tick it started from (multiplayer jobs).
@@ -282,6 +290,7 @@ fn run_job(mut job: TickJob) -> TickDone {
         let _p = crate::profiler::scope("sim.render_copy");
         Box::new((*world).clone())
     };
+    let ais_copy = job.ais.clone();
     // The copy carries this job's events; `S` starts the next job with empty queues, as the
     // render-side drains left them before.
     let _ = world.drain_events();
@@ -291,6 +300,7 @@ fn run_job(mut job: TickJob) -> TickDone {
         world,
         render,
         ais: job.ais,
+        ais_copy,
         stats: job.stats,
         achievements: job.achievements,
         net,
@@ -327,6 +337,10 @@ pub struct SimAsync {
     worker_failed: bool,
     /// `S` between jobs, `None` while a job runs or after an invalidation.
     shadow: Option<Box<Skirmish>>,
+    /// The authoritative AI roster between jobs (`PlaySession::ais` holds a copy of it, so
+    /// frame-side readers always see the roster of the tick on screen); `None` after an
+    /// invalidation (the next job takes a copy of `PlaySession::ais`).
+    shadow_ais: Option<Vec<ScriptedAi>>,
     inflight: Option<InFlight>,
     scratch: Option<RenderInterp>,
     /// The render copy replaced by the last install, freed on the worker after the next
@@ -350,6 +364,7 @@ impl Default for SimAsync {
             worker: None,
             worker_failed: false,
             shadow: None,
+            shadow_ais: None,
             inflight: None,
             scratch: None,
             discard: None,
@@ -387,6 +402,13 @@ impl SimAsync {
     /// The world was changed outside a job: the next job starts from a fresh copy.
     pub fn invalidate(&mut self) {
         self.shadow = None;
+        self.shadow_ais = None;
+    }
+
+    /// `PlaySession::ais` was changed outside a job (`set_ais`, `F1`): the next job takes a
+    /// copy of it.
+    pub fn invalidate_ais(&mut self) {
+        self.shadow_ais = None;
     }
 }
 
@@ -489,6 +511,7 @@ impl PlaySession {
                     // what `advance` does when `step_sim` returns without a step. A rejoin
                     // catch-up stepped the world inline: a discontinuity.
                     let adv = clock.finish_steps(due, 0, t0, self.world.tick());
+                    out.steps += adv.steps;
                     out.discontinuity |= adv.discontinuity;
                 }
             }
@@ -613,7 +636,17 @@ impl PlaySession {
         };
         // Lockstep: the AI slots live in the core (shared) or think on the frame thread (F1
         // assist, which keeps jobs at one tick).
-        let ais = if mode == Mode::Net { Vec::new() } else { std::mem::take(&mut self.ais) };
+        let ais = if mode == Mode::Net {
+            Vec::new()
+        } else {
+            match self.sim_async.shadow_ais.take() {
+                Some(a) => {
+                    debug_assert!(a == self.ais, "AI roster changed on the frame thread without invalidate_ais");
+                    a
+                }
+                None => self.ais.clone(),
+            }
+        };
         let (stats, achievements) = (Some(self.stats.clone()), self.achievements.clone());
         let job = TickJob { world, kind, first, ais, stats, achievements, steps, capture };
         let w = self.sim_async.worker.as_ref().expect("worker spawned above");
@@ -646,7 +679,8 @@ impl PlaySession {
         self.sim_async.discard = Some(Box::new(old));
         self.sim_async.shadow = Some(done.world);
         if inf.mode != Mode::Net {
-            self.ais = done.ais;
+            self.ais = done.ais_copy;
+            self.sim_async.shadow_ais = Some(done.ais);
         }
         if let Some(st) = done.stats {
             self.stats = st;
@@ -698,7 +732,7 @@ mod tests {
 
     const SEED: u64 = 7;
 
-    fn session() -> (PlaySession, MapContext, Catalog) {
+    fn origin() -> (Skirmish, MapContext, Catalog) {
         let (map, catalog) = crate::sim_profile::synthetic_map_and_catalog();
         let setups = vec![
             ArmySetup { name: "Player".into(), faction: 0, start: map.starts[0].1, team: 0 },
@@ -707,6 +741,11 @@ mod tests {
         let mut w =
             Skirmish::new(catalog.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, SEED).unwrap();
         w.attach_map(&map);
+        (w, map, catalog)
+    }
+
+    fn session() -> (PlaySession, MapContext, Catalog) {
+        let (w, map, catalog) = origin();
         let mut s = PlaySession::new(w, 0, false, 1);
         s.muted = true;
         s.auto_record = false;
@@ -840,7 +879,8 @@ mod tests {
         assert!(s.paused);
     }
 
-    /// `F1` mid-job waits for the job (the AI roster is on the worker) and keeps the roster.
+    /// `F1` mid-job waits for the job (the authoritative roster is on the worker) and keeps
+    /// the roster.
     #[test]
     fn toggle_spectate_waits_for_a_running_job() {
         let (mut s, _, _) = session();
@@ -855,7 +895,7 @@ mod tests {
             }
         }
         assert!(started);
-        assert!(s.ais.is_empty(), "the roster is on the worker while the job runs");
+        assert_eq!(s.ais.len(), 1, "the frame thread keeps a copy of the roster while the job runs");
         s.toggle_spectate();
         assert!(!s.sim_async.in_flight());
         assert_eq!(s.ais.len(), 2, "enemy AI back, plus the assisting AI of army 0");
@@ -863,6 +903,41 @@ mod tests {
         let before = s.world.tick();
         s.drive_sim(&mut clock, 0.0, true, |_| {});
         assert!(s.world.tick() >= before);
+    }
+
+    /// A save taken while a job runs (quicksave, or the Nemesis handoff on leaving) sees the
+    /// AI roster of the tick on screen: the AIs and their difficulty come back on load, in
+    /// exactly the state they had at the saved tick.
+    #[test]
+    fn save_during_a_running_job_keeps_the_ai_roster() {
+        use crate::skirmish_ai::Difficulty;
+        let (mut s, _, _) = session();
+        s.set_ais(vec![ScriptedAi::with_difficulty(1, Difficulty::Hard)]);
+        s.speed = 8;
+        s.sim_async.enabled = true;
+        s.sim_async.wait_for_jobs = true;
+        let mut clock = SimClock::new();
+        let mut saved = None;
+        for _ in 0..20_000 {
+            // Up to tick 400 every frame waits for its job; then the next frame leaves one running.
+            s.sim_async.wait_for_jobs = s.world.tick() <= 400;
+            let d = s.drive_sim(&mut clock, 1.0 / 60.0, true, |_| {});
+            if d.in_flight && s.world.tick() > 400 {
+                let save = s.build_save(crate::sim_profile::SYNTH_MAP_ID, "Synthetic").unwrap();
+                saved = Some((save, s.ais.clone(), s.world.state_hash()));
+                break;
+            }
+        }
+        let (save, ais, hash) = saved.expect("a running job after tick 400");
+        assert!(s.sim_async.in_flight(), "saved while the job ran");
+        s.finish_sim_job();
+        assert_eq!(save.ai_profiles, crate::savegame::ai_profiles(&ais));
+        assert!(save.ai_profiles.iter().any(|p| p.0 == 1 && p.1 == Difficulty::Hard), "{:?}", save.ai_profiles);
+        let decoded = crate::savegame::SaveGame::from_bytes(&save.to_bytes()).unwrap();
+        let mut loaded = decoded.into_session(origin().0).unwrap();
+        assert!(loaded.finish_load_blocking().unwrap().verified());
+        assert_eq!(loaded.world.state_hash(), hash);
+        assert_eq!(loaded.ais, ais, "the AI resumes in its state at the saved tick");
     }
 
     #[test]

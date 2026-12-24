@@ -42,6 +42,10 @@ tick computes.
   deltas, checkpoint hashes, score samples, achievements) runs per tick on the worker. The
   UI reactions (alerts, notifications, selection pruning, order markers) run once on the
   frame thread when a job is installed. The old render copy is freed on the worker.
+* **AI roster.** The worker's AIs are authoritative; `PlaySession::ais` is a copy the
+  worker makes after each job (with the render copy), so a save, the Nemesis handoff and
+  the HUD read the roster of the tick on screen while the next job runs. `set_ais` and
+  `F1` wait for the job, change the frame copy and drop the worker's.
 * **Lockstep.** `LockstepCore::tick` is split into `tick_begin` (turn start: bundle
   controls, bundle commands into `pending`), `NetStep::run` (shared AI slots, record,
   step, hash) and `tick_finish` (hash trail, checkpoints, turn end, packets). The frame
@@ -109,6 +113,12 @@ Head, worker side: step p50 1.94 / p99 12.90 / max 25.68 ms (speed 4) and 1.95 /
 at both speeds (8400 ticks, 28 checkpoints, final hash = windowed world). Memory: one more
 world copy, about +80 MiB (+2.3 %) peak RSS.
 
+`play-perf` fields: `sim_ms` (per frame, CSV / JSON, the "sim on frame" line) is the
+frame-thread time of the sim, which on the worker path is the job hand-over (install, UI
+reactions, next dispatch), not the tick. The tick's own time is `step_ms` ("sim (worker)"
+line, `step_p50_ms` / `step_p99_ms` / `step_max_ms`), wherever it ran; the telemetry
+`sim_tick_ms` samples come from `step_ms`.
+
 CI perf gates, base vs head on this machine (`CARGO_BUILD_JOBS=8`):
 
 * `scripts/perf-gate.sh` (headless `sim-profile`, one thread): base 1146.7 → head 1114.2
@@ -138,3 +148,15 @@ of this issue (a 27 ms frame at 60 Hz is two refreshes late but was not counted)
 
 These are listed, not fixed: none is caused by the sim tick, and none had a cheap fix
 that could be proven inside this change.
+
+## Review fixes (PR #48)
+
+* A save during a running job wrote no AI profiles (the roster was on the worker): the
+  frame thread now keeps a copy (above). `sim_async::tests::save_during_a_running_job_keeps_the_ai_roster`
+  saves mid-job, loads and checks the AIs (difficulty and state) come back.
+* `--verify-replay` failures now fail `play-perf` (non-zero exit, and `--check` reports
+  them); `real_play::tests::replay_verification_failures_fail_the_run`.
+* A rejoin catch-up burst reports its jump as a step (as on the old path), so the window
+  loop's per-step work (end of game, title) runs on that frame;
+  `net::rejoin::tests::interactive_rejoin_on_the_sim_worker_ends_on_the_host_hash`.
+* Telemetry's per-tick sim time comes from the worker's step times, not `sim_ms`.

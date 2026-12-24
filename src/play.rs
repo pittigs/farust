@@ -1064,6 +1064,7 @@ impl PlaySession {
     /// AIs from this tick (saves rebuild exactly these, with their difficulty / personality).
     pub fn set_ais(&mut self, ais: Vec<ScriptedAi>) {
         self.finish_sim_job();
+        self.sim_async.invalidate_ais();
         let tick = self.world.tick();
         if let Some(rec) = self.recorder.as_mut() {
             rec.ai_events.retain(|e| e.0 != tick);
@@ -1078,8 +1079,9 @@ impl PlaySession {
         if self.replay.is_some() {
             return;
         }
-        // Issue #39: the AI roster is on the sim worker while a tick runs.
+        // Issue #39: the authoritative AI roster is on the sim worker while a tick runs.
         self.finish_sim_job();
+        self.sim_async.invalidate_ais();
         self.spectate = !self.spectate;
         let tick = self.world.tick();
         if self.spectate {
