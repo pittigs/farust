@@ -108,7 +108,7 @@ cargo build --release --locked
 ```
 
 `cargo run --release --locked -- <command>` works the same as `./target/release/farust <command>`.
-Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) (development happens on the `roadmap-28-57` branch).
+Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) (pull requests target `main`).
 Packaged builds (archives and the AppImage) come from `packaging/package.sh` and the release
 workflow; the Flatpak manifest is in `packaging/flatpak/`. See [docs/RELEASE.md](docs/RELEASE.md).
 

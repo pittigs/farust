@@ -2134,7 +2134,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let alive: Vec<&crate::skirmish::Unit> = world.units().collect();
     {
         let _p = crate::profiler::scope("render.interp_sync");
-        session.interp.borrow_mut().sync_world_with_alive(world, &alive);
+        session.interp.borrow_mut().sync_world_with_alive_pooled(world, &alive, Some(meshes.living.render_pool()));
     }
     let interp = session.interp.borrow();
     {
@@ -3115,8 +3115,9 @@ pub(crate) fn append_build_grid_for_session(
         let anchor = (hover[0].round() + phase.0, hover[2].round() + phase.1);
         append_build_grid(verts, indices, scmap, world, session.human_army, anchor, zoom_boost);
     }
-    let sites = session.world.structure_site_boxes(session.human_army);
-    append_site_grids(verts, indices, scmap, &sites, placing, zoom_boost);
+    let mut cache = session.hud_cache.borrow_mut();
+    let sites = cache.site_boxes(&session.world, session.human_army);
+    append_site_grids(verts, indices, scmap, sites, placing, zoom_boost);
 }
 
 /// Sites that keep their grid at once; beyond this the nearest-to-first rule would cost more
@@ -3589,14 +3590,20 @@ pub(crate) fn upload_frame_resources(
         let _p = crate::profiler::scope("render.decals");
         let mut t = session.decals.borrow_mut();
         t.pads.set_rules(meshes.living.tarmac_rules());
-        t.observe(&session.world);
-        if t.revision != resources.dyn_decal_rev {
-            for k in 0..crate::decals::KINDS {
+        {
+            let _o = crate::profiler::scope("render.decals.observe");
+            t.observe(&session.world);
+        }
+        // Only the kinds that changed since their last upload are rebuilt.
+        let _g = crate::profiler::scope("render.decals.geometry");
+        for k in 0..crate::decals::KINDS {
+            if resources.dyn_decal_rev[k] != t.kind_rev[k] {
                 let (v, i) = t.geometry(k, &map.scmap);
                 resources.set_dynamic_decals(device, k, &v, &i);
+                resources.dyn_decal_rev[k] = t.kind_rev[k];
             }
-            resources.dyn_decal_rev = t.revision;
         }
+        drop(_g);
         let _q = crate::profiler::scope("render.tarmacs");
         sync_tarmacs(device, resources, &mut t.pads, &session.world, &map.scmap, camera.eye_position());
     }

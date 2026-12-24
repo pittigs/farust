@@ -1113,9 +1113,23 @@ fn vs_main(in: VsIn) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let tex = textureSample(t_albedo, s_albedo, in.uv);
+    // A map decal carries its FA LOD cutoff (m from the eye) as a negative alpha; it fades out
+    // over the cutoff's +-10 % band (the props' hide band, `gpu_cull::LOD_BAND`). Its mips are
+    // sampled one level sharper, so sparse decals (flowers, pebbles) keep their near look while
+    // the far view no longer shimmers. Dynamic decals and tarmacs keep their 0..1 alpha.
+    let map_decal = in.color.a < 0.0;
+    let tex = textureSampleBias(t_albedo, s_albedo, in.uv, select(0.0, -1.0, map_decal));
     if (tex.a < 0.04) {
         discard;
+    }
+    let dist = length(u.eye_pos.xyz - in.world_pos);
+    var opacity = in.color.a;
+    if (map_decal) {
+        let cutoff = -opacity;
+        opacity = 1.0 - smoothstep(cutoff * 0.9, cutoff * 1.1, dist);
+        if (opacity <= 0.0) {
+            discard;
+        }
     }
     let n = normalize(in.normal);
     let l = normalize(u.sun_dir.xyz);
@@ -1128,12 +1142,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let base_g = pow(max(tex.rgb * in.color.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     var lit = pow(base_g * max(light, vec3<f32>(0.0)), vec3<f32>(2.2));
 
-    let dist = length(u.eye_pos.xyz - in.world_pos);
     let fog_start = max(u.fog_params.x, max(u.eye_pos.y, 40.0) * 1.35 + 280.0);
     let fog_end = max(u.fog_params.y + 800.0, fog_start + 1800.0);
     let fog_t = clamp((dist - fog_start) / (fog_end - fog_start), 0.0, 0.35);
     lit = mix(lit, u.fog_color.rgb, fog_t);
-    return vec4<f32>(lit, tex.a * 0.90 * in.color.a);
+    return vec4<f32>(lit, tex.a * 0.90 * opacity);
 }
 "#;
 
@@ -2136,7 +2149,8 @@ pub(crate) struct GpuSceneResources {
     /// tracker revision the geometry was built from.
     dyn_decal_bgs: Vec<Option<wgpu::BindGroup>>,
     dyn_decal_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
-    pub dyn_decal_rev: u64,
+    /// Per decal kind: the tracker's `kind_rev` last uploaded.
+    pub dyn_decal_rev: [u64; crate::decals::KINDS],
     /// Phase 219: FA's tarmac pads — texture paths, their bind groups (`None`: not in the
     /// install), the geometry per texture, and the (pad revision, camera fade) last uploaded.
     tarmac_textures: Vec<String>,
@@ -2533,6 +2547,16 @@ impl MippedRgba {
         let mips = rgba_mip_chain(&base.pixels, w, h, mip_level_count(w, h));
         Self { base, mips }
     }
+
+    /// [`Self::new`] for blended decals: each level's colour is the alpha-weighted mean of the
+    /// four texels above, so the (arbitrary) colour of transparent texels does not bleed into
+    /// the visible ones (a plain box filter greyed sparse decals such as flowers and pebbles).
+    pub(crate) fn new_decal(img: &RgbaImage) -> Self {
+        let base = capped_rgba(img).into_owned();
+        let (w, h) = (base.width.max(1), base.height.max(1));
+        let mips = rgba_mip_chain_weighted(&base.pixels, w, h, mip_level_count(w, h));
+        Self { base, mips }
+    }
 }
 
 /// Phase 219: a 2D texture with its mip chain (tarmac pads are 1024² and seen from up to
@@ -2672,9 +2696,61 @@ fn rgba_mip_chain(pixels: &[u8], w: u32, h: u32, levels: u32) -> Vec<(Vec<u8>, u
     out
 }
 
+/// [`rgba_mip_chain`] with alpha-weighted colour (alpha itself is the plain mean): see
+/// [`MippedRgba::new_decal`].
+fn rgba_mip_chain_weighted(pixels: &[u8], w: u32, h: u32, levels: u32) -> Vec<(Vec<u8>, u32, u32)> {
+    let mut out: Vec<(Vec<u8>, u32, u32)> = Vec::with_capacity(levels.saturating_sub(1) as usize);
+    if pixels.len() < (w as usize) * (h as usize) * 4 {
+        return out;
+    }
+    for _ in 1..levels {
+        let (src, sw, sh) = match out.last() {
+            Some((p, lw, lh)) => (p.as_slice(), *lw, *lh),
+            None => (pixels, w, h),
+        };
+        let (nw, nh) = ((sw / 2).max(1), (sh / 2).max(1));
+        let mut dst = vec![0u8; nw as usize * nh as usize * 4];
+        let row = sw as usize * 4;
+        for y in 0..nh as usize {
+            let y0 = (2 * y).min(sh as usize - 1) * row;
+            let y1 = (2 * y + 1).min(sh as usize - 1) * row;
+            for x in 0..nw as usize {
+                let x0 = (2 * x).min(sw as usize - 1) * 4;
+                let x1 = (2 * x + 1).min(sw as usize - 1) * 4;
+                let d = (y * nw as usize + x) * 4;
+                let quad = [y0 + x0, y0 + x1, y1 + x0, y1 + x1];
+                let a_sum: u32 = quad.iter().map(|&o| u32::from(src[o + 3])).sum();
+                for c in 0..3 {
+                    let weighted: u32 = quad.iter().map(|&o| u32::from(src[o + c]) * u32::from(src[o + 3])).sum();
+                    dst[d + c] = match (weighted + a_sum / 2).checked_div(a_sum) {
+                        Some(v) => v as u8,
+                        None => ((quad.iter().map(|&o| u32::from(src[o + c])).sum::<u32>() + 2) / 4) as u8,
+                    };
+                }
+                dst[d + 3] = ((a_sum + 2) / 4) as u8;
+            }
+        }
+        out.push((dst, nw, nh));
+    }
+    out
+}
+
 #[cfg(test)]
 mod mip_tests {
-    use super::{mip_level_count, rgba_mip_chain};
+    use super::{mip_level_count, rgba_mip_chain, rgba_mip_chain_weighted};
+
+    #[test]
+    fn decal_mips_keep_the_colour_of_the_visible_texels() {
+        // 2x2: one opaque white texel, three transparent black ones.
+        let px = [255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let m = rgba_mip_chain_weighted(&px, 2, 2, 2);
+        assert_eq!(m[0].0, vec![255, 255, 255, 64]);
+        // The plain box filter greys it.
+        assert_eq!(rgba_mip_chain(&px, 2, 2, 2)[0].0, vec![64, 64, 64, 64]);
+        // Fully transparent: the plain mean.
+        let clear = [10, 20, 30, 0, 30, 40, 50, 0, 10, 20, 30, 0, 30, 40, 50, 0];
+        assert_eq!(rgba_mip_chain_weighted(&clear, 2, 2, 2)[0].0, vec![20, 30, 40, 0]);
+    }
 
     #[test]
     fn mip_chain_sizes_and_box_filter() {
@@ -2777,6 +2853,28 @@ fn create_rgba_bind_group(
     label: &str,
 ) -> wgpu::BindGroup {
     let view = upload_texture_2d(device, queue, img, wgpu::TextureFormat::Rgba8UnormSrgb, label);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+/// [`create_rgba_bind_group`] with the image's full mip chain.
+fn create_rgba_bind_group_mipped(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    uniform_buf: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+    img: &MippedRgba,
+    label: &str,
+) -> wgpu::BindGroup {
+    let view = upload_texture_2d_mipped(device, queue, img, wgpu::TextureFormat::Rgba8UnormSrgb, label);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout,
@@ -5427,13 +5525,15 @@ impl GpuSceneResources {
                 contents: bytemuck::cast_slice(&db.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            let bg = create_rgba_bind_group(
+            // Mipped: from afar a decal covers a few pixels, and its single full-size level
+            // shimmered and speckled.
+            let bg = create_rgba_bind_group_mipped(
                 device,
                 queue,
                 &bind_group_layout,
                 &uniform_buf,
                 &sampler_clamp,
-                &capped_rgba(img),
+                &MippedRgba::new_decal(img),
                 &db.label,
             );
             decal_batches.push((vb, ib, db.indices.len() as u32, bg));
@@ -5583,7 +5683,7 @@ impl GpuSceneResources {
             tarmac_geo: Vec::new(),
             tarmac_key: (u64::MAX, 0),
             tarmac_preloaded: false,
-            dyn_decal_rev: u64::MAX,
+            dyn_decal_rev: [u64::MAX; crate::decals::KINDS],
             trees_rev: u64::MAX,
             static_overlay,
             props,
@@ -6378,20 +6478,21 @@ impl GpuSceneResources {
             .enumerate()
             .map(|(k, img)| {
                 img.as_ref().map(|img| {
-                    create_rgba_bind_group(
+                    // Mipped like the map decals (far marks shimmered on one level).
+                    create_rgba_bind_group_mipped(
                         device,
                         queue,
                         &self.bind_group_layout,
                         &self.uniform_buf,
                         &self.sampler_clamp,
-                        img,
+                        &MippedRgba::new_decal(img),
                         &format!("dyn_decal_{k}"),
                     )
                 })
             })
             .collect();
         self.dyn_decal_geo = (0..images.len()).map(|_| None).collect();
-        self.dyn_decal_rev = u64::MAX;
+        self.dyn_decal_rev = [u64::MAX; crate::decals::KINDS];
     }
 
     /// Phase 219: the tarmac texture paths uploaded so far (in bind-group order).

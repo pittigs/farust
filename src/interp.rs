@@ -608,6 +608,18 @@ impl RenderInterp {
 
     /// Same as [`Self::sync_world`], reusing an already-collected `alive = world.units().collect()`.
     pub fn sync_world_with_alive(&mut self, world: &Skirmish, alive: &[&Unit]) {
+        self.sync_world_with_alive_pooled(world, alive, None);
+    }
+
+    /// [`Self::sync_world_with_alive`]; with `pool`, the per-unit pass of a consecutive tick
+    /// runs in parallel chunks (same result: each unit's snapshot depends only on itself and
+    /// its previous snapshot).
+    pub fn sync_world_with_alive_pooled(
+        &mut self,
+        world: &Skirmish,
+        alive: &[&Unit],
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
         let tick = world.tick();
         if self.curr_tick == Some(tick)
             && self.unit_ids.len() == alive.len()
@@ -620,7 +632,7 @@ impl RenderInterp {
         if let Some(prev_tick) = self.curr_tick
             && tick == prev_tick.saturating_add(1)
         {
-            self.sync_consecutive(world, alive, tick);
+            self.sync_consecutive(world, alive, tick, pool);
         } else {
             self.sync_fresh(world, alive, tick);
         }
@@ -669,7 +681,13 @@ impl RenderInterp {
         self.post_sim_secs = 0.0;
     }
 
-    fn sync_consecutive(&mut self, world: &Skirmish, alive: &[&Unit], tick: u64) {
+    fn sync_consecutive(
+        &mut self,
+        world: &Skirmish,
+        alive: &[&Unit],
+        tick: u64,
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
         std::mem::swap(&mut self.prev_units, &mut self.curr_units);
         self.curr_units.clear();
         self.unit_ids.clear();
@@ -678,19 +696,55 @@ impl RenderInterp {
         self.unit_ids.reserve(alive.len());
         self.unit_motions.reserve(alive.len());
 
-        let mut pi = 0usize;
-        let prev_len = self.prev_units.len();
-        for &u in alive {
-            while pi < prev_len && self.prev_units[pi].id < u.id {
-                pi += 1;
+        // One unit: its snapshot and motion from its previous snapshot (`prev` ascends by id;
+        // `pi` is the merge cursor).
+        let step = |u: &Unit, prev_units: &[UnitSnap], pi: &mut usize| -> (UnitSnap, UnitMotion) {
+            while *pi < prev_units.len() && prev_units[*pi].id < u.id {
+                *pi += 1;
             }
-            let prev = (pi < prev_len && self.prev_units[pi].id == u.id).then(|| &self.prev_units[pi]);
+            let prev = prev_units.get(*pi).filter(|p| p.id == u.id);
             let mut cur = snapshot_unit(u, prev);
             apply_work_facing(&mut cur, prev, u, world);
             let motion = build_unit_motion(prev, &cur, u);
-            self.unit_ids.push(u.id);
-            self.unit_motions.push(motion);
-            self.curr_units.push(cur);
+            (cur, motion)
+        };
+        const PAR_MIN: usize = 512;
+        match pool.filter(|p| p.threads() > 1 && alive.len() >= 2 * PAR_MIN) {
+            Some(pool) => {
+                // Placeholder fill, overwritten chunk by chunk below.
+                let n = alive.len();
+                self.unit_ids.extend(alive.iter().map(|u| u.id));
+                let blank = snapshot_unit(alive[0], None);
+                self.curr_units.resize(n, blank);
+                self.unit_motions.resize(n, UnitMotion::snapped_from(&blank, [0.0, 0.0]));
+                let chunk = (n / (pool.threads() * 2)).max(PAR_MIN);
+                type Slot<'a> = std::sync::Mutex<(usize, &'a mut [UnitSnap], &'a mut [UnitMotion])>;
+                let work: Vec<Slot<'_>> = self
+                    .curr_units
+                    .chunks_mut(chunk)
+                    .zip(self.unit_motions.chunks_mut(chunk))
+                    .enumerate()
+                    .map(|(ci, (c, m))| std::sync::Mutex::new((ci * chunk, c, m)))
+                    .collect();
+                let prev_units = &self.prev_units[..];
+                pool.scoped_for_each(work.len(), &|ci| {
+                    let mut g = work[ci].lock().unwrap_or_else(|e| e.into_inner());
+                    let (start, ref mut cs, ref mut ms) = *g;
+                    let mut pi = prev_units.partition_point(|p| p.id < alive[start].id);
+                    for (k, (c, m)) in cs.iter_mut().zip(ms.iter_mut()).enumerate() {
+                        (*c, *m) = step(alive[start + k], prev_units, &mut pi);
+                    }
+                });
+            }
+            None => {
+                let mut pi = 0usize;
+                for &u in alive {
+                    let (cur, motion) = step(u, &self.prev_units, &mut pi);
+                    self.unit_ids.push(u.id);
+                    self.unit_motions.push(motion);
+                    self.curr_units.push(cur);
+                }
+            }
         }
 
         std::mem::swap(&mut self.prev_projs, &mut self.curr_projs);
@@ -920,6 +974,31 @@ mod tests {
 
     /// SEB-135: a stationary builder is drawn facing its build site, without the sim heading
     /// (and so the state hash) changing for it.
+    #[test]
+    fn pooled_sync_matches_the_serial_pass() {
+        let mut w = mini_world(3);
+        let mut ids = Vec::new();
+        for i in 0..1_200i64 {
+            let pos = ((20 + i % 40 * 5) * SCALE, (20 + i / 40 * 5) * SCALE);
+            if let Some(id) = w.spawn_unit((i % 2) as ArmyId, "RA", pos) {
+                ids.push(id);
+            }
+        }
+        assert!(ids.len() > 1_024, "enough units for the parallel path");
+        w.issue(0, crate::skirmish::Command::Move { units: ids.clone(), x: 128 * SCALE, y: 128 * SCALE, queue: false });
+        let pool = crate::jobs::WorkerPool::new(4);
+        let (mut serial, mut pooled) = (RenderInterp::default(), RenderInterp::default());
+        for _ in 0..4 {
+            w.step();
+            let alive: Vec<&Unit> = w.units().collect();
+            serial.sync_world_with_alive(&w, &alive);
+            pooled.sync_world_with_alive_pooled(&w, &alive, Some(&pool));
+            assert_eq!(serial.unit_ids, pooled.unit_ids);
+            assert_eq!(format!("{:?}", serial.curr_units), format!("{:?}", pooled.curr_units));
+            assert_eq!(format!("{:?}", serial.unit_motions), format!("{:?}", pooled.unit_motions));
+        }
+    }
+
     #[test]
     fn builder_is_drawn_facing_its_work_and_eases_back() {
         let mut w = mini_world(1);

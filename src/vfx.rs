@@ -680,8 +680,12 @@ impl VfxSystem {
     /// allocation of the same slot are dropped; a trailing step with `dt = 0` emits spawns
     /// made after the last step).
     pub fn take_gpu_frame(&mut self) -> GpuParticleFrame {
-        let p = std::mem::take(&mut self.pending);
-        let mut steps = p.steps;
+        let mut p = std::mem::take(&mut self.pending);
+        // The records leave with the frame; the next frame's list starts at this frame's size
+        // instead of regrowing from empty particle by particle.
+        let cap = p.records.len();
+        let records = std::mem::replace(&mut p.records, Vec::with_capacity(cap));
+        let mut steps = std::mem::take(&mut p.steps);
         if steps.last().map_or(0, |s| s.0) < p.entries.len() as u32 {
             steps.push((p.entries.len() as u32, 0.0));
         }
@@ -698,7 +702,13 @@ impl VfxSystem {
             }
             out_steps.push((entries.len() as u32, dt));
         }
-        GpuParticleFrame { epoch: self.epoch, records: p.records, entries, steps: out_steps }
+        // The scratch lists come back empty with their capacity for the next frame.
+        p.entries.clear();
+        p.entry_gens.clear();
+        steps.clear();
+        p.steps = steps;
+        self.pending = p;
+        GpuParticleFrame { epoch: self.epoch, records, entries, steps: out_steps }
     }
 
     /// Evaluates one FA `CompiledEmitter`'s curves and pushes its burst of textured particles

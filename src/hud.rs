@@ -6592,6 +6592,9 @@ pub struct HudCache {
     dots: Vec<DotLayer>,
     /// Unclaimed mass pad overlay of the 3D frame: `(stamp, zoom boost bits, map)` key.
     mass_pads: Option<(MassPadKey, MassPads)>,
+    /// The footprint boxes of the sites the army's builders are laying (the build grid around
+    /// a site), per world stamp: the scan over every unit ran in every frame.
+    site_boxes: Option<(WorldStamp, crate::skirmish::ArmyId, Vec<crate::skirmish::RectBox>)>,
 }
 
 /// Key of [`HudCache::mass_pads`]: world stamp, zoom boost (`f32` bits), map address.
@@ -6695,6 +6698,19 @@ impl HudCache {
     }
 
     /// Phase 74: the mass pad overlay for `key`, rebuilt by `build` when the key changed.
+    /// [`crate::skirmish::Skirmish::structure_site_boxes`] of `army`, cached per world stamp.
+    pub(crate) fn site_boxes(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> &[crate::skirmish::RectBox] {
+        let stamp = WorldStamp::of(world);
+        if self.site_boxes.as_ref().is_none_or(|(s, a, _)| *s != stamp || *a != army) {
+            self.site_boxes = Some((stamp, army, world.structure_site_boxes(army)));
+        }
+        self.site_boxes.as_ref().map_or(&[], |(_, _, b)| b)
+    }
+
     pub(crate) fn mass_pads(&mut self, key: MassPadKey, build: impl FnOnce() -> MassPads) -> &MassPads {
         if self.mass_pads.as_ref().is_some_and(|(k, _)| *k != key) {
             self.mass_pads = None;
