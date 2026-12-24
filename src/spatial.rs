@@ -44,6 +44,11 @@ impl SpatialGrid {
         }
     }
 
+    /// Cell edge length (milli-units).
+    pub fn cell_size(&self) -> i64 {
+        self.cell_size
+    }
+
     #[inline]
     fn cell_coords(&self, x: i64, y: i64) -> (usize, usize) {
         let gx = (x.div_euclid(self.cell_size)).clamp(0, self.width as i64 - 1) as usize;

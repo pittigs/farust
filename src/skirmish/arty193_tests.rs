@@ -83,6 +83,8 @@ fn arty_world(seed: u64, spec: Option<ArtySpec>, edit: impl Fn(&mut WeaponType))
     w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
     w.remove_initial_commander(0);
     w.remove_initial_commander(1);
+    // Rules 54: these tests measure the shells, not scouting.
+    w.grant_full_intel_for_harness();
     w
 }
 

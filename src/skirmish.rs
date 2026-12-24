@@ -59,6 +59,9 @@ mod enhancement_audit_tests;
 #[cfg(test)]
 mod field_tests;
 pub mod fields;
+mod intel_gate;
+#[cfg(test)]
+mod intel_gate_tests;
 #[cfg(test)]
 mod layer_tests;
 pub mod layers;
@@ -5109,6 +5112,12 @@ struct UnitSpatialSnap {
     /// Phase 18: cloaked, and the armies whose omni reveals it.
     cloaked: bool,
     omni_mask: u16,
+    /// Rules 54 (SEB-139): radar-stealthed (no radar / sonar blip).
+    radar_stealth: bool,
+    /// Rules 54 (SEB-139): armies (bit = army id) that see this unit or hold it as a radar /
+    /// sonar blip right now, allies' intel shared ([`Skirmish::intel_visibility`] != Hidden).
+    /// Automatic target acquisition needs the firer's bit.
+    intel: u16,
     /// Phase 98: moved last tick, and that tick's displacement (crowd yielding / sidestep).
     moving: bool,
     vel: (i64, i64),
@@ -5122,7 +5131,9 @@ struct UnitSpatialSnap {
 impl UnitSpatialSnap {
     /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it.
     fn hidden_from(&self, army: ArmyId) -> bool {
-        self.untargetable || (self.cloaked && (self.omni_mask >> (army & 15)) & 1 == 0)
+        self.untargetable
+            || (self.cloaked && (self.omni_mask >> (army & 15)) & 1 == 0)
+            || (self.intel >> (army & 15)) & 1 == 0
     }
 }
 
@@ -5785,6 +5796,10 @@ pub struct Skirmish {
     layers: Option<Box<LayerState>>,
     /// Phase 125: salvage / deploy / hardpoint pass active (false for FA & Bloom games).
     salvage_active: bool,
+    /// Rules 54 (SEB-139): armies (bit = army id) with intel on every unit, for measuring
+    /// harnesses only (weapon parity duels measure weapons, not scouting). No game, replay,
+    /// save or command sets it; hashed only when set.
+    full_intel: u16,
 }
 
 /// Phase 38: rolling window of the observer APM readout (one minute).
@@ -5978,6 +5993,7 @@ impl Skirmish {
             script_unit_deaths: Vec::new(),
             layers: None,
             salvage_active: false,
+            full_intel: 0,
             playable: None,
             scripting: false,
             mission_eco: Vec::new(),
@@ -9572,6 +9588,12 @@ impl Skirmish {
     }
 
     pub fn rebuild_spatial(&mut self) {
+        self.rebuild_spatial_with(true);
+    }
+
+    /// Rules 54: `intel` = also fill each entry's intel mask (needed by the acquisition passes;
+    /// the end-of-tick rebuild skips it, the next tick rebuilds before anything reads it).
+    fn rebuild_spatial_with(&mut self, intel: bool) {
         let mut snaps = Vec::with_capacity(self.units.len());
         for u in self.units.values().filter(|u| u.alive && u.carried_by.is_none()) {
             let team = self.armies.get(u.army as usize).map(|a| a.team).unwrap_or(u.army);
@@ -9600,6 +9622,8 @@ impl Skirmish {
                 min_range: u.weapons.iter().map(|w| w.fire.min_range).min().unwrap_or(0),
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
+                radar_stealth: u.radar_stealth,
+                intel: 0,
                 moving: u.moving,
                 vel: u.vel,
                 type_idx: ct.map(|t| t.type_idx).unwrap_or(u32::MAX),
@@ -9608,6 +9632,13 @@ impl Skirmish {
         }
         let spatial = Arc::make_mut(&mut self.spatial);
         spatial.rebuild_with_teams(snaps.iter().enumerate().map(|(i, s)| (i as u32, s.x, s.y, s.team)));
+        // Rules 54 (SEB-139): who has intel on each entry (automatic acquisition needs it).
+        if intel {
+            let masks = self.intel_masks(&snaps);
+            for (s, m) in snaps.iter_mut().zip(masks) {
+                s.intel = m;
+            }
+        }
         self.spatial_snap = Arc::new(snaps);
     }
 
@@ -9866,7 +9897,7 @@ impl Skirmish {
         }
         {
             let _p = scope("sim.spatial");
-            self.rebuild_spatial();
+            self.rebuild_spatial_with(false);
         }
     }
 
@@ -14376,6 +14407,8 @@ impl Skirmish {
                 FireState::FireAtWill => target_map.get(&id).copied().filter(|t| self.unit(*t).is_some()),
                 FireState::ReturnFire => last_attacker.filter(|t| {
                     self.unit(*t).is_some_and(|e| e.alive && e.targetable_by(army) && !self.are_allies(army, e.army))
+                        // Rules 54 (SEB-139): returning fire needs intel on the attacker too.
+                        && self.army_has_intel_on(army, *t)
                         && self.in_weapon_range(&self.units[&id], *t)
                 }),
                 FireState::HoldFire => None,
@@ -16562,6 +16595,9 @@ impl Skirmish {
         }
         // Phase 195: share settings (only when any is set).
         self.mix_team_shares(&mut h);
+        if self.full_intel != 0 {
+            m(&mut h, &self.full_intel.to_le_bytes());
+        }
         for c in &self.mass_claims {
             m(&mut h, &c.unwrap_or(0).to_le_bytes());
         }

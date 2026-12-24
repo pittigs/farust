@@ -384,6 +384,10 @@ fn army_ids(w: &Skirmish, me: ArmyId) -> Vec<UnitId> {
 /// back (16 m: far enough to get up to speed after the turn about) as soon as one is within 2 m of its own reach; once they are on their way the
 /// Pillars trail them at 0.4 m/s less. A Pillar that has stopped at its post is approached to
 /// the middle of the band.
+///
+/// Rules 54 (SEB-139): a Pillar sees 20 m, so it fires at an Aurora only inside its sight; the
+/// retreat starts 2 m outside the shorter of its reach and its sight, and runs at 45° off the
+/// Pillar's line of advance, so the attack-moving Pillar walks past instead of following.
 #[derive(Default)]
 struct HitAndRun {
     last: BTreeMap<UnitId, (UnitId, u64)>,
@@ -398,11 +402,25 @@ impl Solver for HitAndRun {
             let Some(u) = w.unit(id).filter(|u| u.alive) else { continue };
             let Some(th) = foes.iter().min_by_key(|f| (d2(pos(f), pos(u)), f.id)) else { continue };
             let d = d2(pos(th), pos(u));
-            // The Pillar's reach and two metres.
-            let danger = th.max_range + 2 * U;
+            // Where the Pillar can fire and two metres: its reach, or (rules 54) its sight
+            // when that is shorter (a weapon only acquires what its army sees).
+            let danger = th.max_range.min(th.vision_radius + u.radius) + 2 * U;
             if d <= (danger as i128).pow(2) {
-                // Inside it: straight back along the line from the threat.
-                let (dx, dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
+                // Inside it: back away from the threat and, rules 54, half to the side, off
+                // the Pillar's line of advance (45°): an attack-moving Pillar only turns for
+                // what it sees, so it walks on past instead of following.
+                let (mut dx, mut dz) = (u.pos.x - th.pos.x, u.pos.y - th.pos.y);
+                {
+                    let (vx, vz) = (th.vel.0 as f64, th.vel.1 as f64);
+                    let vl = vx.hypot(vz);
+                    if vl > 0.0 {
+                        let (px, pz) = (-vz / vl, vx / vl);
+                        let sgn = if (dx as f64) * px + (dz as f64) * pz >= 0.0 { 1.0 } else { -1.0 };
+                        let l = (dx as f64).hypot(dz as f64).max(1.0);
+                        dx = ((dx as f64 / l + sgn * px) * 1000.0) as i64;
+                        dz = ((dz as f64 / l + sgn * pz) * 1000.0) as i64;
+                    }
+                }
                 let len = (dx as f64).hypot(dz as f64).max(1.0);
                 let step = 16.0 * U as f64;
                 let (sx, sz) = w.size();
