@@ -675,6 +675,11 @@ impl LoadJob {
 // PlaySession integration
 // ---------------------------------------------------------------------------
 
+/// Player-facing text for an automatic replay that could not be written.
+pub(crate) fn replay_not_saved_text(e: &str) -> String {
+    crate::loc::tr("ui.play.replay_not_saved", "REPLAY NOT SAVED: {e}").replace("{e}", e)
+}
+
 impl PlaySession {
     pub fn loading(&self) -> bool {
         self.load.is_some()
@@ -792,6 +797,21 @@ impl PlaySession {
             rec.written = Some((tick, n));
         }
         Ok(Some(path))
+    }
+
+    /// [`Self::write_auto_replay`] for the callers that cannot do anything about an error but
+    /// tell the player: in the chat line and the banner, or, when the window is `closing`, on
+    /// the console.
+    pub fn keep_auto_replay(&mut self, map_id: &str, closing: bool) {
+        if let Err(e) = self.write_auto_replay(map_id) {
+            let msg = replay_not_saved_text(&e);
+            if closing {
+                eprintln!("{msg}");
+            } else {
+                self.status_banner = msg.clone();
+                self.chat.system(&msg);
+            }
+        }
     }
 
     /// Phase 104: the session kind this match counts as.
@@ -939,6 +959,32 @@ mod tests {
         while s.world.tick() < upto && s.world.result().is_none() {
             s.step_sim();
         }
+    }
+
+    /// Issue #66: an automatic replay that cannot be written is not dropped silently.
+    #[test]
+    fn a_failed_auto_replay_is_shown() {
+        let mut s = PlaySession::new(test_world(4242), 0, true, 1);
+        s.auto_record = true;
+        run(&mut s, 20);
+        let dir = std::env::temp_dir().join(format!("farust-replay-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The parent of the replay's folder is a file, so the write fails on every system.
+        let blocker = dir.join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        s.recorder.as_mut().unwrap().replay_path = Some(blocker.join("sub").join("a.farust-replay"));
+        let lines = s.chat.lines.len();
+        s.keep_auto_replay("TEST", true);
+        assert_eq!(s.chat.lines.len(), lines, "a closing window prints to the console");
+        s.keep_auto_replay("TEST", false);
+        assert_eq!(s.chat.lines.len(), lines + 1);
+        assert!(s.status_banner.contains("REPLAY"), "{}", s.status_banner);
+        // The next attempt works and says nothing.
+        s.recorder.as_mut().unwrap().replay_path = Some(dir.join("a.farust-replay"));
+        s.keep_auto_replay("TEST", false);
+        assert_eq!(s.chat.lines.len(), lines + 1);
+        assert!(dir.join("a.farust-replay").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Save at a mid-game tick, reload by re-simulation, verify the hash, then continue both

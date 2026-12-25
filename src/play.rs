@@ -4823,7 +4823,7 @@ impl PlayApp {
         if self.session.latency_probe.enabled() {
             println!("{}", self.session.latency_probe.format_summary());
         }
-        let _ = self.session.write_auto_replay(&self.map.map_id);
+        self.session.keep_auto_replay(&self.map.map_id, true);
         self.session.finish_achievements(&self.map);
         self.exit = Some(target);
         if !self.embedded || target == PlayExit::Quit {
@@ -5041,7 +5041,11 @@ impl PlayApp {
             hud::MatchMenuAction::OpenAnalysis if !self.embedded => {
                 let saved = match self.session.write_auto_replay(&self.map.map_id) {
                     Ok(Some(p)) => Some(p),
-                    _ => self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()),
+                    Ok(None) => self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()),
+                    Err(e) => {
+                        self.session.status_banner = crate::savegame::replay_not_saved_text(&e);
+                        return;
+                    }
                 };
                 self.session.status_banner = match saved {
                     Some(p) => {
@@ -5790,7 +5794,7 @@ impl ApplicationHandler for PlayApp {
                 if self.session.end_of_game_due() {
                     self.session.end_shown = true;
                     self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
-                    let _ = self.session.write_auto_replay(&self.map.map_id);
+                    self.session.keep_auto_replay(&self.map.map_id, false);
                     self.session.finish_achievements(&self.map);
                 }
                 st.window.set_title(&self.session.window_title(&self.map.map_name));
@@ -5826,7 +5830,7 @@ impl ApplicationHandler for PlayApp {
         // other seats still wait for it); the frozen final world is handed back.
         // Inlined from `leave_match` (`st` still borrows `self.state` here).
         if self.session.exit_at_match_end && self.session.end_of_game_due() {
-            let _ = self.session.write_auto_replay(&self.map.map_id);
+            self.session.keep_auto_replay(&self.map.map_id, true);
             self.session.finish_achievements(&self.map);
             self.handed_world = Some(self.session.world.clone());
             self.exit = Some(PlayExit::Quit);
@@ -5836,7 +5840,7 @@ impl ApplicationHandler for PlayApp {
         if self.session.end_of_game_due() {
             self.session.end_shown = true;
             self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
-            let _ = self.session.write_auto_replay(&self.map.map_id);
+            self.session.keep_auto_replay(&self.map.map_id, false);
             self.session.finish_achievements(&self.map);
             st.dirty_dynamic = true;
             st.window.request_redraw();

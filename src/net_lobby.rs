@@ -1298,6 +1298,8 @@ pub struct NetLobbyHost {
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     registration: Option<crate::rendezvous::HostRegistration>,
+    /// Issue #58: the registration state the last poll saw: online, and how often registered.
+    invite_seen: (bool, u64),
     /// Phase 64: second handle on the lobby listener, handed to the match for rejoins.
     spare: Option<TcpListener>,
     /// SEB-15: the UDP mux of a UDP lobby, handed to the match for rejoins (like `spare`).
@@ -1373,6 +1375,7 @@ impl NetLobbyHost {
             stop,
             accept: Some(accept),
             registration: None,
+            invite_seen: (false, 0),
             spare,
             udp_mux: None,
             route,
@@ -1441,6 +1444,7 @@ impl NetLobbyHost {
             stop,
             accept: Some(accept),
             registration: None,
+            invite_seen: (false, 0),
             spare: None,
             udp_mux: Some(mux),
             route,
@@ -1476,9 +1480,30 @@ impl NetLobbyHost {
         )?;
         let code = reg.code.clone();
         self.invite_code = Some(code.clone());
+        self.invite_seen = (reg.online(), reg.registrations());
         self.registration = Some(reg);
         push_chat(&mut self.chat, ChatLine { from: String::new(), text: format!("Invite code: {code}") });
         Ok(code)
+    }
+
+    /// Whether the invite code is shown but cannot be used: the connection to the server is
+    /// lost. It is registered again by itself when the server answers.
+    pub fn invite_offline(&self) -> bool {
+        self.registration.is_some() && !self.invite_seen.0
+    }
+
+    /// Notices a lost or recovered invite code. True when it changed.
+    fn poll_invite(&mut self) -> bool {
+        let Some(now) = self.registration.as_ref().map(|r| (r.online(), r.registrations())) else {
+            return false;
+        };
+        let before = std::mem::replace(&mut self.invite_seen, now);
+        if now.1 != before.1 {
+            // A restarted server does not know the listing any more.
+            self.last_listing = None;
+            self.publish_listing();
+        }
+        now != before
     }
 
     #[allow(dead_code)]
@@ -1906,7 +1931,7 @@ impl NetLobbyHost {
         if self.closed {
             return HostPoll::Idle;
         }
-        let mut changed = false;
+        let mut changed = self.starting.is_none() && self.poll_invite();
         while let Ok(ev) = self.rx.try_recv() {
             changed = true;
             match ev {
