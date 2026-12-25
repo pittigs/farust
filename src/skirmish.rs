@@ -1560,7 +1560,14 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      the cells it has seen least lately, and builds amphibious units when only water
 ///      leads to what is left. Changes AI games on FA data; the test-catalog `ai.*` pins
 ///      (no real scouts, assassination) are unchanged.
-pub const RULES_VERSION: u32 = 55;
+/// Rules 56 (issue #47, AI only): the supremacy / annihilation hunt finishes games. A
+///      radar blip inside the army's full sight (a cloaked unit) is a target: a radar steps
+///      to omni when the energy surplus carries it, and an own mobile omni carrier goes to
+///      it; ships hunt too, and units that can reach what land units cannot go there first;
+///      a place a group gets no closer to for a map crossing is left to other domains; the
+///      hunt leaves waiting factories their orders; at the unit cap, when only amphibious
+///      units reach what is left, engineers reclaim the cheapest land units for room.
+pub const RULES_VERSION: u32 = 56;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.

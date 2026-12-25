@@ -8,7 +8,18 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v55 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v56 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **The AI finishes supremacy and annihilation games** (issue #47; AI only, rules bump;
+  replays of rules 55 play in the archived build `9e93ebcf`). A unit it has on radar but
+  cannot see although its own units stand there is cloaked: the AI upgrades a radar to omni
+  when its spare energy carries it and sends a unit with omni along, so the last scouts no
+  longer outrun the game. Ships join the hunt, units that can cross water take the targets
+  land units cannot reach, and at the unit cap engineers reclaim cheap line units to make
+  room for amphibious ones. Hard vs normal on SCMP_009 / SCMP_016, annihilation seeds 1-6:
+  0 draws in 12 games (was 7). Numbers in `docs/PLAN.md`.
+
+### rules v55 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **The AI scouts on purpose** (SEB-143; AI only, rules bump; replays of rules 54 play in the
   archived build `fd49d1d9`). A push whose units shoot farther than they see (artillery)

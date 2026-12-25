@@ -719,7 +719,12 @@ impl Smart {
             }
             let Some(next) = upgrade_target(v.w, u) else { continue };
             let Some(nt) = cat.get(&next) else { continue };
-            let need = if u.role == Role::Radar {
+            // Issue #47: cloaked enemies stand where the army's eyes are (radar blips nobody
+            // sees): only omni reveals them, so the radar steps toward omni whatever the income.
+            let cloak = u.role == Role::Radar && self.cloak_known(v);
+            let need = if cloak {
+                0
+            } else if u.role == Role::Radar {
                 radar_step_income(lvl, u.tier)
             } else {
                 shield_step_income(lvl, nt.cost_mass)
@@ -729,8 +734,15 @@ impl Smart {
             }
             // The upgraded structure's upkeep must stay a small part of the energy income (a
             // fifth; a third for the Fortress).
+            // For cloaked enemies the energy left over (with the old structure's upkeep freed)
+            // must carry the new upkeep.
             let upkeep = nt.ext.maint_energy_per_tick + nt.shield_energy_upkeep;
-            if upkeep * if lvl >= 3 { 3 } else { 5 } > v.inc_e {
+            if cloak {
+                let freed = cat.get(&u.type_id).map_or(0, |t| t.ext.maint_energy_per_tick);
+                if upkeep > v.inc_e - v.dem_e + freed {
+                    continue;
+                }
+            } else if upkeep * if lvl >= 3 { 3 } else { 5 } > v.inc_e {
                 continue;
             }
             let key = (u.tier, u.id);
