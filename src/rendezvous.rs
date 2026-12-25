@@ -1788,7 +1788,10 @@ fn close_after_final_reply(stream: TcpStream) {
         if now >= deadline || left == 0 {
             break;
         }
-        let _ = stream.set_read_timeout(Some((deadline - now).min(Duration::from_millis(200))));
+        // Without the timeout the read could outlast the deadline.
+        if stream.set_read_timeout(Some((deadline - now).min(Duration::from_millis(200)))).is_err() {
+            break;
+        }
         match s.read(&mut buf[..left.min(4096)]) {
             Ok(0) => break,
             Ok(n) => left -= n,
