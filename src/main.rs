@@ -198,6 +198,7 @@ mod shield_fx_bench;
 mod shore_waves;
 mod signoff;
 mod sim;
+mod sim_async;
 mod sim_data;
 mod sim_profile;
 mod skirmish;
@@ -330,7 +331,7 @@ pub const USAGE: &[&str] = &[
     "  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]",
     "  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]",
     "  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--release-target] [--json]",
-    "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]",
+    "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--stutter-ms MS (20)] [--sim-inline] [--verify-replay] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]",
     "  farust play-soak [MAP] [--hours H|--minutes M] [--maps M1,M2] [--match-minutes M] [--scenario battle|ai] [--units N] [--out DIR] [--max-drift PCT] [--check]",
     "  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]",
     "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]",

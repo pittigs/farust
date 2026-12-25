@@ -59,6 +59,9 @@ pub struct ClockAdvance {
 pub struct SimClock {
     tick_frac: f64,
     max_steps_per_frame: u32,
+    /// Issue #39: a batch started by [`Self::begin_steps`] has not landed yet; the world on
+    /// screen is still the tick before it, so `alpha` holds at `1.0`.
+    held: bool,
 }
 
 impl Default for SimClock {
@@ -69,18 +72,22 @@ impl Default for SimClock {
 
 impl SimClock {
     pub fn new() -> Self {
-        Self { tick_frac: 0.0, max_steps_per_frame: 8 }
+        Self { tick_frac: 0.0, max_steps_per_frame: 8, held: false }
     }
 
     /// Current sub-tick blend factor in `0.0..=1.0`.
     #[inline]
     pub fn alpha(&self) -> f32 {
+        if self.held {
+            return 1.0;
+        }
         self.tick_frac.clamp(0.0, 1.0) as f32
     }
 
     /// Clears accumulated fractional progress (used on replay seek, save load, rejoin catch-up).
     pub fn reset(&mut self) {
         self.tick_frac = 0.0;
+        self.held = false;
     }
 
     /// Advances the clock by `dt_secs` at `speed`x game speed.
@@ -135,6 +142,61 @@ impl SimClock {
             self.tick_frac = 1.0;
         }
         ClockAdvance { steps, discontinuity }
+    }
+
+    // ----- Issue #39: steps that run on a worker thread (`crate::sim_async`) -----
+    //
+    // [`Self::advance`] runs the due steps inline. The window loop instead adds frame time
+    // with [`Self::accrue`], takes the batch [`Self::begin_steps`] counts to the sim worker
+    // and settles with [`Self::finish_steps`] once the worker is done; frames in between keep
+    // drawing with `alpha` held at `1.0` (the last completed tick), as during a lockstep
+    // stall. `begin_steps` does `advance`'s arithmetic in `advance`'s order (one `- 1.0` per
+    // step, same per-frame cap, same debt rule), so when every batch lands on the next frame
+    // the steps fall on exactly the frames and ticks `advance` would give them.
+
+    /// Adds `dt_secs` of frame time at `speed`x (frozen while `active` is false).
+    pub fn accrue(&mut self, dt_secs: f64, speed: u32, active: bool) {
+        if !active {
+            return;
+        }
+        let dt = if dt_secs.is_finite() { dt_secs.clamp(0.0, 0.25) } else { 0.0 };
+        self.tick_frac += dt * (TICK_HZ as f64) * speed.max(1) as f64;
+    }
+
+    /// Takes the whole steps due now (at most `max` and `max_steps_per_frame`; 0 = none) for one batch
+    /// and holds `alpha` at `1.0` until [`Self::finish_steps`]. A full batch never leaves more
+    /// than one tick of debt, so a machine that cannot keep up slows the game down instead of
+    /// queueing ticks.
+    pub fn begin_steps(&mut self, max: u32) -> u32 {
+        let cap = self.max_steps_per_frame.min(max.max(1));
+        let mut k = 0u32;
+        while self.tick_frac >= 1.0 && k < cap {
+            self.tick_frac -= 1.0;
+            k += 1;
+        }
+        if k >= self.max_steps_per_frame && self.tick_frac > 1.0 {
+            self.tick_frac = 1.0;
+        } else if self.tick_frac > f64::from(self.max_steps_per_frame) {
+            // Smaller batches (lockstep: one tick each) keep at most a full batch of debt.
+            self.tick_frac = f64::from(self.max_steps_per_frame);
+        }
+        self.held = k > 0;
+        k
+    }
+
+    /// Settles a batch of `requested` steps of which `done` moved the world from `before` to
+    /// `after`, with [`Self::advance`]'s stall and jump rules.
+    pub fn finish_steps(&mut self, requested: u32, done: u32, before: u64, after: u64) -> ClockAdvance {
+        self.held = false;
+        if after != before.saturating_add(u64::from(done)) {
+            self.tick_frac = 0.0;
+            return ClockAdvance { steps: done.max(1), discontinuity: true };
+        }
+        if done < requested {
+            // Stopped early (the match ended): hold cleanly at `curr`.
+            self.tick_frac = 1.0;
+        }
+        ClockAdvance { steps: done, discontinuity: false }
     }
 }
 

@@ -1590,6 +1590,9 @@ impl PlaySession {
         let Some((_, fin)) = self.replay_progress() else {
             return;
         };
+        // Issue #39: a running tick finishes first; the seek then replaces the world.
+        self.finish_sim_job();
+        self.sim_async.invalidate();
         let target = tick.min(fin);
         let cur = self.world.tick();
         let plan = seek_plan(cur, target);
@@ -1639,6 +1642,8 @@ impl PlaySession {
         let Some(target) = self.ui.replay.as_ref().and_then(|r| r.seek_target) else {
             return false;
         };
+        self.finish_sim_job();
+        self.sim_async.invalidate();
         let t0 = Instant::now();
         let mut n = 0u32;
         while self.world.tick() < target {
