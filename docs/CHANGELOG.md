@@ -19,6 +19,11 @@ of every phase are in `docs/PLAN.md`.
   room for amphibious ones. Hard vs normal on SCMP_009 / SCMP_016, annihilation seeds 1-6:
   0 draws in 12 games (was 7). Numbers in `docs/PLAN.md`.
 
+- **Direct joins and rejoins keep working after a network hiccup** (#59). One aborted connection
+  used to stop the host from accepting players over direct TCP for the rest of the session.
+- **A refused sign-in always says why** (#51). On Windows the reason could get lost and only
+  "connection closed" was shown.
+
 ### rules v55 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **The AI scouts on purpose** (SEB-143; AI only, rules bump; replays of rules 54 play in the

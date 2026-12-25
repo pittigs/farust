@@ -877,6 +877,50 @@ fn accept_unless_closed(
     result
 }
 
+/// Hands every connection of a non-blocking `listener` to `on_conn` (as a blocking socket) until
+/// `stop` is set or `on_conn` returns `false`. An accept error (an aborted connection, a short
+/// lack of file descriptors) is logged and accepting goes on: it must not end joins and rejoins
+/// for the rest of the session.
+pub(crate) fn accept_until_stopped(
+    listener: &TcpListener,
+    stop: &std::sync::atomic::AtomicBool,
+    who: &str,
+    on_conn: impl FnMut(TcpStream, SocketAddr) -> bool,
+) {
+    accept_loop(|| listener.accept(), stop, who, on_conn);
+}
+
+/// [`accept_until_stopped`] over any source of connections, so a test can inject errors.
+fn accept_loop(
+    mut accept: impl FnMut() -> std::io::Result<(TcpStream, SocketAddr)>,
+    stop: &std::sync::atomic::AtomicBool,
+    who: &str,
+    mut on_conn: impl FnMut(TcpStream, SocketAddr) -> bool,
+) {
+    // A lasting error is reported once, not ten times a second.
+    let mut last_error = None;
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        match accept() {
+            Ok((s, addr)) => {
+                last_error = None;
+                let _ = s.set_nonblocking(false);
+                if !on_conn(s, addr) {
+                    return;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                let text = e.to_string();
+                if last_error.as_ref() != Some(&text) {
+                    eprintln!("{who}: accepting a connection failed, still listening: {text}");
+                    last_error = Some(text);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
 /// Phase 157: [`host_send_handshake_and_sync`] that turns a refusing peer away: `Ok(false)`
 /// after logging the peer's reason and closing its connection, so the host keeps the slot
 /// open for the next player instead of aborting the match.
@@ -1885,20 +1929,9 @@ impl LockstepHost {
 
         let (atx, astop) = (tx.clone(), stop.clone());
         let tcp_thread = std::thread::spawn(move || {
-            while !astop.load(std::sync::atomic::Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((s, p)) => {
-                        let _ = s.set_nonblocking(false);
-                        if atx.send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Direct(p))).is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => return,
-                }
-            }
+            accept_until_stopped(&listener, &astop, "host", |s, p| {
+                atx.send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Direct(p))).is_ok()
+            });
         });
 
         let (utx, ustop, umux) = (tx.clone(), stop.clone(), udp_mux.clone());
@@ -2051,20 +2084,7 @@ impl LockstepHost {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (atx, astop) = (tx.clone(), stop.clone());
         let accept_thread = std::thread::spawn(move || {
-            while !astop.load(std::sync::atomic::Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((s, p)) => {
-                        let _ = s.set_nonblocking(false);
-                        if atx.send((s, p, false)).is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => return,
-                }
-            }
+            accept_until_stopped(&listener, &astop, "host", |s, p| atx.send((s, p, false)).is_ok());
         });
 
         let rtx = tx.clone();
@@ -4869,6 +4889,28 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Issue #59: a failed accept must not end the loop; the next connection still arrives.
+    #[test]
+    fn accepting_continues_after_an_error() {
+        use std::io::{Error, ErrorKind};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).unwrap();
+        let mut errors = vec![ErrorKind::ConnectionAborted, ErrorKind::WouldBlock, ErrorKind::Other];
+        let mut got = 0;
+        accept_loop(
+            || errors.pop().map_or_else(|| listener.accept(), |k| Err(Error::from(k))),
+            &std::sync::atomic::AtomicBool::new(false),
+            "test",
+            |_, _| {
+                got += 1;
+                false
+            },
+        );
+        assert_eq!(got, 1);
+        assert!(errors.is_empty());
+    }
 
     /// SEB-67: the post-game drain answers usage errors synchronously and leaves
     /// ordinary chat queued for the pump.
