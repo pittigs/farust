@@ -127,19 +127,11 @@ impl RejoinAcceptor {
             listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
             let (tx, stop) = (tx.clone(), stop.clone());
             threads.push(std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((s, _)) => {
-                            let _ = s.set_nonblocking(false);
-                            let _ = s.set_nodelay(true);
-                            offer(&tx, PeerStream::Tcp(s));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
-                        Err(_) => return,
-                    }
-                }
+                accept_until_stopped(&listener, &stop, "rejoin", |s, _| {
+                    let _ = s.set_nodelay(true);
+                    offer(&tx, PeerStream::Tcp(s));
+                    true
+                });
             }));
         }
         if let Some(mux) = &src.udp {

@@ -1112,6 +1112,61 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A refusal that leaves the peer's next message unread must still end cleanly: the reply
+    /// is delivered and the connection ends with a normal close (EOF), never a reset. The
+    /// reset is what made the reply vanish on Windows; on Linux it shows as an error on the
+    /// read after the reply.
+    #[test]
+    fn a_refusal_with_unread_peer_data_ends_with_eof_not_reset() {
+        let dir = tmp("refusal-eof");
+        let srv = server_at(&dir, AuthMode::Both);
+        let rv = srv.local_addr().to_string();
+        let key = fresh_install_key(&dir.join("keys"));
+        set_profile(&rv, "Ann", key, ProfileChoice::OptIn).unwrap();
+        for _ in 0..20 {
+            let mut s = connect_plain(&rv);
+            send_msg(&mut s, &RvMsg::Auth(AuMsg::Hello { name: "Ann".into(), wire: 2 })).unwrap();
+            let _ = recv_msg(&mut s).unwrap();
+            // Refused at the first message; the second is still unread on the server.
+            send_msg(&mut s, &profile_set("Bob")).unwrap();
+            send_msg(&mut s, &RvMsg::Auth(AuMsg::Response { mac: [0; 32] })).unwrap();
+            // Let the server refuse and close before this side reads anything.
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(recv_msg(&mut s).unwrap(), RvMsg::Error(AUTH_FAILED.into()));
+            let mut rest = [0u8; 8];
+            assert_eq!(std::io::Read::read(&mut s, &mut rest).expect("clean end, not a reset"), 0);
+        }
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The drain is bounded: a peer that keeps sending cannot hold a closing connection longer
+    /// than the deadline, nor make the server read more than the byte cap.
+    #[test]
+    fn closing_drain_is_bounded_in_time_and_bytes() {
+        use std::io::Write as _;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut c = TcpStream::connect(addr).unwrap();
+            let chunk = [0u8; 4096];
+            let mut sent = 0usize;
+            while c.write_all(&chunk).is_ok() {
+                sent += chunk.len();
+                if sent > 64 * 1024 * 1024 {
+                    break;
+                }
+            }
+            sent
+        });
+        let (server, _) = l.accept().unwrap();
+        let t = Instant::now();
+        super::super::close_after_final_reply(server);
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        let sent = writer.join().unwrap();
+        assert!(sent < 64 * 1024 * 1024, "the peer was never cut off");
+    }
+
     /// `Rekey` replaces the binding atomically; a refused one leaves the old binding.
     #[test]
     fn rekey_replaces_the_binding_and_a_refused_one_changes_nothing() {
