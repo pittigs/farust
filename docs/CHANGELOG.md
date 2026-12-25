@@ -10,6 +10,9 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v56 — current (protocol v37, replay header v12, save v3, settings schema 21)
 
+- **Sound comes back after an output failure** (#60). When the audio device fails during a match
+  (a device change, a wake from sleep), the game tries again every 3 seconds instead of staying
+  silent until sound is switched off and on.
 - **The AI finishes supremacy and annihilation games** (issue #47; AI only, rules bump;
   replays of rules 55 play in the archived build `9e93ebcf`). A unit it has on radar but
   cannot see although its own units stand there is cloaked: the AI upgrades a radar to omni
