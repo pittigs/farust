@@ -1024,12 +1024,7 @@ impl Replay {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-        }
-        fs::write(path, self.to_bytes()).map_err(|e| format!("failed to write {}: {e}", path.display()))
+        crate::safe_file::write(path, &self.to_bytes())
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {

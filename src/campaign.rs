@@ -346,19 +346,21 @@ impl Progress {
         s
     }
 
-    /// Missing or unreadable file = empty progress.
+    /// For display: missing or unreadable file = empty progress.
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::parse(&crate::safe_file::read_text(path))
+    }
+
+    /// For code that saves the result again: fails instead of returning an empty progress when
+    /// the file exists but cannot be read (#57).
+    pub fn load_for_update(path: &Path) -> Result<Self, String> {
+        crate::safe_file::read_text_for_update(path).map(|t| Self::parse(&t))
     }
 
     /// Writes atomically (temp file + rename), creating the directory.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        let tmp = path.with_extension("ini.tmp");
-        std::fs::write(&tmp, self.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+        crate::safe_file::write(path, self.to_text().as_bytes())
     }
 
     pub fn op(&self, id: &str) -> OpProgress {
@@ -709,20 +711,32 @@ pub struct CampaignFlow {
     pub progress: Progress,
     /// `None` = keep progress in memory only.
     pub path: Option<PathBuf>,
+    /// Why the progress file could not be read. While set, [`Self::save`] refuses, so the file
+    /// is not replaced by the empty progress this session started with (#57).
+    unreadable: Option<String>,
     pub debrief: Option<Debrief>,
+}
+
+/// The progress in `path`, or empty progress and the reason it could not be read.
+fn load_progress(path: Option<&Path>) -> (Progress, Option<String>) {
+    match path.map(Progress::load_for_update) {
+        Some(Ok(p)) => (p, None),
+        Some(Err(e)) => (Progress::default(), Some(e)),
+        None => (Progress::default(), None),
+    }
 }
 
 impl CampaignFlow {
     pub fn new(ops: Vec<Operation>, path: Option<PathBuf>) -> Self {
-        let progress = path.as_deref().map(Progress::load).unwrap_or_default();
-        let mut f = Self { ops, selected: 0, stage: Stage::Select, progress, path, debrief: None };
+        let (progress, unreadable) = load_progress(path.as_deref());
+        let mut f = Self { ops, selected: 0, stage: Stage::Select, progress, path, unreadable, debrief: None };
         f.selected = f.first_open();
         f
     }
 
     /// Re-targets the progress file (and reloads it).
     pub fn set_path(&mut self, path: Option<PathBuf>) {
-        self.progress = path.as_deref().map(Progress::load).unwrap_or_default();
+        (self.progress, self.unreadable) = load_progress(path.as_deref());
         self.path = path;
         self.selected = self.first_open();
     }
@@ -786,6 +800,9 @@ impl CampaignFlow {
     }
 
     fn save(&self) -> Result<PathBuf, String> {
+        if let Some(e) = &self.unreadable {
+            return Err(e.clone());
+        }
         match &self.path {
             Some(p) => self.progress.save(p).map(|_| p.clone()),
             None => Err("progress kept in memory only".into()),
@@ -974,6 +991,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("farust-campaign-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("campaign").join("progress.ini")
+    }
+
+    /// #57: progress that cannot be read is neither replaced by an empty file nor reported saved.
+    #[test]
+    fn unreadable_progress_is_not_overwritten() {
+        let path = tmp_file("unreadable");
+        // A folder in the file's place: reading fails, and not with "not found".
+        std::fs::create_dir_all(&path).unwrap();
+        let mut f = CampaignFlow::new(vec![op("OP_A", "Alpha")], Some(path.clone()));
+        let read_error = f.save().unwrap_err();
+        assert!(read_error.contains("cannot read"), "{read_error}");
+        // Damaged bytes: the readable part is used and the original stays as a copy.
+        std::fs::remove_dir(&path).unwrap();
+        let damaged = b"[OP_A]\nattempts = 7\n\xff\n";
+        std::fs::write(&path, damaged).unwrap();
+        f.set_path(Some(path.clone()));
+        assert_eq!(f.progress.op("OP_A").attempts, 7);
+        f.save().unwrap();
+        assert_eq!(std::fs::read(path.with_file_name("progress.ini.bak")).unwrap(), damaged);
+        assert_eq!(Progress::load(&path).op("OP_A").attempts, 7);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
     /// SEB-45: a partner without the host's custom mission adopts the script that

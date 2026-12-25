@@ -439,13 +439,9 @@ impl SaveGame {
         })
     }
 
+    /// Replaces `path` only once the new save is complete on disk (#55).
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-        }
-        std::fs::write(path, self.to_bytes()).map_err(|e| format!("failed to write {}: {e}", path.display()))
+        crate::safe_file::write(path, &self.to_bytes())
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
@@ -868,10 +864,18 @@ impl PlaySession {
             let won = crate::challenge::won(&self.world, self.human_army);
             let score = crate::challenge::score(&self.world, ch.metric(), self.human_army);
             let path = crate::challenge::progress_path(&profile);
-            let mut prog = crate::challenge::Progress::load(&path);
+            // An unreadable file is never replaced by an empty one (#57): the result screen says why.
+            let (mut prog, unreadable) = match crate::challenge::Progress::load_for_update(&path) {
+                Ok(p) => (p, None),
+                Err(e) => (Default::default(), Some(e)),
+            };
             let previous = prog.best(ch.id()).cloned().unwrap_or_default();
-            let improved = prog.record(&ch, won, score);
-            let saved = if cfg!(test) { Ok(()) } else { prog.save(&path) };
+            let improved = prog.record(&ch, won, score) && unreadable.is_none();
+            let saved = match unreadable {
+                Some(e) => Err(e),
+                None if cfg!(test) => Ok(()),
+                None => prog.save(&path),
+            };
             self.challenge_result = Some(crate::challenge::MatchResult {
                 id: ch.id().to_string(),
                 finished: self.world.result().is_some(),
@@ -892,12 +896,21 @@ impl PlaySession {
         };
         let defs = crate::achievements::definitions();
         let path = crate::achievements::ledger_path(&profile);
-        let mut ledger = crate::achievements::Ledger::load(&path);
+        let mut ledger = match crate::achievements::Ledger::load_for_update(&path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("achievements: {e}");
+                self.chat.system(&format!("ACHIEVEMENTS: GAME NOT COUNTED ({e})").to_uppercase());
+                return;
+            }
+        };
         let new = ledger.record(&crate::achievements::replay_digest(&replay), facts, &defs);
         if !cfg!(test)
             && let Err(e) = ledger.save(&path)
         {
             eprintln!("achievements: {e}");
+            self.chat.system(&format!("ACHIEVEMENTS: GAME NOT COUNTED ({e})").to_uppercase());
+            return;
         }
         for id in new {
             if let Some(d) = defs.iter().find(|d| d.id == id) {

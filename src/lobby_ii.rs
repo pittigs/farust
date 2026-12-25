@@ -232,15 +232,6 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("cannot store {}: {e}", path.display()))
-}
-
 fn read_list(path: &Path, magic: &str) -> Result<Vec<String>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -286,13 +277,16 @@ impl BanList {
         Ok(Self { path: Some(path.to_path_buf()), entries })
     }
 
-    /// The default list (`<data>/lobby/bans.txt`); a broken file starts empty (logged).
+    /// The default list (`<data>/lobby/bans.txt`); a broken file is kept as a copy and the list
+    /// starts empty (logged).
     #[cfg_attr(test, allow(dead_code))] // the menu host loads it outside tests
     pub fn load_default() -> Self {
         let path = default_list_dir().join("bans.txt");
         Self::load(&path).unwrap_or_else(|e| {
             eprintln!("lobby bans: {e}");
-            Self { path: Some(path), entries: Vec::new() }
+            // The next change writes the file: keep the old one aside, or stay in memory (#57).
+            let kept = crate::safe_file::keep_copy(&path).map_err(|e| eprintln!("lobby bans: {e}"));
+            Self { path: kept.is_ok().then_some(path), entries: Vec::new() }
         })
     }
 
@@ -307,7 +301,7 @@ impl BanList {
                 None => out.push_str(&format!("ban {:016x} {} {}\n", e.install, e.when, e.name)),
             }
         }
-        write_atomic(path, &out)
+        crate::safe_file::write(path, out.as_bytes())
     }
 
     /// The entry refusing a joiner called `name` with install id `install` (0 = unknown)
@@ -367,7 +361,9 @@ impl MuteList {
         let path = default_list_dir().join("mutes.txt");
         Self::load(&path).unwrap_or_else(|e| {
             eprintln!("lobby mutes: {e}");
-            Self { path: Some(path), names: Vec::new() }
+            // The next change writes the file: keep the old one aside, or stay in memory (#57).
+            let kept = crate::safe_file::keep_copy(&path).map_err(|e| eprintln!("lobby mutes: {e}"));
+            Self { path: kept.is_ok().then_some(path), names: Vec::new() }
         })
     }
 
@@ -398,7 +394,7 @@ impl MuteList {
                 out.push_str(n);
                 out.push('\n');
             }
-            write_atomic(path, &out)?;
+            crate::safe_file::write(path, out.as_bytes())?;
         }
         Ok(muted)
     }
