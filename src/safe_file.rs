@@ -32,35 +32,60 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn replace_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
-    if let Some(dir) = dir {
-        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
-    remove_stale_tmp(dir.unwrap_or(Path::new(".")));
-    // Unique per writer: two running games may save to the same path.
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let tmp = with_suffix(path, &format!(".{}-{n}{TMP_EXT}", std::process::id()));
-    let written = File::create(&tmp).and_then(|mut f| {
-        // The new file takes over who may read the old one.
-        #[cfg(unix)]
-        if let Ok(old) = fs::metadata(path) {
-            f.set_permissions(old.permissions())?;
-        }
-        fill(&mut f)?;
-        f.sync_all()
-    });
-    // The file is closed here (Windows cannot rename an open one).
-    if let Err(e) = written.and_then(|()| fs::rename(&tmp, path)) {
+    let dir = dir_of(path);
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    remove_stale_tmp(dir);
+    let tmp = write_tmp(path, fill).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("cannot write {}: {e}", path.display()));
     }
-    // Best effort: make the rename itself survive a power cut.
+    sync_dir(dir);
+    Ok(())
+}
+
+fn dir_of(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Best effort: makes a new name in `dir` survive a power cut (not every file system can).
+fn sync_dir(dir: &Path) {
     #[cfg(unix)]
-    if let Ok(d) = File::open(dir.unwrap_or(Path::new("."))) {
+    if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
-    Ok(())
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Writes a complete temporary file next to `path` and flushes it to disk. It is closed on
+/// return (Windows cannot rename an open file), and removed if anything fails.
+fn write_tmp(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // `create_new`: never write into a file of another running game, or through a link.
+    let (tmp, mut f) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = with_suffix(path, &format!(".{}-{n}{TMP_EXT}", std::process::id()));
+        match File::options().write(true).create_new(true).open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    };
+    // The new file takes over who may read the old one.
+    #[cfg(unix)]
+    let rights = fs::metadata(path).map_or(Ok(()), |old| f.set_permissions(old.permissions()));
+    #[cfg(not(unix))]
+    let rights = Ok(());
+    let written = rights.and_then(|()| fill(&mut f)).and_then(|()| f.sync_all());
+    drop(f);
+    match written {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// Removes [`write`]'s own temporary files (`<name>.<pid>-<n>.farust-tmp`) that a crash left in `dir`.
@@ -113,18 +138,29 @@ pub fn keep_copy(path: &Path) -> Result<PathBuf, String> {
 
 /// [`keep_copy`] for content already read, so the copy is exactly what the caller saw.
 fn keep_bytes(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let tmp = write_tmp(path, |f| f.write_all(bytes)).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
+    let kept = publish_copy(path, &tmp, bytes);
+    let _ = fs::remove_file(&tmp);
+    sync_dir(dir_of(path));
+    kept
+}
+
+/// Gives the finished copy `tmp` the first free backup name of `path`.
+fn publish_copy(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     for n in 1..100 {
         let bak = with_suffix(path, &if n == 1 { ".bak".into() } else { format!(".bak{n}") });
-        // `create_new` claims the name: a second game cannot pick the same one.
-        match File::options().write(true).create_new(true).open(&bak) {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-                    drop(f);
-                    let _ = fs::remove_file(&bak);
-                    return Err(format!("cannot write {}: {e}", bak.display()));
-                }
-                return Ok(bak);
+        // A hard link never replaces a file, and the name appears with its whole content, so
+        // another game that finds an equal copy can rely on it.
+        let linked = fs::hard_link(tmp, &bak).or_else(|e| {
+            if e.kind() == ErrorKind::AlreadyExists || bak.exists() {
+                return Err(ErrorKind::AlreadyExists.into());
             }
+            // No hard links on this file system (FAT): a rename is as complete, but two games
+            // that back up at the same moment could then pick the same name.
+            fs::rename(tmp, &bak)
+        });
+        match linked {
+            Ok(()) => return Ok(bak),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 if fs::read(&bak).is_ok_and(|old| old == bytes) {
                     return Ok(bak);
@@ -174,6 +210,8 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         write(&path, b"new").unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let bak = keep_copy(&path).unwrap();
+        assert_eq!(fs::metadata(&bak).unwrap().permissions().mode() & 0o777, 0o600, "so does the backup");
         let _ = fs::remove_dir_all(&dir);
     }
 

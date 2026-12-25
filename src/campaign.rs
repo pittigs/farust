@@ -33,7 +33,7 @@
 //! completes the operation for each player at the host's difficulty — so the partner
 //! unlocks the next operation too — and also counts in `coop_victories`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::mission::{Mission, MissionDifficulty, ObjectiveState};
@@ -359,15 +359,15 @@ impl Progress {
     }
 
     /// Adds what `earlier` holds: the best results of both, attempts and victories summed. The
-    /// last result of `self`, the newer play, wins, and so does its difficulty unless it is only
-    /// the default.
-    fn absorb(&mut self, earlier: Progress) {
+    /// last result of `self`, the newer play, wins, and so does the difficulty of the
+    /// operations in `chosen`, where the player picked one.
+    fn absorb(&mut self, earlier: Progress, chosen: &BTreeSet<String>) {
         for (id, old) in earlier.ops {
             let Some(op) = self.ops.get_mut(&id) else {
                 self.ops.insert(id, old);
                 continue;
             };
-            if op.difficulty == MissionDifficulty::default() {
+            if !chosen.contains(&id) {
                 op.difficulty = old.difficulty;
             }
             op.completed = op.completed.max(old.completed);
@@ -738,6 +738,8 @@ pub struct CampaignFlow {
     /// and refuses if that still fails, so the file is not replaced by the empty progress this
     /// session started with (#57).
     unreadable: Option<String>,
+    /// Operations whose difficulty the player set while the file was unreadable.
+    chosen: BTreeSet<String>,
     pub debrief: Option<Debrief>,
 }
 
@@ -753,7 +755,16 @@ fn load_progress(path: Option<&Path>) -> (Progress, Option<String>) {
 impl CampaignFlow {
     pub fn new(ops: Vec<Operation>, path: Option<PathBuf>) -> Self {
         let (progress, unreadable) = load_progress(path.as_deref());
-        let mut f = Self { ops, selected: 0, stage: Stage::Select, progress, path, unreadable, debrief: None };
+        let mut f = Self {
+            ops,
+            selected: 0,
+            stage: Stage::Select,
+            progress,
+            path,
+            unreadable,
+            chosen: BTreeSet::new(),
+            debrief: None,
+        };
         f.selected = f.first_open();
         f
     }
@@ -761,6 +772,7 @@ impl CampaignFlow {
     /// Re-targets the progress file (and reloads it).
     pub fn set_path(&mut self, path: Option<PathBuf>) {
         (self.progress, self.unreadable) = load_progress(path.as_deref());
+        self.chosen.clear();
         self.path = path;
         self.selected = self.first_open();
     }
@@ -830,7 +842,7 @@ impl CampaignFlow {
             if let Some(e) = &self.unreadable {
                 return Err(e.clone());
             }
-            self.progress.absorb(earlier);
+            self.progress.absorb(earlier, &std::mem::take(&mut self.chosen));
         }
         match &self.path {
             Some(p) => self.progress.save(p).map(|_| p.clone()),
@@ -857,6 +869,9 @@ impl CampaignFlow {
         let Some(id) = self.op().map(|o| o.id.clone()) else {
             return;
         };
+        if self.unreadable.is_some() {
+            self.chosen.insert(id.clone());
+        }
         self.progress.ops.entry(id).or_default().difficulty = d;
         let _ = self.save();
     }
@@ -1044,6 +1059,15 @@ mod tests {
             assert_eq!(a.difficulty, MissionDifficulty::Hard, "a default does not replace the stored choice");
             assert_eq!(p.op("OP_B").attempts, 2);
         }
+        // A difficulty picked meanwhile wins over the stored one, even the default.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        f.set_path(Some(path.clone()));
+        f.set_difficulty(MissionDifficulty::Normal);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, text).unwrap();
+        f.save().unwrap();
+        assert_eq!(Progress::load(&path).op("OP_A").difficulty, MissionDifficulty::Normal);
         // Damaged bytes: the readable part is used and the original stays as a copy.
         let damaged = b"[OP_A]\nattempts = 7\n\xff\n";
         std::fs::write(&path, damaged).unwrap();

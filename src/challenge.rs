@@ -729,18 +729,24 @@ pub fn cmd_challenge(args: &[String]) -> Result<(), String> {
             println!("score:     {}", format_score(ch.metric(), r.score));
             println!("medal:     {}", medal_label(r.medal));
             println!("hash:      {:016x}", r.world.state_hash());
-            // First the replay: it must not be lost to a problem with the progress file.
+            // The replay and the progress are saved independently: neither is lost to a problem
+            // with the other.
+            let mut errors = Vec::new();
             if let Some(out) = flag("--record") {
-                r.replay.save(Path::new(&out))?;
-                println!("replay:    {out}");
+                match r.replay.save(Path::new(&out)) {
+                    Ok(()) => println!("replay:    {out}"),
+                    Err(e) => errors.push(e),
+                }
             }
             if sub == "run" {
                 let path = progress_path(&profile);
-                let mut prog = Progress::load_for_update(&path)?;
-                prog.record(&ch, r.won, r.score);
-                prog.save(&path)?;
+                let saved = Progress::load_for_update(&path).and_then(|mut prog| {
+                    prog.record(&ch, r.won, r.score);
+                    prog.save(&path)
+                });
+                errors.extend(saved.err());
             }
-            Ok(())
+            if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
         }
         "suite" => {
             let game_dir = game_dir_arg(args, 3);
