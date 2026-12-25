@@ -33,7 +33,7 @@
 //! completes the operation for each player at the host's difficulty — so the partner
 //! unlocks the next operation too — and also counts in `coop_victories`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::mission::{Mission, MissionDifficulty, ObjectiveState};
@@ -346,19 +346,44 @@ impl Progress {
         s
     }
 
-    /// Missing or unreadable file = empty progress.
+    /// For display: missing or unreadable file = empty progress.
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::parse(&crate::safe_file::read_text(path))
+    }
+
+    /// For code that saves the result again: fails instead of returning an empty progress when
+    /// the file exists but cannot be read (#57).
+    pub fn load_for_update(path: &Path) -> Result<Self, String> {
+        crate::safe_file::read_text_for_update(path).map(|t| Self::parse(&t))
+    }
+
+    /// Adds what `earlier` holds: the best results of both, attempts and victories summed. The
+    /// last result of `self`, the newer play, wins, and so does the difficulty of the
+    /// operations in `chosen`, where the player picked one.
+    fn absorb(&mut self, earlier: Progress, chosen: &BTreeSet<String>) {
+        for (id, old) in earlier.ops {
+            let Some(op) = self.ops.get_mut(&id) else {
+                self.ops.insert(id, old);
+                continue;
+            };
+            if !chosen.contains(&id) {
+                op.difficulty = old.difficulty;
+            }
+            op.completed = op.completed.max(old.completed);
+            op.best_ticks = [op.best_ticks, old.best_ticks].into_iter().flatten().min();
+            op.attempts = op.attempts.saturating_add(old.attempts);
+            op.victories = op.victories.saturating_add(old.victories);
+            op.coop_victories = op.coop_victories.saturating_add(old.coop_victories);
+            op.last_result = op.last_result.or(old.last_result);
+            op.swift |= old.swift;
+            op.thorough |= old.thorough;
+        }
     }
 
     /// Writes atomically (temp file + rename), creating the directory.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        let tmp = path.with_extension("ini.tmp");
-        std::fs::write(&tmp, self.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+        crate::safe_file::write(path, self.to_text().as_bytes())
     }
 
     pub fn op(&self, id: &str) -> OpProgress {
@@ -709,20 +734,45 @@ pub struct CampaignFlow {
     pub progress: Progress,
     /// `None` = keep progress in memory only.
     pub path: Option<PathBuf>,
+    /// Why the progress file could not be read. While set, [`Self::save`] reads it again first
+    /// and refuses if that still fails, so the file is not replaced by the empty progress this
+    /// session started with (#57).
+    unreadable: Option<String>,
+    /// Operations whose difficulty the player set while the file was unreadable.
+    chosen: BTreeSet<String>,
     pub debrief: Option<Debrief>,
+}
+
+/// The progress in `path`, or empty progress and the reason it could not be read.
+fn load_progress(path: Option<&Path>) -> (Progress, Option<String>) {
+    match path.map(Progress::load_for_update) {
+        Some(Ok(p)) => (p, None),
+        Some(Err(e)) => (Progress::default(), Some(e)),
+        None => (Progress::default(), None),
+    }
 }
 
 impl CampaignFlow {
     pub fn new(ops: Vec<Operation>, path: Option<PathBuf>) -> Self {
-        let progress = path.as_deref().map(Progress::load).unwrap_or_default();
-        let mut f = Self { ops, selected: 0, stage: Stage::Select, progress, path, debrief: None };
+        let (progress, unreadable) = load_progress(path.as_deref());
+        let mut f = Self {
+            ops,
+            selected: 0,
+            stage: Stage::Select,
+            progress,
+            path,
+            unreadable,
+            chosen: BTreeSet::new(),
+            debrief: None,
+        };
         f.selected = f.first_open();
         f
     }
 
     /// Re-targets the progress file (and reloads it).
     pub fn set_path(&mut self, path: Option<PathBuf>) {
-        self.progress = path.as_deref().map(Progress::load).unwrap_or_default();
+        (self.progress, self.unreadable) = load_progress(path.as_deref());
+        self.chosen.clear();
         self.path = path;
         self.selected = self.first_open();
     }
@@ -785,7 +835,15 @@ impl CampaignFlow {
         self.op_progress(self.selected).difficulty
     }
 
-    fn save(&self) -> Result<PathBuf, String> {
+    fn save(&mut self) -> Result<PathBuf, String> {
+        if self.unreadable.is_some() {
+            let (earlier, unreadable) = load_progress(self.path.as_deref());
+            self.unreadable = unreadable;
+            if let Some(e) = &self.unreadable {
+                return Err(e.clone());
+            }
+            self.progress.absorb(earlier, &std::mem::take(&mut self.chosen));
+        }
         match &self.path {
             Some(p) => self.progress.save(p).map(|_| p.clone()),
             None => Err("progress kept in memory only".into()),
@@ -811,6 +869,9 @@ impl CampaignFlow {
         let Some(id) = self.op().map(|o| o.id.clone()) else {
             return;
         };
+        if self.unreadable.is_some() {
+            self.chosen.insert(id.clone());
+        }
         self.progress.ops.entry(id).or_default().difficulty = d;
         let _ = self.save();
     }
@@ -974,6 +1035,48 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("farust-campaign-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("campaign").join("progress.ini")
+    }
+
+    /// #57: progress that cannot be read is neither replaced by an empty file nor reported saved.
+    #[test]
+    fn unreadable_progress_is_not_overwritten() {
+        let path = tmp_file("unreadable");
+        // A folder in the file's place: reading fails, and not with "not found".
+        std::fs::create_dir_all(&path).unwrap();
+        let mut f = CampaignFlow::new(vec![op("OP_A", "Alpha")], Some(path.clone()));
+        let read_error = f.save().unwrap_err();
+        assert!(read_error.contains("cannot read"), "{read_error}");
+        // The file is readable again: this session's play is added to it.
+        f.progress.ops.insert("OP_A".into(), OpProgress { attempts: 1, best_ticks: Some(900), ..Default::default() });
+        std::fs::remove_dir(&path).unwrap();
+        let text = "[OP_A]\ndifficulty = hard\nattempts = 4\nbest_time = 500\ncompleted = hard\n[OP_B]\nattempts = 2\n";
+        std::fs::write(&path, text).unwrap();
+        for _ in 0..2 {
+            f.save().unwrap(); // the second save must not add the file again
+            let p = Progress::load(&path);
+            let a = p.op("OP_A");
+            assert_eq!((a.attempts, a.best_ticks, a.completed), (5, Some(500), Some(MissionDifficulty::Hard)));
+            assert_eq!(a.difficulty, MissionDifficulty::Hard, "a default does not replace the stored choice");
+            assert_eq!(p.op("OP_B").attempts, 2);
+        }
+        // A difficulty picked meanwhile wins over the stored one, even the default.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        f.set_path(Some(path.clone()));
+        f.set_difficulty(MissionDifficulty::Normal);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, text).unwrap();
+        f.save().unwrap();
+        assert_eq!(Progress::load(&path).op("OP_A").difficulty, MissionDifficulty::Normal);
+        // Damaged bytes: the readable part is used and the original stays as a copy.
+        let damaged = b"[OP_A]\nattempts = 7\n\xff\n";
+        std::fs::write(&path, damaged).unwrap();
+        f.set_path(Some(path.clone()));
+        assert_eq!(f.progress.op("OP_A").attempts, 7);
+        f.save().unwrap();
+        assert_eq!(std::fs::read(path.with_file_name("progress.ini.bak")).unwrap(), damaged);
+        assert_eq!(Progress::load(&path).op("OP_A").attempts, 7);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
     /// SEB-45: a partner without the host's custom mission adopts the script that

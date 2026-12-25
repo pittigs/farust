@@ -551,11 +551,17 @@ impl Ledger {
     }
 
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::parse(&crate::safe_file::read_text(path))
+    }
+
+    /// For code that saves the result again: fails instead of returning an empty ledger when
+    /// the file exists but cannot be read (#57).
+    pub fn load_for_update(path: &Path) -> Result<Self, String> {
+        crate::safe_file::read_text_for_update(path).map(|t| Self::parse(&t))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        crate::challenge::write_atomic(path, &self.to_text())
+        crate::safe_file::write(path, self.to_text().as_bytes())
     }
 }
 
@@ -688,7 +694,7 @@ pub fn cmd_achievements(args: &[String]) -> Result<(), String> {
             }
             if sub == "record" {
                 let path = ledger_path(&profile);
-                let mut ledger = Ledger::load(&path);
+                let mut ledger = Ledger::load_for_update(&path)?;
                 let mut new = Vec::new();
                 for (d, f) in recomputed.games {
                     new.extend(ledger.record(&d, f, &defs));

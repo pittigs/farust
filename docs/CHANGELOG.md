@@ -29,6 +29,12 @@ of every phase are in `docs/PLAN.md`.
   empty mass points; when only water leads to what is left it builds amphibious units.
   It only uses what its own units see or have on radar. Numbers in `docs/PLAN.md`.
 
+- **Saves and progress survive a crash or a full disk** (#55, #57). Saves, replays, campaign and
+  challenge progress, achievements and the lobby ban / mute lists replace the old file only once
+  the new one is completely written. A progress file that cannot be read is no longer replaced
+  by an empty one; a damaged one is kept as `.bak`.
+- **A crash in a worker thread ends the game with its crash report** instead of freezing it (#56).
+
 ### rules v54 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Weapons need intel to pick a target** (SEB-139, playtest: "artillery fires without

@@ -1586,7 +1586,7 @@ impl NetLobbyHost {
     }
 
     /// Bans a seated peer (name + install id + host-observed IP, persisted) and removes
-    /// it from the lobby.
+    /// it from the lobby. An error after the removal means the ban holds for this session only.
     pub fn ban(&mut self, id: u8) -> Result<(), String> {
         if id == HOST_ID {
             return Err("the host cannot ban itself".into());
@@ -1597,7 +1597,8 @@ impl NetLobbyHost {
         let name = self.state.peer(id).map(|p| p.name.clone()).ok_or_else(|| format!("no peer {id}"))?;
         let install = self.installs.get(&id).copied().unwrap_or(0);
         let ip = self.conns.iter().find(|c| c.id == id).map(|c| c.addr.ip());
-        self.bans.add(&name, install, ip)?;
+        // Not saved (#57) still bans for this session: remove the peer, then report the error.
+        let saved = self.bans.add(&name, install, ip);
         if self.state.remove_peer(id).is_some() {
             self.drop_conn(id, Some("banned by host"));
             self.installs.remove(&id);
@@ -1605,7 +1606,7 @@ impl NetLobbyHost {
             self.broadcast_state();
             self.maybe_auto_balance();
         }
-        Ok(())
+        saved
     }
 
     /// Lifts the ban on `name`.
@@ -3837,6 +3838,24 @@ mod tests {
 
     /// Phase 85: kick vs persistent ban (by name and by install id, across a host restart),
     /// lobby password, host chat moderation (mute + flood guard).
+    /// #57: a ban that cannot be saved still removes the peer, and the host gets the error.
+    #[test]
+    fn unsaved_ban_still_removes_the_peer() {
+        let dir = std::env::temp_dir().join(format!("farust_lobby2_unsaved_ban_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bans = dir.join("bans.txt");
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 1, 4, "Host", 0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
+        std::fs::create_dir_all(&bans).unwrap(); // a folder in the file's place: saving fails
+        let mut g = NetLobbyClient::connect(&host.local_addr.to_string(), "Griefer");
+        pump(&mut host, &mut [&mut g], |h, cs| h.state.peers.len() == 2 && cs[0].peer_id.is_some());
+        assert!(host.ban(g.peer_id.unwrap()).is_err());
+        assert_eq!(host.state.peers.len(), 1);
+        assert!(wait_closed(&mut g).contains("banned"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn bans_persist_passwords_gate_and_host_mutes_chat() {
         let dir = std::env::temp_dir().join(format!("farust_lobby2_bans_{}", std::process::id()));

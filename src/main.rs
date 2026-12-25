@@ -176,6 +176,7 @@ mod render_prep;
 mod rendezvous;
 mod replay;
 mod roster;
+mod safe_file;
 mod savegame;
 mod sca;
 mod scd;
