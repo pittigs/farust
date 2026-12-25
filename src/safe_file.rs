@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+/// Ends every temporary file of [`write`]. Unlike a plain `.tmp` no other program uses it, so
+/// [`remove_stale_tmp`] is safe in any folder the player saves to.
+const TMP_EXT: &str = ".farust-tmp";
+
 /// A temporary file this old was left by a killed game; no write takes that long.
 const STALE_TMP: Duration = Duration::from_secs(24 * 3600);
 
@@ -36,8 +40,13 @@ fn replace_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> 
     // Unique per writer: two running games may save to the same path.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let tmp = with_suffix(path, &format!(".{}-{n}.tmp", std::process::id()));
+    let tmp = with_suffix(path, &format!(".{}-{n}{TMP_EXT}", std::process::id()));
     let written = File::create(&tmp).and_then(|mut f| {
+        // The new file takes over who may read the old one.
+        #[cfg(unix)]
+        if let Ok(old) = fs::metadata(path) {
+            f.set_permissions(old.permissions())?;
+        }
         fill(&mut f)?;
         f.sync_all()
     });
@@ -54,10 +63,10 @@ fn replace_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> 
     Ok(())
 }
 
-/// Removes [`write`]'s own temporary files (`<name>.<pid>-<n>.tmp`) that a crash left in `dir`.
+/// Removes [`write`]'s own temporary files (`<name>.<pid>-<n>.farust-tmp`) that a crash left in `dir`.
 fn remove_stale_tmp(dir: &Path) {
     let ours = |name: &str| {
-        name.strip_suffix(".tmp")
+        name.strip_suffix(TMP_EXT)
             .and_then(|s| s.rsplit_once('.'))
             .and_then(|(_, id)| id.split_once('-'))
             .is_some_and(|(pid, n)| pid.parse::<u32>().is_ok() && n.parse::<u64>().is_ok())
@@ -80,7 +89,7 @@ pub fn read_text(path: &Path) -> String {
 }
 
 /// The text of `path` for code that will write the file back: empty only when the file does not
-/// exist. A file with damaged bytes is copied aside first ([`keep_copy`]) and read as far as
+/// exist. A file with damaged bytes is copied aside first (as [`keep_copy`] does) and read as far as
 /// possible; any other failure is an error, and the caller must not overwrite the file.
 pub fn read_text_for_update(path: &Path) -> Result<String, String> {
     let bytes = match fs::read(path) {
@@ -89,7 +98,7 @@ pub fn read_text_for_update(path: &Path) -> Result<String, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
     String::from_utf8(bytes).or_else(|e| {
-        let copy = keep_copy(path)?;
+        let copy = keep_bytes(path, e.as_bytes())?;
         eprintln!("{} is damaged; the original is kept as {}", path.display(), copy.display());
         Ok(String::from_utf8_lossy(e.as_bytes()).into_owned())
     })
@@ -99,12 +108,29 @@ pub fn read_text_for_update(path: &Path) -> Result<String, String> {
 /// is never overwritten, and one with the same content is reused.
 pub fn keep_copy(path: &Path) -> Result<PathBuf, String> {
     let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    keep_bytes(path, &bytes)
+}
+
+/// [`keep_copy`] for content already read, so the copy is exactly what the caller saw.
+fn keep_bytes(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     for n in 1..100 {
         let bak = with_suffix(path, &if n == 1 { ".bak".into() } else { format!(".bak{n}") });
-        match fs::read(&bak) {
-            Ok(old) if old == bytes => return Ok(bak),
-            Err(e) if e.kind() == ErrorKind::NotFound => return write(&bak, &bytes).map(|()| bak),
-            _ => {}
+        // `create_new` claims the name: a second game cannot pick the same one.
+        match File::options().write(true).create_new(true).open(&bak) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+                    drop(f);
+                    let _ = fs::remove_file(&bak);
+                    return Err(format!("cannot write {}: {e}", bak.display()));
+                }
+                return Ok(bak);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if fs::read(&bak).is_ok_and(|old| old == bytes) {
+                    return Ok(bak);
+                }
+            }
+            Err(e) => return Err(format!("cannot write {}: {e}", bak.display())),
         }
     }
     Err(format!("too many backup copies of {}", path.display()))
@@ -138,6 +164,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn write_keeps_the_access_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("mode");
+        let path = dir.join("a.farust-save");
+        write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        write(&path, b"new").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn failed_write_keeps_the_old_file() {
         let dir = temp("failed");
@@ -159,9 +198,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let old = std::time::SystemTime::now() - STALE_TMP * 2;
         for (name, stale) in [
-            ("a.farust-save.123-0.tmp", true),
-            ("b.farust-save.123-1.tmp", false), // another game may be writing it now
-            ("notes.tmp", true),
+            ("a.farust-save.123-0.farust-tmp", true),
+            ("b.farust-save.123-1.farust-tmp", false), // another game may be writing it now
+            ("notes.123-4.tmp", true),
             ("my-map.tmp", true),
             ("c.farust-save", true),
         ] {
@@ -173,7 +212,7 @@ mod tests {
         write(&dir.join("d.farust-save"), b"new").unwrap();
         assert_eq!(
             names(&dir),
-            ["b.farust-save.123-1.tmp", "c.farust-save", "d.farust-save", "my-map.tmp", "notes.tmp"]
+            ["b.farust-save.123-1.farust-tmp", "c.farust-save", "d.farust-save", "my-map.tmp", "notes.123-4.tmp"]
         );
         let _ = fs::remove_dir_all(&dir);
     }

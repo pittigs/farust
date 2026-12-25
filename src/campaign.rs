@@ -359,13 +359,17 @@ impl Progress {
     }
 
     /// Adds what `earlier` holds: the best results of both, attempts and victories summed. The
-    /// difficulty and last result of `self`, the newer play, win.
+    /// last result of `self`, the newer play, wins, and so does its difficulty unless it is only
+    /// the default.
     fn absorb(&mut self, earlier: Progress) {
         for (id, old) in earlier.ops {
             let Some(op) = self.ops.get_mut(&id) else {
                 self.ops.insert(id, old);
                 continue;
             };
+            if op.difficulty == MissionDifficulty::default() {
+                op.difficulty = old.difficulty;
+            }
             op.completed = op.completed.max(old.completed);
             op.best_ticks = [op.best_ticks, old.best_ticks].into_iter().flatten().min();
             op.attempts = op.attempts.saturating_add(old.attempts);
@@ -1030,13 +1034,14 @@ mod tests {
         // The file is readable again: this session's play is added to it.
         f.progress.ops.insert("OP_A".into(), OpProgress { attempts: 1, best_ticks: Some(900), ..Default::default() });
         std::fs::remove_dir(&path).unwrap();
-        let text = "[OP_A]\nattempts = 4\nbest_time = 500\ncompleted = hard\n[OP_B]\nattempts = 2\n";
+        let text = "[OP_A]\ndifficulty = hard\nattempts = 4\nbest_time = 500\ncompleted = hard\n[OP_B]\nattempts = 2\n";
         std::fs::write(&path, text).unwrap();
         for _ in 0..2 {
             f.save().unwrap(); // the second save must not add the file again
             let p = Progress::load(&path);
             let a = p.op("OP_A");
             assert_eq!((a.attempts, a.best_ticks, a.completed), (5, Some(500), Some(MissionDifficulty::Hard)));
+            assert_eq!(a.difficulty, MissionDifficulty::Hard, "a default does not replace the stored choice");
             assert_eq!(p.op("OP_B").attempts, 2);
         }
         // Damaged bytes: the readable part is used and the original stays as a copy.

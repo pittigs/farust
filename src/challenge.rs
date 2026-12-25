@@ -729,15 +729,16 @@ pub fn cmd_challenge(args: &[String]) -> Result<(), String> {
             println!("score:     {}", format_score(ch.metric(), r.score));
             println!("medal:     {}", medal_label(r.medal));
             println!("hash:      {:016x}", r.world.state_hash());
+            // First the replay: it must not be lost to a problem with the progress file.
+            if let Some(out) = flag("--record") {
+                r.replay.save(Path::new(&out))?;
+                println!("replay:    {out}");
+            }
             if sub == "run" {
                 let path = progress_path(&profile);
                 let mut prog = Progress::load_for_update(&path)?;
                 prog.record(&ch, r.won, r.score);
                 prog.save(&path)?;
-            }
-            if let Some(out) = flag("--record") {
-                r.replay.save(Path::new(&out))?;
-                println!("replay:    {out}");
             }
             Ok(())
         }

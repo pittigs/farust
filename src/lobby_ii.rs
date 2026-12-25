@@ -221,6 +221,8 @@ const MUTE_MAGIC: &str = "FARMUTE1";
 pub struct BanList {
     path: Option<PathBuf>,
     pub entries: Vec<BanEntry>,
+    /// The file exists but could not be loaded: keep a copy before writing over it (#57).
+    broken: bool,
 }
 
 /// Default location of the ban and mute lists.
@@ -230,6 +232,16 @@ pub fn default_list_dir() -> PathBuf {
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Writes a list back; a file that could not be loaded is copied aside first, else it stays.
+fn write_list(path: &Path, broken: &mut bool, text: &str) -> Result<(), String> {
+    if *broken && path.exists() {
+        crate::safe_file::keep_copy(path)?;
+    }
+    crate::safe_file::write(path, text.as_bytes())?;
+    *broken = false;
+    Ok(())
 }
 
 fn read_list(path: &Path, magic: &str) -> Result<Vec<String>, String> {
@@ -274,23 +286,21 @@ impl BanList {
                 ip,
             });
         }
-        Ok(Self { path: Some(path.to_path_buf()), entries })
+        Ok(Self { path: Some(path.to_path_buf()), entries, broken: false })
     }
 
-    /// The default list (`<data>/lobby/bans.txt`); a broken file is kept as a copy and the list
-    /// starts empty (logged).
+    /// The default list (`<data>/lobby/bans.txt`); a broken file starts empty (logged) and is
+    /// copied aside before the first change replaces it.
     #[cfg_attr(test, allow(dead_code))] // the menu host loads it outside tests
     pub fn load_default() -> Self {
         let path = default_list_dir().join("bans.txt");
         Self::load(&path).unwrap_or_else(|e| {
             eprintln!("lobby bans: {e}");
-            // The next change writes the file: keep the old one aside, or stay in memory (#57).
-            let kept = crate::safe_file::keep_copy(&path).map_err(|e| eprintln!("lobby bans: {e}"));
-            Self { path: kept.is_ok().then_some(path), entries: Vec::new() }
+            Self { path: Some(path), entries: Vec::new(), broken: true }
         })
     }
 
-    fn save(&self) -> Result<(), String> {
+    fn save(&mut self) -> Result<(), String> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -301,7 +311,7 @@ impl BanList {
                 None => out.push_str(&format!("ban {:016x} {} {}\n", e.install, e.when, e.name)),
             }
         }
-        crate::safe_file::write(path, out.as_bytes())
+        write_list(path, &mut self.broken, &out)
     }
 
     /// The entry refusing a joiner called `name` with install id `install` (0 = unknown)
@@ -341,6 +351,8 @@ impl BanList {
 pub struct MuteList {
     path: Option<PathBuf>,
     names: Vec<String>,
+    /// The file exists but could not be loaded: keep a copy before writing over it (#57).
+    broken: bool,
 }
 
 impl MuteList {
@@ -353,7 +365,7 @@ impl MuteList {
             read_list(path, MUTE_MAGIC)?.iter().map(|l| l.trim().to_ascii_lowercase()).collect();
         names.sort();
         names.dedup();
-        Ok(Self { path: Some(path.to_path_buf()), names })
+        Ok(Self { path: Some(path.to_path_buf()), names, broken: false })
     }
 
     /// The default list (`<data>/lobby/mutes.txt`); a broken file starts empty (logged).
@@ -361,9 +373,7 @@ impl MuteList {
         let path = default_list_dir().join("mutes.txt");
         Self::load(&path).unwrap_or_else(|e| {
             eprintln!("lobby mutes: {e}");
-            // The next change writes the file: keep the old one aside, or stay in memory (#57).
-            let kept = crate::safe_file::keep_copy(&path).map_err(|e| eprintln!("lobby mutes: {e}"));
-            Self { path: kept.is_ok().then_some(path), names: Vec::new() }
+            Self { path: Some(path), names: Vec::new(), broken: true }
         })
     }
 
@@ -394,7 +404,7 @@ impl MuteList {
                 out.push_str(n);
                 out.push('\n');
             }
-            crate::safe_file::write(path, out.as_bytes())?;
+            write_list(path, &mut self.broken, &out)?;
         }
         Ok(muted)
     }
@@ -690,6 +700,24 @@ mod tests {
     use super::*;
     use crate::net_lobby::ChatLine;
     use crate::rating::Rating;
+
+    /// #57: a list that could not be loaded is copied aside before it is replaced; if that is
+    /// not possible the change reports an error and the file stays.
+    #[test]
+    fn broken_lists_are_kept_before_they_are_replaced() {
+        let dir = std::env::temp_dir().join(format!("farust-broken-lists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bans.txt")).unwrap(); // unreadable: a folder
+        let mut bans = BanList { path: Some(dir.join("bans.txt")), entries: Vec::new(), broken: true };
+        assert!(bans.add("Griefer", 0, None).is_err(), "the host learns that the ban is not saved");
+        assert!(bans.find("Griefer", 0, None).is_some(), "it still holds for this session");
+        std::fs::remove_dir(dir.join("bans.txt")).unwrap();
+        std::fs::write(dir.join("bans.txt"), "garbage").unwrap();
+        bans.add("Second", 0, None).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("bans.txt.bak")).unwrap(), "garbage");
+        assert_eq!(BanList::load(&dir.join("bans.txt")).unwrap().entries.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn brute_gap(r: &[i64]) -> i64 {
         let n = r.len();
