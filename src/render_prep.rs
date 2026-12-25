@@ -52,7 +52,6 @@ impl Hasher for U32Hasher {
 type U32Map<V> = HashMap<u32, V, BuildHasherDefault<U32Hasher>>;
 
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)]
 pub struct RenderInstance {
     pub unit_id: u32,
     pub model_matrix: [[f32; 4]; 4],
@@ -62,7 +61,6 @@ pub struct RenderInstance {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)]
 pub struct PreparedFrame {
     pub instances: Vec<RenderInstance>,
     pub culled_count: usize,
@@ -707,6 +705,7 @@ fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     dot3(d, d).sqrt()
 }
 
+#[cfg(test)]
 fn polyline_len(pts: &[[f32; 3]]) -> f32 {
     let mut sum = 0.0f32;
     for w in pts.windows(2) {
@@ -798,16 +797,8 @@ fn approach(cur: f32, target: f32, step: f32) -> f32 {
     if (target - cur).abs() <= step { target } else { cur + step * (target - cur).signum() }
 }
 
-/// Render height above the ground of a unit: flight altitude plus a gentle hover bob for aircraft.
-fn unit_lift_at(u: &crate::skirmish::Unit, t: f32) -> f32 {
-    if u.domain != crate::flowfield::NavDomain::Air || u.altitude <= 0 {
-        return 0.0;
-    }
-    let bob = (t * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35;
-    u.altitude as f32 / crate::sim::SCALE as f32 + bob
-}
-
-/// Same as [`unit_lift_at`], using the interpolated altitude from [`crate::interp::UnitVisual`].
+/// Render height above the ground of a unit: the interpolated flight altitude plus a gentle hover
+/// bob for aircraft.
 fn unit_lift_visual_at(u: &crate::skirmish::Unit, vis: crate::interp::UnitVisual, t: f32) -> f32 {
     if u.domain != crate::flowfield::NavDomain::Air || vis.altitude <= 0.0 {
         return 0.0;
@@ -1023,19 +1014,6 @@ pub enum MotionAnimKind {
 }
 
 impl MotionAnimKind {
-    #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
-        match self {
-            MotionAnimKind::Stationary => "stationary",
-            MotionAnimKind::WalkClip => "walk_clip",
-            MotionAnimKind::FlightModel => "flight_model",
-            MotionAnimKind::NavalModel => "naval_model",
-            MotionAnimKind::HoverModel => "hover_model",
-            MotionAnimKind::TrackedWheeled => "tracked_wheeled",
-            MotionAnimKind::None => "none",
-        }
-    }
-
     pub fn has_move_or_flight(self) -> bool {
         !matches!(self, MotionAnimKind::Stationary | MotionAnimKind::None)
     }
@@ -2165,6 +2143,7 @@ struct BeamDraw {
     fade_end: bool,
     tint: Option<[f32; 3]>,
     /// Phase 181: regression-audit upper bound in world meters (`beam.bp.length` or weapon range).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the projectile length tests"))]
     max_len_m: f32,
     /// True for builder / construction beams (not weapon / projectile beams).
     is_build: bool,
@@ -2220,6 +2199,7 @@ struct RibbonDraw {
     additive: bool,
     taper_tail: bool,
     /// Upper bound in world meters for regression testing.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the projectile length tests"))]
     max_len_m: f32,
     is_weapon_beam: bool,
 }
@@ -2322,7 +2302,7 @@ struct VisualShotSpawn {
 }
 
 /// Phase 181: read-only geometry audit record for projectile/trail/beam length & persistence tests.
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct ProjectileBoundRecord {
     pub kind: &'static str,
@@ -2429,6 +2409,7 @@ struct TrailDraw {
     trail: Arc<crate::effects::CompiledTrail>,
     min_px: f32,
     max_w: f32,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the projectile length tests"))]
     max_len_m: f32,
 }
 
@@ -4220,11 +4201,6 @@ impl UnitVisTable {
         self.ids.binary_search(id).ok().map(|i| &mut *self.vis[i])
     }
 
-    #[allow(dead_code)]
-    fn len(&self) -> usize {
-        self.ids.len()
-    }
-
     /// Re-aligns the table with `alive` (ascending ids, as `world.units()` yields them): new
     /// units get a fresh entry (flagged in the returned `is_new`), vanished entries are
     /// returned in ascending id order.
@@ -5939,19 +5915,6 @@ impl LivingBattlefield {
         }
     }
 
-    /// Instance batch key at a fixed distance (no band): the finest level whose cutoff lies
-    /// beyond `|pos - eye|`.
-    #[allow(dead_code)]
-    pub fn batch_key(&self, type_id: &str, pos: [f32; 3], eye: [f32; 3]) -> String {
-        if let Some(a) = self.asset(type_id) {
-            let d = [pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2]];
-            let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let level = a.lod_cutoffs.iter().position(|&c| dist < c).unwrap_or(a.lods.len()).min(a.lods.len());
-            return lod_key(type_id, level);
-        }
-        type_id.to_string()
-    }
-
     /// Phase 77: `(key, cutoff)` per LOD level of `type_id` (see [`UnitPassView::lod_levels`]).
     pub(crate) fn lod_levels(&self, type_id: &str) -> Option<Vec<(String, f32)>> {
         self.pass_lod_levels(type_id)
@@ -6031,12 +5994,6 @@ impl LivingBattlefield {
 
     pub(crate) fn debug_shield_centers(&self) -> Vec<[f32; 3]> {
         self.frame.borrow().shields.iter().map(|s| [s.row0[3], s.row1[3], s.row2[3]]).collect()
-    }
-
-    /// Render height above terrain using a pre-fetched frame time and interpolated visual transform.
-    #[allow(dead_code)]
-    pub fn unit_lift_visual(u: &crate::skirmish::Unit, vis: crate::interp::UnitVisual, time: f32) -> f32 {
-        unit_lift_visual_at(u, vis, time)
     }
 
     /// Per-unit Phase 61 render pose override computed during [`Self::begin_frame`]:
@@ -6127,20 +6084,8 @@ impl UnitPassView<'_> {
         self.interp.unit_visual_aligned(idx, u)
     }
 
-    /// Interpolated visual transform for an arbitrary target unit `u` (O(log N)).
-    #[allow(dead_code)]
-    #[inline]
-    pub(crate) fn unit_visual_by_id(&self, u: &crate::skirmish::Unit) -> crate::interp::UnitVisual {
-        self.interp.unit_visual(u)
-    }
-
     pub(crate) fn has_effect_library(&self) -> bool {
         self.effects.is_loaded()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn has_weapon_beam(&self, type_id: &str) -> bool {
-        self.effects.unit_weapon_fx(type_id).is_some_and(|w| w.beam.is_some())
     }
 
     /// World-space build-beam nozzle origins of builder / factory `id` this frame.
@@ -6198,12 +6143,6 @@ impl UnitSlot<'_> {
         frame_time: f32,
     ) -> (f32, Option<[f32; 3]>, Option<f32>) {
         pose_override_of(Some(self.st), u, vis, frame_time)
-    }
-
-    /// Last computed world-space muzzle position.
-    #[allow(dead_code)]
-    pub(crate) fn muzzle_pos(&self) -> Option<[f32; 3]> {
-        self.st.last_muzzle_pos
     }
 
     /// Hull orientation + animation bookkeeping for `inst`; returns the posed instance and,
@@ -6355,13 +6294,6 @@ impl LivingBattlefield {
         }
     }
 
-    /// Height above the terrain at which `u` renders (aircraft fly at their blueprint elevation
-    /// with a slow bob). Call after [`Self::begin_frame`].
-    #[allow(dead_code)]
-    pub fn unit_lift(&self, u: &crate::skirmish::Unit) -> f32 {
-        unit_lift_at(u, self.frame.borrow().time)
-    }
-
     /// Picks the projectile template + shooter type_id for a freshly spawned projectile from the
     /// weapon blueprint of the unit that fired it.
     fn resolve_projectile_key(
@@ -6422,7 +6354,7 @@ impl LivingBattlefield {
     }
 
     /// Phase 207: nukes still playing their stages (tests, the strip report).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn live_nukes(&self) -> usize {
         self.frame.borrow().nukes.len()
     }
@@ -6446,7 +6378,7 @@ impl LivingBattlefield {
 
     /// Phase 181: read-only audit of every non-builder projectile trail, procedural streak/beam,
     /// and weapon/projectile FA beam emitted in the current frame, for length & persistence tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn audit_projectile_bounds(&self) -> Vec<ProjectileBoundRecord> {
         let f = self.frame.borrow();
         let mut out = Vec::with_capacity(f.trails.len() + f.streaks.len() + f.beams.len());
@@ -6542,7 +6474,7 @@ impl LivingBattlefield {
 
     /// Phase 181: count of live visual projectile meshes + trails + tracers + non-build beams in
     /// the current frame (used by regression tests to verify zero persistence after death/impact).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn active_projectile_fx_count(&self) -> usize {
         let f = self.frame.borrow();
         let non_build_beams = f.beams.iter().filter(|b| !b.is_build).count();
@@ -8268,7 +8200,6 @@ impl LivingBattlefield {
     /// - Crashing air wrecks tumble from their last airborne altitude onto the ground/water.
     /// - Land wrecks settle smoothly into their crater with resting tilt.
     /// - Deep-water wrecks list and sink from the surface to the sea floor.
-    #[allow(dead_code)] // the frame builder uses `with_wreck_view` (parallel wreck pass)
     pub fn wreck_pose(&self, w: &crate::skirmish::Wreck, scmap: &crate::scmap::ScMap) -> Option<WreckTransform> {
         self.with_wreck_view(|v| v.pose(w, scmap))
     }
@@ -8697,18 +8628,6 @@ impl LivingBattlefield {
     pub(crate) fn memory_icon(&self, type_id: &str, pos: [f32; 3], rgb: [f32; 3]) -> Option<IconAnchor> {
         let atlas = self.icon_atlas.as_ref()?;
         Some(icon_anchor(atlas, &self.icon_names, type_id, pos, rgb, crate::strategic_icons::IconState::Rest))
-    }
-
-    /// Queues a strategic icon for `u` (far zoom). Returns `false` when no atlas is loaded.
-    #[allow(dead_code)] // the unit pass uses `UnitPassView::strategic_icon`
-    pub fn push_strategic_icon(&self, u: &crate::skirmish::Unit, pos: [f32; 3], rgb: [f32; 3], selected: bool) -> bool {
-        let Some(atlas) = &self.icon_atlas else {
-            return false;
-        };
-        let state = crate::strategic_icons::IconState::of(selected, false);
-        let icon = icon_anchor(atlas, &self.icon_names, &u.type_id, pos, rgb, state);
-        self.frame.borrow_mut().icons.push(icon);
-        true
     }
 
     /// Pushes this frame's bone palette, particles + projectile glows, shield domes, strategic
