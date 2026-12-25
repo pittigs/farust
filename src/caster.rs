@@ -355,7 +355,7 @@ impl CasterLayout {
     /// Normalized map `[u, v]` under `(px, py)` on the PiP minimap.
     pub fn hit_pip(&self, px: f32, py: f32) -> Option<(f32, f32)> {
         let [x, y, s, _] = self.pip?;
-        (px >= x && px <= x + s && py >= y && py <= y + s).then(|| ((px - x) / s, (py - y) / s))
+        (px >= x && px <= x + s && py >= y && py <= y + s).then_some(((px - x) / s, (py - y) / s))
     }
 }
 

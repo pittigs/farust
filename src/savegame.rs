@@ -160,8 +160,21 @@ impl MatchRecorder {
     /// Hash checkpoint every [`CHECKPOINT_INTERVAL`] ticks (call after each step).
     pub fn after_step(&mut self, world: &Skirmish) {
         let t = world.tick();
-        if t > 0 && t.is_multiple_of(CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+        if Self::is_checkpoint_tick(t) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
             self.checkpoints.push((t, world.state_hash()));
+        }
+    }
+
+    /// Issue #39: ticks [`Self::after_step`] hashes (the sim worker hashes them off the frame
+    /// thread and hands the result to [`Self::push_checkpoint`]).
+    pub fn is_checkpoint_tick(t: u64) -> bool {
+        t > 0 && t.is_multiple_of(CHECKPOINT_INTERVAL)
+    }
+
+    /// [`Self::after_step`] with the hash of tick `t` computed elsewhere.
+    pub fn push_checkpoint(&mut self, t: u64, hash: u64) {
+        if Self::is_checkpoint_tick(t) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+            self.checkpoints.push((t, hash));
         }
     }
 

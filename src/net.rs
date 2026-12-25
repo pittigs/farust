@@ -2923,6 +2923,78 @@ pub enum TickOutcome {
     Paused(Vec<TurnPacket>),
 }
 
+/// Issue #39: [`LockstepCore::tick_begin`]'s result.
+pub(crate) enum TickBegin {
+    /// Nothing to step (stalled, a paused null turn, or the match is over).
+    Done(TickOutcome),
+    /// One sim step to run with [`NetStep::run`], then [`LockstepCore::tick_finish`].
+    Step(NetStep),
+}
+
+/// Issue #39: the stepping part of lockstep ticks (shared AI think, record, step, hash).
+/// `Send`, so the sim worker can run it.
+pub(crate) struct NetStep {
+    shared_ais: Vec<ScriptedAi>,
+    recorded: Vec<(u64, ArmyId, Command)>,
+    /// `(tick, state hash)` after each step run.
+    hashes: Vec<(u64, u64)>,
+    /// Ticks to run: 1, or up to the rest of the current turn ([`NetHandle::job_ticks`]).
+    ticks: u32,
+    #[cfg(test)]
+    perturb: Option<(u64, crate::skirmish::DebugPerturb)>,
+}
+
+impl NetStep {
+    /// Exactly [`LockstepCore::tick`]'s step: the shared AI slots think, the pending commands
+    /// are recorded, the world steps and is hashed.
+    pub(crate) fn run(&mut self, world: &mut Skirmish) {
+        self.run_with(world, |_, _| {}, |_, _| {});
+    }
+
+    /// [`Self::run`] for `ticks` ticks, all inside one turn (no turn start after the first,
+    /// so no bundle and no control applies in between). Stops early once the match has a
+    /// result (`PlaySession::step_sim` would not call the next tick). `before(i, world)` runs
+    /// before step `i`, `after(world, commands)` after each step with the commands it applied.
+    pub(crate) fn run_with(
+        &mut self,
+        world: &mut Skirmish,
+        mut before: impl FnMut(u32, &Skirmish),
+        mut after: impl FnMut(&Skirmish, &[(u64, ArmyId, Command)]),
+    ) {
+        for i in 0..self.ticks.max(1) {
+            if i > 0 && world.result().is_some() {
+                break;
+            }
+            before(i, world);
+            for ai in &mut self.shared_ais {
+                ai.think(world);
+            }
+            let t = world.tick();
+            let from = self.recorded.len();
+            self.recorded.extend(world.pending_view().iter().map(|(a, c)| (t, *a, c.clone())));
+            world.step();
+            #[cfg(test)]
+            if let Some((at, p)) = &self.perturb
+                && *at == world.tick()
+            {
+                world.debug_perturb(p);
+            }
+            self.hashes.push((world.tick(), world.state_hash()));
+            after(world, &self.recorded[from..]);
+        }
+    }
+
+    /// Ticks this step will run.
+    pub(crate) fn ticks(&self) -> u32 {
+        self.ticks.max(1)
+    }
+
+    /// Steps run so far.
+    pub(crate) fn ticks_run(&self) -> u32 {
+        self.hashes.len() as u32
+    }
+}
+
 /// Session events for the UI ([`LockstepCore::drain_events`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetEvent {
@@ -3414,9 +3486,23 @@ impl LockstepCore {
     /// returned. While a synchronized pause is active turns are *null turns*: they advance at
     /// the same pace but the world does not step.
     pub fn tick(&mut self, world: &mut Skirmish) -> TickOutcome {
+        match self.tick_begin(world) {
+            TickBegin::Done(outcome) => outcome,
+            TickBegin::Step(mut step) => {
+                step.run(world);
+                self.tick_finish(world, step)
+            }
+        }
+    }
+
+    /// Issue #39: the part of [`Self::tick`] before the step (turn start: the bundle's
+    /// controls and commands go into `world.pending`). [`TickBegin::Step`] carries the shared
+    /// AI slots and runs the step anywhere ([`NetStep::run`], e.g. on the sim worker on a copy
+    /// of `world`, after moving `world.pending` into it); [`Self::tick_finish`] completes it.
+    pub(crate) fn tick_begin(&mut self, world: &mut Skirmish) -> TickBegin {
         if self.tick_in_turn == 0 {
             let Some(bundle) = self.ready.pop_front() else {
-                return TickOutcome::Stalled;
+                return TickBegin::Done(TickOutcome::Stalled);
             };
             debug_assert_eq!(bundle.turn, self.next_exec);
             self.apply_controls(&bundle, world);
@@ -3427,31 +3513,51 @@ impl LockstepCore {
                 self.history.pop_front();
             }
         }
-        let mut stepped_hash = None;
         if !self.turn_paused && world.result().is_none() {
-            for ai in &mut self.shared_ais {
-                ai.think(world);
-            }
-            let t = world.tick();
-            self.recorded.extend(world.pending_view().iter().map(|(a, c)| (t, *a, c.clone())));
-            world.step();
-            let t = world.tick();
-            #[cfg(test)]
-            if let Some((at, p)) = self.debug_perturb
-                && at == t
-            {
-                world.debug_perturb(&p);
-            }
-            let hash = world.state_hash();
+            return TickBegin::Step(NetStep {
+                shared_ais: std::mem::take(&mut self.shared_ais),
+                recorded: Vec::new(),
+                hashes: Vec::new(),
+                ticks: 1,
+                #[cfg(test)]
+                perturb: self.debug_perturb,
+            });
+        }
+        TickBegin::Done(self.tick_end(world, None))
+    }
+
+    /// Issue #39: the part of [`Self::tick`] after [`NetStep::run`], once per step it ran;
+    /// `world` is the stepped world (or a copy of it).
+    pub(crate) fn tick_finish(&mut self, world: &Skirmish, step: NetStep) -> TickOutcome {
+        self.shared_ais = step.shared_ais;
+        self.recorded.extend(step.recorded);
+        let last = step.hashes.len();
+        let mut out = TickOutcome::Stepped(Vec::new());
+        for (i, (t, hash)) in step.hashes.into_iter().enumerate() {
             if self.hash_trail.len() >= HASH_TRAIL_TICKS {
                 self.hash_trail.pop_front();
             }
             self.hash_trail.push_back((t, hash));
-            stepped_hash = Some(hash);
             if t.is_multiple_of(crate::replay::CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
                 self.checkpoints.push((t, hash));
             }
+            out = self.tick_end(world, Some(hash));
+            // A multi-tick step stays inside one turn: packets only after its last step
+            // (where `world` is the turn's end state).
+            debug_assert!(
+                i + 1 == last || matches!(&out, TickOutcome::Stepped(p) if p.is_empty()),
+                "multi-tick lockstep step crossed a turn end"
+            );
         }
+        out
+    }
+
+    /// Issue #39: ticks left in the current turn (a multi-tick [`NetStep`] stays inside it).
+    pub(crate) fn ticks_left_in_turn(&self) -> u64 {
+        self.turn_ticks.saturating_sub(self.tick_in_turn).max(1)
+    }
+
+    fn tick_end(&mut self, world: &Skirmish, stepped_hash: Option<u64>) -> TickOutcome {
         self.tick_in_turn += 1;
         let pkts = if self.tick_in_turn >= self.turn_ticks {
             self.tick_in_turn = 0;
@@ -3982,156 +4088,61 @@ impl NetHandle {
             return;
         };
         let n = &mut *n;
-        if n.desync.is_some() {
-            pump_desync(n, s);
+        if !session_pre_tick(n, s) {
             return;
-        }
-        if n.failure.is_some() {
-            return;
-        }
-        // SEB-40: the tick limit already ended the match; the world sits at the final tick.
-        if n.net_done {
-            return;
-        }
-        // Phase 64: re-simulate history (fresh rejoin or after a reconnect) at full speed.
-        let target = rejoin::catch_up_target(n);
-        if n.core.exec_turn() < target {
-            rejoin::catch_up_burst(n, s, target);
-            return;
-        }
-        while let Some(msg) = n.bridge.try_recv() {
-            match msg {
-                Ok((bundle, turn_time)) => {
-                    let ms = turn_time.as_secs_f64() * 1000.0;
-                    n.turn_ms = if n.turn_ms == 0.0 { ms } else { n.turn_ms * 0.85 + ms * 0.15 };
-                    if let Err(d) = n.core.receive(bundle) {
-                        let text = d.to_string();
-                        eprintln!("{text}");
-                        n.failure = Some(format!("DESYNC T{} TICK {}", d.turn, d.tick));
-                        s.status_banner = "DESYNC - SIMULATION HALTED".to_string();
-                        s.chat.system("DESYNC DETECTED - COLLECTING PEER STATE FOR THE DUMP");
-                        let until = n.core.begin_desync_exchange(&d);
-                        let mut summaries = BTreeMap::new();
-                        summaries.insert(n.core.local_army, d.summary.clone());
-                        n.desync = Some(DesyncState {
-                            report: *d,
-                            until,
-                            summaries,
-                            started: Instant::now(),
-                            dump: None,
-                            closed: false,
-                        });
-                        pump_desync(n, s);
-                        return;
-                    }
-                }
-                Err(e) => {
-                    eprintln!("lockstep network error: {e}");
-                    n.failure = Some(format!("NET ERROR: {e}"));
-                    s.status_banner = "NETWORK ERROR - SIMULATION HALTED".to_string();
-                    s.chat.system("CONNECTION TO THE HOST LOST - MATCH ENDED");
-                    return;
-                }
-            }
-        }
-        flush_events(n, s);
-        for notice in crate::moderation::take_notices() {
-            s.chat.system(&notice);
-        }
-        let now = Instant::now();
-        for (allies, text) in std::mem::take(&mut s.chat.outbox) {
-            // Phase 110: `/report NAME ...` and `/block NAME` run locally, never sent.
-            if let Some(cmd) = crate::moderation::parse_chat_command(&text) {
-                let me = army_label(&s.world, n.core.local_army);
-                let excerpt: Vec<String> = s.chat.lines.iter().map(|l| format!("{}: {}", l.name, l.text)).collect();
-                match cmd {
-                    Ok(cmd) => crate::moderation::run_chat_command_notice(
-                        cmd,
-                        me,
-                        crate::rendezvous::ReportContext::Game,
-                        excerpt,
-                        0,
-                    ),
-                    Err(usage) => s.chat.system(&usage),
-                }
-                continue;
-            }
-            if !n.chat_throttle.allow(n.core.local_army, &text, now) {
-                s.chat.system("Slow down: too many chat messages");
-                continue;
-            }
-            n.core.queue_control(NetControl::Chat { allies, text });
-        }
-        // Everything in `pending` was issued by local input since the last tick.
-        let local = n.core.local_army;
-        let drained = s.world.drain_pending();
-        n.core.queue_local(drained.into_iter().filter(|(a, _)| *a == local).map(|(_, c)| c));
-        // F1 assist AI for the local army also goes over the wire.
-        if n.assist_tick != Some(s.world.tick()) {
-            n.assist_tick = Some(s.world.tick());
-            for ai in &mut s.ais {
-                if ai.army == local {
-                    let cmds = ai.decide(&s.world);
-                    n.core.queue_local(cmds);
-                }
-            }
         }
         let before = s.world.tick();
-        match n.core.tick(&mut s.world) {
-            TickOutcome::Stalled => {
-                n.stalled_now = true;
-                n.stall_ticks += 1;
+        let outcome = n.core.tick(&mut s.world);
+        session_post_tick(n, s, before, outcome, None);
+    }
+
+    /// Issue #39: [`Self::step_session`] up to the step. `Some` hands the step to the caller
+    /// (the sim worker); `s.world.pending` then holds the commands the step issues first.
+    pub(crate) fn step_session_begin(&self, s: &mut PlaySession, ticks: u32) -> Option<NetStep> {
+        let Ok(mut n) = self.0.lock() else {
+            return None;
+        };
+        let n = &mut *n;
+        if !session_pre_tick(n, s) {
+            return None;
+        }
+        let before = s.world.tick();
+        match n.core.tick_begin(&mut s.world) {
+            TickBegin::Done(outcome) => {
+                session_post_tick(n, s, before, outcome, None);
+                None
             }
-            TickOutcome::Stepped(pkts) | TickOutcome::Paused(pkts) => {
-                n.stalled_now = false;
-                s.selected.retain(|id| s.world.unit(*id).is_some());
-                // SEB-40: the headless end rule (`run_headless_inner`): once the tick limit
-                // is reached, no further turn is submitted, so a window peer ends on the
-                // same exchange (and hash) as its headless peers. A decided result already
-                // stops the driver above us.
-                if !pkts.is_empty() && n.tick_limit_end > 0 && s.world.tick() >= n.tick_limit_end {
-                    n.net_done = true;
-                    s.status_banner = format!("TICK LIMIT {} REACHED", n.tick_limit_end);
-                } else {
-                    for pkt in pkts {
-                        if pkt.turn % 100 == 0 && std::env::var_os("FARUST_NET_LOG").is_some() {
-                            println!(
-                                "[net] army {} tick {} hash {:016x} | {}",
-                                local,
-                                s.world.tick(),
-                                pkt.hash,
-                                format_status(n).text()
-                            );
-                        }
-                        if let Err(e) = n.bridge.submit(pkt) {
-                            n.failure = Some(format!("NET ERROR: {e}"));
-                            break;
-                        }
-                    }
-                }
+            TickBegin::Step(mut step) => {
+                step.ticks = ticks.clamp(1, n.core.ticks_left_in_turn().min(u64::from(u32::MAX)) as u32);
+                Some(step)
             }
         }
-        if s.world.tick() != before {
-            // Record what the core applied this step (bundles + shared AI) and sample stats.
-            let new = &n.core.recorded[n.recorded_seen..];
-            let mut counts = Vec::new();
-            for (_, a, c) in new {
-                crate::savegame::bump(&mut counts, *a);
-                if let Some(t) = s.achievements.as_mut() {
-                    t.command(*a, c);
-                }
-            }
-            if let Some(t) = s.achievements.as_mut() {
-                t.observe(&s.world);
-            }
-            if let Some(rec) = s.recorder.as_mut() {
-                rec.commands.extend(new.iter().cloned());
-                rec.after_step(&s.world);
-            }
-            n.recorded_seen = n.core.recorded.len();
-            s.stats.observe(&s.world, &counts);
+    }
+
+    /// Issue #39: the rest of [`Self::step_session`] once the step ran; `s.world` is the
+    /// stepped world and `before` the tick it stepped from. Stats and achievements were
+    /// observed per tick where the step ran.
+    pub(crate) fn step_session_finish(&self, s: &mut PlaySession, before: u64, step: NetStep) {
+        let Ok(mut n) = self.0.lock() else {
+            return;
+        };
+        let n = &mut *n;
+        let hashes = step.hashes.clone();
+        let outcome = n.core.tick_finish(&s.world, step);
+        session_post_tick(n, s, before, outcome, Some(&hashes));
+    }
+
+    /// Issue #39: how many ticks the next worker job may run: the rest of the current turn,
+    /// or 1 while the F1 assist AI decides for the local army (it decides every tick, on the
+    /// frame thread).
+    pub(crate) fn job_ticks(&self, s: &PlaySession) -> u32 {
+        let Ok(n) = self.0.lock() else {
+            return 1;
+        };
+        if s.ais.iter().any(|ai| ai.army == n.core.local_army) {
+            return 1;
         }
-        flush_events(n, s);
+        n.core.ticks_left_in_turn().min(u64::from(u32::MAX)) as u32
     }
 
     /// One-line HUD status: ping, turn time, buffered turns, stall time.
@@ -4229,6 +4240,185 @@ impl NetHandle {
 }
 
 /// Turns core events into chat-log lines and session state (pause mirror, speed, AI log).
+/// [`NetHandle::step_session`] before the lockstep tick: desync / failure / catch-up handling,
+/// incoming bundles, chat, local commands and the assist AI. False when the session returned
+/// early (no tick this call).
+fn session_pre_tick(n: &mut NetPlay, s: &mut PlaySession) -> bool {
+    if n.desync.is_some() {
+        pump_desync(n, s);
+        return false;
+    }
+    if n.failure.is_some() {
+        return false;
+    }
+    // SEB-40: the tick limit already ended the match; the world sits at the final tick.
+    if n.net_done {
+        return false;
+    }
+    // Phase 64: re-simulate history (fresh rejoin or after a reconnect) at full speed.
+    let target = rejoin::catch_up_target(n);
+    if n.core.exec_turn() < target {
+        rejoin::catch_up_burst(n, s, target);
+        return false;
+    }
+    while let Some(msg) = n.bridge.try_recv() {
+        match msg {
+            Ok((bundle, turn_time)) => {
+                let ms = turn_time.as_secs_f64() * 1000.0;
+                n.turn_ms = if n.turn_ms == 0.0 { ms } else { n.turn_ms * 0.85 + ms * 0.15 };
+                if let Err(d) = n.core.receive(bundle) {
+                    let text = d.to_string();
+                    eprintln!("{text}");
+                    n.failure = Some(format!("DESYNC T{} TICK {}", d.turn, d.tick));
+                    s.status_banner = "DESYNC - SIMULATION HALTED".to_string();
+                    s.chat.system("DESYNC DETECTED - COLLECTING PEER STATE FOR THE DUMP");
+                    let until = n.core.begin_desync_exchange(&d);
+                    let mut summaries = BTreeMap::new();
+                    summaries.insert(n.core.local_army, d.summary.clone());
+                    n.desync = Some(DesyncState {
+                        report: *d,
+                        until,
+                        summaries,
+                        started: Instant::now(),
+                        dump: None,
+                        closed: false,
+                    });
+                    pump_desync(n, s);
+                    return false;
+                }
+            }
+            Err(e) => {
+                eprintln!("lockstep network error: {e}");
+                n.failure = Some(format!("NET ERROR: {e}"));
+                s.status_banner = "NETWORK ERROR - SIMULATION HALTED".to_string();
+                s.chat.system("CONNECTION TO THE HOST LOST - MATCH ENDED");
+                return false;
+            }
+        }
+    }
+    flush_events(n, s);
+    for notice in crate::moderation::take_notices() {
+        s.chat.system(&notice);
+    }
+    let now = Instant::now();
+    for (allies, text) in std::mem::take(&mut s.chat.outbox) {
+        // Phase 110: `/report NAME ...` and `/block NAME` run locally, never sent.
+        if let Some(cmd) = crate::moderation::parse_chat_command(&text) {
+            let me = army_label(&s.world, n.core.local_army);
+            let excerpt: Vec<String> = s.chat.lines.iter().map(|l| format!("{}: {}", l.name, l.text)).collect();
+            match cmd {
+                Ok(cmd) => crate::moderation::run_chat_command_notice(
+                    cmd,
+                    me,
+                    crate::rendezvous::ReportContext::Game,
+                    excerpt,
+                    0,
+                ),
+                Err(usage) => s.chat.system(&usage),
+            }
+            continue;
+        }
+        if !n.chat_throttle.allow(n.core.local_army, &text, now) {
+            s.chat.system("Slow down: too many chat messages");
+            continue;
+        }
+        n.core.queue_control(NetControl::Chat { allies, text });
+    }
+    // Everything in `pending` was issued by local input since the last tick.
+    let local = n.core.local_army;
+    let drained = s.world.drain_pending();
+    n.core.queue_local(drained.into_iter().filter(|(a, _)| *a == local).map(|(_, c)| c));
+    // F1 assist AI for the local army also goes over the wire.
+    if n.assist_tick != Some(s.world.tick()) {
+        n.assist_tick = Some(s.world.tick());
+        for ai in &mut s.ais {
+            if ai.army == local {
+                let cmds = ai.decide(&s.world);
+                n.core.queue_local(cmds);
+            }
+        }
+    }
+    true
+}
+
+/// [`NetHandle::step_session`] after the lockstep tick (`before`: the tick before it).
+/// `observed`: the step ran on the sim worker, which already fed stats and achievements per
+/// tick; these are its `(tick, hash)` pairs for the recorder's checkpoints.
+fn session_post_tick(
+    n: &mut NetPlay,
+    s: &mut PlaySession,
+    before: u64,
+    outcome: TickOutcome,
+    observed: Option<&[(u64, u64)]>,
+) {
+    let local = n.core.local_army;
+    match outcome {
+        TickOutcome::Stalled => {
+            n.stalled_now = true;
+            n.stall_ticks += 1;
+        }
+        TickOutcome::Stepped(pkts) | TickOutcome::Paused(pkts) => {
+            n.stalled_now = false;
+            s.selected.retain(|id| s.world.unit(*id).is_some());
+            // SEB-40: the headless end rule (`run_headless_inner`): once the tick limit
+            // is reached, no further turn is submitted, so a window peer ends on the
+            // same exchange (and hash) as its headless peers. A decided result already
+            // stops the driver above us.
+            if !pkts.is_empty() && n.tick_limit_end > 0 && s.world.tick() >= n.tick_limit_end {
+                n.net_done = true;
+                s.status_banner = format!("TICK LIMIT {} REACHED", n.tick_limit_end);
+            } else {
+                for pkt in pkts {
+                    if pkt.turn % 100 == 0 && std::env::var_os("FARUST_NET_LOG").is_some() {
+                        println!(
+                            "[net] army {} tick {} hash {:016x} | {}",
+                            local,
+                            s.world.tick(),
+                            pkt.hash,
+                            format_status(n).text()
+                        );
+                    }
+                    if let Err(e) = n.bridge.submit(pkt) {
+                        n.failure = Some(format!("NET ERROR: {e}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(hashes) = observed {
+        if s.world.tick() != before {
+            if let Some(rec) = s.recorder.as_mut() {
+                rec.commands.extend(n.core.recorded[n.recorded_seen..].iter().cloned());
+                for (t, h) in hashes {
+                    rec.push_checkpoint(*t, *h);
+                }
+            }
+            n.recorded_seen = n.core.recorded.len();
+        }
+    } else if s.world.tick() != before {
+        // Record what the core applied this step (bundles + shared AI) and sample stats.
+        let new = &n.core.recorded[n.recorded_seen..];
+        let mut counts = Vec::new();
+        for (_, a, c) in new {
+            crate::savegame::bump(&mut counts, *a);
+            if let Some(t) = s.achievements.as_mut() {
+                t.command(*a, c);
+            }
+        }
+        if let Some(t) = s.achievements.as_mut() {
+            t.observe(&s.world);
+        }
+        if let Some(rec) = s.recorder.as_mut() {
+            rec.commands.extend(new.iter().cloned());
+            rec.after_step(&s.world);
+        }
+        n.recorded_seen = n.core.recorded.len();
+        s.stats.observe(&s.world, &counts);
+    }
+    flush_events(n, s);
+}
+
 fn flush_events(n: &mut NetPlay, s: &mut PlaySession) {
     for ev in n.core.drain_events() {
         match ev {
@@ -4800,6 +4990,93 @@ pub(crate) mod tests {
         assert_eq!(sess.world.tick(), want_tick);
         assert_eq!(host_tick, want_tick);
         assert_eq!(sess.world.state_hash(), host_hash, "window peer hash == headless hash");
+    }
+
+    /// Issue #39: a window peer whose lockstep ticks run on the sim worker (multi-tick jobs
+    /// inside a turn, local orders issued while jobs run) ends on the headless host's hash,
+    /// and records the same command stream, checkpoints and score samples as a window peer
+    /// on the old in-frame `step_session` path.
+    #[test]
+    fn worker_window_peer_matches_host_and_inline_peer() {
+        let ticks = 240u64;
+        let hs_host = handshake(3, 3, 3939, ticks);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            let mut w = world(&hs_host.setups, hs_host.seed);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            let h = run_headless(&mut t, &mut core, &mut w, hs_host.tick_limit).unwrap();
+            (h, w.tick())
+        });
+        let connect = |addr: String| {
+            std::thread::spawn(move || {
+                let (c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+                let w = world(&hs.setups, hs.seed);
+                let mut sess = crate::play::PlaySession::new(w, hs.assigned_army, false, 1);
+                sess.muted = true;
+                let handle = NetHandle::start(&sess.world, &hs, Box::new(c)).unwrap();
+                handle.attach(&mut sess);
+                sess
+            })
+        };
+        let (ca, cb) = (connect(addr.clone()), connect(addr));
+        let (mut inline, mut worker) = (ca.join().unwrap(), cb.join().unwrap());
+        worker.sim_async.enabled = true;
+        let (net_a, net_b) = (inline.net.clone().unwrap(), worker.net.clone().unwrap());
+        let army = worker.human_army;
+        let acu = worker.world.commander_of(army).map(|u| u.id).expect("acu");
+        let mut clock = crate::interp::SimClock::new();
+        let (mut multi, mut in_flight) = (0, 0);
+        let t0 = std::time::Instant::now();
+        let mut f = 0u64;
+        while !(net_a.match_done() && net_b.match_done() && !worker.sim_async.in_flight()) {
+            assert!(t0.elapsed() < Duration::from_secs(60), "peers did not reach the tick limit");
+            assert!(
+                net_a.failure_banner().is_none() && net_b.failure_banner().is_none(),
+                "{:?} {:?}",
+                net_a.failure_banner(),
+                net_b.failure_banner()
+            );
+            if !net_a.match_done() {
+                net_a.step_session(&mut inline);
+            }
+            if f % 17 == 3 {
+                let off = (f as i64 % 5 - 2) * 4 * SCALE;
+                worker.issue_local(Command::Move {
+                    units: vec![acu],
+                    x: 40 * SCALE + off,
+                    y: 40 * SCALE - off,
+                    queue: false,
+                });
+            }
+            // Long frames now and then: two or three ticks due, one job for the rest of the turn.
+            let dt = if f.is_multiple_of(9) { 0.25 } else { 1.0 / 60.0 };
+            let active = worker.sim_active();
+            let d = worker.drive_sim(&mut clock, dt, active || worker.sim_async.in_flight(), |_| {});
+            if d.steps > 1 {
+                multi += 1;
+            }
+            if d.in_flight {
+                in_flight += 1;
+            }
+            f += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (host_hash, host_tick) = host.join().unwrap();
+        let want_tick = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        assert_eq!(host_tick, want_tick);
+        assert_eq!(inline.world.tick(), want_tick);
+        assert_eq!(worker.world.tick(), want_tick);
+        assert_eq!(inline.world.state_hash(), host_hash, "inline window peer == host");
+        assert_eq!(worker.world.state_hash(), host_hash, "worker window peer == host");
+        assert!(multi > 0, "no multi-tick lockstep job ran");
+        assert!(in_flight > 0, "no frame saw a running job");
+        let (ra, rb) = (inline.recorder.as_ref().unwrap(), worker.recorder.as_ref().unwrap());
+        assert!(rb.commands.iter().any(|(_, a, _)| *a == army), "the worker peer's orders went over the wire");
+        assert_eq!(format!("{:?}", ra.commands), format!("{:?}", rb.commands));
+        assert_eq!(ra.checkpoints, rb.checkpoints);
+        assert_eq!(format!("{:?}", inline.stats), format!("{:?}", worker.stats));
     }
 
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
