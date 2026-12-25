@@ -4851,6 +4851,10 @@ impl ShellApp {
                 outcome,
             );
         }
+        let replay_error = match self.active {
+            ActiveMode::Match(ref mut play) => play.take_replay_error(),
+            _ => None,
+        };
         let analysis_handoff = if exit == PlayExit::ToAnalysis
             && let ActiveMode::Match(ref mut play) = self.active
         {
@@ -4886,6 +4890,10 @@ impl ShellApp {
                 }
             }
             PlayExit::Quit => event_loop.exit(),
+        }
+        // After the navigation, which clears the status line.
+        if let Some(e) = replay_error {
+            self.state.set_status(e, true);
         }
     }
 

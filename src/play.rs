@@ -4428,6 +4428,8 @@ pub(crate) struct PlayApp {
     handed_world: Option<Skirmish>,
     /// Phase 105: replay handed off to the Analysis screen on [`PlayExit::ToAnalysis`].
     pub(crate) analysis_replay: Option<(Replay, Option<ArmyId>)>,
+    /// Issue #66: why the automatic replay could not be written when the match was left.
+    replay_error: Option<String>,
     /// True when hosted inside another app (menu/lobby) on the same event loop: a
     /// `PlayExit::ToMenu` request must then NOT call `event_loop.exit()`.
     pub(crate) embedded: bool,
@@ -4493,6 +4495,7 @@ impl PlayApp {
             exit: None,
             handed_world: None,
             analysis_replay: None,
+            replay_error: None,
             embedded: false,
             pads: crate::gamepad::Gamepads::new(),
             pad_cfg: None,
@@ -4633,6 +4636,11 @@ impl PlayApp {
     #[allow(dead_code)]
     pub(crate) fn take_exit(&mut self) -> Option<PlayExit> {
         self.exit.take()
+    }
+
+    /// Issue #66: the text for the menu when the automatic replay could not be written.
+    pub(crate) fn take_replay_error(&mut self) -> Option<String> {
+        self.replay_error.take()
     }
 
     /// Phase 105: replay handed off to the post-game Analysis screen.
@@ -4823,7 +4831,12 @@ impl PlayApp {
         if self.session.latency_probe.enabled() {
             println!("{}", self.session.latency_probe.format_summary());
         }
-        self.session.keep_auto_replay(&self.map.map_id, true);
+        if let Err(e) = self.session.write_auto_replay(&self.map.map_id) {
+            let msg = crate::savegame::replay_not_saved_text(&e);
+            eprintln!("{msg}");
+            // Back in the menu, which shows it; nobody reads it when the program ends.
+            self.replay_error = Some(msg);
+        }
         self.session.finish_achievements(&self.map);
         self.exit = Some(target);
         if !self.embedded || target == PlayExit::Quit {
