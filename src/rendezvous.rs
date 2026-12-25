@@ -1765,57 +1765,85 @@ fn class_action(m: &RvMsg) -> Option<moderation::Action> {
     })
 }
 
-fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<ServerState>) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_nodelay(true);
-    // Phase 274: a short first-frame deadline (per read); long-lived handlers
-    // set their own timeouts after the first message.
-    let handshake = Duration::from_secs(state.limits.handshake_secs.max(1));
-    let _ = stream.set_read_timeout(Some(handshake));
-    let _ = stream.set_write_timeout(Some(REPLAY_XFER_TIMEOUT));
+/// Longest a finished connection is kept to let the peer read the last reply.
+const CLOSE_DRAIN_DEADLINE: Duration = Duration::from_millis(1000);
+/// Most bytes read and thrown away from a finished connection.
+const CLOSE_DRAIN_MAX_BYTES: usize = 256 * 1024;
 
-    let first = match rv_read_frame_checked(&mut stream) {
+/// Closes a refused connection without losing the refusal: closing a socket with unread received
+/// data sends a reset, and a reset can make the peer drop a reply it has not read yet (seen on
+/// Windows). So the write side is shut down first, what the peer still sends is read and thrown
+/// away until it closes, and then the socket closes. Bounded in time and in bytes, so a hostile
+/// peer cannot hold the connection. Only for a stream nobody else holds: a tunnel or broadcast
+/// that a handler passed on lives longer than that handler.
+fn close_after_final_reply(stream: TcpStream) {
+    use std::io::Read as _;
+    let _ = stream.shutdown(Shutdown::Write);
+    let deadline = Instant::now() + CLOSE_DRAIN_DEADLINE;
+    let mut left = CLOSE_DRAIN_MAX_BYTES;
+    let mut buf = [0u8; 4096];
+    let mut s = &stream;
+    loop {
+        let now = Instant::now();
+        if now >= deadline || left == 0 {
+            break;
+        }
+        let _ = stream.set_read_timeout(Some((deadline - now).min(Duration::from_millis(200))));
+        match s.read(&mut buf[..left.min(4096)]) {
+            Ok(0) => break,
+            Ok(n) => left -= n,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
+/// Reads the first request and runs the checks every request has to pass (sign-in, rate limits).
+/// `None` when it was refused; the peer has been told why and may still be sending.
+fn admit_request(
+    stream: &mut TcpStream,
+    peer: SocketAddr,
+    state: &Arc<ServerState>,
+) -> Option<(RvMsg, Option<auth::ProvenScope>)> {
+    let first = match rv_read_frame_checked(stream) {
         Ok(raw) => match decode_msg(&raw) {
             Ok(m) => m,
             Err(e) => {
-                let _ = send_msg(&mut stream, &RvMsg::Error(e));
-                return;
+                let _ = send_msg(stream, &RvMsg::Error(e));
+                return None;
             }
         },
         Err(ReadFrameErr::TooLarge(n)) => {
             let _ = send_msg(
-                &mut stream,
+                stream,
                 &RvMsg::Error(format!(
                     "upload size {n} exceeds maximum allowed replay size ({MAX_REPLAY_UPLOAD_BYTES} bytes)"
                 )),
             );
-            return;
+            return None;
         }
-        Err(ReadFrameErr::Other(_)) => return,
+        Err(ReadFrameErr::Other(_)) => return None,
     };
 
     // Phase 4b: a secure sign-in wraps the real request. The hello is rate-limited here; the
     // proof is checked by the exchange, and the held request then takes the normal path below
     // (its own limits included) with the name marked as authenticated on this thread.
-    let mut _proven = None;
+    let mut proven = None;
     let first = if let RvMsg::Auth(auth::AuMsg::Hello { name, wire }) = first {
         if let Err(e) = state.moderation.limit(moderation::Action::AuthAttempt, &format!("ip:{}", peer.ip())) {
             state.ops.rate_limited.fetch_add(1, Ordering::Relaxed);
-            let _ = send_msg(&mut stream, &RvMsg::Error(e));
-            return;
+            let _ = send_msg(stream, &RvMsg::Error(e));
+            return None;
         }
-        match auth::serve_exchange(&mut stream, peer, &state, name, wire) {
-            Some(a) => {
-                _proven = Some(auth::ProvenScope::enter(&a.name));
-                a.request
-            }
-            None => return,
-        }
+        let a = auth::serve_exchange(stream, peer, state, name, wire)?;
+        proven = Some(auth::ProvenScope::enter(&a.name));
+        a.request
     } else {
         // `--auth require`: a request that would carry its key in the clear is refused in words.
         if state.auth_mode == auth::AuthMode::Require && auth::keyed(&first).is_some() {
-            let _ = send_msg(&mut stream, &RvMsg::Error(auth::REQUIRE_TEXT.into()));
-            return;
+            let _ = send_msg(stream, &RvMsg::Error(auth::REQUIRE_TEXT.into()));
+            return None;
         }
         first
     };
@@ -1827,8 +1855,8 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         && let Err(e) = state.moderation.limit(action, &format!("ip:{}", peer.ip()))
     {
         state.ops.rate_limited.fetch_add(1, Ordering::Relaxed);
-        let _ = send_msg(&mut stream, &RvMsg::Error(e));
-        return;
+        let _ = send_msg(stream, &RvMsg::Error(e));
+        return None;
     }
     // Queue joins and party queue joins also count against the address, so a
     // flood of fresh names cannot walk around the per-name limit (finding 9).
@@ -1845,9 +1873,26 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         && let Err(e) = state.moderation.limit(action, &format!("ip:{}", peer.ip()))
     {
         state.ops.rate_limited.fetch_add(1, Ordering::Relaxed);
-        let _ = send_msg(&mut stream, &RvMsg::Error(e));
-        return;
+        let _ = send_msg(stream, &RvMsg::Error(e));
+        return None;
     }
+    Some((first, proven))
+}
+
+fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<ServerState>) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_nodelay(true);
+    // Phase 274: a short first-frame deadline (per read); long-lived handlers
+    // set their own timeouts after the first message.
+    let handshake = Duration::from_secs(state.limits.handshake_secs.max(1));
+    let _ = stream.set_read_timeout(Some(handshake));
+    let _ = stream.set_write_timeout(Some(REPLAY_XFER_TIMEOUT));
+
+    // `_proven` marks the name as authenticated on this thread until the request is served.
+    let Some((first, _proven)) = admit_request(&mut stream, peer, &state) else {
+        close_after_final_reply(stream);
+        return;
+    };
 
     // Phase 276: the versioned variants fold into the old handlers with
     // their version remembered; old messages mean "this build's version".
