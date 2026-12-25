@@ -10899,7 +10899,7 @@ mod tests {
         let game_dir = crate::scd::default_game_dir();
         let units_scd = crate::scd::gamedata_dir(&game_dir).join("units.scd");
         if !crate::structure_idle::enabled() || !units_scd.is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let catalog = crate::skirmish::Catalog::load(&game_dir).unwrap();
         let idle = FaIdle::load(&game_dir, &catalog);
@@ -10963,7 +10963,7 @@ mod tests {
     fn fa_idle_emitters_all_get_a_sprite_layer() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::structure_idle::enabled() || !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let catalog = crate::skirmish::Catalog::load(&game_dir).unwrap();
         let idle = FaIdle::load(&game_dir, &catalog);
@@ -11692,7 +11692,7 @@ mod tests {
         let units_scd = crate::scd::gamedata_dir(&crate::scd::default_game_dir()).join("units.scd");
         if !units_scd.is_file() {
             eprintln!("skipping: no FA units.scd at {}", units_scd.display());
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         for (id, _, _) in T1_LAND_FACTORIES {
             let dir = format!("units/{id}/");
@@ -11835,7 +11835,7 @@ mod tests {
     fn phase181_fa_poly_trails_never_exceed_blueprint_length_at_far_zoom() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("effects.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let lib = crate::effects::load_effect_library(
             &game_dir,
@@ -12104,7 +12104,7 @@ mod tests {
         let units_scd = crate::scd::gamedata_dir(&crate::scd::default_game_dir()).join("units.scd");
         if !units_scd.is_file() {
             eprintln!("skipping: no FA units.scd at {}", units_scd.display());
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let game_dir = crate::scd::default_game_dir();
         let cat = crate::skirmish::Catalog::load(&game_dir).expect("catalog");
@@ -12148,7 +12148,7 @@ mod tests {
     fn every_fa_aircraft_with_landing_data_resolves_its_gear_clip() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let rep = compute_anim_coverage(&game_dir).unwrap();
         let mut expected: Vec<&str> =

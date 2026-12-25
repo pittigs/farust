@@ -393,7 +393,7 @@ pub fn extract_map_archive(archive: &Path, cache: &Path) -> Result<Vec<(String, 
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let (size, compressed, name) = (entry.size(), entry.compressed_size(), entry.name().to_string());
+            let (size, compressed, name) = (entry.size(), entry.compressed_size(), crate::scd::entry_name(&entry));
             let buf = crate::scd::read_entry_bounded(&mut entry, size, compressed, &name).map_err(|e| e.to_string())?;
             std::fs::write(&target, buf).map_err(|e| e.to_string())?;
         }

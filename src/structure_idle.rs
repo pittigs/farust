@@ -3160,7 +3160,7 @@ TypeClass = XSB9
     fn fa_units_are_drawn_or_waived() {
         let game_dir = crate::scd::default_game_dir();
         if !enabled() || !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let rows = crate::render_prep::compute_idle_coverage(Some(&game_dir)).unwrap();
         let gaps: Vec<String> = rows.iter().filter_map(|r| Some(format!("{}: {}", r.id, r.gap()?))).collect();

@@ -718,8 +718,7 @@ fn adjacency_determinism_1t_eq_nt_and_state_hash_coverage() {
 fn fa_lua_scd_adjacency_buffs_match_fallback_exactly() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("lua.scd").is_file() {
-        eprintln!("skipping fa_lua_scd_adjacency_buffs_match_fallback_exactly: FA install not found");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let live = AdjacencyTable::load_from_game_dir(&game_dir);
     assert!(live.loaded_from_fa, "must load directly from gamedata/lua.scd");
@@ -734,8 +733,7 @@ fn fa_lua_scd_adjacency_buffs_match_fallback_exactly() {
 fn fa_live_blueprints_adjacency_smoke() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        eprintln!("skipping fa_live_blueprints_adjacency_smoke: FA install not found");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let cat = crate::skirmish::Catalog::load(&game_dir).unwrap();
     assert!(cat.adjacency.loaded_from_fa);

@@ -1144,8 +1144,7 @@ mod tests {
     #[test]
     fn profile_queue_plays_a_rated_match() {
         let Some(game_dir) = fa_dir() else {
-            eprintln!("skipping profile_queue_plays_a_rated_match: no FA install (set FA_PATH)");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         // SAFETY: no other test in this process reads FARUST_MM_KEY.
         unsafe {

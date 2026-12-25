@@ -189,10 +189,10 @@ fn economy_bar_suffix_and_army_gain() {
 fn fa_factions_scripted_reproduction() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let (Ok(cat), Ok(map)) = (Catalog::load(&game_dir), MapContext::load(&game_dir, "SCMP_001")) else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     for key in ["uef", "cybran", "aeon", "seraphim"] {
         let fi = cat.faction_index(key).unwrap();
@@ -223,7 +223,7 @@ fn fa_factions_scripted_reproduction() {
 fn fa_link_colours_from_install() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("effects.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let t = load_link_style(&game_dir);
     // adjacency_uef_beam_01: (0.2, 0.2, 1); cybran: (1, 0.2, 0.2); aeon: (0.2, 0.5, 0.8).
@@ -424,7 +424,7 @@ fn drawn_link_geometry() {
 fn fa_node_sizes_from_install() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("effects.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let t = load_link_style(&game_dir);
     for f in LinkFaction::ALL {

@@ -13,7 +13,7 @@ run, then explains the rules a change has to follow. The code map is in
 
 You need:
 
-- **Rust stable, 1.88 or newer** (edition 2024 with `let` chains). Install with
+- **Rust stable, 1.89 or newer** (needed by the `zip` crate; the code uses edition 2024 with `let` chains). Install with
   [rustup](https://rustup.rs); `rustup update stable` if yours is older. Check with
   `cargo --version`.
 - **git**.
@@ -46,7 +46,8 @@ found).
 
 **You do not need the game to contribute.** The test suite uses a built-in synthetic test
 catalog and synthetic maps. Every test that needs real game data checks for it and skips
-itself (it prints `skipping ...: no FA install` and passes). Tests that need a GPU skip the
+itself with `return skip_no_fa();` (`src/test_support/skip.rs`; it prints `skipping ...: no Forged
+Alliance data` and passes). Tests that need a GPU skip the
 same way when there is no adapter.
 
 To get the same test set as CI on any machine, point `FA_PATH` at a folder that does not
@@ -57,7 +58,9 @@ FA_PATH=/nonexistent cargo test --release --locked
 ```
 
 Test output is captured, so you will not see the `skipping ...` lines in a passing run;
-add `-- --nocapture` to see them.
+add `-- --nocapture` to see them, or set `FARUST_SKIP_LOG=<file>` to collect the names. CI prints
+the number of skipped tests in the summary of `ci-ok`, and the nightly run says whether the
+`fa-data` suites ran.
 
 If you *do* have the game installed and leave `FA_PATH` unset, the FA-data tests run too
 (slower, and some need specific maps). Both must pass before a change that touches loading

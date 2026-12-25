@@ -923,13 +923,13 @@ fn gate_and_tether_commands_roundtrip_through_the_replay_codec() {
 fn phase126_ai_plays_lattice_on_fa_data() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let roots = Catalog::read_blueprints(&game_dir).unwrap();
     let cat = Catalog::from_roots_with_mods(&game_dir, roots, &[content_mod()]).unwrap();
     let li = cat.faction_index("lattice").unwrap();
     let Ok(map) = MapContext::load(&game_dir, "SCMP_019") else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let mut total = [0usize; 7];
     for (opp, seed) in [(0usize, 3u64), (1, 4), (2, 5), (3, 6)] {

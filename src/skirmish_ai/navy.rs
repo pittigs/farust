@@ -647,8 +647,7 @@ mod tests {
     fn fa_subs_and_torpedo_bombers_by_capability() {
         let gd = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&gd).join("units.scd").is_file() {
-            eprintln!("skipped: no Forged Alliance install");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let cat = crate::skirmish::Catalog::load(&gd).expect("FA catalog");
         // Attack subs (UEF, Cybran, Aeon, Seraphim T1) and the T3 strategic sub (not a target).

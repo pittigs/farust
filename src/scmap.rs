@@ -1604,7 +1604,7 @@ mod phase153_tests {
         let maps = crate::scd::maps_dir(&crate::scd::default_game_dir());
         let Ok(rd) = std::fs::read_dir(&maps) else {
             eprintln!("skip: no FA maps at {}", maps.display());
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
         dirs.sort();

@@ -2108,16 +2108,19 @@ mod tests {
     fn real_fa_install_loc_smoke_when_present() {
         let dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&dir).join("loc_US.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let db = LocDb::load(&dir);
         assert!(db.tables.get("us").map_or(0, HashMap::len) > 5000);
         assert!(db.unit_descriptions.len() > 300);
         assert!(db.tooltips.len() > 100);
         assert_eq!(db.unit_display_name_lang("us", "UEL0001", ""), "Armored Command Unit");
-        assert_eq!(db.unit_display_name_lang("de", "UEL0001", ""), "Gepanzerte Kommandoeinheit");
         assert!(db.unit_description_lang("us", "UEL0001").is_some());
-        assert!(db.unit_description_lang("de", "UEL0001").is_some());
+        // Steam installs only the languages that were chosen there.
+        if crate::scd::gamedata_dir(&dir).join("loc_DE.scd").is_file() {
+            assert_eq!(db.unit_display_name_lang("de", "UEL0001", ""), "Gepanzerte Kommandoeinheit");
+            assert!(db.unit_description_lang("de", "UEL0001").is_some());
+        }
     }
 
     /// Phase 90 exit: >= 95 % of farust's UI strings in every FA language from farust's own

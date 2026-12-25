@@ -133,7 +133,9 @@ fn of_type<'a>(w: &'a Skirmish, t: &'a str) -> impl Iterator<Item = &'a Unit> + 
 /// half-built silo has no missiles (there is no unit to order).
 #[test]
 fn phase213_a_half_built_unit_is_a_site_not_a_unit() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     // Structure (T1 engineer, T1 radar), field experimental (T3 engineer, Fatboy), factory
     // unit (air factory, T1 transport), upgrade (T1 shield ... UEF T2 radar from T1 radar).
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
@@ -165,7 +167,9 @@ fn phase213_a_half_built_unit_is_a_site_not_a_unit() {
 /// `OnStopBeingBuilt` creates it); there is one once it completes.
 #[test]
 fn phase213_shield_only_after_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0208", at(-8, 0)).unwrap();
     w.rebuild_spatial();
     build(&mut w, eng, "UEB4202", at(0, 0));
@@ -181,7 +185,9 @@ fn phase213_shield_only_after_completion() {
 /// `OnStopBeingBuilt`); finished, it shows the enemy as a blip.
 #[test]
 fn phase213_radar_only_after_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     let enemy = w.spawn_unit(1, "URL0105", at(70, 0)).unwrap();
     w.rebuild_spatial();
@@ -202,7 +208,9 @@ fn phase213_radar_only_after_completion() {
 #[test]
 #[ignore = "Phase 213 sim delta, needs a rules bump: a half-built unit has no vision of its own (FA: OnCreate gives it)"]
 fn phase213_sim_delta_half_built_unit_has_its_vision() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0208", at(-10, 0)).unwrap();
     let enemy = w.spawn_unit(1, "URL0105", at(26, 0)).unwrap();
     w.rebuild_spatial();
@@ -218,7 +226,9 @@ fn phase213_sim_delta_half_built_unit_has_its_vision() {
 /// finished unit); once finished it hits the enemy engineer in range.
 #[test]
 fn phase213_weapons_only_after_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     let enemy = w.spawn_unit(1, "URL0105", at(14, 0)).unwrap();
     w.rebuild_spatial();
@@ -237,7 +247,9 @@ fn phase213_weapons_only_after_completion() {
 /// stays 0 with the builders paused); finished, they do.
 #[test]
 fn phase213_production_only_after_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let mp = w.mass_points[0];
     let e1 = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     let e2 = w.spawn_unit(0, "UEL0105", (mp.0 - 6 * SCALE, mp.1)).unwrap();
@@ -259,7 +271,9 @@ fn phase213_production_only_after_completion() {
 /// builder paused); finished, it does.
 #[test]
 fn phase213_upkeep_only_after_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     w.rebuild_spatial();
     build(&mut w, eng, "UEB3101", at(0, 0));
@@ -276,7 +290,9 @@ fn phase213_upkeep_only_after_completion() {
 /// Storage: a half-built energy storage adds no capacity; finished, it does.
 #[test]
 fn phase213_storage_only_after_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     w.rebuild_spatial();
     build(&mut w, eng, "UEB1105", at(0, 0));
@@ -293,7 +309,9 @@ fn phase213_storage_only_after_completion() {
 /// `StructureUnit.OnAdjacentTo` returns while either side `IsBeingBuilt`); finished, it does.
 #[test]
 fn phase213_adjacency_only_after_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let fac = w.spawn_unit(0, "UEB0101", at(0, 0)).unwrap();
     let eng = w.spawn_unit(0, "UEL0105", at(0, -16)).unwrap();
     w.rebuild_spatial();
@@ -313,7 +331,9 @@ fn phase213_adjacency_only_after_completion() {
 /// placed at the start; Phase 190 pins that it blocks paths and pushes units off).
 #[test]
 fn phase213_started_site_blocks_building() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     let eng2 = w.spawn_unit(0, "UEL0105", at(8, 8)).unwrap();
     w.rebuild_spatial();
@@ -329,7 +349,9 @@ fn phase213_started_site_blocks_building() {
 /// Pause: a paused builder holds the unit at its fraction (FA: `OnPaused` stops the build).
 #[test]
 fn phase213_paused_builder_holds_the_fraction() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     let fac = w.spawn_unit(0, "UEB0101", at(40, 0)).unwrap();
     w.rebuild_spatial();
@@ -346,7 +368,9 @@ fn phase213_paused_builder_holds_the_fraction() {
 /// `OnCreate`), so a capped army cannot start a second one.
 #[test]
 fn phase213_started_site_counts_for_the_unit_cap() {
-    let Some(w) = world() else { return };
+    let Some(w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let base = w.army_unit_count(0);
     let opts = GameOptions { unit_cap: base + 3, ..w.options() };
     let mut w = w.with_options(opts);
@@ -366,7 +390,9 @@ fn phase213_started_site_counts_for_the_unit_cap() {
 /// stat; farust counts at completion).
 #[test]
 fn phase213_score_counts_at_completion() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     w.rebuild_spatial();
     build(&mut w, eng, "UEB1101", at(0, 0));
@@ -384,7 +410,9 @@ fn phase213_score_counts_at_completion() {
 #[test]
 #[ignore = "Phase 213 sim delta, needs a rules bump: a half-built unit cannot be targeted or damaged (FA: health grows with the fraction)"]
 fn phase213_sim_delta_half_built_unit_can_be_shot() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     w.rebuild_spatial();
     build(&mut w, eng, "UEB1101", at(0, 0));
@@ -406,7 +434,9 @@ fn phase213_sim_delta_half_built_unit_can_be_shot() {
 #[test]
 #[ignore = "Phase 213 sim delta, needs a rules bump: a site vanishes with its builder's order (FA: it stands and can be resumed)"]
 fn phase213_sim_delta_site_outlives_its_builder() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     let other = w.spawn_unit(0, "UEL0105", at(-8, 12)).unwrap();
     w.rebuild_spatial();
@@ -428,7 +458,9 @@ fn phase213_sim_delta_site_outlives_its_builder() {
 #[test]
 #[ignore = "Phase 213 sim delta, needs a rules bump: a unit killed half built leaves no wreck (FA: wreck with its fraction of the mass)"]
 fn phase213_sim_delta_half_built_unit_leaves_a_fraction_wreck() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let fac = w.spawn_unit(0, "UEB0101", at(0, 0)).unwrap();
     w.rebuild_spatial();
     assert!(w.apply_command_direct(0, Command::Produce { factory: fac, unit_type: "UEL0201".into(), count: 1 }));
@@ -449,7 +481,9 @@ fn phase213_sim_delta_half_built_unit_leaves_a_fraction_wreck() {
 /// the job as it is. Pins today's behaviour; listed as not judged.
 #[test]
 fn phase213_reclaim_on_a_site_takes_nothing() {
-    let Some(mut w) = world() else { return };
+    let Some(mut w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();
     let other = w.spawn_unit(0, "UEL0105", at(8, 0)).unwrap();
     w.rebuild_spatial();
@@ -470,7 +504,9 @@ fn phase213_reclaim_on_a_site_takes_nothing() {
 /// judged.
 #[test]
 fn phase213_annihilation_does_not_count_a_site() {
-    let Some(w) = world() else { return };
+    let Some(w) = world() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let opts = GameOptions { victory: VictoryCondition::Annihilation, ..w.options() };
     let mut w = w.with_options(opts);
     let eng = w.spawn_unit(0, "UEL0105", at(-8, 0)).unwrap();

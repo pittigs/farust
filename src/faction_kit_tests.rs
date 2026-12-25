@@ -269,10 +269,10 @@ fn phase130_exit_example_faction_mod_plays_a_headless_ai_match() {
 fn phase130_example_faction_mod_plays_hard_ai_on_fa_data() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let Ok(map) = crate::skirmish::MapContext::load(&game_dir, "SCMP_007") else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let m = crate::mods::Mod::load_dir(&example_mod_dir()).unwrap();
     let cat = Catalog::load_with_mods(&game_dir, &[m]).unwrap();

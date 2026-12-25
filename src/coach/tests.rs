@@ -82,7 +82,7 @@ fn phase105_exit_20_fa_games_flag_injected_mistakes() {
             "skipping phase105_exit_20_fa_games_flag_injected_mistakes: FA install not found at {}",
             dir.display()
         );
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let res = run_suite(Some(&dir), 4, false).expect("FA suite runs");
     assert_eq!(res.cases.len(), 20);
@@ -348,8 +348,7 @@ fn verdant_bloom_replay_analyzes_cleanly_when_present() {
     let dir = crate::scd::default_game_dir();
     let bloom_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
     if !crate::scd::gamedata_dir(&dir).join("units.scd").is_file() || !bloom_dir.is_dir() {
-        eprintln!("skipping verdant_bloom_replay_analyzes_cleanly_when_present: FA install or content pack absent");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let m = crate::mods::Mod::load_dir(&bloom_dir).expect("load farust-content");
     let cat = Catalog::load_with_mods(&dir, &[m]).expect("load catalog with Bloom");

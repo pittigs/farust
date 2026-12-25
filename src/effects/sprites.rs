@@ -580,8 +580,7 @@ mod tests {
     fn every_effect_of_a_seven_faction_match_has_its_sprite_on_fa_data() {
         let dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&dir).join("units.scd").is_file() {
-            eprintln!("skipped: no FA install");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
         let mods = crate::faction::mods_with_content(Some(&content));

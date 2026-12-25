@@ -675,7 +675,7 @@ fn fuzz_lua_script_never_panics_on_hostile_inputs() {
 fn phase99_community_maps_exit_check() {
     let game_dir = scd::default_game_dir();
     if !scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let maps_dir = Path::new(DEFAULT_MAPS_DIR);
     if !maps_dir.join(COMMUNITY_MAPS[0].id).is_dir() {

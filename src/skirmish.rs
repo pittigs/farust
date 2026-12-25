@@ -17935,10 +17935,10 @@ pub(crate) mod tests {
     fn fa_firing_arcs_match_blueprint_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let weapon = |id: &str, label: &str| {
             cat.get(id)
@@ -18084,10 +18084,10 @@ pub(crate) mod tests {
     fn fa_target_priorities_prefer_mobiles_over_defenses() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let grid = PathGrid::new(64, 64, 4 * SCALE);
         let setups = [
@@ -18555,10 +18555,10 @@ pub(crate) mod tests {
     fn fa_carrier_slots_and_staging_exclusions_match_blueprint_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         for (id, slots) in [
             ("UES0401", 150),
@@ -18820,10 +18820,10 @@ pub(crate) mod tests {
     fn fa_capture_caps_match_blueprint_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let mut got: Vec<String> =
             cat.types.iter().filter(|(_, t)| t.ext.can_capture).map(|(id, _)| id.clone()).collect();
@@ -19504,10 +19504,10 @@ pub(crate) mod tests {
     fn fa_torpedo_flags_and_defenses_match_blueprint_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let weapon = |id: &str, label: &str| {
             cat.get(id)
@@ -19631,10 +19631,10 @@ pub(crate) mod tests {
     fn fa_emp_charge_unlocks_scu_disintegrator_stun() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let gun = cat.get("URL0301").unwrap().weapons.iter().find(|x| x.label == "RightDisintegrator").unwrap().clone();
         assert!(gun.stun.is_some(), "the stun buff still parses");
@@ -19663,10 +19663,10 @@ pub(crate) mod tests {
     fn fa_remote_viewing_scry_sees_stalls_and_dies() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let eye = cat.get("XAB3301").unwrap();
         let rv = eye.ext.remote_viewing.unwrap();
@@ -19751,10 +19751,10 @@ pub(crate) mod tests {
     fn fa_naval_only_weapons_ignore_land_targets() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let sub_t = cat.get("XRS0204").unwrap();
         assert!(sub_t.weapons.iter().all(|w| !w.anti_surface || w.naval_only), "torpedo-only");
@@ -19794,10 +19794,10 @@ pub(crate) mod tests {
     fn fa_shoulder_pods_spawn_die_and_uninstall() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         assert!(cat.get("UEA0001").is_some() && cat.get("UEA0003").is_some(), "pod drones parse");
         let grid = PathGrid::new(64, 64, 4 * SCALE);
@@ -20098,10 +20098,10 @@ pub(crate) mod tests {
     fn fa_production_toggle_caps_match_blueprint_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let mut got: Vec<String> =
             cat.types.iter().filter(|(_, t)| t.ext.production_toggle).map(|(id, _)| id.clone()).collect();
@@ -20906,10 +20906,10 @@ pub(crate) mod tests {
     fn fa_acu_death_weapons_match_blueprints() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(cat) = Catalog::load(&game_dir) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         for id in ["UEL0001", "UAL0001", "URL0001", "XSL0001"] {
             let t = cat.get(id).unwrap_or_else(|| panic!("{id} in catalog"));
@@ -20980,10 +20980,10 @@ pub(crate) mod tests {
     fn fa_seraphim_acu_cannot_snipe_on_scmp_013() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let (Ok(cat), Ok(map)) = (Catalog::load(&game_dir), MapContext::load(&game_dir, "SCMP_013")) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         for id in ["UEL0001", "UAL0001", "URL0001", "XSL0001"] {
             let t = cat.get(id).unwrap();

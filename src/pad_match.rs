@@ -1281,8 +1281,7 @@ mod tests {
     fn pad_only_tutorial_is_completed() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            eprintln!("skipping pad_only_tutorial_is_completed: no FA install (set FA_PATH)");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let (mut s, _map, _meshes) =
             crate::menu::build_mission_from_source(&game_dir, crate::mission::TUTORIAL).unwrap();

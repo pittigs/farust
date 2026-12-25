@@ -488,7 +488,7 @@ mod tests {
     fn phase152_gameplay_rows_on_fa_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let roots = crate::balance_parity::read_roots(&game_dir).unwrap();
         let cat = Catalog::from_roots_with_mods(&game_dir, roots.clone(), &[]).unwrap();

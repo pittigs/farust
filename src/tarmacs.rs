@@ -943,8 +943,7 @@ mod tests {
         let game_dir = crate::scd::default_game_dir();
         let gd = crate::scd::gamedata_dir(&game_dir);
         if !gd.join("units.scd").is_file() || !gd.join("env.scd").is_file() {
-            eprintln!("skipped: no FA install");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let files =
             crate::scd::read_scd_matching(&gd.join("units.scd"), |n| n.to_ascii_lowercase().ends_with("_unit.bp"))

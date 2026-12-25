@@ -262,7 +262,7 @@ fn weapons_fire_every_reset_ticks() {
 fn phase97_exit_parity_on_fa_data() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let rep = run(&game_dir, &Options { filter: Vec::new(), threads: 4, quick: false }).unwrap();
     let (pass, n) = rep.exit_counts();

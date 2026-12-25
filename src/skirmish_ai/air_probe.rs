@@ -603,7 +603,9 @@ mod tests {
     /// Every FA faction's roster has the aircraft classes the air war builds.
     #[test]
     fn fa_aircraft_fall_into_the_probe_classes() {
-        let Some((cat, _)) = fa() else { return };
+        let Some((cat, _)) = fa() else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         for key in ["uef", "cybran", "aeon", "seraphim"] {
             let fi = cat.faction_index(key).expect("faction");
             let mut seen = [0u32; 7];
@@ -629,7 +631,9 @@ mod tests {
     /// reaches the air war.
     #[test]
     fn hard_fights_in_the_air_on_a_land_map_after_its_land_opening() {
-        let Some((cat, gd)) = fa() else { return };
+        let Some((cat, gd)) = fa() else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let map = MapContext::load(&gd, "SCMP_016").expect("SCMP_016");
         let f = [cat.faction_index("uef").unwrap(), cat.faction_index("aeon").unwrap()];
         let who = |s: &str| crate::ai_matrix::level_contestant(s).or_else(|_| Contestant::parse(s)).unwrap();
@@ -663,7 +667,9 @@ mod tests {
         // Aircraft docked in air staging are carried, and the sim rejects every order for a
         // carried unit. The air planner re-sent "go home" / strike orders to docked planes
         // (Cybran hard vs Fortress, SCMP_016 seed 4: 3 rejected commands by tick 12 900).
-        let Some((cat, gd)) = fa() else { return };
+        let Some((cat, gd)) = fa() else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let map = MapContext::load(&gd, "SCMP_016").expect("SCMP_016");
         let c = cat.faction_index("cybran").unwrap();
         let who = |s: &str| crate::ai_matrix::level_contestant(s).unwrap();

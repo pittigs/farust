@@ -191,8 +191,7 @@ fn seabed_bubbles_come_from_movement_effects_seabed() {
 fn phase209_fa_seabed_walkers_from_the_install() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        eprintln!("skipping phase209_fa_seabed_walkers_from_the_install: no FA install (set FA_PATH)");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let cat = crate::skirmish::Catalog::load_with_mods(&game_dir, &[]).unwrap();
     let seabed = |id: &str| cat.types.get(id).unwrap_or_else(|| panic!("{id} missing")).motion.seabed;
