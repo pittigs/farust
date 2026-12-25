@@ -9,6 +9,10 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// A temporary file this old was left by a killed game; no write takes that long.
+const STALE_TMP: Duration = Duration::from_secs(24 * 3600);
 
 /// `path` with `suffix` appended to the whole file name (`a.ini` -> `a.ini.bak`).
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -28,6 +32,7 @@ fn replace_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> 
     if let Some(dir) = dir {
         fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    remove_stale_tmp(dir.unwrap_or(Path::new(".")));
     // Unique per writer: two running games may save to the same path.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -47,6 +52,25 @@ fn replace_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> 
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+/// Removes [`write`]'s own temporary files (`<name>.<pid>-<n>.tmp`) that a crash left in `dir`.
+fn remove_stale_tmp(dir: &Path) {
+    let ours = |name: &str| {
+        name.strip_suffix(".tmp")
+            .and_then(|s| s.rsplit_once('.'))
+            .and_then(|(_, id)| id.split_once('-'))
+            .is_some_and(|(pid, n)| pid.parse::<u32>().is_ok() && n.parse::<u64>().is_ok())
+    };
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_str().is_some_and(ours)
+            && let Ok(m) = e.metadata()
+            && m.is_file()
+            && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE_TMP)
+        {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// The text of `path` for display: empty when it is missing or unreadable, damaged bytes
@@ -126,6 +150,31 @@ mod tests {
         assert!(r.unwrap_err().contains("disk full"));
         assert_eq!(fs::read(&path).unwrap(), b"the old save");
         assert_eq!(names(&dir), ["quicksave.farust-save"], "no temporary file is left");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_removes_only_its_own_old_temporary_files() {
+        let dir = temp("stale");
+        fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - STALE_TMP * 2;
+        for (name, stale) in [
+            ("a.farust-save.123-0.tmp", true),
+            ("b.farust-save.123-1.tmp", false), // another game may be writing it now
+            ("notes.tmp", true),
+            ("my-map.tmp", true),
+            ("c.farust-save", true),
+        ] {
+            let f = File::create(dir.join(name)).unwrap();
+            if stale {
+                f.set_modified(old).unwrap();
+            }
+        }
+        write(&dir.join("d.farust-save"), b"new").unwrap();
+        assert_eq!(
+            names(&dir),
+            ["b.farust-save.123-1.tmp", "c.farust-save", "d.farust-save", "my-map.tmp", "notes.tmp"]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

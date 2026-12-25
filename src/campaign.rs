@@ -358,6 +358,25 @@ impl Progress {
         crate::safe_file::read_text_for_update(path).map(|t| Self::parse(&t))
     }
 
+    /// Adds what `earlier` holds: the best results of both, attempts and victories summed. The
+    /// difficulty and last result of `self`, the newer play, win.
+    fn absorb(&mut self, earlier: Progress) {
+        for (id, old) in earlier.ops {
+            let Some(op) = self.ops.get_mut(&id) else {
+                self.ops.insert(id, old);
+                continue;
+            };
+            op.completed = op.completed.max(old.completed);
+            op.best_ticks = [op.best_ticks, old.best_ticks].into_iter().flatten().min();
+            op.attempts = op.attempts.saturating_add(old.attempts);
+            op.victories = op.victories.saturating_add(old.victories);
+            op.coop_victories = op.coop_victories.saturating_add(old.coop_victories);
+            op.last_result = op.last_result.or(old.last_result);
+            op.swift |= old.swift;
+            op.thorough |= old.thorough;
+        }
+    }
+
     /// Writes atomically (temp file + rename), creating the directory.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         crate::safe_file::write(path, self.to_text().as_bytes())
@@ -711,8 +730,9 @@ pub struct CampaignFlow {
     pub progress: Progress,
     /// `None` = keep progress in memory only.
     pub path: Option<PathBuf>,
-    /// Why the progress file could not be read. While set, [`Self::save`] refuses, so the file
-    /// is not replaced by the empty progress this session started with (#57).
+    /// Why the progress file could not be read. While set, [`Self::save`] reads it again first
+    /// and refuses if that still fails, so the file is not replaced by the empty progress this
+    /// session started with (#57).
     unreadable: Option<String>,
     pub debrief: Option<Debrief>,
 }
@@ -799,9 +819,14 @@ impl CampaignFlow {
         self.op_progress(self.selected).difficulty
     }
 
-    fn save(&self) -> Result<PathBuf, String> {
-        if let Some(e) = &self.unreadable {
-            return Err(e.clone());
+    fn save(&mut self) -> Result<PathBuf, String> {
+        if self.unreadable.is_some() {
+            let (earlier, unreadable) = load_progress(self.path.as_deref());
+            self.unreadable = unreadable;
+            if let Some(e) = &self.unreadable {
+                return Err(e.clone());
+            }
+            self.progress.absorb(earlier);
         }
         match &self.path {
             Some(p) => self.progress.save(p).map(|_| p.clone()),
@@ -1002,8 +1027,19 @@ mod tests {
         let mut f = CampaignFlow::new(vec![op("OP_A", "Alpha")], Some(path.clone()));
         let read_error = f.save().unwrap_err();
         assert!(read_error.contains("cannot read"), "{read_error}");
-        // Damaged bytes: the readable part is used and the original stays as a copy.
+        // The file is readable again: this session's play is added to it.
+        f.progress.ops.insert("OP_A".into(), OpProgress { attempts: 1, best_ticks: Some(900), ..Default::default() });
         std::fs::remove_dir(&path).unwrap();
+        let text = "[OP_A]\nattempts = 4\nbest_time = 500\ncompleted = hard\n[OP_B]\nattempts = 2\n";
+        std::fs::write(&path, text).unwrap();
+        for _ in 0..2 {
+            f.save().unwrap(); // the second save must not add the file again
+            let p = Progress::load(&path);
+            let a = p.op("OP_A");
+            assert_eq!((a.attempts, a.best_ticks, a.completed), (5, Some(500), Some(MissionDifficulty::Hard)));
+            assert_eq!(p.op("OP_B").attempts, 2);
+        }
+        // Damaged bytes: the readable part is used and the original stays as a copy.
         let damaged = b"[OP_A]\nattempts = 7\n\xff\n";
         std::fs::write(&path, damaged).unwrap();
         f.set_path(Some(path.clone()));
