@@ -1428,7 +1428,6 @@ impl PeerStream {
         }
     }
 
-    #[allow(dead_code)]
     pub fn is_udp(&self) -> bool {
         matches!(self, PeerStream::Udp(_))
     }
@@ -1593,13 +1592,12 @@ pub(crate) fn send_rejoin_state_to(
 
 impl LockstepHost {
     /// Enables or disables host-driven adaptive `input_delay` announcements.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn set_adaptive_delay(&mut self, enabled: bool) {
         self.adaptive.enabled = enabled;
     }
 
     /// Returns the worst-peer `(srtt_ms, rttvar_ms)` across UDP peers, if available.
-    #[allow(dead_code)]
     pub fn worst_rtt_stats(&self) -> Option<(f64, f64)> {
         let mut worst: Option<(f64, f64)> = None;
         for (_, stream) in &self.clients {
@@ -1648,7 +1646,6 @@ impl LockstepHost {
     }
 
     /// Phase 45: `(turn, army)` of every peer that reconnected so far.
-    #[allow(dead_code)]
     pub fn rejoins(&self) -> &[(u64, ArmyId)] {
         &self.rejoin.rejoins
     }
@@ -2426,7 +2423,6 @@ impl LockstepClient {
 
     /// Connects to `addr` using explicit `local_mods` and `cache_dir` (isolated from global mod
     /// state; used for tests and custom mod sandboxes).
-    #[allow(dead_code)]
     pub fn connect_with_mods(
         addr: &str,
         local_mods: &[crate::mods::Mod],
@@ -2436,7 +2432,6 @@ impl LockstepClient {
     }
 
     /// Phase 88: [`Self::connect_with_mods`] with an explicit map lookup / cache setup.
-    #[allow(dead_code)]
     pub fn connect_with_sync(
         addr: &str,
         local_mods: &[crate::mods::Mod],
@@ -2618,13 +2613,11 @@ impl LockstepClient {
     /// Phase 45: reconnects to a running match on `addr` as `army` (or [`REJOIN_OBSERVER`]).
     /// Receives the handshake and the turn history; the caller re-simulates the history by
     /// running its lockstep loop as usual (packets before `hs.join_turn` are not sent).
-    #[allow(dead_code)]
     pub fn connect_rejoin(addr: &str, army: ArmyId) -> Result<(Self, Handshake), String> {
         Self::connect_rejoin_via(&Reconnect::Tcp(addr.to_string()), army)
     }
 
     /// [`Self::connect_rejoin`] retried until `timeout` (the host may still be busy).
-    #[allow(dead_code)]
     pub fn connect_rejoin_retry(addr: &str, army: ArmyId, timeout: Duration) -> Result<(Self, Handshake), String> {
         let t0 = Instant::now();
         loop {
@@ -2645,11 +2638,6 @@ impl LockstepClient {
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn rtt_stats(&self) -> Option<(f64, f64)> {
-        self.stream.rtt_stats()
     }
 
     pub fn netem_stats(&self) -> Option<NetemStats> {
@@ -2772,37 +2760,10 @@ pub(crate) fn lobby_finish_handshake_with(
 }
 
 impl LockstepHost {
-    /// Hands lobby connections over to lockstep: sends every peer its [`Handshake`]
-    /// (`assigned_army` filled in) and streams any missing host mods on the already-open stream.
-    #[allow(dead_code)]
-    pub fn from_lobby(peers: Vec<(ArmyId, TcpStream)>, hs: &Handshake) -> Result<Self, String> {
-        Self::from_lobby_with_mods(peers, hs, &crate::mods::active()?, &[])
-    }
-
-    /// Phase 85: [`Self::from_lobby`] with the match's mods given explicitly (the lobby's
-    /// voted set); their identities replace `hs.mods` on the wire.
+    /// SEB-15: the already-open peer streams of a lobby (TCP, UDP or a mix) become the
+    /// lockstep links.
     ///
-    /// SEB-45: every peer is served on its own thread (one map transfer for all peers, not
-    /// one after another; the bytes per connection are unchanged) and reports into its
-    /// `progress` slot when the caller passed one for its army. Failures of several peers
-    /// come back combined (`army 1: …; army 2: …`); a single failure reads as before.
-    pub fn from_lobby_with_mods(
-        peers: Vec<(ArmyId, TcpStream)>,
-        hs: &Handshake,
-        host_mods: &[crate::mods::Mod],
-        progress: &[(ArmyId, crate::map_pack::HostSyncProgress)],
-    ) -> Result<Self, String> {
-        for (_, s) in &peers {
-            let _ = s.set_nodelay(true);
-        }
-        let peers = peers.into_iter().map(|(a, s)| (a, PeerStream::Tcp(s))).collect();
-        Self::from_lobby_streams(peers, hs, host_mods, progress)
-    }
-
-    /// SEB-15: [`Self::from_lobby_with_mods`] for lobbies whose pre-game handshake ran
-    /// over UDP (or a mix): the already-open peer streams become the lockstep links.
-    ///
-    /// SEB-45: peers are served on one thread each (see [`Self::from_lobby_with_mods`]);
+    /// SEB-45: peers are served on one thread each;
     /// `progress` carries the army-keyed [`HostSyncProgress`](crate::map_pack::HostSyncProgress) slots.
     pub fn from_lobby_streams(
         peers: Vec<(ArmyId, PeerStream)>,
@@ -2862,13 +2823,6 @@ impl LockstepHost {
 }
 
 impl LockstepClient {
-    /// Lockstep client on a lobby connection whose [`Handshake`] was already received.
-    #[allow(dead_code)]
-    pub fn from_lobby(stream: TcpStream, hs: &Handshake) -> Self {
-        let _ = stream.set_nodelay(true);
-        Self::from_lobby_stream(PeerStream::Tcp(stream), hs)
-    }
-
     /// SEB-15: [`Self::from_lobby`] for a lobby stream of either transport (TCP or UDP).
     pub fn from_lobby_stream(stream: PeerStream, hs: &Handshake) -> Self {
         let mut stream = stream;
@@ -3199,7 +3153,7 @@ impl LockstepCore {
     }
 
     /// Phase 171: difficulty of a shared AI army (tests / HUD).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn shared_ai_difficulty(&self, army: crate::skirmish::ArmyId) -> Option<crate::skirmish_ai::Difficulty> {
         self.shared_ais.iter().find(|a| a.army == army).map(|a| a.difficulty)
     }
@@ -3252,12 +3206,6 @@ impl LockstepCore {
         self.next_exec
     }
 
-    /// Next turn number this peer will submit.
-    #[allow(dead_code)]
-    pub fn submitted_turns(&self) -> u64 {
-        self.next_submit
-    }
-
     /// Next bundle turn this peer expects.
     pub fn received_turns(&self) -> u64 {
         self.next_recv
@@ -3269,7 +3217,7 @@ impl LockstepCore {
     }
 
     /// Synchronized game speed (host controlled).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn speed(&self) -> u32 {
         self.speed
     }
@@ -3278,38 +3226,31 @@ impl LockstepCore {
         MAX_PAUSES_PER_PLAYER.saturating_sub(self.pauses_used.get(&army).copied().unwrap_or(0))
     }
 
-    /// Armies announced as disconnected (receive order).
-    #[allow(dead_code)]
-    pub fn dropped_armies(&self) -> &[ArmyId] {
-        &self.dropped
-    }
-
     /// `(tick, army)` AI takeovers after disconnects.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn takeovers(&self) -> &[(u64, ArmyId)] {
         &self.takeovers
     }
 
     /// Phase 45: `(tick, army)` hand-backs from the takeover AI to a rejoined player.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn handbacks(&self) -> &[(u64, ArmyId)] {
         &self.handbacks
     }
 
     /// Synchronized `(turn, new_input_delay)` transitions applied identically on all peers.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn delay_changes(&self) -> &[(u64, u64)] {
         &self.delay_changes
     }
 
     /// Applied pause/speed/drop controls in execution order.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn applied_controls(&self) -> &[AppliedControl] {
         &self.applied
     }
 
     /// Every command applied to the local world so far.
-    #[allow(dead_code)]
     pub fn recorded_commands(&self) -> &[(u64, ArmyId, Command)] {
         &self.recorded
     }
@@ -4165,13 +4106,7 @@ impl NetHandle {
         n.core.ticks_left_in_turn().min(u64::from(u32::MAX)) as u32
     }
 
-    /// One-line HUD status: ping, turn time, buffered turns, stall time.
-    #[allow(dead_code)]
-    pub fn hud_line(&self) -> String {
-        self.hud_status().map(|l| l.text()).unwrap_or_default()
-    }
-
-    /// Phase 200: [`Self::hud_line`] in parts (the ping is coloured by its level).
+    /// Phase 200: the lockstep HUD line in parts (the ping is coloured by its level).
     pub fn hud_status(&self) -> Option<NetStatusLine> {
         self.0.lock().ok().map(|n| format_status(&n))
     }
@@ -4203,25 +4138,9 @@ impl NetHandle {
         self.0.lock().map(|n| n.core.player_count).unwrap_or(0)
     }
 
-    #[allow(dead_code)]
-    pub fn local_army(&self) -> ArmyId {
-        self.0.lock().map(|n| n.core.local_army).unwrap_or(0)
-    }
-
-    #[allow(dead_code)]
-    pub fn is_host(&self) -> bool {
-        self.0.lock().map(|n| n.core.local_army == HOST_ARMY && !n.core.seatless).unwrap_or(false)
-    }
-
     /// Synchronized pause currently in effect.
     pub fn is_paused(&self) -> bool {
         self.0.lock().is_ok_and(|n| n.core.is_paused())
-    }
-
-    /// Pauses the local player may still request.
-    #[allow(dead_code)]
-    pub fn pauses_left(&self) -> u8 {
-        self.0.lock().map(|n| n.core.pauses_left(n.core.local_army)).unwrap_or(0)
     }
 
     /// Requests a synchronized pause / resume (applied by every peer at the same turn).
@@ -4246,16 +4165,6 @@ impl NetHandle {
         }
         n.core.queue_control(NetControl::Speed(speed.clamp(1, 8)));
         Ok(())
-    }
-
-    /// Path of the desync dump once written.
-    #[allow(dead_code)]
-    pub fn desync_dump(&self) -> Option<PathBuf> {
-        self.0
-            .lock()
-            .ok()
-            .and_then(|n| n.desync.as_ref().and_then(|d| d.dump.clone()))
-            .filter(|p| !p.as_os_str().is_empty())
     }
 }
 
