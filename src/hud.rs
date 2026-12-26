@@ -1514,6 +1514,7 @@ const QUEUE_H: f32 = 64.0;
 const QUEUE_BTN_Y0: f32 = 5.0;
 const QUEUE_BTN_Y1: f32 = 35.0;
 const QUEUE_BTN_H: f32 = 24.0;
+const QUEUE_BTN_W: f32 = 128.0;
 const _: () = assert!(QUEUE_BTN_Y1 + QUEUE_BTN_H <= QUEUE_H);
 /// Phase 198: enhancement rows show icon, name, cost / time and a one-line effect; the
 /// compact height (no effect line) is used when the full rows do not fit above the cluster.
@@ -1602,8 +1603,8 @@ impl QueueLayout {
         // panel (FA's `que-panel_*` inside the construction panel), no gap.
         let panel = [x0, top - QUEUE_H, full_w, QUEUE_H];
         let right = x0 + full_w - 8.0;
-        let btn_x = right - 128.0;
-        let button = |y: f32| [btn_x, panel[1] + y, 128.0, QUEUE_BTN_H];
+        let btn_x = right - QUEUE_BTN_W;
+        let button = |y: f32| [btn_x, panel[1] + y, QUEUE_BTN_W, QUEUE_BTN_H];
         let max_entries = ((btn_x - 8.0 - (x0 + 8.0)) / 48.0).floor().max(1.0) as usize;
         let entries = session
             .queue_panel_entries()
@@ -5411,7 +5412,10 @@ fn draw_queue_panel(session: &PlaySession, q: &QueueLayout, b: &mut HudBufs) {
         }
         None => crate::loc::tr("hud.upgrade", "Upgrade"),
     };
-    b.text(q.panel[0] + 8.0, q.panel[1] + 7.0, ct::SCALE_SMALL, &title, title_col);
+    // The Repeat button stands beside the title: a long name ends before it.
+    let (px, title_x) = ((ct::SCALE_SMALL * 7.5).clamp(9.0, 26.0), q.panel[0] + 8.0);
+    let title_w = q.panel[0] + q.panel[2] - 8.0 - QUEUE_BTN_W - 8.0 - title_x;
+    b.draw_px(title_x, q.panel[1] + 7.0, px, ct::SCALE_SMALL >= 1.55, &title, title_w, title_col);
     if q.entries.is_empty() && session.queue_panel_unit().is_some() {
         b.text(
             q.panel[0] + 10.0,
