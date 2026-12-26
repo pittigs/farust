@@ -2823,7 +2823,8 @@ impl LockstepHost {
 }
 
 impl LockstepClient {
-    /// SEB-15: [`Self::from_lobby`] for a lobby stream of either transport (TCP or UDP).
+    /// SEB-15: the client on a lobby stream of either transport (TCP or UDP) whose
+    /// [`Handshake`] was already received.
     pub fn from_lobby_stream(stream: PeerStream, hs: &Handshake) -> Self {
         let mut stream = stream;
         stream.set_read_timeout(Some(NET_TIMEOUT));
