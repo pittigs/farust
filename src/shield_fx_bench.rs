@@ -421,9 +421,11 @@ mod tests {
     fn phase220_half_built_down_and_personal_shields_on_fa_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::shield_fx::enabled() || !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
-        let Ok((mut w, map, c)) = base_world(&game_dir, "SCMP_001", "uef") else { return };
+        let Ok((mut w, map, c)) = base_world(&game_dir, "SCMP_001", "uef") else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), w.catalog());
         let living = &meshes.living;
         let frame = |w: &Skirmish| {

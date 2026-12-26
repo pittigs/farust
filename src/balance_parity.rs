@@ -597,6 +597,9 @@ pub fn bench_world_for(cat: &Catalog, fa: usize, fb: usize) -> Result<Skirmish, 
     w.set_domain_grids(PathGrid::new(n, n, cell), PathGrid::new(n, n, cell), Vec::new());
     w.remove_initial_commander(0);
     w.remove_initial_commander(1);
+    // Rules 54 (SEB-139): the bench measures weapons, not scouting, so both sides know
+    // where everything is (a duel at 90 % of a 100 m range is far outside any unit's sight).
+    w.grant_full_intel_for_harness();
     // Energy for shields and energy weapons: a power plant and storage per army, far from
     // the bench lane (out of every weapon's reach).
     for (army, corner) in [(0u8, 20i64), (1, 490)] {

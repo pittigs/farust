@@ -1749,7 +1749,10 @@ impl AudioEngine {
         let mixer = Arc::clone(&self.inner.mixer);
         let stop = Arc::clone(&self.inner.stop);
         let ok = Arc::clone(&self.inner.output_ok);
-        *w = thread::Builder::new().name("farust-audio".into()).spawn(move || run_audio_worker(mixer, stop, ok)).ok();
+        *w = thread::Builder::new()
+            .name("farust-audio".into())
+            .spawn(move || run_audio_worker(mixer, stop, ok, SINK_RETRY, spawn_pcm_sink))
+            .ok();
     }
 
     fn mixer(&self) -> Option<std::sync::MutexGuard<'_, Mixer>> {
@@ -2358,14 +2361,25 @@ mod native_sink {
     }
 }
 
+/// How long the audio worker waits before it tries the outputs again when none works.
+const SINK_RETRY: Duration = Duration::from_secs(3);
+
 /// Realtime loop: keeps the sink ~`SINK_AHEAD_MS` ahead of the wall clock in 5 ms
-/// quanta (low latency without a native audio API). Falls back through the sink list
-/// and exits quietly (output unavailable) when none works.
-fn run_audio_worker(mixer: Arc<Mutex<Mixer>>, stop: Arc<AtomicBool>, output_ok: Arc<AtomicBool>) {
-    let Some((mut which, mut sink)) = spawn_pcm_sink(0) else {
-        output_ok.store(false, Ordering::Relaxed);
-        return;
-    };
+/// quanta (low latency without a native audio API). `open(n)` opens the first working
+/// output from entry `n` of the sink list on. A broken sink falls back to the next entry;
+/// when none is left the worker starts over at the first one every `retry` (a device change
+/// or a wake from sleep can fail the only native output). Until then the mix runs on
+/// unheard, so voices and music are where they should be when the sound returns.
+fn run_audio_worker(
+    mixer: Arc<Mutex<Mixer>>,
+    stop: Arc<AtomicBool>,
+    output_ok: Arc<AtomicBool>,
+    retry: Duration,
+    mut open: impl FnMut(usize) -> Option<(usize, Box<dyn PcmSink>)>,
+) {
+    let mut sink = open(0);
+    output_ok.store(sink.is_some(), Ordering::Relaxed);
+    let mut retry_at = Instant::now() + retry;
     let rate = u64::from(OUTPUT_SAMPLE_RATE);
     let ahead = rate * SINK_AHEAD_MS / 1000;
     let mut start = Instant::now();
@@ -2373,7 +2387,7 @@ fn run_audio_worker(mixer: Arc<Mutex<Mixer>>, stop: Arc<AtomicBool>, output_ok: 
     let mut mixbuf = vec![0.0f32; MIX_CHUNK_FRAMES * 2];
     let mut bytes = Vec::with_capacity(MIX_CHUNK_FRAMES * 4);
     while !stop.load(Ordering::Relaxed) {
-        let mut failed = !sink.alive();
+        let mut failed = sink.as_mut().is_some_and(|(_, s)| !s.alive());
         let now = (start.elapsed().as_secs_f64() * rate as f64) as u64;
         if written + rate / 4 < now {
             // Stalled (suspend / debugger): resync instead of bursting.
@@ -2386,35 +2400,28 @@ fn run_audio_worker(mixer: Arc<Mutex<Mixer>>, stop: Arc<AtomicBool>, output_ok: 
                 Ok(mut m) => m.mix(&mut mixbuf),
                 Err(_) => return,
             }
-            bytes.clear();
-            for &s in &mixbuf {
-                bytes.extend_from_slice(&f32_to_i16(s).to_le_bytes());
+            if let Some((_, s)) = &mut sink {
+                bytes.clear();
+                for &v in &mixbuf {
+                    bytes.extend_from_slice(&f32_to_i16(v).to_le_bytes());
+                }
+                failed = !s.write(&bytes);
             }
-            failed = !sink.write(&bytes);
             written += MIX_CHUNK_FRAMES as u64;
         }
-        if failed {
-            drop(sink);
-            match spawn_pcm_sink(which + 1) {
-                Some((w, c)) => {
-                    which = w;
-                    sink = c;
-                    start = Instant::now();
-                    written = 0;
-                    continue;
-                }
-                None => {
-                    output_ok.store(false, Ordering::Relaxed);
-                    if let Ok(mut m) = mixer.lock() {
-                        m.voices.clear();
-                    }
-                    return;
-                }
+        if failed || (sink.is_none() && Instant::now() >= retry_at) {
+            // The broken sink is dropped first: the device may allow only one.
+            let next = sink.take().map_or(0, |(which, _)| which + 1);
+            sink = open(next);
+            output_ok.store(sink.is_some(), Ordering::Relaxed);
+            retry_at = Instant::now() + retry;
+            if sink.is_some() {
+                start = Instant::now();
+                written = 0;
             }
         }
         thread::sleep(Duration::from_millis(2));
     }
-    drop(sink);
 }
 
 /// A one-cue SoundBank (tests and the Phase 25/95 parser fuzzer).
@@ -2500,6 +2507,55 @@ pub(crate) fn synthetic_xwb() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #60: with a single output (Windows, macOS) one failed write, and a device that is
+    /// still away at the first retry, must not silence the rest of the session.
+    #[test]
+    fn a_failed_output_is_opened_again() {
+        struct Fake {
+            broken: bool,
+            blocks: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl PcmSink for Fake {
+            fn write(&mut self, _: &[u8]) -> bool {
+                if !self.broken {
+                    self.blocks.fetch_add(1, Ordering::Relaxed);
+                }
+                !self.broken
+            }
+        }
+        let blocks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (stop, ok) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
+        let (went_silent, seen_ok, heard) = (Arc::new(AtomicBool::new(false)), Arc::clone(&ok), Arc::clone(&blocks));
+        let (stop2, ok2, silent2) = (Arc::clone(&stop), Arc::clone(&ok), Arc::clone(&went_silent));
+        let worker = thread::spawn(move || {
+            let mut opened = 0;
+            run_audio_worker(Arc::new(Mutex::new(Mixer::new())), stop2, ok2, Duration::from_millis(20), move |skip| {
+                if skip > 0 {
+                    return None; // the list has one entry
+                }
+                opened += 1;
+                match opened {
+                    1 => Some((0, Box::new(Fake { broken: true, blocks: Arc::clone(&heard) }) as Box<dyn PcmSink>)),
+                    2 => {
+                        silent2.store(!seen_ok.load(Ordering::Relaxed), Ordering::Relaxed);
+                        None
+                    }
+                    _ => Some((0, Box::new(Fake { broken: false, blocks: Arc::clone(&heard) }))),
+                }
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while blocks.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let available = ok.load(Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        assert!(blocks.load(Ordering::Relaxed) > 0, "the sound never came back");
+        assert!(went_silent.load(Ordering::Relaxed), "the engine reports the outage");
+        assert!(available, "and reports the output as available again");
+    }
 
     /// Phase 93: player volumes scale the stock mix per bus; 100 % everywhere is the stock mix.
     #[test]

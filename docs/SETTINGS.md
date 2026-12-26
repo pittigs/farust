@@ -74,8 +74,10 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_TARMACS` | =0 turns off FA's tarmac pads under structures (Phase 219 before / after shots) |
 | `FARUST_SHIELD_FX` | =0 draws shields as the procedural dome again (Phase 220 before / after shots) |
 | `FARUST_CONSTRUCTION_STYLES` | =0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement) |
+| `FARUST_SKIP_LOG` | collect the names of the tests that skip themselves because Forged Alliance data is missing (CI prints the total) |
 | `FARUST_STRICT_PERF` | enforce the wall-clock budgets inside unit tests (latency probes, loopback pings; the nightly perf step sets it) |
 | `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
+| `FARUST_SIM_INLINE` | =1 runs sim ticks inside the frame (the pre-#39 path) instead of on the sim worker (A/B and escape hatch, issue #39) |
 | `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |
 | `FARUST_DIRECT` | =1 tries the host's direct addresses / UDP punching before the relay (default: relay, D6) |
 | `FARUST_FORCE_TCP_FALLBACK` | =1 skips UDP hole punching (tests the TCP relay path) |

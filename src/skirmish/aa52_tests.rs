@@ -44,6 +44,8 @@ fn arena(tweak: impl FnOnce(&mut WeaponType)) -> (Skirmish, UnitId, UnitId) {
     .unwrap();
     w.set_domain_grids(grid.clone(), grid, Vec::new());
     w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+    // Rules 54: these tests measure the shots, not scouting.
+    w.grant_full_intel_for_harness();
     let gun = w.spawn_unit(0, "RAAG", (100 * SCALE, 100 * SCALE)).unwrap();
     // Out of range to the west, flying east along z = 150 m, passing 50 m from the gun.
     let jet = w.spawn_unit(1, "BJET", (0, 150 * SCALE)).unwrap();
@@ -162,10 +164,11 @@ fn a_beam_stays_instant() {
 fn fa_aa_weapons_report_their_projectile_data() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("projectiles.scd").is_file() {
-        eprintln!("skipping fa_aa_weapons_report_their_projectile_data: no FA install (set FA_PATH)");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
-    let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else { return };
+    let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let (mut tracking, mut guns, mut flak, mut other) = (0, 0, 0, 0);
     for (id, t) in &cat.types {
         for w in t.weapons.iter().filter(|w| w.anti_air && !w.beam && w.damage > 0) {

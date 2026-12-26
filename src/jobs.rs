@@ -1,5 +1,6 @@
 //! Phase 5 scoped worker pool (`std::thread::scope`) and parallel asset batch decoding.
 
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -91,6 +92,8 @@ where
     slots.into_iter().map(|slot| slot.expect("all slots populated")).collect()
 }
 
+type Panic = Box<dyn std::any::Any + Send>;
+
 struct ActiveJob {
     len: usize,
     chunk_size: usize,
@@ -101,6 +104,8 @@ struct ActiveJob {
     remaining: AtomicUsize,
     done_mu: Mutex<()>,
     done_cv: Condvar,
+    /// The first panic of a chunk; the submitter resumes it once every chunk is finished.
+    panic: Mutex<Option<Panic>>,
     func: Arc<dyn Fn(usize, usize) + Send + Sync>,
 }
 
@@ -193,7 +198,11 @@ impl WorkerPool {
                 break;
             }
             let end = (start + job.chunk_size).min(job.len);
-            (job.func)(start, end);
+            // A chunk that panics still counts as finished (#56): otherwise the submitter would
+            // wait forever for a dead worker.
+            if let Err(p) = catch_unwind(AssertUnwindSafe(|| (job.func)(start, end))) {
+                job.panic.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(p);
+            }
             if job.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
                 let _g = job.done_mu.lock().expect("done mutex poisoned");
                 job.done_cv.notify_all();
@@ -202,7 +211,8 @@ impl WorkerPool {
     }
 
     /// Executes `f(start, end)` across `[0, len)` in contiguous chunks, utilizing the
-    /// persistent worker threads plus the caller thread. Blocks until complete.
+    /// persistent worker threads plus the caller thread. Blocks until complete. A panic inside
+    /// `f` is caught on the thread that raised it and resumed here after every chunk finished.
     pub fn par_for_chunks(&self, len: usize, min_chunk: usize, f: Arc<dyn Fn(usize, usize) + Send + Sync>) {
         if len == 0 {
             return;
@@ -211,7 +221,7 @@ impl WorkerPool {
             f(0, len);
             return;
         }
-        let _submit = self.submit_lock.lock().expect("submit mutex poisoned");
+        let submit = self.submit_lock.lock().expect("submit mutex poisoned");
         let chunk_size = (len / (self.threads * 4)).max(min_chunk).max(1);
         let job = Arc::new(ActiveJob {
             len,
@@ -220,6 +230,7 @@ impl WorkerPool {
             remaining: AtomicUsize::new(len.div_ceil(chunk_size)),
             done_mu: Mutex::new(()),
             done_cv: Condvar::new(),
+            panic: Mutex::new(None),
             func: f,
         });
         {
@@ -247,6 +258,13 @@ impl WorkerPool {
         let (lock, _) = &*self.queue;
         let mut guard = lock.lock().expect("pool mutex poisoned");
         guard.job = None;
+        drop(guard);
+        // Unwinding with the locks held would poison them and break the next job.
+        drop(submit);
+        let panic = job.panic.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(p) = panic {
+            resume_unwind(p);
+        }
     }
 
     /// Maps `items` across the persistent pool and returns results in exact `0..items.len()` order.
@@ -304,36 +322,24 @@ impl WorkerPool {
             (0..n).for_each(f);
             return;
         }
-        type Panic = Box<dyn std::any::Any + Send>;
-        let panic: Arc<Mutex<Option<Panic>>> = Arc::new(Mutex::new(None));
         let erased: &(dyn Fn(usize) + Sync) = f;
         // SAFETY: the reference is only used by the job closure below. `par_for_chunks` does not
-        // return before every chunk's call of the closure has returned (`remaining` is
-        // decremented after each call, with release/acquire ordering); a worker that picks the
-        // job up later only finds it exhausted and never calls the closure. The closure never
-        // lets a panic unwind (so neither the caller nor a worker can leave early), and dropping
-        // it afterwards (workers release their `Arc` lazily) only drops the reference itself,
+        // return before every chunk's call of the closure has ended (`remaining` is decremented
+        // after each call, with release/acquire ordering); a worker that picks the job up later
+        // only finds it exhausted and never calls the closure. `run_job_chunks` catches a panic
+        // of the closure (so neither the caller nor a worker can leave early), and dropping it
+        // afterwards (workers release their `Arc` lazily) only drops the reference itself,
         // never the referent. So no use of `f` outlives this call.
         let erased: &'static (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute(erased) };
-        let slot = Arc::clone(&panic);
         self.par_for_chunks(
             n,
             1,
             Arc::new(move |start, end| {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    for i in start..end {
-                        erased(i);
-                    }
-                }));
-                if let Err(p) = r {
-                    slot.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(p);
+                for i in start..end {
+                    erased(i);
                 }
             }),
         );
-        let payload = panic.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(p) = payload {
-            std::panic::resume_unwind(p);
-        }
     }
 }
 
@@ -502,6 +508,46 @@ mod tests {
             sum.fetch_add(i, Ordering::Relaxed);
         });
         assert_eq!(sum.load(Ordering::Relaxed), 4950);
+    }
+
+    /// #56: a panicking chunk, on a worker or on the submitting thread, reaches the submitter
+    /// (instead of hanging it) after the other chunks finished, and the pool stays usable.
+    #[test]
+    fn par_for_chunks_resumes_a_panic_from_any_thread() {
+        for on_worker in [true, false] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let pool = WorkerPool::new(4);
+                let caller = thread::current().id();
+                let raised = Arc::new(AtomicUsize::new(0));
+                let finished = Arc::new(AtomicUsize::new(0));
+                let (r, f) = (Arc::clone(&raised), Arc::clone(&finished));
+                let res = catch_unwind(AssertUnwindSafe(|| {
+                    pool.par_for_chunks(
+                        64,
+                        1,
+                        Arc::new(move |a, b| {
+                            if (thread::current().id() != caller) == on_worker && r.fetch_add(1, Ordering::SeqCst) == 0
+                            {
+                                panic!("boom");
+                            }
+                            // The other side waits, so the wanted thread surely gets a chunk.
+                            while r.load(Ordering::SeqCst) == 0 {
+                                thread::yield_now();
+                            }
+                            f.fetch_add(b - a, Ordering::SeqCst);
+                        }),
+                    );
+                }));
+                let msg = res.expect_err("the panic reaches the submitter");
+                assert_eq!(msg.downcast_ref::<&str>(), Some(&"boom"));
+                assert_eq!(finished.load(Ordering::SeqCst), 60, "every other chunk ran (chunks of 4)");
+                let doubled = pool.par_map_ordered_arc(Arc::new((0..100).collect()), Arc::new(|_, x: &i32| x * 2));
+                assert_eq!(doubled, (0..100).map(|x| x * 2).collect::<Vec<_>>());
+                tx.send(()).unwrap();
+            });
+            rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|e| panic!("on_worker {on_worker}: {e}"));
+        }
     }
 
     #[test]

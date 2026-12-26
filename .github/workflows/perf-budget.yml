@@ -51,6 +51,9 @@ on:
         required: false
         default: 'all'
 
+permissions:
+  contents: read
+
 concurrency:
   group: perf-budget-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -68,11 +71,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build release binary
         run: cargo build --release --locked
       - name: Multi-scene frame-time, load-time & memory budget gate
@@ -119,7 +124,7 @@ jobs:
             --json target/perf-budget/bisect-report.json
       - name: Upload perf-budget reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: perf-budget-reports
           path: target/perf-budget/*.json
@@ -133,9 +138,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build and self-test the gate
         run: scripts/perf-budget-gate.sh --self-test --pin-core none
 
@@ -145,25 +152,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run automated regression bisect
+        # Through the environment: pasted into the script, an input could run any command.
+        env:
+          GOOD_REV: ${{ inputs.bisect_good_rev }}
+          BAD_REV: ${{ inputs.bisect_bad_rev }}
+          SCENE: ${{ inputs.bisect_scene }}
+          METRIC: ${{ inputs.bisect_metric }}
         run: |
           mkdir -p target/perf-budget
           scripts/perf-bisect.sh \
-            --good "${{ inputs.bisect_good_rev }}" \
-            --bad "${{ inputs.bisect_bad_rev }}" \
-            --scene "${{ inputs.bisect_scene }}" \
-            --metric "${{ inputs.bisect_metric }}" \
+            --good "$GOOD_REV" \
+            --bad "$BAD_REV" \
+            --scene "$SCENE" \
+            --metric "$METRIC" \
             --rounds 3 \
             --pin-core none \
             --json target/perf-budget/bisect-report.json
       - name: Upload bisect report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: perf-bisect-report
           path: target/perf-budget/bisect-report.json

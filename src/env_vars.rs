@@ -217,11 +217,21 @@ pub const ENV_VARS: &[EnvVar] = &[
         "=0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement)",
     ),
     env(
+        "FARUST_SKIP_LOG",
+        Class::Dev,
+        "collect the names of the tests that skip themselves because Forged Alliance data is missing (CI prints the total)",
+    ),
+    env(
         "FARUST_STRICT_PERF",
         Class::Dev,
         "enforce the wall-clock budgets inside unit tests (latency probes, loopback pings; the nightly perf step sets it)",
     ),
     env("FARUST_NET_LOG", Class::Dev, "log lockstep turn traffic every 100 turns"),
+    env(
+        "FARUST_SIM_INLINE",
+        Class::Dev,
+        "1 = run sim ticks inside the frame (the pre-#39 path) instead of on the sim worker",
+    ),
     env(
         "FARUST_DIRECT",
         Class::Dev,

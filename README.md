@@ -56,7 +56,7 @@ Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect roug
   only reads it.
 - Linux, Windows or macOS (on macOS: Apple Silicon only) with a GPU that supports Vulkan, Metal,
   DirectX 12 or OpenGL.
-- To build from source: **Rust stable 1.88 or newer** ([rustup](https://rustup.rs)) and git.
+- To build from source: **Rust stable 1.89 or newer** ([rustup](https://rustup.rs)) and git.
   No other libraries are needed to build.
 
 ## Download
@@ -108,7 +108,7 @@ cargo build --release --locked
 ```
 
 `cargo run --release --locked -- <command>` works the same as `./target/release/farust <command>`.
-Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) (development happens on the `roadmap-28-57` branch).
+Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) (pull requests target `main`).
 Packaged builds (archives and the AppImage) come from `packaging/package.sh` and the release
 workflow; the Flatpak manifest is in `packaging/flatpak/`. See [docs/RELEASE.md](docs/RELEASE.md).
 

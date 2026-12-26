@@ -523,11 +523,17 @@ impl Progress {
     }
 
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).map(|t| Self::parse(&t)).unwrap_or_default()
+        Self::parse(&crate::safe_file::read_text(path))
+    }
+
+    /// For code that saves the result again: fails instead of returning an empty record when
+    /// the file exists but cannot be read (#57).
+    pub fn load_for_update(path: &Path) -> Result<Self, String> {
+        crate::safe_file::read_text_for_update(path).map(|t| Self::parse(&t))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        write_atomic(path, &self.to_text())
+        crate::safe_file::write(path, self.to_text().as_bytes())
     }
 
     pub fn best(&self, id: &str) -> Option<&Best> {
@@ -569,16 +575,6 @@ impl Progress {
     pub fn count_at_least(&self, tier: MedalTier) -> usize {
         self.entries.values().filter(|e| e.medal >= Some(tier)).count()
     }
-}
-
-/// Writes `text` to `path` through a temporary file and a rename.
-pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -733,17 +729,24 @@ pub fn cmd_challenge(args: &[String]) -> Result<(), String> {
             println!("score:     {}", format_score(ch.metric(), r.score));
             println!("medal:     {}", medal_label(r.medal));
             println!("hash:      {:016x}", r.world.state_hash());
+            // The replay and the progress are saved independently: neither is lost to a problem
+            // with the other.
+            let mut errors = Vec::new();
+            if let Some(out) = flag("--record") {
+                match r.replay.save(Path::new(&out)) {
+                    Ok(()) => println!("replay:    {out}"),
+                    Err(e) => errors.push(e),
+                }
+            }
             if sub == "run" {
                 let path = progress_path(&profile);
-                let mut prog = Progress::load(&path);
-                prog.record(&ch, r.won, r.score);
-                prog.save(&path)?;
+                let saved = Progress::load_for_update(&path).and_then(|mut prog| {
+                    prog.record(&ch, r.won, r.score);
+                    prog.save(&path)
+                });
+                errors.extend(saved.err());
             }
-            if let Some(out) = flag("--record") {
-                r.replay.save(Path::new(&out))?;
-                println!("replay:    {out}");
-            }
-            Ok(())
+            if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
         }
         "suite" => {
             let game_dir = game_dir_arg(args, 3);

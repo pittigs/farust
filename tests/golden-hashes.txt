@@ -12,7 +12,7 @@
 #            shader.*     -> viewer::tests::shadows_off_uses_the_pre_phase_shaders
 # CI also checks `farust sim-run --ticks 10000 --hash` against sim.selftest_10k.
 
-rules = 53
+rules = 56
 
 # Phase 4 synthetic sim, 10 000 ticks, default seed (`farust sim-run --ticks 10000 --hash`).
 sim.selftest_10k = 35db8f2bd7a6faf2
@@ -23,7 +23,7 @@ ai.hard_vs_normal_4242 = 590dc242a0522ffc
 # Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
 shader.terrain_shadows_off = 891d5b040099d9d7
 shader.instanced_shadows_off = 5dbe19b25926a5cf
-shader.decal_shadows_off = fdb44c4968236615
+shader.decal_shadows_off = 1f166d269e23c7e9
 
 # History (newest last). Before Phase 119 the pins lived in the tests themselves:
 # rules 18 (Phase 98 formations): ai.hard52_vs_normal_4242 was 7f12b2d32c968cc9, ai.hard_vs_normal_4242 was 5476d7cacdbf3aab
@@ -41,3 +41,6 @@ shader.decal_shadows_off = fdb44c4968236615
 # rules 49 -> 50 (2026-12-16, SEB-3 flak bursts are air-only, on 923e4919): no pin moved (no splash shell fired at an aircraft bursts over an enemy surface unit in the pinned matches)
 # rules 51 -> 52 (2026-12-21: smooth movement, anti-air projectiles; a unit that stands still turns on the spot as before; first pinned on e61d8a47, re-pinned after the standing-turn fix): ai.hard52_vs_normal_4242 was fa842a497dbf766b, ai.hard_vs_normal_4242 was b4758fb1c94397fa
 # render re-pin, rules 53 (2026-12-22, on fc0c5ad6, construction look: Aeon / Seraphim build ghosts are cut at the progress slice with a bright seam, UEF build tint lighter): shader.instanced_shadows_off was 2f3a51d6c2b4a37a
+# Render perf / decals (2026-12-24): shader.decal_shadows_off re-pinned (was fdb44c4968236615): map decals fade out at their FA LOD cutoff (negative vertex alpha) and sample their new mip chain one level sharper.
+# rules 53 -> 54 (2026-12-24, SEB-139 intel-gated acquisition + SEB-46 Seraphim SCU Overcharge, on d57d96d9): no pin moved (in the pinned test-catalog matches every shot is fired at a unit its army sees)
+# rules 54 -> 55 (2026-12-24, SEB-143 AI intel hunt): no pin moved (the test-catalog matches are assassination games without real scouts; the AI change shows on FA data)

@@ -211,6 +211,8 @@ fn adj_world(seed: u64) -> Skirmish {
     .unwrap();
     w.spawn_unit(0, "RBANK", (16 * SCALE, 16 * SCALE)).unwrap();
     w.bench_set_resources(0, 25_000_000 * SCALE, 250_000_000 * SCALE);
+    // Rules 54: these tests measure adjacency, not scouting.
+    w.grant_full_intel_for_harness();
     w
 }
 
@@ -716,8 +718,7 @@ fn adjacency_determinism_1t_eq_nt_and_state_hash_coverage() {
 fn fa_lua_scd_adjacency_buffs_match_fallback_exactly() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("lua.scd").is_file() {
-        eprintln!("skipping fa_lua_scd_adjacency_buffs_match_fallback_exactly: FA install not found");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let live = AdjacencyTable::load_from_game_dir(&game_dir);
     assert!(live.loaded_from_fa, "must load directly from gamedata/lua.scd");
@@ -732,8 +733,7 @@ fn fa_lua_scd_adjacency_buffs_match_fallback_exactly() {
 fn fa_live_blueprints_adjacency_smoke() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        eprintln!("skipping fa_live_blueprints_adjacency_smoke: FA install not found");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let cat = crate::skirmish::Catalog::load(&game_dir).unwrap();
     assert!(cat.adjacency.loaded_from_fa);

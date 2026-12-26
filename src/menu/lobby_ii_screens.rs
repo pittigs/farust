@@ -534,6 +534,9 @@ impl MenuState {
                     let name = h.state.peer(id).map(|p| p.name.clone()).unwrap_or_default();
                     match h.ban(id) {
                         Ok(()) => self.set_status(format!("{name} banned from your lobbies"), false),
+                        Err(e) if h.state.peer(id).is_none() => {
+                            self.set_status(format!("{name} banned for this session only, not saved: {e}"), true);
+                        }
                         Err(e) => self.set_status(format!("Cannot ban: {e}"), true),
                     }
                 }

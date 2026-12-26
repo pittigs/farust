@@ -343,15 +343,10 @@ impl MigrationListener {
         let stop = Arc::new(AtomicBool::new(false));
         let (atx, artx, astop) = (tx.clone(), rejoin_tx.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
-            while !astop.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((s, _)) => spawn_migrate_reader(s, atx.clone(), artx.clone()),
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => return,
-                }
-            }
+            super::accept_until_stopped(&listener, &astop, "host migration", |s, _| {
+                spawn_migrate_reader(s, atx.clone(), artx.clone());
+                true
+            });
         });
         Ok(Self {
             addr: SocketAddr::new(ip, bound.port()),

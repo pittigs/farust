@@ -1,0 +1,15 @@
+name: Idea or improvement
+description: A feature, a missing Forged Alliance behaviour, or something that should feel better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What should change
+      description: The situation in play and what you would like to happen. If Forged Alliance does it, say how.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters

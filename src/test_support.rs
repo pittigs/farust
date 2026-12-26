@@ -9,6 +9,8 @@
 //! `menu-profile --gate`, `latency-probe`, `net-ping-check --expect-max-ms`) enforce the same
 //! budgets on every CI run.
 
+pub(crate) mod skip;
+
 /// Whether wall-clock budgets inside unit tests are enforced (`FARUST_STRICT_PERF` set).
 pub(crate) fn strict_perf() -> bool {
     std::env::var_os("FARUST_STRICT_PERF").is_some()

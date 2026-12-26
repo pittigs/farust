@@ -118,6 +118,21 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "e1b8a79e67f8d774439a66bf3b607f8db7771c39",
         "main with smooth movement, before area-weapon veterancy (rules 52)",
     ),
+    lb(
+        53,
+        "d57d96d9f7db9af61e3114248a2f3e1f7d188d90",
+        "main with area-weapon veterancy, before intel-gated targeting (rules 53)",
+    ),
+    lb(
+        54,
+        "fd49d1d93488becf7dcafde08cc26d625f407c84",
+        "main with intel-gated targeting, before the AI intel hunt (rules 54)",
+    ),
+    lb(
+        55,
+        "9e93ebcf558817bd558eee07f71e882ff811fe5a",
+        "main with the AI intel hunt, before omni, naval and unit-cap hunting (rules 55)",
+    ),
 ];
 
 /// How a replay of `rules` is played.
@@ -1105,7 +1120,7 @@ mod tests {
         let game_dir = crate::scd::default_game_dir();
         if !game_dir.join("gamedata").is_dir() {
             eprintln!("skipped: no FA data at {}", game_dir.display());
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Some(repo) = find_repo() else {
             eprintln!("skipped: no farust checkout for the era content");

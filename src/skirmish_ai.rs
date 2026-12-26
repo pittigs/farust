@@ -28,6 +28,7 @@ pub mod air_probe;
 pub mod engage;
 mod fields;
 pub mod fortress;
+mod hunt;
 mod intel;
 pub mod intel_probe;
 mod navy;
@@ -2397,6 +2398,8 @@ struct Smart {
     threat: Option<ThreatMap>,
     amph: Option<Reach>,
     land: Option<Reach>,
+    /// Issue #47: water connected to the naval home (ships' reach in a hunt).
+    water: Option<Reach>,
     naval_home: Option<(i64, i64)>,
     naval_enemy: Vec<(ArmyId, (i64, i64))>,
     tasks: BTreeMap<UnitId, Task>,
@@ -2477,6 +2480,8 @@ struct Smart {
     needs: needs::Needs,
     /// Phase 206: interest list, sightings, scouts ([`intel`]).
     intel: intel::Intel,
+    /// SEB-143: swept cells and radar contacts for the supremacy / annihilation hunt ([`hunt`]).
+    hunt: hunt::Hunt,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
@@ -2534,6 +2539,7 @@ impl Smart {
             threat: None,
             amph: None,
             land: None,
+            water: None,
             naval_home: None,
             naval_enemy: Vec::new(),
             tasks: BTreeMap::new(),
@@ -2582,6 +2588,7 @@ impl Smart {
             need_weights: None,
             needs: needs::Needs::default(),
             intel: intel::Intel::default(),
+            hunt: hunt::Hunt::default(),
             team_share: None,
             plan: None,
             plan_resolved: None,
@@ -2654,6 +2661,11 @@ impl Smart {
 
     fn set_phase(&mut self, p: Phase, tick: u64) {
         if self.phase != p {
+            if p != Phase::Attack {
+                // SEB-143: the push's spotter goes back to scouting.
+                self.release_spotter();
+                self.intel.spotter_wanted = false;
+            }
             match p {
                 Phase::Attack => self.behaviour.attacks += 1,
                 Phase::Defend => self.behaviour.defends += 1,
@@ -2679,6 +2691,7 @@ impl Smart {
             let water = Reach::flood(ng, home);
             if water.count >= 150 {
                 self.naval_home = Some(home);
+                self.water = Some(water.clone());
                 for a in w.armies() {
                     if w.are_allies(self.army, a.id) {
                         continue;
@@ -2807,6 +2820,7 @@ impl Smart {
         } || p.air_war > 0;
         self.update_intel(&mut v);
         self.intel_update(&v);
+        self.hunt_update(&v);
         self.need_update(&v);
         if p.air_war > 0 {
             self.air_war_gate(&v);
@@ -2851,6 +2865,7 @@ impl Smart {
         if p.exps {
             self.plan_experimentals(&v, &bt, &mut out);
         }
+        self.plan_room(&v, &mut out);
         self.plan_factories(&mut v, &mut out);
         if self.fort.is_some() {
             self.fort_crew(&mut v, &bt, &mut out);
@@ -3052,7 +3067,7 @@ impl Smart {
         // Selen): unarmed scouts always scout, armed ones only those already scouting and,
         // up to the level's scout count, new ones without a task; the rest fight.
         if p.intel > 0 {
-            let cap = intel::land_scouts_for(&v);
+            let cap = intel::land_scouts_for(&v) + usize::from(self.intel.spotter_wanted);
             let mut n =
                 v.scouts.iter().filter(|u| u.weapons.is_empty() || self.tasks.get(&u.id) == Some(&Task::Scout)).count();
             v.scouts.retain(|u| {
@@ -3447,6 +3462,20 @@ impl Smart {
     /// reach (Op 6's Fletcher and Vedetta sit on their own plateaus while the Seraphim bases
     /// are reachable: the land army piled up at the nearest shore).
     fn water_locked(&self, v: &View) -> bool {
+        // SEB-143: in a supremacy / annihilation hunt, what is left of the enemy may stand
+        // where only amphibious / hover units get (island extractors).
+        if hunt::sweeping(v.w) {
+            // Places the land army got stuck short of do not hold the switch back.
+            let known: Vec<(i64, i64)> = self
+                .known_places(v, v.start)
+                .into_iter()
+                .map(|x| x.0)
+                .filter(|p| !self.stuck_for(*p, NavDomain::Land, v.tick))
+                .collect();
+            return !known.is_empty()
+                && self.land.as_ref().is_some_and(|r| known.iter().all(|p| !r.near_world(*p, ISLAND_REACH)))
+                && self.amph.as_ref().is_some_and(|r| known.iter().any(|p| r.near_world(*p, ISLAND_REACH)));
+        }
         if !campaign(v.w) {
             return false;
         }
@@ -3807,7 +3836,11 @@ impl Smart {
     }
 
     fn task_units<'a>(&self, v: &View<'a>, t: Task) -> Vec<&'a Unit> {
-        v.combat.iter().copied().filter(|u| self.tasks.get(&u.id) == Some(&t)).collect()
+        v.combat
+            .iter()
+            .copied()
+            .filter(|u| self.tasks.get(&u.id) == Some(&t) && !self.hunt.retire.contains(&u.id))
+            .collect()
     }
 
     // ----- placement ----------------------------------------------------------
@@ -6375,26 +6408,44 @@ impl Smart {
                 cands.push((tm.center(i), if hard { e + d / 4 + 50 } else { 100 }));
             }
         }
+        let sweep = hunt::sweeping(v.w);
         for &(a, s) in &v.enemy_starts {
             if (campaign(v.w) || hunt) && cleared.is_some_and(|cl| d2(s, cl) <= sq(35 * U)) {
                 continue;
             }
+            // SEB-143: once its whole cell was in sight, an empty start is just a place to
+            // sweep again (what stood there is remembered by the threat map).
+            if sweep && !self.never_swept(s) {
+                continue;
+            }
             cands.push((s, if a == focus_id { 400 } else { 150 }));
         }
+        // Rules 54 (SEB-139): mass points are exact places (an extractor stands on the point),
+        // so only a sweep of that very point rules one out; a swept threat-map cell nearby
+        // does not, because the army may have stopped out of sight of an extractor in it.
+        let mut mass_cands: Vec<((i64, i64), i64)> = Vec::new();
         if hunt {
             for k in v.contacts.iter().filter(|k| !k.air) {
                 cands.push((k.pos, if k.structure { 120 } else { 80 }));
             }
+            // SEB-143: radar contacts are known targets too.
+            if sweep {
+                for &b in &self.hunt.blips {
+                    cands.push((b, 80));
+                }
+            }
             // Outlying extractors keep a supremacy / annihilation army alive: sweep the mass
-            // points our team does not hold.
-            if matches!(v.w.options().victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation) {
+            // points our team does not hold. SEB-143: in those modes the sweep of the cells
+            // known least about does it ([`hunt`]), only once nothing is known.
+            if matches!(v.w.options().victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation) && !sweep {
                 for (i, &m) in v.w.mass_points().iter().enumerate() {
                     let ours =
                         v.w.mass_claim(i)
                             .and_then(|id| v.w.unit(id))
                             .is_some_and(|u| v.w.are_allies(self.army, u.army));
-                    if !ours {
-                        cands.push((m, 40));
+                    let swept = self.unreachable.iter().any(|(b, until)| v.tick < *until && *b == m);
+                    if !ours && !swept {
+                        mass_cands.push((m, 40));
                     }
                 }
             }
@@ -6405,6 +6456,14 @@ impl Smart {
         }
         if cands.iter().any(|(pt, _)| !blocked(pt)) {
             cands.retain(|(pt, _)| !blocked(pt));
+        }
+        if mass_cands.iter().any(|(pt, _)| v.w.in_playable(pt.0, pt.1)) {
+            mass_cands.retain(|(pt, _)| v.w.in_playable(pt.0, pt.1));
+        }
+        cands.extend(mass_cands);
+        if sweep && cands.is_empty() {
+            let best = self.sweep_places(v, from, hunt::LAND_ONLY, 0).into_iter().next()?;
+            return Some((best.0, self.tm().surface_threat(best.0, 48 * U)));
         }
         let mut best_ok: Option<(i64, (i64, i64), i64)> = None;
         let mut safest: Option<(i64, (i64, i64))> = None;
@@ -6653,8 +6712,17 @@ impl Smart {
                     self.target = None;
                     return;
                 }
+                // SEB-143: in a supremacy / annihilation game an army that outguns everything
+                // of the enemy it remembers (or knows nothing left) splits up: detachments
+                // take the known targets and sweep the ground it knows least about.
+                if hunt::sweeping(v.w) && (!self.hunt_known(v) || self.detachments(v, power) >= 2) {
+                    self.plan_omni(v, out);
+                    self.plan_sweep(v, &army, v.gather, true, out);
+                    return;
+                }
                 let front: Vec<&Unit> = army.iter().copied().filter(|u| d2(pos(u), v.gather) > sq(50 * U)).collect();
                 let c = centroid(&front).unwrap_or(v.gather);
+                self.plan_spotter(v, &front, t, out);
                 // Chase an exposed commander near the push.
                 if p.threat_targets
                     && let Some(acu) = v
@@ -7023,7 +7091,15 @@ impl Smart {
         } else {
             self.plan_air_phase19(v, bt, out);
         }
-        if p.navy {
+        // Issue #47: in a supremacy / annihilation hunt the ships take their share of the
+        // known targets and the water-side cells nobody has looked at.
+        if hunt::sweeping(v.w) && self.phase == Phase::Attack {
+            let navy = self.task_units(v, Task::Naval);
+            if !navy.is_empty() {
+                let home = self.sea.as_ref().and_then(|s| s.home).or(self.naval_home).unwrap_or(v.start);
+                self.plan_sweep(v, &navy, home, false, out);
+            }
+        } else if p.navy {
             self.plan_fleet(v, out);
         } else {
             self.plan_navy_phase19(v, out);

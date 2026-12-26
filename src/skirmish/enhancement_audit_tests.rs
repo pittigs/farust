@@ -481,10 +481,10 @@ fn content_commander_enhancements_all_work() {
 fn fa_commander_enhancements_audit() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let mut ids: Vec<String> = cat
         .types

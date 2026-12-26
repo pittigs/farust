@@ -1524,7 +1524,7 @@ mod tests {
     fn fa_shields_are_drawn_by_fa_data() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let rows = parity(&game_dir).unwrap();
         let wrong: Vec<String> =

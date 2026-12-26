@@ -345,7 +345,9 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let mut z = zip::ZipArchive::new(f).map_err(|e| format!("bad update archive: {e}"))?;
     for i in 0..z.len() {
         let mut entry = z.by_index(i).map_err(|e| format!("bad update archive: {e}"))?;
-        let rel = entry.enclosed_name().ok_or_else(|| format!("unsafe path in update archive: {}", entry.name()))?;
+        let rel = entry
+            .enclosed_name()
+            .ok_or_else(|| format!("unsafe path in update archive: {}", crate::scd::entry_name(&entry)))?;
         let mut comps = rel.components();
         comps.next(); // the top-level folder
         let rel: PathBuf = comps.collect();

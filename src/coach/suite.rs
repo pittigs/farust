@@ -465,8 +465,10 @@ pub fn synthetic_suite_cases() -> Vec<SuiteCase> {
             for inj in &mut c.injections {
                 match (c.id, inj.kind) {
                     (5, MistakeKind::IdleFactory2m) => inj.target_start_tick = 1800,
-                    (18, MistakeKind::IdleFactory2m) => inj.target_start_tick = 900,
-                    (18, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2700,
+                    // Rules 54 (intel-gated acquisition): case 18 ends at 03:28; the idle
+                    // window moves to 00:30 and the overflow (shown from 01:15) ends inside it.
+                    (18, MistakeKind::IdleFactory2m) => inj.target_start_tick = 300,
+                    (18, MistakeKind::MassOverflow1m) => inj.target_start_tick = 1000,
                     // Phase 190 (rules 39, structures block their footprints, builders step off
                     // their site): three synthetic games end sooner (case 15 at 06:49, 19 at
                     // 07:40, 20 at 05:52); inject so each window completes before the game ends,

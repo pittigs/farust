@@ -459,7 +459,8 @@ fn archive_names(p: &Path) -> Result<Vec<String>, String> {
         let s = s.split(':').next().unwrap_or(&s).trim().to_string();
         if s.is_empty() { "not a zip archive".to_string() } else { s }
     })?;
-    Ok(archive.file_names().map(str::to_string).collect())
+    // A name that cannot be decoded is no file the game asks for.
+    Ok(archive.file_names().filter_map(|n| n.ok().map(std::borrow::Cow::into_owned)).collect())
 }
 
 /// Seraphim unit blueprints (`units/XSL0001/XSL0001_unit.bp`) exist only in Forged Alliance.
@@ -967,7 +968,7 @@ mod tests {
     fn real_install_is_ok_when_present() {
         let dir = crate::scd::default_game_dir();
         if !platform::is_fa_install(&dir) {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let t0 = std::time::Instant::now();
         let d = diagnose(&dir);

@@ -127,19 +127,11 @@ impl RejoinAcceptor {
             listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
             let (tx, stop) = (tx.clone(), stop.clone());
             threads.push(std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((s, _)) => {
-                            let _ = s.set_nonblocking(false);
-                            let _ = s.set_nodelay(true);
-                            offer(&tx, PeerStream::Tcp(s));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
-                        Err(_) => return,
-                    }
-                }
+                accept_until_stopped(&listener, &stop, "rejoin", |s, _| {
+                    let _ = s.set_nodelay(true);
+                    offer(&tx, PeerStream::Tcp(s));
+                    true
+                });
             }));
         }
         if let Some(mux) = &src.udp {
@@ -1095,6 +1087,58 @@ mod tests {
         let reordered = st_host.reordered + st_client.reordered;
         assert!(dropped > 0, "expected simulated drops (host {st_host:?}, client {st_client:?})");
         assert!(reordered > 0, "expected simulated reorders (host {st_host:?}, client {st_client:?})");
+    }
+
+    /// Issue #39: the interactive rejoin with the window loop's sim worker. The catch-up
+    /// bursts run in the frame (a jump: a discontinuity that counts as a step, as on the old
+    /// path), the live ticks run on the worker, and the client ends on the host's hash.
+    #[test]
+    fn interactive_rejoin_on_the_sim_worker_ends_on_the_host_hash() {
+        let hs = handshake(6468, 900);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            let spare = listener.try_clone().unwrap();
+            let mut host = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            host.enable_rejoin(Some(spare), &hs_host, Duration::from_secs(20)).unwrap();
+            play(&mut host, &hs_host)
+        });
+        let (c, chs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+        play_until(c, &chs, 330);
+        let (c, rhs) =
+            LockstepClient::connect_rejoin_via_retry(&Reconnect::Tcp(addr), 1, Duration::from_secs(30)).unwrap();
+        let mut session = PlaySession::new(world(&rhs), 1, false, 1);
+        session.muted = true;
+        session.sim_async.enabled = true;
+        let handle = NetHandle::start_rejoined(&session.world, &rhs, Box::new(c)).unwrap();
+        handle.clone().attach(&mut session);
+        let end = limit(&hs);
+        let mut clock = crate::interp::SimClock::new();
+        let (mut jumps, mut worker_frames) = (0, 0);
+        let t0 = Instant::now();
+        while session.world.tick() < end || session.sim_async.in_flight() {
+            assert!(t0.elapsed() < Duration::from_secs(60), "stuck at tick {}", session.world.tick());
+            assert!(handle.failure_banner().is_none(), "{:?}", handle.failure_banner());
+            let before = session.world.tick();
+            let active = session.sim_active();
+            let d = session.drive_sim(&mut clock, 0.1, active || session.sim_async.in_flight(), |_| {});
+            if d.discontinuity {
+                jumps += 1;
+                assert!(d.steps > 0, "a catch-up jump {before} -> {} reported no step", session.world.tick());
+            }
+            if d.in_flight {
+                worker_frames += 1;
+            }
+            if session.world.tick() >= end && !session.sim_async.in_flight() {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        assert!(jumps > 0, "no catch-up burst");
+        assert!(worker_frames > 0, "no live tick ran on the worker");
+        let (h_host, _) = host.join().unwrap();
+        assert_eq!(session.world.state_hash(), h_host);
     }
 
     /// Interactive rejoin: the window path re-simulates behind the overlay, then plays live,

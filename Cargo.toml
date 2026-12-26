@@ -27,7 +27,7 @@ pollster = "0.4"
 # Phase 154: `counters` = per-device GPU memory / object counts for `play-perf` / `play-soak`.
 wgpu = { version = "24", features = ["counters"] }
 winit = "0.30"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 # Shader backend compatibility test (`shader_compat`): the naga wgpu 24 uses, with every writer

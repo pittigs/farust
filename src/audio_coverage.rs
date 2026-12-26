@@ -699,7 +699,7 @@ mod tests {
     fn audio_key_coverage_check_passes_on_fa_data() {
         let gd = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&gd).join("units.scd").is_file() || !gd.join("sounds").is_dir() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let items = collect(&gd, |_| true).expect("coverage items");
         for fac in ["uef", "cybran", "aeon", "seraphim"] {

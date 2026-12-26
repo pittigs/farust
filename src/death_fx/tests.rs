@@ -239,8 +239,7 @@ fn fa_dir() -> Option<std::path::PathBuf> {
 #[test]
 fn death_parity_on_fa_data() {
     let Some(dir) = fa_dir() else {
-        eprintln!("skipped: no FA install");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let rows = parity::parity(&dir, &["uef", "aeon", "cybran", "seraphim"], None).unwrap();
     assert!(rows.len() > 300, "{} rows", rows.len());
@@ -264,8 +263,7 @@ fn death_parity_on_fa_data() {
 #[test]
 fn hundred_deaths_stay_in_the_particle_budget_on_fa_data() {
     let Some(dir) = fa_dir() else {
-        eprintln!("skipped: no FA install");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let cat = crate::skirmish::Catalog::load(&dir).unwrap();
     let living = crate::render_prep::LivingBattlefield::load(Some(&dir), &cat);
@@ -290,7 +288,7 @@ fn hundred_deaths_stay_in_the_particle_budget_on_fa_data() {
 #[test]
 fn meshless_unit_reuses_meshname_source_for_its_death_asset() {
     let Some(dir) = fa_dir() else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let cat = crate::skirmish::Catalog::load(&dir).unwrap();
     let living = crate::render_prep::LivingBattlefield::load(Some(&dir), &cat);

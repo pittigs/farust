@@ -741,7 +741,7 @@ mod tests {
     fn fa_arial_rasterizes_when_installed() {
         let path = crate::scd::default_game_dir().join("fonts").join("ARIAL.TTF");
         let Ok(bytes) = std::fs::read(&path) else {
-            return; // no install on this machine
+            return crate::test_support::skip::skip_no_fa(); // no install on this machine
         };
         let f = Font::parse(bytes).expect("parse arial");
         assert_ne!(f.glyph_index('A'), 0);

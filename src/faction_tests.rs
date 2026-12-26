@@ -451,12 +451,12 @@ fn phase122_exit_fifth_faction_plays_ai_vs_ai_synthetic() {
 fn phase122_exit_fifth_faction_plays_ai_vs_ai_fa_data() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let roots = Catalog::read_blueprints(&game_dir).unwrap();
     let cat = Catalog::from_roots_with_mods(&game_dir, roots, &[vanguard_mod()]).unwrap();
     let Ok(map) = crate::skirmish::MapContext::load(&game_dir, "SCMP_013") else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let vi = cat.faction_index("vanguard").unwrap();
     assert_eq!(vi, 4);

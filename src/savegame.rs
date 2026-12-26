@@ -160,8 +160,21 @@ impl MatchRecorder {
     /// Hash checkpoint every [`CHECKPOINT_INTERVAL`] ticks (call after each step).
     pub fn after_step(&mut self, world: &Skirmish) {
         let t = world.tick();
-        if t > 0 && t.is_multiple_of(CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+        if Self::is_checkpoint_tick(t) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
             self.checkpoints.push((t, world.state_hash()));
+        }
+    }
+
+    /// Issue #39: ticks [`Self::after_step`] hashes (the sim worker hashes them off the frame
+    /// thread and hands the result to [`Self::push_checkpoint`]).
+    pub fn is_checkpoint_tick(t: u64) -> bool {
+        t > 0 && t.is_multiple_of(CHECKPOINT_INTERVAL)
+    }
+
+    /// [`Self::after_step`] with the hash of tick `t` computed elsewhere.
+    pub fn push_checkpoint(&mut self, t: u64, hash: u64) {
+        if Self::is_checkpoint_tick(t) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+            self.checkpoints.push((t, hash));
         }
     }
 
@@ -426,13 +439,9 @@ impl SaveGame {
         })
     }
 
+    /// Replaces `path` only once the new save is complete on disk (#55).
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-        }
-        std::fs::write(path, self.to_bytes()).map_err(|e| format!("failed to write {}: {e}", path.display()))
+        crate::safe_file::write(path, &self.to_bytes())
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
@@ -666,6 +675,11 @@ impl LoadJob {
 // PlaySession integration
 // ---------------------------------------------------------------------------
 
+/// Player-facing text for an automatic replay that could not be written.
+pub(crate) fn replay_not_saved_text(e: &str) -> String {
+    crate::loc::tr("ui.play.replay_not_saved", "REPLAY NOT SAVED: {e}").replace("{e}", e)
+}
+
 impl PlaySession {
     pub fn loading(&self) -> bool {
         self.load.is_some()
@@ -785,6 +799,21 @@ impl PlaySession {
         Ok(Some(path))
     }
 
+    /// [`Self::write_auto_replay`] for the callers that cannot do anything about an error but
+    /// tell the player: in the chat line and the banner, or, when the window is `closing`, on
+    /// the console.
+    pub fn keep_auto_replay(&mut self, map_id: &str, closing: bool) {
+        if let Err(e) = self.write_auto_replay(map_id) {
+            let msg = replay_not_saved_text(&e);
+            if closing {
+                eprintln!("{msg}");
+            } else {
+                self.status_banner = msg.clone();
+                self.chat.system(&msg);
+            }
+        }
+    }
+
     /// Phase 104: the session kind this match counts as.
     pub fn session_kind(&self) -> crate::replay::SessionKind {
         if self.net.is_some() {
@@ -855,10 +884,18 @@ impl PlaySession {
             let won = crate::challenge::won(&self.world, self.human_army);
             let score = crate::challenge::score(&self.world, ch.metric(), self.human_army);
             let path = crate::challenge::progress_path(&profile);
-            let mut prog = crate::challenge::Progress::load(&path);
+            // An unreadable file is never replaced by an empty one (#57): the result screen says why.
+            let (mut prog, unreadable) = match crate::challenge::Progress::load_for_update(&path) {
+                Ok(p) => (p, None),
+                Err(e) => (Default::default(), Some(e)),
+            };
             let previous = prog.best(ch.id()).cloned().unwrap_or_default();
-            let improved = prog.record(&ch, won, score);
-            let saved = if cfg!(test) { Ok(()) } else { prog.save(&path) };
+            let improved = prog.record(&ch, won, score) && unreadable.is_none();
+            let saved = match unreadable {
+                Some(e) => Err(e),
+                None if cfg!(test) => Ok(()),
+                None => prog.save(&path),
+            };
             self.challenge_result = Some(crate::challenge::MatchResult {
                 id: ch.id().to_string(),
                 finished: self.world.result().is_some(),
@@ -879,12 +916,21 @@ impl PlaySession {
         };
         let defs = crate::achievements::definitions();
         let path = crate::achievements::ledger_path(&profile);
-        let mut ledger = crate::achievements::Ledger::load(&path);
+        let mut ledger = match crate::achievements::Ledger::load_for_update(&path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("achievements: {e}");
+                self.chat.system(&format!("ACHIEVEMENTS: GAME NOT COUNTED ({e})").to_uppercase());
+                return;
+            }
+        };
         let new = ledger.record(&crate::achievements::replay_digest(&replay), facts, &defs);
         if !cfg!(test)
             && let Err(e) = ledger.save(&path)
         {
             eprintln!("achievements: {e}");
+            self.chat.system(&format!("ACHIEVEMENTS: GAME NOT COUNTED ({e})").to_uppercase());
+            return;
         }
         for id in new {
             if let Some(d) = defs.iter().find(|d| d.id == id) {
@@ -913,6 +959,32 @@ mod tests {
         while s.world.tick() < upto && s.world.result().is_none() {
             s.step_sim();
         }
+    }
+
+    /// Issue #66: an automatic replay that cannot be written is not dropped silently.
+    #[test]
+    fn a_failed_auto_replay_is_shown() {
+        let mut s = PlaySession::new(test_world(4242), 0, true, 1);
+        s.auto_record = true;
+        run(&mut s, 20);
+        let dir = std::env::temp_dir().join(format!("farust-replay-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The parent of the replay's folder is a file, so the write fails on every system.
+        let blocker = dir.join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        s.recorder.as_mut().unwrap().replay_path = Some(blocker.join("sub").join("a.farust-replay"));
+        let lines = s.chat.lines.len();
+        s.keep_auto_replay("TEST", true);
+        assert_eq!(s.chat.lines.len(), lines, "a closing window prints to the console");
+        s.keep_auto_replay("TEST", false);
+        assert_eq!(s.chat.lines.len(), lines + 1);
+        assert!(s.status_banner.contains("REPLAY"), "{}", s.status_banner);
+        // The next attempt works and says nothing.
+        s.recorder.as_mut().unwrap().replay_path = Some(dir.join("a.farust-replay"));
+        s.keep_auto_replay("TEST", false);
+        assert_eq!(s.chat.lines.len(), lines + 1);
+        assert!(dir.join("a.farust-replay").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Save at a mid-game tick, reload by re-simulation, verify the hash, then continue both

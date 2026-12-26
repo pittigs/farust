@@ -1,0 +1,30 @@
+name: Bug
+description: Something in the game or the tools does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected instead. A screenshot or replay helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `farust version` (it names the rules and protocol version).
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Linux, Windows x64, Windows on ARM, macOS (Apple Silicon)]
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Map, faction, single player or online, graphics settings, crash report (`<data>/crashes/...`).

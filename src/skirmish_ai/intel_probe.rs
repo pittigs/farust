@@ -627,7 +627,9 @@ mod tests {
     /// bot — the trunk AI's "scout" — is not.
     #[test]
     fn fa_scouts_are_scouts() {
-        let Some((cat, _)) = fa() else { return };
+        let Some((cat, _)) = fa() else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         for id in ["UEL0101", "URL0101", "UAL0101", "XSL0101"] {
             assert_eq!(scout_kind(cat.get(id).expect(id)), Some(false), "{id}: land scout");
         }
@@ -644,7 +646,9 @@ mod tests {
     /// the rules-42 land scouting).
     #[test]
     fn fa_shield_chains_and_the_seraphim_scout() {
-        let Some((cat, _)) = fa() else { return };
+        let Some((cat, _)) = fa() else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let mut id = "URB4202".to_string();
         let mut chain = vec![id.clone()];
         while let Some(next) = cat.get(&id).and_then(|t| t.upgrades_to.clone()) {
@@ -663,7 +667,9 @@ mod tests {
     /// scout.
     #[test]
     fn fortress_scouts_and_knows_more_than_before() {
-        let Some((cat, gd)) = fa() else { return };
+        let Some((cat, gd)) = fa() else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let map = MapContext::load(&gd, "SCMP_016").expect("SCMP_016");
         let f = [cat.faction_index("uef").unwrap(), cat.faction_index("cybran").unwrap()];
         let who = |s: &str| crate::ai_matrix::level_contestant(s).or_else(|_| Contestant::parse(s)).unwrap();

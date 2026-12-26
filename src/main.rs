@@ -177,6 +177,7 @@ mod render_prep;
 mod rendezvous;
 mod replay;
 mod roster;
+mod safe_file;
 mod savegame;
 mod sca;
 mod scd;
@@ -199,6 +200,7 @@ mod shield_fx_bench;
 mod shore_waves;
 mod signoff;
 mod sim;
+mod sim_async;
 mod sim_data;
 mod sim_profile;
 mod skirmish;
@@ -330,8 +332,8 @@ pub const USAGE: &[&str] = &[
     "  farust view-map <NAME> [GAME_DIR] [--size WxH] [--snapshot OUT.png]",
     "  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]",
     "  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]",
-    "  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]",
-    "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]",
+    "  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--release-target] [--json]",
+    "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--stutter-ms MS (20)] [--sim-inline] [--verify-replay] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]",
     "  farust play-soak [MAP] [--hours H|--minutes M] [--maps M1,M2] [--match-minutes M] [--scenario battle|ai] [--units N] [--out DIR] [--max-drift PCT] [--check]",
     "  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]",
     "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]",
@@ -4152,7 +4154,11 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
     let map_arg = args.get(2).filter(|a| !a.starts_with("--"));
     let map_name = map_arg.map(String::as_str).unwrap_or("SCMP_001");
     let game_dir = positional_after(args, if map_arg.is_some() { 3 } else { 2 }).unwrap_or_else(scd::default_game_dir);
-    let unit_count = flag_usize(args, "--units").unwrap_or(2048).clamp(64, 16_384);
+    // SEB-126: `--release-target` is the release check: 10k units (unless `--units` says
+    // otherwise), judged against RELEASE_TICKS_PER_S on all threads.
+    let release_target = has_flag(args, "--release-target");
+    let default_units = if release_target { 10_000 } else { 2048 };
+    let unit_count = flag_usize(args, "--units").unwrap_or(default_units).clamp(64, 16_384);
     let ticks = flag_usize(args, "--ticks").unwrap_or(200).clamp(10, 5000) as u64;
     let threads = flag_usize(args, "--threads").unwrap_or_else(jobs::default_thread_count).max(1);
 
@@ -4232,9 +4238,12 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
     let pool = std::sync::Arc::new(jobs::WorkerPool::new(threads));
     let mut w_nt = build_army_world(Some(std::sync::Arc::clone(&pool)))?;
     profiler::reset();
+    let nt_start_tick = w_nt.tick();
     let t1 = Instant::now();
     w_nt.run(ticks);
     let sim_nt_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    // `run` stops when the match is decided: judge the release target on the ticks really simulated.
+    let nt_ticks_done = w_nt.tick() - nt_start_tick;
     if profiler::enabled() {
         profiler::end_frame(None);
         println!("profile ({threads}t, per tick):\n{}", profiler::report_table(Some(ticks)));
@@ -4286,16 +4295,33 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
 
     let sim_speedup = sim_1t_ms / sim_nt_ms.max(0.001);
     let rp_speedup = rp_1t_ms / rp_nt_ms.max(0.001);
+    // Release verdict (SEB-126): throughput over the ticks that ran, on all threads.
+    let release_tps = nt_ticks_done as f64 / (sim_nt_ms / 1000.0);
+    let release_pass = nt_ticks_done == ticks && release_tps >= RELEASE_TICKS_PER_S;
+    let release_err = || {
+        if nt_ticks_done < ticks {
+            format!("release target not judged: the match ended after {nt_ticks_done} of {ticks} ticks")
+        } else {
+            format!("release target missed: {release_tps:.0} ticks/s, target >= {RELEASE_TICKS_PER_S:.0}")
+        }
+    };
     if has_flag(args, "--json") {
+        let release_json = if release_target {
+            format!(
+                ",\"ticks_done\":{nt_ticks_done},\"release_ticks_per_s\":{release_tps:.1},\"release_pass\":{release_pass}"
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "{{\"map\":\"{}\",\"units\":{},\"ticks\":{ticks},\"threads\":{threads},\"sim_1t_ms\":{sim_1t_ms:.2},\"sim_nt_ms\":{sim_nt_ms:.2},\"sim_speedup\":{sim_speedup:.2},\"render_1t_ms\":{rp_1t_ms:.3},\"render_nt_ms\":{rp_nt_ms:.3},\"render_speedup\":{rp_speedup:.2},\"paths\":{},\"shots\":{},\"kills\":{},\"hash\":\"{hash_nt:016x}\"}}",
+            "{{\"map\":\"{}\",\"units\":{},\"ticks\":{ticks},\"threads\":{threads},\"sim_1t_ms\":{sim_1t_ms:.2},\"sim_nt_ms\":{sim_nt_ms:.2},\"sim_speedup\":{sim_speedup:.2},\"render_1t_ms\":{rp_1t_ms:.3},\"render_nt_ms\":{rp_nt_ms:.3},\"render_speedup\":{rp_speedup:.2},\"paths\":{},\"shots\":{},\"kills\":{},\"hash\":\"{hash_nt:016x}\"{release_json}}}",
             map.map_id,
             snaps_arc.len(),
             w_nt.paths_solved(),
             w_nt.shots_fired(),
             w_nt.kills()
         );
-        return Ok(());
+        return if release_target && !release_pass { Err(release_err()) } else { Ok(()) };
     }
 
     println!(
@@ -4319,8 +4345,21 @@ fn cmd_bench_scale(args: &[String]) -> Result<(), String> {
         w_nt.shots_fired(),
         w_nt.kills()
     );
+    if release_target {
+        println!(
+            "release:     {} ({release_tps:.0} ticks/s over {nt_ticks_done} ticks on {threads} threads at {} units; target >= {RELEASE_TICKS_PER_S:.0})",
+            if release_pass { "PASS" } else { "FAIL" },
+            unit_count
+        );
+        if !release_pass {
+            return Err(release_err());
+        }
+    }
     Ok(())
 }
+
+/// SEB-126: the release target of `bench-scale --release-target` (10k units).
+const RELEASE_TICKS_PER_S: f64 = 60.0;
 
 fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
     let start_idx = if args.get(1).is_some_and(|s| s == "menu") { 2 } else { 1 };

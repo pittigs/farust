@@ -1,0 +1,42 @@
+# cargo-deny: known vulnerabilities, licences and sources of the dependencies (issue #64).
+# Runs in .github/workflows/dependencies.yml. Locally: `cargo deny check`.
+# Every exception needs a reason.
+
+[graph]
+# The systems releases are built for.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+]
+# What release artifacts contain. The optional `steam` feature is never part of one.
+all-features = false
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# Licences that may be combined into a GPL-3.0-or-later program.
+allow = [
+    "GPL-3.0-or-later",
+    "Apache-2.0", # compatible with GPL version 3, not with version 2
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+]
+
+[bans]
+# Several versions of one crate are normal below wgpu and winit.
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

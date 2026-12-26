@@ -16,6 +16,9 @@ on:
     - cron: '23 2 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -26,9 +29,11 @@ jobs:
     env:
       FA_PATH: /nonexistent
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build
         run: cargo build --release --locked
       - name: Perf-gate self-test (identical builds pass, injected 25 % sim.tick slowdown fails)
@@ -58,7 +63,7 @@ jobs:
         run: target/release/farust desync-bisect --demo
       - name: Sim profile (ticks/s, per-system ms/tick)
         run: target/release/farust sim-profile --out sim-profile.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: nightly-synthetic
@@ -67,6 +72,25 @@ jobs:
             target/perf-gate/**/*.json
           if-no-files-found: ignore
 
+  # Says in plain words whether the FA-data suites ran: a skipped job looks like a passed one.
+  fa-data-summary:
+    if: always()
+    needs: fa-data
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Did the Forged Alliance data suites run?
+        env:
+          RESULT: ${{ needs.fa-data.result }}
+        run: |
+          if [ "$RESULT" = skipped ]; then
+            text="NOT RUN: no runner with Forged Alliance data (repository variable FARUST_FA_RUNNER is not 'true')."
+          else
+            text="ran, result: $RESULT"
+          fi
+          printf '### Forged Alliance data suites (`fa-data`)\n\n%s\n' "$text" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=fa-data::$text"
+
   fa-data:
     if: vars.FARUST_FA_RUNNER == 'true'
     runs-on: [self-hosted, farust-fa]
@@ -74,7 +98,7 @@ jobs:
     env:
       FA_PATH: ${{ vars.FARUST_FA_PATH }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The legacy exit builds an old commit from history.
           fetch-depth: 0
@@ -100,7 +124,7 @@ jobs:
         run: target/release/farust move-soak --maps SCMP_009 --seeds 1,2
       - name: Stability soak, 30 min (Phase 95)
         run: target/release/farust soak --hours 0.5 --out soak-out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: nightly-fa-data

@@ -498,7 +498,7 @@ pub(crate) mod tests {
     fn real_install_fingerprint_when_present() {
         let dir = crate::scd::default_game_dir();
         if !crate::platform::is_fa_install(&dir) {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let t0 = std::time::Instant::now();
         let fp = fingerprint(&dir);

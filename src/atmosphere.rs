@@ -300,8 +300,7 @@ mod tests {
         let gamedata = crate::scd::gamedata_dir(&game);
         let Some(img) = crate::scene::decode_first_dds(&gamedata, &["textures.scd"], &[HORIZON_LOOKUP_PATH.into()])
         else {
-            eprintln!("skip: no install");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let l = lookup_from_image(&img).expect("stock ramp");
         for (i, v) in l.iter().enumerate() {

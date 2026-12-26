@@ -1262,12 +1262,16 @@ mod tests {
         use crate::skirmish::{Catalog, MapContext};
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
-        let Ok(cat) = Catalog::load(&game_dir) else { return };
+        let Ok(cat) = Catalog::load(&game_dir) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let hard = Contestant::level(Difficulty::Hard);
         for (map_id, what) in [("SCMP_023", "Varga Pass"), ("SCMP_013", "Winter Duel")] {
-            let Ok(map) = MapContext::load(&game_dir, map_id) else { return };
+            let Ok(map) = MapContext::load(&game_dir, map_id) else {
+                return crate::test_support::skip::skip_no_fa();
+            };
             let w = Skirmish::on_map(cat.clone(), &map, &[(0, 0), (1, 0)], 1).unwrap();
             // 20 min: on the merged tree Varga's second side techs at ~15:02.
             let r = play_report_game(w, &hard, &hard, 12_000);
@@ -1276,7 +1280,9 @@ mod tests {
                 // expansion alone — its end income only says how long it lasted. On Winter
                 // Duel side 0 wins before 20 minutes under rules 42 (side 1 had 21 m/s left)
                 // and rules 43 (1 m/s left; peak 8 extractors).
-                let beaten = s.structures_end == 0;
+                // Rules 55 (SEB-143): pushes with a spotter break bases sooner; on Varga Pass
+                // side 0 (14 extractors at its peak) is razed to its last structure by 20:00.
+                let beaten = s.structures_end <= 1;
                 assert!(
                     s.mex_peak >= 6 && (beaten || s.income_end >= 10),
                     "{what} side {i} expanded (mex peak {}, income {} m/s): {s:?}",

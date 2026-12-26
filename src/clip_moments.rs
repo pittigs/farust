@@ -1250,7 +1250,7 @@ mod tests {
     fn fa_clip_keys_are_played_at_fa_moments_or_waived() {
         let g = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&g).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let rows = crate::render_prep::compute_clip_key_rows(&g).expect("clip key rows");
         let gaps: Vec<String> = rows.iter().filter(|r| r.verdict.is_gap()).map(row_line).collect();

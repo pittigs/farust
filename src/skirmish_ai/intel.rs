@@ -167,6 +167,10 @@ pub(super) struct Intel {
     /// Last tick each threat-map cell was in sight (0 = never): idle scouts explore the
     /// stalest reachable cells when the interest list has nothing due.
     pub cell_seen: Vec<u64>,
+    /// SEB-143: the land scout riding with the push as its eyes (see [`Smart::plan_spotter`]),
+    /// and whether the push wanted one at the last think (one more scout is kept then).
+    pub spotter: Option<UnitId>,
+    pub spotter_wanted: bool,
 }
 
 impl Intel {
@@ -570,7 +574,57 @@ impl Smart {
         // three quarters of its vision) cost the Fortress on small maps — the picket died
         // and was replaced over and over — so every land scout works the interest list.
         for s in scouts {
+            if self.intel.spotter == Some(s.id) {
+                continue;
+            }
             self.steer_scout(v, s, false, out);
+        }
+    }
+
+    /// SEB-143: the eyes of a push. Weapons fire only at what their army sees or has on
+    /// radar, so units that shoot farther than they see (artillery: FA's T1 pieces shoot 30 m
+    /// and see 18 m) are blind at their own range. While such units are in the push `front`
+    /// heading for `t`, the land scout that sees or senses farthest rides with the unit
+    /// nearest the target, and is put back on the interest list when no longer needed.
+    pub(super) fn plan_spotter(&mut self, v: &View, front: &[&Unit], t: (i64, i64), out: &mut Out) {
+        let reach_of = |u: &Unit| u.vision_radius.max(u.radar_radius);
+        let range_of = |u: &Unit| u.weapons.iter().map(|w| isqrt(w.range_sq)).max().unwrap_or(0);
+        let outrange = front.iter().filter(|u| range_of(u) > u.vision_radius).map(|u| range_of(u)).max();
+        self.intel.spotter_wanted = outrange.is_some() && v.p.intel > 0 && self.real_land_scouts();
+        let Some(range) = outrange.filter(|_| self.intel.spotter_wanted) else {
+            self.release_spotter();
+            return;
+        };
+        let Some(lead) = front.iter().min_by_key(|u| (d2(pos(u), t), u.id)) else { return };
+        let spot = pos(lead);
+        let free = |u: &&&Unit| u.carried_by.is_none() && reach_of(u) > 0;
+        let current = self.intel.spotter.and_then(|id| v.scouts.iter().find(|u| u.id == id && free(u)).copied());
+        let Some(s) = current.or_else(|| {
+            v.scouts
+                .iter()
+                .filter(free)
+                .max_by_key(|u| (reach_of(u), std::cmp::Reverse(d2(pos(u), spot)), std::cmp::Reverse(u.id)))
+                .copied()
+        }) else {
+            return;
+        };
+        if self.intel.spotter != Some(s.id) {
+            self.release_spotter();
+            self.intel.spotter = Some(s.id);
+        }
+        // Close enough while the units at the lead still have their whole reach covered.
+        let tol = (reach_of(s) - range).max(U);
+        if self.needs(s, spot, tol, v.tick, v.p.reorder) {
+            self.push_group(out, vec![s.id], spot, 1, v.tick);
+        }
+    }
+
+    /// The spotter goes back to scouting.
+    pub(super) fn release_spotter(&mut self) {
+        if let Some(id) = self.intel.spotter.take() {
+            for p in self.intel.pois.iter_mut().filter(|p| p.claim == Some(id)) {
+                p.claim = None;
+            }
         }
     }
 
@@ -587,8 +641,9 @@ impl Smart {
         if lvl <= 0 || fac.role != Role::Factory {
             return None;
         }
-        let want = land_scouts_for(v);
-        if v.scouts.len() >= want || self.intel.built_land.len() >= scout_budget(lvl, false) {
+        let extra = usize::from(self.intel.spotter_wanted);
+        let want = land_scouts_for(v) + extra;
+        if v.scouts.len() >= want || self.intel.built_land.len() >= scout_budget(lvl, false) + extra {
             return None;
         }
         if self.intel.land_lost > 0 && v.tick < self.intel.land_lost + replace_wait(lvl, false) {
@@ -664,7 +719,12 @@ impl Smart {
             }
             let Some(next) = upgrade_target(v.w, u) else { continue };
             let Some(nt) = cat.get(&next) else { continue };
-            let need = if u.role == Role::Radar {
+            // Issue #47: cloaked enemies stand where the army's eyes are (radar blips nobody
+            // sees): only omni reveals them, so the radar steps toward omni whatever the income.
+            let cloak = u.role == Role::Radar && self.cloak_known(v);
+            let need = if cloak {
+                0
+            } else if u.role == Role::Radar {
                 radar_step_income(lvl, u.tier)
             } else {
                 shield_step_income(lvl, nt.cost_mass)
@@ -674,8 +734,15 @@ impl Smart {
             }
             // The upgraded structure's upkeep must stay a small part of the energy income (a
             // fifth; a third for the Fortress).
+            // For cloaked enemies the energy left over (with the old structure's upkeep freed)
+            // must carry the new upkeep.
             let upkeep = nt.ext.maint_energy_per_tick + nt.shield_energy_upkeep;
-            if upkeep * if lvl >= 3 { 3 } else { 5 } > v.inc_e {
+            if cloak {
+                let freed = cat.get(&u.type_id).map_or(0, |t| t.ext.maint_energy_per_tick);
+                if upkeep > v.inc_e - v.dem_e + freed {
+                    continue;
+                }
+            } else if upkeep * if lvl >= 3 { 3 } else { 5 } > v.inc_e {
                 continue;
             }
             let key = (u.tier, u.id);

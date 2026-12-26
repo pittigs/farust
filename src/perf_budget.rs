@@ -285,7 +285,7 @@ fn content_package_dir() -> Result<PathBuf, String> {
     Err("cannot locate content/farust-content directory".into())
 }
 
-fn build_content_factions_world() -> Result<(MapContext, Skirmish), String> {
+pub(crate) fn build_content_factions_world() -> Result<(MapContext, Skirmish), String> {
     let content_dir = content_package_dir()?;
     let content_mod =
         crate::mods::Mod::load_dir(&content_dir).map_err(|e| format!("load {}: {e}", content_dir.display()))?;

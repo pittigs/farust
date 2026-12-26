@@ -1298,6 +1298,8 @@ pub struct NetLobbyHost {
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     registration: Option<crate::rendezvous::HostRegistration>,
+    /// Issue #58: the registration state the last poll saw: online, and how often registered.
+    invite_seen: (bool, u64),
     /// Phase 64: second handle on the lobby listener, handed to the match for rejoins.
     spare: Option<TcpListener>,
     /// SEB-15: the UDP mux of a UDP lobby, handed to the match for rejoins (like `spare`).
@@ -1373,6 +1375,7 @@ impl NetLobbyHost {
             stop,
             accept: Some(accept),
             registration: None,
+            invite_seen: (false, 0),
             spare,
             udp_mux: None,
             route,
@@ -1441,6 +1444,7 @@ impl NetLobbyHost {
             stop,
             accept: Some(accept),
             registration: None,
+            invite_seen: (false, 0),
             spare: None,
             udp_mux: Some(mux),
             route,
@@ -1476,9 +1480,30 @@ impl NetLobbyHost {
         )?;
         let code = reg.code.clone();
         self.invite_code = Some(code.clone());
+        self.invite_seen = (reg.online(), reg.registrations());
         self.registration = Some(reg);
         push_chat(&mut self.chat, ChatLine { from: String::new(), text: format!("Invite code: {code}") });
         Ok(code)
+    }
+
+    /// Whether the invite code is shown but cannot be used: the connection to the server is
+    /// lost. It is registered again by itself when the server answers.
+    pub fn invite_offline(&self) -> bool {
+        self.registration.is_some() && !self.invite_seen.0
+    }
+
+    /// Notices a lost or recovered invite code. True when it changed.
+    fn poll_invite(&mut self) -> bool {
+        let Some(now) = self.registration.as_ref().map(|r| (r.online(), r.registrations())) else {
+            return false;
+        };
+        let before = std::mem::replace(&mut self.invite_seen, now);
+        if now.1 != before.1 {
+            // A restarted server does not know the listing any more.
+            self.last_listing = None;
+            self.publish_listing();
+        }
+        now != before
     }
 
     #[allow(dead_code)]
@@ -1586,7 +1611,7 @@ impl NetLobbyHost {
     }
 
     /// Bans a seated peer (name + install id + host-observed IP, persisted) and removes
-    /// it from the lobby.
+    /// it from the lobby. An error after the removal means the ban holds for this session only.
     pub fn ban(&mut self, id: u8) -> Result<(), String> {
         if id == HOST_ID {
             return Err("the host cannot ban itself".into());
@@ -1597,7 +1622,8 @@ impl NetLobbyHost {
         let name = self.state.peer(id).map(|p| p.name.clone()).ok_or_else(|| format!("no peer {id}"))?;
         let install = self.installs.get(&id).copied().unwrap_or(0);
         let ip = self.conns.iter().find(|c| c.id == id).map(|c| c.addr.ip());
-        self.bans.add(&name, install, ip)?;
+        // Not saved (#57) still bans for this session: remove the peer, then report the error.
+        let saved = self.bans.add(&name, install, ip);
         if self.state.remove_peer(id).is_some() {
             self.drop_conn(id, Some("banned by host"));
             self.installs.remove(&id);
@@ -1605,7 +1631,7 @@ impl NetLobbyHost {
             self.broadcast_state();
             self.maybe_auto_balance();
         }
-        Ok(())
+        saved
     }
 
     /// Lifts the ban on `name`.
@@ -1905,7 +1931,7 @@ impl NetLobbyHost {
         if self.closed {
             return HostPoll::Idle;
         }
-        let mut changed = false;
+        let mut changed = self.starting.is_none() && self.poll_invite();
         while let Ok(ev) = self.rx.try_recv() {
             changed = true;
             match ev {
@@ -3837,6 +3863,24 @@ mod tests {
 
     /// Phase 85: kick vs persistent ban (by name and by install id, across a host restart),
     /// lobby password, host chat moderation (mute + flood guard).
+    /// #57: a ban that cannot be saved still removes the peer, and the host gets the error.
+    #[test]
+    fn unsaved_ban_still_removes_the_peer() {
+        let dir = std::env::temp_dir().join(format!("farust_lobby2_unsaved_ban_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bans = dir.join("bans.txt");
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 1, 4, "Host", 0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        host.set_ban_list(crate::lobby_ii::BanList::load(&bans).unwrap());
+        std::fs::create_dir_all(&bans).unwrap(); // a folder in the file's place: saving fails
+        let mut g = NetLobbyClient::connect(&host.local_addr.to_string(), "Griefer");
+        pump(&mut host, &mut [&mut g], |h, cs| h.state.peers.len() == 2 && cs[0].peer_id.is_some());
+        assert!(host.ban(g.peer_id.unwrap()).is_err());
+        assert_eq!(host.state.peers.len(), 1);
+        assert!(wait_closed(&mut g).contains("banned"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn bans_persist_passwords_gate_and_host_mutes_chat() {
         let dir = std::env::temp_dir().join(format!("farust_lobby2_bans_{}", std::process::id()));

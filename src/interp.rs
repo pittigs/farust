@@ -59,6 +59,9 @@ pub struct ClockAdvance {
 pub struct SimClock {
     tick_frac: f64,
     max_steps_per_frame: u32,
+    /// Issue #39: a batch started by [`Self::begin_steps`] has not landed yet; the world on
+    /// screen is still the tick before it, so `alpha` holds at `1.0`.
+    held: bool,
 }
 
 impl Default for SimClock {
@@ -69,18 +72,22 @@ impl Default for SimClock {
 
 impl SimClock {
     pub fn new() -> Self {
-        Self { tick_frac: 0.0, max_steps_per_frame: 8 }
+        Self { tick_frac: 0.0, max_steps_per_frame: 8, held: false }
     }
 
     /// Current sub-tick blend factor in `0.0..=1.0`.
     #[inline]
     pub fn alpha(&self) -> f32 {
+        if self.held {
+            return 1.0;
+        }
         self.tick_frac.clamp(0.0, 1.0) as f32
     }
 
     /// Clears accumulated fractional progress (used on replay seek, save load, rejoin catch-up).
     pub fn reset(&mut self) {
         self.tick_frac = 0.0;
+        self.held = false;
     }
 
     /// Advances the clock by `dt_secs` at `speed`x game speed.
@@ -135,6 +142,61 @@ impl SimClock {
             self.tick_frac = 1.0;
         }
         ClockAdvance { steps, discontinuity }
+    }
+
+    // ----- Issue #39: steps that run on a worker thread (`crate::sim_async`) -----
+    //
+    // [`Self::advance`] runs the due steps inline. The window loop instead adds frame time
+    // with [`Self::accrue`], takes the batch [`Self::begin_steps`] counts to the sim worker
+    // and settles with [`Self::finish_steps`] once the worker is done; frames in between keep
+    // drawing with `alpha` held at `1.0` (the last completed tick), as during a lockstep
+    // stall. `begin_steps` does `advance`'s arithmetic in `advance`'s order (one `- 1.0` per
+    // step, same per-frame cap, same debt rule), so when every batch lands on the next frame
+    // the steps fall on exactly the frames and ticks `advance` would give them.
+
+    /// Adds `dt_secs` of frame time at `speed`x (frozen while `active` is false).
+    pub fn accrue(&mut self, dt_secs: f64, speed: u32, active: bool) {
+        if !active {
+            return;
+        }
+        let dt = if dt_secs.is_finite() { dt_secs.clamp(0.0, 0.25) } else { 0.0 };
+        self.tick_frac += dt * (TICK_HZ as f64) * speed.max(1) as f64;
+    }
+
+    /// Takes the whole steps due now (at most `max` and `max_steps_per_frame`; 0 = none) for one batch
+    /// and holds `alpha` at `1.0` until [`Self::finish_steps`]. A full batch never leaves more
+    /// than one tick of debt, so a machine that cannot keep up slows the game down instead of
+    /// queueing ticks.
+    pub fn begin_steps(&mut self, max: u32) -> u32 {
+        let cap = self.max_steps_per_frame.min(max.max(1));
+        let mut k = 0u32;
+        while self.tick_frac >= 1.0 && k < cap {
+            self.tick_frac -= 1.0;
+            k += 1;
+        }
+        if k >= self.max_steps_per_frame && self.tick_frac > 1.0 {
+            self.tick_frac = 1.0;
+        } else if self.tick_frac > f64::from(self.max_steps_per_frame) {
+            // Smaller batches (lockstep: one tick each) keep at most a full batch of debt.
+            self.tick_frac = f64::from(self.max_steps_per_frame);
+        }
+        self.held = k > 0;
+        k
+    }
+
+    /// Settles a batch of `requested` steps of which `done` moved the world from `before` to
+    /// `after`, with [`Self::advance`]'s stall and jump rules.
+    pub fn finish_steps(&mut self, requested: u32, done: u32, before: u64, after: u64) -> ClockAdvance {
+        self.held = false;
+        if after != before.saturating_add(u64::from(done)) {
+            self.tick_frac = 0.0;
+            return ClockAdvance { steps: done.max(1), discontinuity: true };
+        }
+        if done < requested {
+            // Stopped early (the match ended): hold cleanly at `curr`.
+            self.tick_frac = 1.0;
+        }
+        ClockAdvance { steps: done, discontinuity: false }
     }
 }
 
@@ -347,10 +409,16 @@ fn work_focus(u: &Unit, world: &Skirmish) -> Option<[f32; 2]> {
         return None;
     }
     let scale = SCALE as f32;
+    let here = [u.pos.x as f32 / scale, u.pos.y as f32 / scale];
+    // Only work that is really under way turns the builder (the same reach the build beams
+    // use): a queued site it has yet to walk to must not, or the unit swings toward the far
+    // site in every short halt on the way and back again when it walks on.
+    let near = |p: [f32; 2], reach: f32| ((p[0] - here[0]).hypot(p[1] - here[1]) < reach).then_some(p);
     match u.orders.front()? {
-        O::Build { x, y, .. } | O::Reclaim { x, y } => Some([*x as f32 / scale, *y as f32 / scale]),
+        O::Build { .. } => u.build.as_ref().map(|job| [job.x as f32 / scale, job.y as f32 / scale]),
+        O::Reclaim { x, y } => near([*x as f32 / scale, *y as f32 / scale], 18.0),
         O::Repair(t) | O::Assist(t) | O::Capture(t) => {
-            world.unit(*t).map(|t| [t.pos.x as f32 / scale, t.pos.y as f32 / scale])
+            world.unit(*t).and_then(|t| near([t.pos.x as f32 / scale, t.pos.y as f32 / scale], 28.0))
         }
         _ => None,
     }
@@ -602,6 +670,18 @@ impl RenderInterp {
 
     /// Same as [`Self::sync_world`], reusing an already-collected `alive = world.units().collect()`.
     pub fn sync_world_with_alive(&mut self, world: &Skirmish, alive: &[&Unit]) {
+        self.sync_world_with_alive_pooled(world, alive, None);
+    }
+
+    /// [`Self::sync_world_with_alive`]; with `pool`, the per-unit pass of a consecutive tick
+    /// runs in parallel chunks (same result: each unit's snapshot depends only on itself and
+    /// its previous snapshot).
+    pub fn sync_world_with_alive_pooled(
+        &mut self,
+        world: &Skirmish,
+        alive: &[&Unit],
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
         let tick = world.tick();
         if self.curr_tick == Some(tick)
             && self.unit_ids.len() == alive.len()
@@ -614,7 +694,7 @@ impl RenderInterp {
         if let Some(prev_tick) = self.curr_tick
             && tick == prev_tick.saturating_add(1)
         {
-            self.sync_consecutive(world, alive, tick);
+            self.sync_consecutive(world, alive, tick, pool);
         } else {
             self.sync_fresh(world, alive, tick);
         }
@@ -663,7 +743,13 @@ impl RenderInterp {
         self.post_sim_secs = 0.0;
     }
 
-    fn sync_consecutive(&mut self, world: &Skirmish, alive: &[&Unit], tick: u64) {
+    fn sync_consecutive(
+        &mut self,
+        world: &Skirmish,
+        alive: &[&Unit],
+        tick: u64,
+        pool: Option<&crate::jobs::WorkerPool>,
+    ) {
         std::mem::swap(&mut self.prev_units, &mut self.curr_units);
         self.curr_units.clear();
         self.unit_ids.clear();
@@ -672,19 +758,55 @@ impl RenderInterp {
         self.unit_ids.reserve(alive.len());
         self.unit_motions.reserve(alive.len());
 
-        let mut pi = 0usize;
-        let prev_len = self.prev_units.len();
-        for &u in alive {
-            while pi < prev_len && self.prev_units[pi].id < u.id {
-                pi += 1;
+        // One unit: its snapshot and motion from its previous snapshot (`prev` ascends by id;
+        // `pi` is the merge cursor).
+        let step = |u: &Unit, prev_units: &[UnitSnap], pi: &mut usize| -> (UnitSnap, UnitMotion) {
+            while *pi < prev_units.len() && prev_units[*pi].id < u.id {
+                *pi += 1;
             }
-            let prev = (pi < prev_len && self.prev_units[pi].id == u.id).then(|| &self.prev_units[pi]);
+            let prev = prev_units.get(*pi).filter(|p| p.id == u.id);
             let mut cur = snapshot_unit(u, prev);
             apply_work_facing(&mut cur, prev, u, world);
             let motion = build_unit_motion(prev, &cur, u);
-            self.unit_ids.push(u.id);
-            self.unit_motions.push(motion);
-            self.curr_units.push(cur);
+            (cur, motion)
+        };
+        const PAR_MIN: usize = 512;
+        match pool.filter(|p| p.threads() > 1 && alive.len() >= 2 * PAR_MIN) {
+            Some(pool) => {
+                // Placeholder fill, overwritten chunk by chunk below.
+                let n = alive.len();
+                self.unit_ids.extend(alive.iter().map(|u| u.id));
+                let blank = snapshot_unit(alive[0], None);
+                self.curr_units.resize(n, blank);
+                self.unit_motions.resize(n, UnitMotion::snapped_from(&blank, [0.0, 0.0]));
+                let chunk = (n / (pool.threads() * 2)).max(PAR_MIN);
+                type Slot<'a> = std::sync::Mutex<(usize, &'a mut [UnitSnap], &'a mut [UnitMotion])>;
+                let work: Vec<Slot<'_>> = self
+                    .curr_units
+                    .chunks_mut(chunk)
+                    .zip(self.unit_motions.chunks_mut(chunk))
+                    .enumerate()
+                    .map(|(ci, (c, m))| std::sync::Mutex::new((ci * chunk, c, m)))
+                    .collect();
+                let prev_units = &self.prev_units[..];
+                pool.scoped_for_each(work.len(), &|ci| {
+                    let mut g = work[ci].lock().unwrap_or_else(|e| e.into_inner());
+                    let (start, ref mut cs, ref mut ms) = *g;
+                    let mut pi = prev_units.partition_point(|p| p.id < alive[start].id);
+                    for (k, (c, m)) in cs.iter_mut().zip(ms.iter_mut()).enumerate() {
+                        (*c, *m) = step(alive[start + k], prev_units, &mut pi);
+                    }
+                });
+            }
+            None => {
+                let mut pi = 0usize;
+                for &u in alive {
+                    let (cur, motion) = step(u, &self.prev_units, &mut pi);
+                    self.unit_ids.push(u.id);
+                    self.unit_motions.push(motion);
+                    self.curr_units.push(cur);
+                }
+            }
         }
 
         std::mem::swap(&mut self.prev_projs, &mut self.curr_projs);
@@ -915,6 +1037,31 @@ mod tests {
     /// SEB-135: a stationary builder is drawn facing its build site, without the sim heading
     /// (and so the state hash) changing for it.
     #[test]
+    fn pooled_sync_matches_the_serial_pass() {
+        let mut w = mini_world(3);
+        let mut ids = Vec::new();
+        for i in 0..1_200i64 {
+            let pos = ((20 + i % 40 * 5) * SCALE, (20 + i / 40 * 5) * SCALE);
+            if let Some(id) = w.spawn_unit((i % 2) as ArmyId, "RA", pos) {
+                ids.push(id);
+            }
+        }
+        assert!(ids.len() > 1_024, "enough units for the parallel path");
+        w.issue(0, crate::skirmish::Command::Move { units: ids.clone(), x: 128 * SCALE, y: 128 * SCALE, queue: false });
+        let pool = crate::jobs::WorkerPool::new(4);
+        let (mut serial, mut pooled) = (RenderInterp::default(), RenderInterp::default());
+        for _ in 0..4 {
+            w.step();
+            let alive: Vec<&Unit> = w.units().collect();
+            serial.sync_world_with_alive(&w, &alive);
+            pooled.sync_world_with_alive_pooled(&w, &alive, Some(&pool));
+            assert_eq!(serial.unit_ids, pooled.unit_ids);
+            assert_eq!(format!("{:?}", serial.curr_units), format!("{:?}", pooled.curr_units));
+            assert_eq!(format!("{:?}", serial.unit_motions), format!("{:?}", pooled.unit_motions));
+        }
+    }
+
+    #[test]
     fn builder_is_drawn_facing_its_work_and_eases_back() {
         let mut w = mini_world(1);
         let acu = w.commander_of(0).unwrap().id;
@@ -949,6 +1096,43 @@ mod tests {
             }
         }
         assert!(faced, "the building ACU never turned to face its site");
+    }
+
+    /// Owner playtest: a builder on its way to a queued site is drawn with the sim heading. It
+    /// used to swing toward the far site in every short halt and back when it walked on.
+    #[test]
+    fn builder_walking_to_a_far_site_keeps_the_sim_heading() {
+        let mut w = mini_world(1);
+        let acu = w.commander_of(0).unwrap().id;
+        let (px, py) = (w.unit(acu).unwrap().pos.x, w.unit(acu).unwrap().pos.y);
+        w.issue(
+            0,
+            Command::Build {
+                builder: acu,
+                unit_type: "RP".into(),
+                x: px + 60 * SCALE,
+                y: py + 40 * SCALE,
+                queue: false,
+            },
+        );
+        let mut interp = RenderInterp::default();
+        interp.sync_world(&w);
+        let mut checked = 0;
+        for _ in 0..120 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            let u = w.unit(acu).unwrap();
+            if u.build.is_some() {
+                break;
+            }
+            interp.set_alpha(1.0);
+            let v = interp.unit_visual(u);
+            let sim = wrap_angle_pi(u.heading_mrad as f32 / 1000.0);
+            assert!(shortest_angle_delta(v.heading, sim).abs() < 1e-3, "drawn {} vs sim {sim}", v.heading);
+            checked += 1;
+        }
+        assert!(checked > 20, "the ACU started building at once; the site is not far enough");
     }
 
     #[test]

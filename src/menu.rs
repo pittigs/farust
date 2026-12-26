@@ -2543,10 +2543,12 @@ impl MenuState {
                     crate::loc::tr("ui.mp.hosting_on", "Hosting on {a}").replace("{a}", &h.local_addr.to_string());
                 match &h.invite_code {
                     Some(code) => {
-                        format!(
-                            "{}  |  {hosting}",
-                            crate::loc::tr("ui.mp.code_label", "CODE: {c}").replace("{c}", code)
-                        )
+                        let label = if h.invite_offline() {
+                            crate::loc::tr("ui.mp.code_label_offline", "CODE: {c} (offline)")
+                        } else {
+                            crate::loc::tr("ui.mp.code_label", "CODE: {c}")
+                        };
+                        format!("{}  |  {hosting}", label.replace("{c}", code))
                     }
                     None => hosting,
                 }
@@ -2617,12 +2619,18 @@ impl MenuState {
             {
                 let band = Rect::new(cnt.x + 14.0, cnt.bottom() - 124.0, left_w - 28.0, 62.0);
                 c.rect(band, [0.06, 0.08, 0.09, 1.0]);
-                let title = crate::loc::tr("ui.mp.invite_code_title", "INVITE CODE");
+                let offline = h.invite_offline();
+                let title = if offline {
+                    crate::loc::tr("ui.mp.invite_code_offline", "INVITE CODE OFFLINE: RECONNECTING TO THE SERVER...")
+                } else {
+                    crate::loc::tr("ui.mp.invite_code_title", "INVITE CODE")
+                };
+                let (title_style, title) = c.fonts.fit_shrink(bold(12.0), &title, band.w - 20.0, 9.0);
                 c.text_in(
                     Rect::new(band.x + 10.0, band.y + 4.0, band.w - 20.0, 16.0),
-                    bold(12.0),
+                    title_style,
                     &title,
-                    theme::DIM,
+                    if offline { crate::clean_tokens::as_text(crate::clean_tokens::WARN) } else { theme::DIM },
                     Align::Left,
                 );
                 let (big, shown) = c.fonts.fit_shrink(bold(34.0), code, band.w - 20.0, 16.0);
@@ -2630,7 +2638,7 @@ impl MenuState {
                     Rect::new(band.x + 10.0, band.y + 20.0, band.w - 20.0, 38.0),
                     big,
                     &shown,
-                    theme::GOLD,
+                    if offline { theme::DIM } else { theme::GOLD },
                     Align::Center,
                 );
             }
@@ -4843,6 +4851,10 @@ impl ShellApp {
                 outcome,
             );
         }
+        let replay_error = match self.active {
+            ActiveMode::Match(ref mut play) => play.take_replay_error(),
+            _ => None,
+        };
         let analysis_handoff = if exit == PlayExit::ToAnalysis
             && let ActiveMode::Match(ref mut play) = self.active
         {
@@ -4878,6 +4890,10 @@ impl ShellApp {
                 }
             }
             PlayExit::Quit => event_loop.exit(),
+        }
+        // After the navigation, which clears the status line.
+        if let Some(e) = replay_error {
+            self.state.set_status(e, true);
         }
     }
 
@@ -7949,6 +7965,72 @@ mod tests {
         assert!(with > without + 40, "the code band drew nothing: {without} -> {with} indices");
         let ws = st.widgets(1280.0, 800.0);
         assert!(ws.iter().any(|(_, a)| *a == Action::MpCopyInviteCode), "the copy button stays");
+        st.close_mp_session();
+    }
+
+    /// Issue #58: when the server goes away the lobby notices, says so next to the code, and
+    /// goes back to normal when the code is registered again. A public lobby is listed again.
+    #[test]
+    fn hosted_lobby_shows_an_offline_invite_code() {
+        use crate::rendezvous::RendezvousServer;
+        let mut rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.settings.player_name = "Ash".into();
+        st.start_host_lobby("127.0.0.1:0").unwrap();
+        fn host(st: &mut MenuState) -> &mut crate::net_lobby::NetLobbyHost {
+            match &mut st.mp_session {
+                MpSession::Host(h) => h,
+                _ => panic!("host lobby"),
+            }
+        }
+        fn poll_until(st: &mut MenuState, offline: bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while host(st).invite_offline() != offline {
+                assert!(std::time::Instant::now() < deadline, "the lobby never showed offline = {offline}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let before = host(st).invite_offline();
+                let changed = matches!(host(st).poll(), HostPoll::Changed);
+                assert!(changed || host(st).invite_offline() == before, "a change asks for a repaint");
+            }
+        }
+        let listed = || {
+            crate::rendezvous::query_lobbies(&rv_addr, &crate::lobby_ii::LobbyFilter::default(), 10)
+                .is_ok_and(|l| l.len() == 1)
+        };
+        let wait_listed = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !listed() {
+                assert!(std::time::Instant::now() < deadline, "the lobby is not listed");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let code = host(&mut st).register_invite(&rv_addr, std::time::Duration::from_secs(2)).unwrap();
+        host(&mut st).set_public(true).unwrap();
+        assert!(!host(&mut st).invite_offline());
+        wait_listed();
+        let draw = |st: &MenuState| {
+            let mut c = Canvas::new_scaled(1280.0, 800.0, 1.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            c.batches.iter().map(|b| b.idx.len()).sum::<usize>()
+        };
+        let online = draw(&st);
+        rv.shutdown();
+        drop(rv);
+        poll_until(&mut st, true);
+        assert!(draw(&st) > online, "the longer offline title is drawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let _rv = loop {
+            match RendezvousServer::bind(&rv_addr) {
+                Ok(s) => break s,
+                Err(e) => assert!(std::time::Instant::now() < deadline, "{e}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        poll_until(&mut st, false);
+        assert_eq!(host(&mut st).invite_code.as_deref(), Some(code.as_str()));
+        assert_eq!(draw(&st), online);
+        wait_listed();
         st.close_mp_session();
     }
 

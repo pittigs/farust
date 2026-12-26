@@ -6,5 +6,6 @@ your PATH). On Windows, run `frontier-rift.exe`, which opens no console window (
 Start menu entry starts it too). `farust.exe` is the same game plus the command line
 (`farust.exe version`, `farust.exe sim-run ...`) and opens a console when double-clicked.
 The three original content factions (Verdant Bloom, The Lattice, Rustborn Salvage Fleets) are
-in content/farust-content. They are off by default: enable them with
-`./farust --mod content/farust-content` (on Windows: `farust.exe --mod content/farust-content`).
+in content/farust-content. They are off by default: enable them in the menu (FACTIONS, pick
+one of the three in the list, then SELECT FOR SKIRMISH), or start with `./farust --mod content/farust-content` (on Windows:
+`farust.exe --mod content/farust-content`).

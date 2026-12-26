@@ -40,8 +40,14 @@ pub fn read_entry_bounded(entry: &mut impl Read, size: u64, compressed: u64, nam
     Ok(buf)
 }
 
+/// The name of an archive entry. A name that is not valid UTF-8 although the archive says so
+/// keeps replacement characters instead of making the whole archive unreadable.
+pub fn entry_name<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> String {
+    entry.name().map_or_else(|_| String::from_utf8_lossy(entry.name_raw()).into_owned(), std::borrow::Cow::into_owned)
+}
+
 fn read_zip_entry<R: Read>(entry: &mut zip::read::ZipFile<'_, R>) -> io::Result<Vec<u8>> {
-    let (size, compressed, name) = (entry.size(), entry.compressed_size(), entry.name().to_string());
+    let (size, compressed, name) = (entry.size(), entry.compressed_size(), entry_name(entry));
     read_entry_bounded(entry, size, compressed, &name)
 }
 
@@ -61,7 +67,7 @@ pub fn list_scd(path: &Path) -> io::Result<Vec<ScdEntry>> {
         let entry = archive
             .by_index(i)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {i}: {e}")))?;
-        entries.push(ScdEntry { name: entry.name().to_string(), size: entry.size(), is_dir: entry.is_dir() });
+        entries.push(ScdEntry { name: entry_name(&entry), size: entry.size(), is_dir: entry.is_dir() });
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
@@ -73,20 +79,20 @@ pub fn read_scd_matching(scd_path: &Path, filter: impl Fn(&str) -> bool) -> io::
     let file = File::open(scd_path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("not a valid .scd zip: {e}")))?;
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<(String, usize)> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(entry) = archive.by_index(i) {
-            let name = entry.name().to_string();
+            let name = entry_name(&entry);
             if !name.ends_with('/') && filter(&name) {
-                names.push(name);
+                names.push((name, i));
             }
         }
     }
     names.sort();
     let mut out = Vec::with_capacity(names.len());
-    for name in names {
+    for (name, i) in names {
         let mut entry = archive
-            .by_name(&name)
+            .by_index(i)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {name}: {e}")))?;
         let buf = read_zip_entry(&mut entry)?;
         out.push((name, buf));
@@ -114,27 +120,28 @@ pub fn read_scd_file_ci(scd_path: &Path, inner_path: &str) -> io::Result<(String
     if let Ok(mut entry) = archive.by_name(&normalized)
         && !entry.is_dir()
     {
-        let actual = entry.name().to_string();
+        let actual = entry_name(&entry);
         let buf = read_zip_entry(&mut entry)?;
         return Ok((actual, buf));
     }
 
-    let mut matched_name: Option<String> = None;
+    let mut matched: Option<(String, usize)> = None;
     for i in 0..archive.len() {
         let entry = archive
             .by_index(i)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {i}: {e}")))?;
-        if !entry.is_dir() && entry.name().eq_ignore_ascii_case(&normalized) {
-            matched_name = Some(entry.name().to_string());
+        let name = entry_name(&entry);
+        if !entry.is_dir() && name.eq_ignore_ascii_case(&normalized) {
+            matched = Some((name, i));
             break;
         }
     }
 
-    let actual = matched_name.ok_or_else(|| {
+    let (actual, i) = matched.ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, format!("{inner_path} not found in {}", scd_path.display()))
     })?;
     let mut entry = archive
-        .by_name(&actual)
+        .by_index(i)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {actual}: {e}")))?;
     let buf = read_zip_entry(&mut entry)?;
     Ok((actual, buf))

@@ -642,10 +642,14 @@ fn koth_seed_sweep() {
 fn phase103_exit_modes_on_fa_data() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
-    let Ok(cat) = Catalog::load(&game_dir) else { return };
-    let Ok(map) = MapContext::load(&game_dir, "SCMP_013") else { return };
+    let Ok(cat) = Catalog::load(&game_dir) else {
+        return crate::test_support::skip::skip_no_fa();
+    };
+    let Ok(map) = MapContext::load(&game_dir, "SCMP_013") else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
     const CAP: u64 = 16_000;
     for (id, armies) in [("koth", vec![(0usize, 0usize), (1, 1)]), ("survival", vec![(0, 0), (1, 2)])] {

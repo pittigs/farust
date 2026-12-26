@@ -252,8 +252,7 @@ fn fa_dir() -> Option<std::path::PathBuf> {
 #[ignore = "probe: Phase 190 reproduction on FA data + content"]
 fn phase190_probe_scmp009_ai_commanders() {
     let Some(game_dir) = fa_dir() else {
-        eprintln!("skipping phase190_probe_scmp009_ai_commanders: no FA install");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let cat = Catalog::load(&game_dir).unwrap();
     let map = MapContext::load(&game_dir, "SCMP_009").unwrap();
@@ -391,8 +390,7 @@ impl JitterTracker {
 #[ignore = "probe: Phase 190 reproduction on FA data + content"]
 fn phase190_probe_hover_jitter_scmp009() {
     let Some(game_dir) = fa_dir() else {
-        eprintln!("skipping phase190_probe_hover_jitter_scmp009: no FA install");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let cat = Catalog::load(&game_dir).unwrap();
     let map = MapContext::load(&game_dir, "SCMP_009").unwrap();
@@ -514,8 +512,7 @@ pub(super) fn block_motion(
 #[ignore = "probe: Phase 190 reproduction on FA data + content"]
 fn phase190_probe_hover_block() {
     let Some(game_dir) = fa_dir() else {
-        eprintln!("skipping phase190_probe_hover_block: no FA install");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let cat = Catalog::load(&game_dir).unwrap();
     let map = MapContext::load(&game_dir, "SCMP_009").unwrap();
@@ -575,8 +572,7 @@ fn scenario(w: &mut Skirmish, watch: UnitId, max: u64, done: impl Fn(&Skirmish) 
 #[ignore = "probe: Phase 190 scripted scenarios on FA data"]
 fn phase190_probe_scripted_scenarios_scmp009() {
     let Some(game_dir) = fa_dir() else {
-        eprintln!("skipping phase190_probe_scripted_scenarios_scmp009: no FA install");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let cat = Catalog::load(&game_dir).unwrap();
     let map = MapContext::load(&game_dir, "SCMP_009").unwrap();
@@ -1013,7 +1009,9 @@ fn phase190_rally_crowd_next_to_a_factory_stays_still() {
 #[test]
 #[ignore = "probe: Phase 190 stuck units in one FA game"]
 fn phase190_probe_fa_game_stuck_units() {
-    let Some(game_dir) = fa_dir() else { return };
+    let Some(game_dir) = fa_dir() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let spec = std::env::var("PHASE190_GAME").unwrap_or_else(|_| "SCMP_012,uef,seraphim,1".into());
     let v: Vec<&str> = spec.split(',').collect();
     let cat = Catalog::load(&game_dir).unwrap();
@@ -1276,7 +1274,9 @@ fn phase190_probe_duplicate_slots() {
 #[test]
 #[ignore = "probe: Phase 190 pocketed units"]
 fn phase190_probe_pockets() {
-    let Some(game_dir) = fa_dir() else { return };
+    let Some(game_dir) = fa_dir() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let cat = Catalog::load(&game_dir).unwrap();
     let spec = std::env::var("PHASE190_GAMES").unwrap_or_else(|_| "SCMP_012:uef:seraphim:1".into());
     let stop: u64 = std::env::var("PHASE190_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(36_000);
@@ -1348,7 +1348,9 @@ fn phase190_probe_pockets() {
 #[test]
 #[ignore = "probe: Phase 190 builder activity"]
 fn phase190_probe_builders() {
-    let Some(game_dir) = fa_dir() else { return };
+    let Some(game_dir) = fa_dir() else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let cat = Catalog::load(&game_dir).unwrap();
     let spec = std::env::var("PHASE190_GAMES").unwrap_or_else(|_| "SCMP_016:aeon:uef:1".into());
     let stop: u64 = std::env::var("PHASE190_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(3_000);

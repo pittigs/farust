@@ -1032,8 +1032,11 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
   45/51 (19 clip, 26 bone heuristic), transport attach bones 9/9. `farust anim
   --snapshots DIR [--map M] [--size WxH]` renders `construction.png`, `firing.png` and
   `banking.png` offscreen (verified visually). Done.
-- Limits: only 6/54 aircraft have gear clips or gear bones (the rest touch down by
-  altitude only); `AnimationFire` exists on 2 units, reload clips on 2; tracked units get
+- Limits: FA ships landing clips for 5 aircraft only (UEA0104, UEA0107, URA0104, URA0107,
+  URA0401; XEA0306 names UEA0104's clip, which binds no bone of its skeleton, so FA shows
+  nothing there either) and all 5 play (`anim --coverage`: `gear_clips(FA provides/resolved)=5/5`,
+  test `every_fa_aircraft_with_landing_data_resolves_its_gear_clip`); the other 75 of 80
+  roster aircraft have no gear data and touch down by altitude only, by design; `AnimationFire` exists on 2 units, reload clips on 2; tracked units get
   chassis motion but no tread-texture scroll; bone positions use the previous frame's
   hull transform (one frame of lag on muzzle / nozzle origins).
 
@@ -21784,6 +21787,242 @@ Tests: `area_weapon_kills_level_up_t2_and_t3_shooters`, `direct_fire_kills_still
 (`farust sim-run --ticks 10000 --hash` is the same), the two `ai.*` pins and the two compat
 fixtures are unchanged (no shell with a damage radius kills a unit in the pinned test-catalog
 matches). Legacy entry for rules 52: `e1b8a79e`.
+
+## Batch SEB-139/11/46/9 — intel-gated targeting and the Seraphim SCU Overcharge (done 2026-12-24; rules 54, no protocol change)
+
+One branch (`t3/rules-54-sim-batch`), one commit per item, one rules bump.
+
+**SEB-139 (owner playtest: "weapons fire at enemies we have no intel on").** Before, every
+weapon acquired any enemy in range, so artillery (and every unit that outranges its own sight:
+FA's Aurora sees 20 m and shoots 26 m) fired into the fog. Now automatic acquisition needs
+intel, as in FA: the firer's army, or an ally sharing intel, must see the unit or hold it as a
+radar / sonar blip. The rule mirrors `Skirmish::intel_visibility` (!= Hidden) bit for bit:
+vision (not cloaked), omni, radar and sonar (not radar-stealthed; sonar naval only), the Eye of
+Rhianne's satellite, control fields / Listening Arrays; sensors off while upkeep stalls. Each
+spatial rebuild gathers the sensors into an `IntelOracle` (`src/skirmish/intel_gate.rs`); an
+entry's sight / radar bits are worked out the first time an acquisition query reaches it and
+cached (a pure function of the rebuild, so any worker may compute it), and both acquisition
+filters ask it last, only for a candidate that would win. It gates fire at will, return fire,
+attack-move / patrol acquisition and guard engagement in one place. An eager per-rebuild mask
+cost the CI perf gate -11.3 % (`sim.spatial` 0.044 -> 0.178 ms/tick) and the `content_factions`
+budget scene +158 % (control-field detection rescanned every unit per army and entry); the
+lazy oracle and a once-per-rebuild field / Listening Array list keep the same answers (same
+hashes, tested against the sensor-centric reference form) at -3.7 % (`sim.spatial` 0.035 ->
+0.043) and +3 % (0.97 -> 1.00 ms). Explicit
+attack orders, ground fire and missile launches are not gated (a player or AI aims them only at
+what it knows of; ground fire aims at a place). The AI was already fog-honest (its contacts are
+`VIS_SIGHT` units only). Measuring harnesses (balance / artillery / bomb parity bench world, a
+few mechanic tests) call `grant_full_intel_for_harness` — they measure weapons, not scouting;
+no game, command, replay or save sets it.
+
+Fallout fixed, no balance re-tune: the hard AI's annihilation / supremacy hunt swept a threat-map
+cell centre and then ruled out every mass point within 40 m of it, so an extractor 18 m from the
+centre and out of sight kept the loser alive forever. Mass points are exact places, so only a
+sweep of that very point rules one out now. The `hit_and_run` solution starts its retreat 2 m
+outside the shorter of the Pillar's reach and sight and steps back at 45° off the Pillar's line
+of advance (Gold, 0 lost; straight back lost 1). Coach synthetic case 18 ends at 03:28 now; its
+idle window moves to 00:30 and the overflow ends inside it. `phase159` gives the enemy guns a
+radar.
+
+Measured (`ai-arena --maps SCMP_009,SCMP_016 --seeds 1,2,3 --matchups hard:normal,hard:hard
+--max-ticks 36000`, FA data, against main `d57d96d9`): hard vs normal hard 1/6 (rules 53: 2/6);
+hard vs hard 6/6 decided (rules 53: 5/6, one 60-minute draw); average length 18 243 ticks
+(rules 53: 15 301, +19 %). Annihilation exit game (`phase103_exit_annihilation`): same winner at
+tick 46 063 (rules 53: 14 905). Reported, not tuned. `bench-scale --units 2048`: 98 -> 95
+ticks/s at 1 thread, 147 -> 142 at 20 (the mask is skipped on the end-of-tick rebuild; exact
+`1t == 20t`).
+
+**SEB-11 (Phase 35).** Skipped: already done in rules 51 (`TargetPriorities` acquisition,
+stop-and-shoot, winged air dive and hover per FA data; see the rules-51 batch above). Nothing
+left open in the code or here.
+
+**SEB-46 (Phase 89).** The Seraphim SCU's `Overcharge` enhancement now does what FA's script does
+(`XSL0301_script.lua`: `CreateEnhancement('Overcharge')` adds `RULEUCC_Overcharge`): a non-commander
+with a blueprint `OverCharge` weapon may be ordered to Overcharge once it is installed (12 000
+damage, radius 2.5, range 25, 5 000 E; the same pause and drain as the ACU's); removing it drops a
+pending order. XSL0301 is FA's only such unit (pinned by test). The order card's OC button and the
+order follow `Skirmish::can_overcharge`. Manual Overcharge, shoulder pods and EMP were already
+done (rules 51). Skipped: Sacrifice (see SEB-9); `RegenAssistMult` (no FA Lua reads it, so its
+meaning is engine-side and unknown); AI enhancement buying for normal / hard (not FA data; an AI
+behaviour that needs its own gate — the Fortress personality already buys engineering and shield
+upgrades).
+
+**SEB-9 (Phase 33).** Nothing taken; what stays open: Sacrifice (Aeon T1/T2 engineers and the
+SCU's `Sacrifice` enhancement; FA data gives `SacrificeMassMult` / `SacrificeEnergyMult` 0.6 but
+the mechanic is engine-side, and it needs a new player command — wire tag and protocol bump, the
+owner's decision); sonar / torpedo / submersible / depth-charge partials need a submarine layer
+and the Dive command (owner's decision); crushing (`massive`) has no blueprint keys.
+
+**Golden hashes.** Rules line 53 -> 54. No pin moved: `sim.selftest_10k` stays 35db8f2bd7a6faf2
+(`farust sim-run --ticks 10000 --hash`), `ai.hard52_vs_normal_4242` 914bcd03ba772ed9 and
+`ai.hard_vs_normal_4242` 590dc242a0522ffc are unchanged (in those test-catalog matches every
+shot goes at a unit its army sees). Legacy entry for rules 53: `d57d96d9`.
+
+**Tests.** `intel_gate_tests` (no intel no fire, radar blip, allied sight, stealth, ground fire,
+return fire, attack-move, mask == `intel_visibility` over 150 random units),
+`scu_overcharge_needs_its_enhancement`, `fa_seraphim_scu_overcharge_enhancement`.
+
+## Issue #47 — AI annihilation draws (done 2026-12-24; rules 56, no protocol change)
+
+After rules 55, annihilation hard vs normal on SCMP_009 / SCMP_016 (seeds 1-6) drew 7 of 12
+games. Reproduced on `9e93ebcf` with a per-game trace of what was left and what each AI knew:
+
+- **SCMP_016 seeds 3 and 6: cloaked scouts.** The beaten Cybran normal AI's last two land
+  scouts are URL0101 (FA blueprint `Intel.Cloak = true`). Vision never sees a cloaked unit
+  and weapons may only pick it inside an enemy omni radius (Phase 18), so the hard AI (1 000
+  units at its cap, 264 bombers) chased two radar blips for 36 000 ticks without being able
+  to fire. Its T2 radar stayed below omni: the upgrade waited for an upkeep under a fifth of
+  the energy income (2 000 E/s of 6 300).
+- **SCMP_009: everything on or across water, and production starved.** Here the normal AI
+  beats hard and cannot finish hard's extractors on the eastern island and its naval
+  factories. Four separate causes: (1) ships never hunted (38-189 frigates sat at home with
+  no orders); (2) the sweep only visited land-reachable cells, so the island cells were never
+  looked at; (3) one remembered target the land army could not get within range of (a naval
+  factory on another lake) counted as land-reachable, so the Phase 68 amphibious switch never
+  fired, and the army stood at that shore for 20 000+ ticks; (4) with up to 146 detachments
+  the hunt used the normal profile's whole 10-command budget per think, so factories got no
+  orders and no amphibious unit was built even when the switch was on. In seed 2 the normal
+  AI also sat at its 1 000-unit cap with a land and naval army only.
+
+What changed (`src/skirmish_ai/hunt.rs`, `intel.rs`, `skirmish_ai.rs`; sweep modes only):
+- **Cloaked contacts.** An enemy the army has on radar inside a cell its own units' vision
+  covers whole, yet does not see, is cloaked (what a player reads off a blip inside their
+  sight circle). Such contacts are known targets; while one was noticed within the threat
+  map's structure memory a radar upgrades toward omni without the income gate, if the energy
+  surplus (income minus demand, the old structure's upkeep freed) carries the new upkeep;
+  and the nearest own mobile unit with omni goes to each contact no own omni covers (the
+  commander only while everything remembered of the enemy is weaker than it).
+- **Ships hunt.** In the Attack phase the naval task runs the same sweep as the army, with
+  ship reach from the water connected to the naval home, and sweep cells their eyes reach
+  from the water.
+- **Who goes where.** A place the group's land units cannot get within weapon range of goes
+  to its amphibious / naval / air units first.
+- **Stuck places.** A place a group got no closer to (by half a threat cell) for the time
+  its slowest unit needs to cross the map is left to the other domains for as long again,
+  and no longer holds the amphibious switch back. A sweep cell a group's unit came within
+  sight of (vision plus a cell) counts as looked at even when no eye covers all of it.
+- **Command budget.** The sweep leaves the factories waiting for work their orders.
+- **Room at the unit cap.** At the cap, with the amphibious switch on, factories able to
+  build an amphibious unit and amphibious power short of a detachment's need, idle engineers
+  reclaim the cheapest land line units, one per such factory. The sim has no self-destruct
+  (FA's Ctrl-K); reclaiming own units is the game's own means and returns their mass.
+
+Measured with `ai-arena --maps SCMP_009,SCMP_016 --matchups hard:normal,hard:hard` (FA data,
+default factions UEF vs Cybran), base `9e93ebcf` (rules 55), average over games:
+
+| | rules 55 | rules 56 |
+|---|---|---|
+| seeds 1-3, 36 000 cap: hard beats normal | 1/6 | 1/6 |
+| seeds 1-3: hard vs hard decided | 6/6 | 6/6 |
+| seeds 1-3: average length | 18 225 | 18 225 |
+| seeds 1-10: hard beats normal | 4/20 (0 draws) | 4/20 (0 draws) |
+| seeds 1-10: hard vs hard decided | 20/20 | 20/20 |
+| seeds 1-10: average length | 15 948 | 15 948 |
+| annihilation seeds 1-6, 54 000 cap: hard beats normal | 1/12 (7 draws) | 7/12 (0 draws) |
+| annihilation: hard vs hard decided | 12/12 | 12/12 |
+| annihilation: average length | 31 752 | 22 390 |
+| annihilation, hard vs normal only: average length | 40 429 | 22 308 |
+| annihilation exit game (synthetic) | 30 607 (army 1) | 30 001 (army 1) |
+
+The standard (assassination) games are bit-identical (same hashes): every change runs only
+in supremacy / annihilation. Annihilation per game, hard vs normal: SCMP_016 hard wins all
+six (was 1 win, 2 draws, 3 losses); SCMP_009 normal wins five, hard one (was 5 draws, 1
+normal win).
+
+**Hard vs normal in standard games (4 of 20).** Not caused by the two issues above. Same
+seeds 1-10, head build, hard wins per seating: SCMP_009 hard UEF from spot 1 0/10, from spot
+2 2/10, hard Cybran 5/10 (hard vs hard: UEF from spot 1 wins 4/10); SCMP_016 hard UEF from
+spot 1 4/10, from spot 2 9/10, hard Cybran 9/10 (hard vs hard: UEF spot 1 wins 6/10). The low
+count comes from the default seating (hard plays UEF, its weakest faction, from spot 1) and
+from SCMP_009, where the hard profile loses to normal with either faction. Open.
+
+Tests: `hunt::tests::a_fleeing_cloaked_scout_is_caught_within_a_map_bound` (the enemy's last
+unit, a cloaked scout 1.5x tank speed running to the corner farthest from its nearest hunter,
+dies at tick 4 463, bound 4 x (w + h) / commander speed = 10 240; with no omni on the commander
+it survives the bound), `hunt::tests::at_the_unit_cap_an_amphibious_unit_still_crosses_to_an_island`
+(the enemy's last structure on an island 60 m of water out, the army at its cap: engineers
+reclaim tanks, the factory builds amphibious units, the structure dies at tick 1 858, bound
+4 x (w + h) / amphibious speed + its build time = 5 130).
+
+**Golden hashes.** Rules 55 -> 56. No pin moved: the test-catalog `ai.*` matches are
+assassination games. `sim.selftest_10k` stays 35db8f2bd7a6faf2. Legacy entry for rules 55:
+`9e93ebcf`. Perf (base `9e93ebcf`, this machine, another build running alongside):
+`scripts/perf-gate.sh` sim-profile median 1 152.9 -> 1 134.2 ticks/s (-1.6 %, PASS);
+`perf-budget-gate.sh --timing ceiling` (as CI) PASS, interleaved base vs head: sim_battle
+frame +0.4 %, render_crowd -0.8 %, content_factions -2.0 %, menu_shell -4.7 %, memory flat.
+The local `--timing absolute` layer fails on sim_battle against the committed baseline
+(1.140 ms) because the base build itself measures 1.260 ms on this machine.
+
+## SEB-143 — AI intel: hunting and spotters (done 2026-12-24; rules 55, no protocol change)
+
+Since rules 54 weapons pick targets only with intel, so the AI has to find what it fights.
+Diagnosis on the annihilation exit game (`phase103_exit_annihilation`, synthetic catalog, 46 063
+ticks): (1) mid game, the winner's army repeatedly crossed the map to mass points in the two
+empty corners: in a hunt mode every mass point nobody had looked at was a zero-risk attack
+target, so whenever the real base was too strong the army went sightseeing; (2) its pushes
+stood blind in front of the defences: its 130 T1 artillery (range 32, sight 22) cannot fire
+at point defences it does not see; (3) endgame (base dead at 37 000), 908 units walked as one
+blob to one place at a time for ~9 000 ticks to find one extractor next to an empty start. The
+hurt-unit guards growing to 266 by the end are a symptom of the long game, not a cause.
+
+What changed (`src/skirmish_ai/hunt.rs`, `intel.rs`):
+- **Swept cells** (supremacy / annihilation only). A threat-map cell counts as swept only when
+  all of it lay inside an own / allied unit's vision, or inside a radar's reach with no contact
+  in it (the threat map's own sight flag only needs the cell centre).
+- **Known targets first.** Remembered structures, units in sight, radar contacts and enemy
+  starts never swept are the attack targets; mass points and ground are not while anything is
+  known. An enemy start whose cell was swept is no longer a target of its own.
+- **Detachments.** Once every enemy start was swept, the army splits into as many detachments
+  as its power carries, each worth the strongest enemy surface force seen at once (fading at
+  the threat map's structure half-life) or remembered now, at the profile's attack ratio and
+  at least its `min_attack_power`. They take the known targets first, then the cells known
+  least about (never swept, then longest unseen, weighted by the mass points and starts in the
+  cell, per metre of the way). A unit only takes a place it can get within weapon range of
+  (land / amphibious reach).
+- **Island remnants.** When every known target is out of land reach but amphibious-reachable,
+  the existing Phase 68 `water_locked` switch makes land factories build amphibious units.
+- **Spotter** (every intel level with real land scouts). A push whose units outrange their own
+  sight takes the scout with the farthest vision / radar along with the unit nearest the
+  target; one extra scout is kept while it is needed.
+- Tried and dropped: a forward radar sited between the push and its target when no scout can
+  spot. A/B on the same games: assassination seeds 1-10 average 15 849 ticks with it, 15 664
+  without (2 draws vs 0); annihilation seeds 1-6 32 590 vs 28 859; the exit game 44 635 vs
+  30 651.
+
+Measured with `ai-arena --maps SCMP_009,SCMP_016 --matchups hard:normal,hard:hard` (FA data),
+base `653e02a1` (rules 54; main moved to `fd49d1d9` since, render / tooling only, same
+`sim-run` hash), average over games:
+
+| | rules 54 | rules 55 |
+|---|---|---|
+| seeds 1-3, 36 000 cap: hard beats normal | 1/6 | 1/6 |
+| seeds 1-3: hard vs hard decided | 6/6 | 6/6 |
+| seeds 1-3: average length | 18 374 | 18 225 |
+| seeds 1-10: hard beats normal | 3/20 (1 draw) | 4/20 (0 draws) |
+| seeds 1-10: hard vs hard decided | 20/20 | 20/20 |
+| seeds 1-10: average length | 17 543 | 15 948 |
+| annihilation seeds 1-6, 54 000 cap: hard beats normal | 3/12 (3 draws) | 1/12 (7 draws) |
+| annihilation: hard vs hard decided | 10/12 | 12/12 |
+| annihilation: average length | 28 688 | 31 752 |
+| annihilation exit game (synthetic) | 46 063 | 30 607 (same winner) |
+
+Open: annihilation hard vs normal draws more. SCMP_009: the hard AI's amphibious engineers
+leave extractors on the island; a normal AI at its unit cap with a land-only army cannot build
+the amphibious units the switch asks for. SCMP_016 seeds 3 / 6: a beaten normal AI's last two
+land scouts (URL0101) outrun the hunt for 30 000+ ticks. Both need interception / unit-cap
+handling, not more intel.
+
+Tests: `hunt::tests::sweep_prefers_the_cell_known_least_about` (strict sweep; never swept,
+then longest unseen), `hunt::tests::hunt_finds_a_hidden_last_extractor_within_a_map_bound`
+(the enemy's only unit, an extractor in a far corner, dies at tick 2 170, bound 4 x (w + h) /
+tank speed = 5 120). `phase155_hard_plays_varga_pass_and_winter_duel_on_fa_data`: a side razed
+to its last structure counts as beaten (Varga side 0, 14 extractors at peak, falls by 20:00).
+
+**Golden hashes.** Rules 54 -> 55 (AI decisions change on FA data, as the Phase 204 AI bump
+did). No pin moved: the test-catalog `ai.*` matches are assassination games without real
+scouts. `sim.selftest_10k` stays 35db8f2bd7a6faf2. Legacy entry for rules 54: `fd49d1d9`.
+Perf: `scripts/perf-gate.sh` sim-profile median 1 177 -> 1 186 ticks/s, `ai.decide` 0.0162 ->
+0.0163 ms/tick; `perf-budget-gate.sh` PASS (all scenes within +-5 %).
 
 ## Phase 277 — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
 

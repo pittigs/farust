@@ -5185,7 +5185,7 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
 
         let gd = crate::scd::default_game_dir();
         if !gd.join("sounds").join("Voice").is_dir() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         for r in crate::transmission::campaign_voice_report(&gd) {
             assert!(r.complete(), "{}: {r:?}", r.op);
@@ -5411,18 +5411,23 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
     #[test]
     fn blueprint_cues_follow_fa_moments_on_fa_data() {
         let gd = crate::scd::default_game_dir();
-        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
-        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         if !gd.join("sounds").is_dir() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let setup = vec![(0, catalog.faction_index("uef").unwrap()), (1, catalog.faction_index("cybran").unwrap())];
         let world = |c: crate::skirmish::Catalog| Skirmish::on_map(c, &map, &setup, crate::sim::DEFAULT_SEED).unwrap();
         // Long enough for the two AIs to trade unit hits: under rules 41 (Phase 204) the
         // first hit on a unit in this match lands after tick 4500. Under rules 46 (Phase 250)
         // the first terrain hits come after tick 6000 and the Titan, out at 8 600, first
-        // fires at 9 084.
-        let ticks = 10_500;
+        // fires at 9 084. Under rules 55 (SEB-143) the game runs another course; 12 000 ticks
+        // cover the Titan's first shot again.
+        let ticks = 12_000;
         let mut plain = PlaySession::new(world(catalog.clone()), 0, true, 1);
         for _ in 0..ticks {
             if plain.world.result().is_none() {
@@ -5453,10 +5458,14 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
     #[test]
     fn two_hundred_unit_fight_stays_in_the_voice_budget_on_fa_data() {
         let gd = crate::scd::default_game_dir();
-        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
-        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         if !gd.join("sounds").is_dir() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let world = crate::perf_cmds::spawn_team_battle(&catalog, &map, 200, None).unwrap();
         let report = match mix_check(&gd, PlaySession::new(world, 0, true, 1), &map.scmap, 900, None) {
@@ -5472,9 +5481,15 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
     #[test]
     fn beam_loop_starts_and_stops_with_the_beam_on_fa_data() {
         let gd = crate::scd::default_game_dir();
-        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
-        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
-        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Some(mut ga) = GameAudio::offline(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let Some(wa) = ga.bp.as_deref().and_then(|b| b.weapon("URL0402", 0).cloned()) else { return };
         let (Some(start), Some(looping), Some(stop)) = (wa.cue("BeamStart"), wa.cue("BeamLoop"), wa.cue("BeamStop"))
         else {
@@ -5488,7 +5503,8 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         for i in 0..4 {
             w.spawn_unit(0, "UEL0201", (at.0 + (14 + 2 * i) * SCALE, at.1 + 3 * SCALE)).expect("tank");
         }
-        w.rebuild_spatial();
+        // Rules 54: the test is about the beam's sound, not about what the Monkeylord sees.
+        w.grant_full_intel_for_harness();
         ga.set_map(&map.scmap);
         let mut s = PlaySession::new(w, 0, true, 1);
         let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
@@ -5518,9 +5534,15 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
     #[test]
     fn nuke_launch_flight_and_impact_sequence_on_fa_data() {
         let gd = crate::scd::default_game_dir();
-        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
-        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
-        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Some(mut ga) = GameAudio::offline(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let Some(bp) = ga.bp.clone() else { return };
         let Some(fire) = bp.missile_weapon("UEB2305", true).and_then(|w| w.fire(FaLayer::Land)) else { return };
         let Some(flight) = bp
@@ -5578,9 +5600,15 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
     #[test]
     fn phase213_structures_hum_only_when_finished_and_keep_humming_while_upgrading_on_fa_data() {
         let gd = crate::scd::default_game_dir();
-        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else { return };
-        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else { return };
-        let Some(mut ga) = GameAudio::offline(&gd) else { return };
+        let Ok(catalog) = crate::skirmish::Catalog::load(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Ok(map) = crate::skirmish::MapContext::load(&gd, "SCMP_009") else {
+            return crate::test_support::skip::skip_no_fa();
+        };
+        let Some(mut ga) = GameAudio::offline(&gd) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let Some(hum) = ga.bp.as_deref().and_then(|b| b.unit("UEB1103")).and_then(|u| u.cue("ActiveLoop")) else {
             return;
         };

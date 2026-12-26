@@ -305,7 +305,7 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
         let cx = vp[0][0] * p[0] + vp[1][0] * p[1] + vp[2][0] * p[2] + vp[3][0];
         let cy = vp[0][1] * p[0] + vp[1][1] * p[1] + vp[2][1] * p[2] + vp[3][1];
         let cw = vp[0][3] * p[0] + vp[1][3] * p[1] + vp[2][3] * p[2] + vp[3][3];
-        (cw > 1e-4).then(|| [cx / cw, cy / cw])
+        (cw > 1e-4).then_some([cx / cw, cy / cw])
     };
     let ndc: Vec<Option<[f32; 2]>> = positions.iter().map(|p| project([p[0], p[1] + center_y, p[2]])).collect();
     if icon_alpha > 0.0 {

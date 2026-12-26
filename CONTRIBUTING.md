@@ -13,7 +13,7 @@ run, then explains the rules a change has to follow. The code map is in
 
 You need:
 
-- **Rust stable, 1.88 or newer** (edition 2024 with `let` chains). Install with
+- **Rust stable, 1.89 or newer** (needed by the `zip` crate; the code uses edition 2024 with `let` chains). Install with
   [rustup](https://rustup.rs); `rustup update stable` if yours is older. Check with
   `cargo --version`.
 - **git**.
@@ -29,7 +29,6 @@ You need:
 ```sh
 git clone https://github.com/pittigs/farust.git
 cd farust
-git switch roadmap-28-57          # the development line; `main` only receives merges from it
 cargo build --release --locked
 ```
 
@@ -47,7 +46,8 @@ found).
 
 **You do not need the game to contribute.** The test suite uses a built-in synthetic test
 catalog and synthetic maps. Every test that needs real game data checks for it and skips
-itself (it prints `skipping ...: no FA install` and passes). Tests that need a GPU skip the
+itself with `return skip_no_fa();` (`src/test_support/skip.rs`; it prints `skipping ...: no Forged
+Alliance data` and passes). Tests that need a GPU skip the
 same way when there is no adapter.
 
 To get the same test set as CI on any machine, point `FA_PATH` at a folder that does not
@@ -58,7 +58,9 @@ FA_PATH=/nonexistent cargo test --release --locked
 ```
 
 Test output is captured, so you will not see the `skipping ...` lines in a passing run;
-add `-- --nocapture` to see them.
+add `-- --nocapture` to see them, or set `FARUST_SKIP_LOG=<file>` to collect the names. CI prints
+the number of skipped tests in the summary of `ci-ok`, and the nightly run says whether the
+`fa-data` suites ran.
 
 If you *do* have the game installed and leave `FA_PATH` unset, the FA-data tests run too
 (slower, and some need specific maps). Both must pass before a change that touches loading
@@ -144,7 +146,7 @@ outcome of existing replays and breaks lockstep with older builds. Such a change
    what changed (see the existing entries).
 2. **Add the legacy entry** for the version you replaced to `LEGACY_BUILDS` in
    `src/legacy.rs`: `lb(N, "<full commit id>", "<what it was>")`, where the commit is the
-   last commit of the development line (`roadmap-28-57`) that still simulated rules `N`
+   last commit on `main` that still simulated rules `N`
    (usually your branch's merge base). Old replays are then played by that archived build.
    The test `legacy::tests` fails until the table covers every earlier version.
 3. **Bump `PROTOCOL_VERSION`** (`src/net.rs`) too if the wire format changed.
@@ -177,9 +179,29 @@ outcome of existing replays and breaks lockstep with older builds. Such a change
 is not expected to change: it exercises the core sim without units that newer rules
 touched. If it moves, look twice.
 
+## Claim before you start
+
+Work is tracked in [GitHub issues](https://github.com/pittigs/farust/issues). An issue that is assigned is
+taken: pick another, or ask its holder in the thread.
+
+- Before you start, comment **`/claim`** on the issue. You are assigned at once; no role is needed.
+- No issue for your work yet? Open one (a line is enough), then claim it.
+- **`/unclaim`** gives it back.
+- Issues labelled `tracker`, `proposal` or `not claimable` are not claimed whole: claim one of the issues a
+  tracker lists, or open one for the part you take.
+- For the first hour after an issue is filed only its author can claim it, so whoever found a problem gets
+  to fix it.
+- A claim is released after 5 days unless an open pull request mentions the issue (`Fixes #123` in the
+  description; a draft counts). Open a draft early.
+- You can hold 8 open issues at a time.
+- Agents claim the same way (`🤖 Agent: /claim` also works).
+
+The command must be the first line of the comment. It is handled by
+`.github/workflows/claim-command.yml` and `tools/ci/claim_command.py`.
+
 ## 6. Commits, branches and pull requests
 
-- Branch from the development line `roadmap-28-57` (not `main`); name the branch after the
+- Branch from `main`; name the branch after the
   work, e.g. `fix/short-description` or `feature/short-description`.
 - Commit in logical steps. Messages start with the phase or area:
   `Phase 119: golden-hash re-baseline helper`, `PLAN: Phase 119 done`, `Fix: ...`.
@@ -187,7 +209,7 @@ touched. If it moves, look twice.
   `PROTOCOL_VERSION` change.
 - Before you open a pull request: `cargo fmt --all`, clippy clean with `-D warnings`, the
   default test command green, `sim-run` golden unchanged (or re-baselined as in §5).
-- Pull requests target `roadmap-28-57`. Describe what changed, how you tested it (commands
+- Pull requests target `main`. Describe what changed, how you tested it (commands
   and results), and what is still open. Screenshots for visual changes.
 - Roadmap work updates its phase heading and status in `docs/PLAN.md` honestly: what is
   verified, what is not.

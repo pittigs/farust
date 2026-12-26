@@ -8,7 +8,58 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v53 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v56 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Sound comes back after an output failure** (#60). When the audio device fails during a match
+  (a device change, a wake from sleep), the game tries again every 3 seconds instead of staying
+  silent until sound is switched off and on.
+- **The AI finishes supremacy and annihilation games** (issue #47; AI only, rules bump;
+  replays of rules 55 play in the archived build `9e93ebcf`). A unit it has on radar but
+  cannot see although its own units stand there is cloaked: the AI upgrades a radar to omni
+  when its spare energy carries it and sends a unit with omni along, so the last scouts no
+  longer outrun the game. Ships join the hunt, units that can cross water take the targets
+  land units cannot reach, and at the unit cap engineers reclaim cheap line units to make
+  room for amphibious ones. Hard vs normal on SCMP_009 / SCMP_016, annihilation seeds 1-6:
+  0 draws in 12 games (was 7). Numbers in `docs/PLAN.md`.
+
+- **An invite code survives a server restart** (#58). A host that loses the connection to the
+  server registers the same code again by itself, in the lobby and during the match (rejoins).
+  Until then the lobby shows that the code is offline. A public lobby is listed again too.
+- **A replay that could not be saved is reported** (#66), in the chat line on the score screen,
+  in the menu's status line after leaving a match, or on the console when the game closes.
+- **Direct joins and rejoins keep working after a network hiccup** (#59). One aborted connection
+  used to stop the host from accepting players over direct TCP for the rest of the session.
+- **A refused sign-in always says why** (#51). On Windows the reason could get lost and only
+  "connection closed" was shown.
+
+### rules v55 (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **The AI scouts on purpose** (SEB-143; AI only, rules bump; replays of rules 54 play in the
+  archived build `fd49d1d9`). A push whose units shoot farther than they see (artillery)
+  takes a land scout along as its eyes. In supremacy and annihilation the AI attacks what it
+  knows of, splits its army once it clearly outguns everything it remembers of the enemy,
+  and checks the parts of the map it has seen least lately instead of crossing the map to
+  empty mass points; when only water leads to what is left it builds amphibious units.
+  It only uses what its own units see or have on radar. Numbers in `docs/PLAN.md`.
+
+- **Saves and progress survive a crash or a full disk** (#55, #57). Saves, replays, campaign and
+  challenge progress, achievements and the lobby ban / mute lists replace the old file only once
+  the new one is completely written. A progress file that cannot be read is no longer replaced
+  by an empty one; a damaged one is kept as `.bak`.
+- **A crash in a worker thread ends the game with its crash report** instead of freezing it (#56).
+
+### rules v54 (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Weapons need intel to pick a target** (SEB-139, playtest: "artillery fires without
+  vision"; rules bump; replays of rules 53 play in the archived build `d57d96d9`). As in FA, a
+  weapon acquires an enemy on its own only when your army or an ally sees it or has it on radar
+  or sonar. Artillery and long-range units need a scout or radar; stealth and cloak now protect
+  against them. Attack orders, ground fire and missile launches work as before.
+- **Seraphim SCU Overcharge** (SEB-46). The SCU's Overcharge enhancement unlocks the OC order
+  (12 000 damage, radius 2.5, range 25, 5 000 energy), as in FA.
+- AI-vs-AI games run about a fifth longer; details and the measured numbers in `docs/PLAN.md`.
+
+### rules v53 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Veterancy from area weapons** (playtest: "only T1 units get upgrades from kills"; rules
   bump; replays of rules 52 play in the archived build `e1b8a79e`). The blast of a landing

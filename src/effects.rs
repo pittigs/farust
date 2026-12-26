@@ -4126,8 +4126,7 @@ mod tests {
         let g = crate::scd::default_game_dir();
         let units_scd = crate::scd::gamedata_dir(&g).join("units.scd");
         if !units_scd.is_file() {
-            eprintln!("skipping: no FA install (set FA_PATH)");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let idx = load_lua_effect_index(&g);
         let scripts = crate::scd::read_scd_matching(&units_scd, |n| n.to_ascii_lowercase().ends_with("_script.lua"))
@@ -4637,8 +4636,7 @@ TDFGaussProj = Class(EmitterProjectile) {
     fn aeon_build_beams_carry_the_material_strands() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("effects.scd").is_file() {
-            eprintln!("skipping aeon_build_beams_carry_the_material_strands: no FA install (set FA_PATH)");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let lib = load_effect_library(&game_dir, &["UAL0105".to_string()]);
         let eng = lib.build_beam_fx(Faction::Aeon, false);

@@ -807,6 +807,8 @@ pub struct PlaySession {
     pub notifications: crate::notifications::NotificationQueue,
     /// Phase 267: the notification history panel (last 50) is open.
     pub notif_history_open: bool,
+    /// Issue #39: the window loop's off-thread sim driver (off for headless callers).
+    pub sim_async: crate::sim_async::SimAsync,
 }
 
 impl PlaySession {
@@ -974,6 +976,7 @@ impl PlaySession {
             caster: Default::default(),
             hud_cache: Default::default(),
             hud_motion: Default::default(),
+            sim_async: Default::default(),
         }
     }
 
@@ -1035,6 +1038,7 @@ impl PlaySession {
             caster: Default::default(),
             hud_cache: Default::default(),
             hud_motion: Default::default(),
+            sim_async: Default::default(),
         }
     }
 
@@ -1059,6 +1063,8 @@ impl PlaySession {
     /// Phase 156: replaces the session's AI armies at match start and records them as the
     /// AIs from this tick (saves rebuild exactly these, with their difficulty / personality).
     pub fn set_ais(&mut self, ais: Vec<ScriptedAi>) {
+        self.finish_sim_job();
+        self.sim_async.invalidate_ais();
         let tick = self.world.tick();
         if let Some(rec) = self.recorder.as_mut() {
             rec.ai_events.retain(|e| e.0 != tick);
@@ -1073,6 +1079,9 @@ impl PlaySession {
         if self.replay.is_some() {
             return;
         }
+        // Issue #39: the authoritative AI roster is on the sim worker while a tick runs.
+        self.finish_sim_job();
+        self.sim_async.invalidate_ais();
         self.spectate = !self.spectate;
         let tick = self.world.tick();
         if self.spectate {
@@ -2134,7 +2143,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let alive: Vec<&crate::skirmish::Unit> = world.units().collect();
     {
         let _p = crate::profiler::scope("render.interp_sync");
-        session.interp.borrow_mut().sync_world_with_alive(world, &alive);
+        session.interp.borrow_mut().sync_world_with_alive_pooled(world, &alive, Some(meshes.living.render_pool()));
     }
     let interp = session.interp.borrow();
     {
@@ -2333,6 +2342,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
     // workers write their records in place and nothing is merged afterwards.
     let unit_rec_base = batches.records.len();
     batches.records.resize(unit_rec_base + alive.len(), crate::gpu_cull::DEAD_RECORD);
+    // SEB-141: structures with a remembered ghost are not drawn as radar blips as well.
+    let remembered = session.fog_memory.borrow().remembered_ids();
     let unit_body = |view: &crate::render_prep::UnitPassView<'_>,
                      out: &mut UnitChunk,
                      i: usize,
@@ -2375,7 +2386,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
         let color = army_colors.get(usize::from(u.army)).copied().unwrap_or_else(|| army_color(world, u.army));
 
         if vis == IntelVisibility::RadarBlip {
-            if u.carried_by.is_some() {
+            if u.carried_by.is_some() || (u.is_immobile_structure() && remembered.contains(&u.id)) {
                 return;
             }
             let r = 1.8 * zoom_boost.sqrt();
@@ -3118,8 +3129,9 @@ pub(crate) fn append_build_grid_for_session(
         let anchor = (hover[0].round() + phase.0, hover[2].round() + phase.1);
         append_build_grid(verts, indices, scmap, world, session.human_army, anchor, zoom_boost);
     }
-    let sites = session.world.structure_site_boxes(session.human_army);
-    append_site_grids(verts, indices, scmap, &sites, placing, zoom_boost);
+    let mut cache = session.hud_cache.borrow_mut();
+    let sites = cache.site_boxes(&session.world, session.human_army);
+    append_site_grids(verts, indices, scmap, sites, placing, zoom_boost);
 }
 
 /// Sites that keep their grid at once; beyond this the nearest-to-first rule would cost more
@@ -3593,14 +3605,20 @@ pub(crate) fn upload_frame_resources(
         let _p = crate::profiler::scope("render.decals");
         let mut t = session.decals.borrow_mut();
         t.pads.set_rules(meshes.living.tarmac_rules());
-        t.observe(&session.world);
-        if t.revision != resources.dyn_decal_rev {
-            for k in 0..crate::decals::KINDS {
+        {
+            let _o = crate::profiler::scope("render.decals.observe");
+            t.observe(&session.world);
+        }
+        // Only the kinds that changed since their last upload are rebuilt.
+        let _g = crate::profiler::scope("render.decals.geometry");
+        for k in 0..crate::decals::KINDS {
+            if resources.dyn_decal_rev[k] != t.kind_rev[k] {
                 let (v, i) = t.geometry(k, &map.scmap);
                 resources.set_dynamic_decals(device, k, &v, &i);
+                resources.dyn_decal_rev[k] = t.kind_rev[k];
             }
-            resources.dyn_decal_rev = t.revision;
         }
+        drop(_g);
         let _q = crate::profiler::scope("render.tarmacs");
         sync_tarmacs(device, resources, &mut t.pads, &session.world, &map.scmap, camera.eye_position());
     }
@@ -4417,6 +4435,8 @@ pub(crate) struct PlayApp {
     handed_world: Option<Skirmish>,
     /// Phase 105: replay handed off to the Analysis screen on [`PlayExit::ToAnalysis`].
     pub(crate) analysis_replay: Option<(Replay, Option<ArmyId>)>,
+    /// Issue #66: why the automatic replay could not be written when the match was left.
+    replay_error: Option<String>,
     /// True when hosted inside another app (menu/lobby) on the same event loop: a
     /// `PlayExit::ToMenu` request must then NOT call `event_loop.exit()`.
     pub(crate) embedded: bool,
@@ -4425,6 +4445,11 @@ pub(crate) struct PlayApp {
     pad_cfg: Option<(Instant, crate::gamepad::PadConfig)>,
     /// Phase 111: the pad is dispatching synthetic clicks (they do not count as mouse input).
     pad_dispatching: bool,
+    /// Owner playtest: the newest cursor position not handled yet. A fast mouse reports far more
+    /// often than a frame is drawn, and each move costs a unit pick; only the last one of a
+    /// batch is worked through (before any other input, and before the frame).
+    pending_cursor: Option<(WindowId, winit::dpi::PhysicalPosition<f64>)>,
+    cursor_flushing: bool,
     /// Phase 147: background playtest report writers (file IO off the render thread).
     playtest_jobs: Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
     /// Phase 117: opt-in per-session telemetry collector (no-op when telemetry is off).
@@ -4441,6 +4466,19 @@ impl Drop for PlayApp {
 }
 
 impl PlayApp {
+    /// Works through the newest cursor position of a batch of mouse reports (see
+    /// `pending_cursor`).
+    fn flush_pending_cursor(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((window_id, position)) = self.pending_cursor.take() else { return };
+        self.cursor_flushing = true;
+        self.window_event(
+            event_loop,
+            window_id,
+            WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position },
+        );
+        self.cursor_flushing = false;
+    }
+
     /// Builds the windowed play app (window is created on `resumed`); also used by the
     /// in-window lobby (`lobby.rs`) to switch into the game on the same event loop.
     pub(crate) fn new(
@@ -4464,10 +4502,13 @@ impl PlayApp {
             exit: None,
             handed_world: None,
             analysis_replay: None,
+            replay_error: None,
             embedded: false,
             pads: crate::gamepad::Gamepads::new(),
             pad_cfg: None,
             pad_dispatching: false,
+            pending_cursor: None,
+            cursor_flushing: false,
             playtest_jobs: Vec::new(),
             telemetry: Some(crate::telemetry::SessionCollector::new("match")),
             telemetry_last_frame: None,
@@ -4604,6 +4645,11 @@ impl PlayApp {
         self.exit.take()
     }
 
+    /// Issue #66: the text for the menu when the automatic replay could not be written.
+    pub(crate) fn take_replay_error(&mut self) -> Option<String> {
+        self.replay_error.take()
+    }
+
     /// Phase 105: replay handed off to the post-game Analysis screen.
     pub(crate) fn take_analysis_replay(&mut self) -> Option<(Replay, Option<ArmyId>)> {
         self.analysis_replay.take()
@@ -4629,6 +4675,8 @@ impl PlayApp {
     }
 
     fn init_window(&mut self, event_loop: &ActiveEventLoop) -> Result<PlayGpuState, String> {
+        // Issue #39: the window loop runs sim ticks on the sim worker.
+        self.session.sim_async.enabled = crate::sim_async::off_thread_enabled();
         let title = self.session.window_title(&self.map.map_name);
         let attrs = Window::default_attributes()
             .with_title(title)
@@ -4790,7 +4838,12 @@ impl PlayApp {
         if self.session.latency_probe.enabled() {
             println!("{}", self.session.latency_probe.format_summary());
         }
-        let _ = self.session.write_auto_replay(&self.map.map_id);
+        if let Err(e) = self.session.write_auto_replay(&self.map.map_id) {
+            let msg = crate::savegame::replay_not_saved_text(&e);
+            eprintln!("{msg}");
+            // Back in the menu, which shows it; nobody reads it when the program ends.
+            self.replay_error = Some(msg);
+        }
         self.session.finish_achievements(&self.map);
         self.exit = Some(target);
         if !self.embedded || target == PlayExit::Quit {
@@ -4913,6 +4966,7 @@ impl PlayApp {
             Ok(mut loaded) => {
                 loaded.muted = self.session.muted;
                 loaded.auto_record = self.session.auto_record;
+                loaded.sim_async.enabled = self.session.sim_async.enabled;
                 self.session = loaded;
                 if let Some(st) = self.state.as_mut() {
                     st.sim_clock.reset();
@@ -4936,6 +4990,7 @@ impl PlayApp {
                 let muted = self.session.muted;
                 let mut sess = PlaySession::new_replay(origin, rep, 1);
                 sess.muted = muted;
+                sess.sim_async.enabled = self.session.sim_async.enabled;
                 self.session = sess;
                 if let Some(st) = self.state.as_mut() {
                     st.sim_clock.reset();
@@ -5006,7 +5061,11 @@ impl PlayApp {
             hud::MatchMenuAction::OpenAnalysis if !self.embedded => {
                 let saved = match self.session.write_auto_replay(&self.map.map_id) {
                     Ok(Some(p)) => Some(p),
-                    _ => self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()),
+                    Ok(None) => self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()),
+                    Err(e) => {
+                        self.session.status_banner = crate::savegame::replay_not_saved_text(&e);
+                        return;
+                    }
                 };
                 self.session.status_banner = match saved {
                     Some(p) => {
@@ -5652,6 +5711,7 @@ impl ApplicationHandler for PlayApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.flush_pending_cursor(event_loop);
         // Phase 147: background playtest writers finish into toasts.
         self.poll_playtest_jobs();
         // Phase 170: notices posted to the shared toast queue show on the match HUD too.
@@ -5732,26 +5792,19 @@ impl ApplicationHandler for PlayApp {
         let sim_active = self.session.sim_active();
         let net_paused = sim_active && self.session.net.as_ref().is_some_and(|n| n.is_paused());
         let mut animating_sim = false;
-        if sim_active && !net_paused {
-            st.net_pause_accum = 0.0;
-            let adv = st.sim_clock.advance(
-                dt,
-                self.session.speed,
-                true,
-                self.session.world.tick(),
-                |_tick_before, will_be_last| {
-                    if will_be_last {
-                        self.session.interp.borrow_mut().capture_before_step(&self.session.world);
-                    }
-                    let t_sim = Instant::now();
-                    let _p = crate::profiler::scope("sim.step_sim");
-                    self.session.step_sim();
-                    if let Some(col) = self.telemetry.as_mut() {
-                        col.record_sim_tick(t_sim.elapsed().as_secs_f64() * 1000.0);
-                    }
-                    self.session.world.tick()
-                },
-            );
+        // Issue #39: ticks run on the sim worker (single player, replays, lockstep); a job
+        // that is still running finishes (and installs) even while the game is paused.
+        let job_running = self.session.sim_async.in_flight();
+        if (sim_active && !net_paused) || job_running {
+            if sim_active && !net_paused {
+                st.net_pause_accum = 0.0;
+            }
+            let telemetry = &mut self.telemetry;
+            let adv = self.session.drive_sim(&mut st.sim_clock, dt, sim_active && !net_paused, |ms| {
+                if let Some(col) = telemetry.as_mut() {
+                    col.record_sim_tick(ms);
+                }
+            });
             if adv.discontinuity {
                 self.session.interp.borrow_mut().reset();
             } else {
@@ -5761,7 +5814,7 @@ impl ApplicationHandler for PlayApp {
                 if self.session.end_of_game_due() {
                     self.session.end_shown = true;
                     self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
-                    let _ = self.session.write_auto_replay(&self.map.map_id);
+                    self.session.keep_auto_replay(&self.map.map_id, false);
                     self.session.finish_achievements(&self.map);
                 }
                 st.window.set_title(&self.session.window_title(&self.map.map_name));
@@ -5797,7 +5850,7 @@ impl ApplicationHandler for PlayApp {
         // other seats still wait for it); the frozen final world is handed back.
         // Inlined from `leave_match` (`st` still borrows `self.state` here).
         if self.session.exit_at_match_end && self.session.end_of_game_due() {
-            let _ = self.session.write_auto_replay(&self.map.map_id);
+            self.session.keep_auto_replay(&self.map.map_id, true);
             self.session.finish_achievements(&self.map);
             self.handed_world = Some(self.session.world.clone());
             self.exit = Some(PlayExit::Quit);
@@ -5807,7 +5860,7 @@ impl ApplicationHandler for PlayApp {
         if self.session.end_of_game_due() {
             self.session.end_shown = true;
             self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
-            let _ = self.session.write_auto_replay(&self.map.map_id);
+            self.session.keep_auto_replay(&self.map.map_id, false);
             self.session.finish_achievements(&self.map);
             st.dirty_dynamic = true;
             st.window.request_redraw();
@@ -5961,6 +6014,14 @@ impl ApplicationHandler for PlayApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        if !self.cursor_flushing {
+            if let WindowEvent::CursorMoved { position, .. } = &event {
+                self.pending_cursor = Some((window_id, *position));
+                return;
+            }
+            // Every other event sees the cursor where it really is.
+            self.flush_pending_cursor(event_loop);
+        }
         crate::audio_play::window_event(&mut self.session, &event);
         // Phase 111: real keyboard / mouse input switches prompts back from pad glyphs.
         if !self.pad_dispatching
