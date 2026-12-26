@@ -960,7 +960,6 @@ pub fn import_gltf(g: &Gltf, opts: &ImportOptions) -> Result<ImportedUnit, Strin
             _ => {}
         }
         let anim = ScaAnimation {
-            version: 5,
             duration,
             bone_names: bones.iter().map(|b| b.name.clone()).collect(),
             parent_links: bones.iter().map(|b| b.parent_index).collect(),

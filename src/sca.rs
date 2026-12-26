@@ -22,7 +22,6 @@ impl Default for ScaBonePose {
 
 /// Single keyframe in an `.sca` animation.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct ScaFrame {
     pub time: f32,
     pub flags: u32,
@@ -31,9 +30,7 @@ pub struct ScaFrame {
 
 /// Parsed `.sca` v5 skeletal animation.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct ScaAnimation {
-    pub version: u32,
     pub duration: f32,
     pub bone_names: Vec<String>,
     pub parent_links: Vec<i32>,
@@ -44,7 +41,6 @@ pub struct ScaAnimation {
 /// Borrowed skeleton bone descriptor decoupled from mesh normalization so `.sca`
 /// poses can be retargeted onto any skeleton.
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub struct SkinBoneRef<'a> {
     pub name: &'a str,
     pub parent_index: i32,
@@ -177,21 +173,18 @@ impl ScaAnimation {
             frames.push(ScaFrame { time, flags, bones });
         }
 
-        Ok(Self { version, duration, bone_names, parent_links, root_delta, frames })
+        Ok(Self { duration, bone_names, parent_links, root_delta, frames })
     }
 
-    #[allow(dead_code)]
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
 
-    #[allow(dead_code)]
     pub fn bone_count(&self) -> usize {
         self.bone_names.len()
     }
 
     /// Samples local bone poses at `time_sec` using linear position interpolation and shortest-arc SLERP.
-    #[allow(dead_code)]
     pub fn sample_local(&self, time_sec: f32, looping: bool) -> Vec<ScaBonePose> {
         let mut out = Vec::new();
         self.sample_local_into(time_sec, looping, &mut out);
@@ -253,7 +246,6 @@ impl ScaAnimation {
     }
 
     /// Maps each target skeleton bone name to an optional index in this `.sca`'s bone table.
-    #[allow(dead_code)]
     pub fn build_bone_remap(&self, target_bone_names: &[&str]) -> Vec<Option<usize>> {
         target_bone_names
             .iter()
@@ -363,7 +355,6 @@ fn inv_bind_to_col_mat4(raw: &[f32; 16]) -> [[f32; 4]; 4] {
 }
 
 /// Convenience wrapper building skinning matrices directly from an [`ScmMesh`].
-#[allow(dead_code)]
 pub fn compute_scm_skin_matrices(
     mesh: &ScmMesh,
     anim: Option<(&ScaAnimation, &[Option<usize>], f32)>,
@@ -389,7 +380,6 @@ pub fn compute_scm_skin_matrices(
 /// Computes GPU-ready column-major skinning matrices in normalized mesh vertex space:
 /// `N * GlobalPose[b] * InvBindPose[b] * N^{-1}`, where `N` maps raw SCM space to normalized space
 /// via `p_norm = (p_raw - norm_offset) * norm_scale`.
-#[allow(dead_code)]
 pub fn compute_skin_matrices(
     bones: &[SkinBoneRef<'_>],
     anim: Option<(&ScaAnimation, &[Option<usize>], f32)>,
@@ -1019,7 +1009,7 @@ impl UnitRig {
 
     /// Resolves weapon bone names (case-insensitive, deduplicated) onto rig bone indices.
     /// Recoil distances are clamped to 15% of `span_raw` (the mesh footprint in raw units).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn set_weapon_bones(&mut self, yaw: &[&str], pitch: &[&str], recoil: &[(&str, f32)], span_raw: f32) {
         self.set_weapon_bones_ex(yaw, pitch, recoil, &[], span_raw);
     }
@@ -1684,7 +1674,6 @@ impl UnitRig {
 
     /// Skinning palette (one matrix per rig bone) for `mode` at clip time `clip_t`
     /// plus a relative turret yaw in radians.
-    #[allow(dead_code)]
     pub fn palette(&self, mode: AnimMode, clip_t: f32, turret_yaw: f32) -> Vec<[[f32; 4]; 4]> {
         let pose = self.sample_pose(self.clip_for(mode), clip_t, true);
         self.palette_from_pose(&pose, AimPose { yaw: turret_yaw, ..AimPose::default() })
@@ -1803,7 +1792,6 @@ mod tests {
     fn parses_synthetic_sca_and_interpolates_slerp() {
         let bytes = build_synthetic_sca();
         let sca = ScaAnimation::parse(&bytes).expect("parse synthetic sca");
-        assert_eq!(sca.version, 5);
         assert_eq!(sca.bone_names, vec!["Root", "Turret"]);
         assert_eq!(sca.parent_links, vec![-1, 0]);
         assert_eq!(sca.frame_count(), 2);
