@@ -5069,6 +5069,11 @@ pub struct Unit {
 }
 
 impl Unit {
+    /// Next point of the current path (world units); read by the drawn facing only.
+    pub(crate) fn next_waypoint(&self) -> Option<(i64, i64)> {
+        self.path.front().copied()
+    }
+
     /// Phase 101b (mission traces): the unit that hit this one last.
     pub fn last_hit_by_unit(&self) -> Option<UnitId> {
         self.last_hit_by_unit

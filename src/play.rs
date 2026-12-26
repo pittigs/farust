@@ -2782,7 +2782,12 @@ pub(crate) fn build_skirmish_render_frame_ex(
     //    or flush neighbour ring slots when hovering a compatible mex/fabricator/pgen)
     drop(_pfi);
     let _ov = crate::profiler::scope("render.ui_overlays");
-    append_build_grid_for_session(session, scmap, &mut verts, &mut indices, zoom_boost);
+    let (mut soft_v, mut soft_i) = (Vec::new(), Vec::new());
+    append_build_grid_for_session(session, scmap, &mut soft_v, &mut soft_i, zoom_boost);
+    // Sim time, so the haze stands still in a paused match.
+    let site_time = (session.world.tick() as f32 + session.interp.borrow().alpha()) / TICK_HZ as f32;
+    meshes.living.append_site_frames(&mut soft_v, &mut soft_i, zoom_boost, site_time);
+    dyn_mesh.soft = (soft_v, soft_i);
     append_build_placement_ghost(session, scmap, &mut verts, &mut indices, zoom_boost);
 
     // 6. Box selection rectangle
@@ -2823,6 +2828,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
 #[derive(Debug, Default)]
 pub(crate) struct DynSegments {
     pub segs: Vec<(Vec<GpuVertex>, Vec<u32>)>,
+    /// Alpha-blended site overlays (construction cages, build grids): real opacity.
+    pub soft: (Vec<GpuVertex>, Vec<u32>),
 }
 
 impl DynSegments {
@@ -3133,7 +3140,7 @@ pub(crate) fn append_build_grid_for_session(
 /// lines than it helps (a grid patch is about 200 short beams).
 const SITE_GRID_MAX: usize = 24;
 /// Metres of grid drawn around a site's footprint.
-const SITE_GRID_MARGIN: i64 = 3;
+const SITE_GRID_MARGIN: i64 = 2;
 
 /// Owner playtest: the build grid stays around every structure the player's builders are
 /// laying, until it is finished, so the next placement can still be lined up with it. The same
@@ -3150,7 +3157,8 @@ pub(crate) fn append_site_grids(
 ) {
     // Thinner and fainter than the cursor grid: many sites at once must not shout.
     let w = (0.018 * zoom_boost.sqrt()).clamp(0.015, 0.05);
-    let col = [0.55, 0.85, 1.0, 0.07];
+    // Drawn through the alpha-blended overlay mesh, so this really is 11 % opacity.
+    let col = [0.60, 0.88, 1.0, 0.11];
     let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
     for rect in sites.iter().take(SITE_GRID_MAX) {
         // Lines start at the footprint's own edges, so the building always covers whole
@@ -3180,7 +3188,7 @@ pub(crate) fn append_site_grids(
                 }
             }
         }
-        append_box_outline(verts, indices, scmap, *rect, 0.04, 0.12, [0.35, 1.0, 0.62, 0.38]);
+        append_box_outline(verts, indices, scmap, *rect, 0.03, 0.12, [0.45, 0.95, 0.8, 0.30]);
     }
 }
 
@@ -3732,6 +3740,7 @@ pub(crate) fn upload_frame_resources(
         let segs: Vec<(&[GpuVertex], &[u32])> =
             dyn_mesh.segs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
         resources.set_dynamic_segments(device, &segs, pool);
+        resources.set_soft_overlay(device, &dyn_mesh.soft.0, &dyn_mesh.soft.1);
     }
     let fow_viewer = session.fog_viewer();
     {
@@ -7236,6 +7245,54 @@ mod tests {
     use crate::scmap::{ScMap, WaterInfo};
     use crate::skirmish::UnitOrder;
     use crate::skirmish::tests::test_world;
+
+    /// Owner playtest: the site grid starts at the footprint's own edges (whole cells, never
+    /// half ones), whatever fraction of a metre the site stands on, and its alpha is real
+    /// opacity (the vertices are meant for the alpha-blended overlay mesh).
+    #[test]
+    fn site_grid_starts_at_footprint_edges_and_is_faint() {
+        let scmap = test_scmap();
+        let rect = crate::skirmish::RectBox { x0: 20_300, z0: 31_700, x1: 23_300, z1: 34_700 };
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        append_site_grids(&mut v, &mut i, &scmap, &[rect], None, 1.0);
+        assert!(!v.is_empty());
+        let (ox, oz) = (20.3f32, 31.7f32);
+        // Every grid line lies on a whole number of metres from the footprint's corner.
+        for p in v.iter().filter(|p| p.color[3] < 0.2) {
+            let (dx, dz) = (p.position[0] - ox, p.position[2] - oz);
+            // A beam's corners are offset sideways by its half width in one axis only.
+            let ok = |d: f32| (d - d.round()).abs() < 0.06;
+            assert!(ok(dx) || ok(dz), "vertex {:?} is off the footprint grid", p.position);
+        }
+        assert!(v.iter().filter(|p| p.color[3] < 0.2).all(|p| p.color[3] <= 0.12), "grid lines stay faint");
+        assert!(v.iter().all(|p| p.color[3] <= 0.35), "outline stays below a solid line");
+    }
+
+    /// The grid and the construction cage go to the alpha-blended overlay mesh, not the plain
+    /// overlay segments (whose pipeline reads vertex alpha as specular strength).
+    #[test]
+    fn dyn_segments_keep_the_soft_overlay_apart() {
+        let mut d = DynSegments::default();
+        d.segs.push((vec![], vec![]));
+        assert!(d.soft.0.is_empty() && d.soft.1.is_empty());
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        crate::construction_frame::append_site(
+            &mut v,
+            &mut i,
+            &crate::construction_frame::SiteFrame {
+                center: [4.0, 1.0, 4.0],
+                half: [1.5, 1.5],
+                height: 3.0,
+                progress: 0.4,
+                family: None,
+            },
+            1.0,
+            0.0,
+        );
+        d.soft = (v, i);
+        let (flat_v, _) = d.flatten();
+        assert!(flat_v.is_empty(), "flatten() (the plain overlay) never carries the soft mesh");
+    }
 
     fn test_scmap() -> ScMap {
         ScMap {

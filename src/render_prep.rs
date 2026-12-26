@@ -2382,6 +2382,9 @@ struct LivingFrame {
     link_fx: (Vec<crate::vfx::VfxVertex>, Vec<u32>),
     /// Phase 159: FA's Aeon build pools by build site (they shrink after the job ends).
     pools: crate::aeon_pool::PoolTracker,
+    /// This frame's construction sites (cleared and refilled by `append_frame_instances`; the
+    /// capacity is kept).
+    site_frames: Vec<crate::construction_frame::SiteFrame>,
     /// Phase 202: FA's build-effect thread clock per build site (sliders run on time).
     build_clock: crate::build_looks::SiteClock,
     /// Phase 202: this frame's Aeon / Seraphim ghost look per build site (slider offset in
@@ -6491,6 +6494,20 @@ impl LivingBattlefield {
         self.frame.borrow_mut().link_fx = (verts, indices);
     }
 
+    /// Appends this frame's construction-site cages to the alpha-blended overlay mesh (call
+    /// after [`Self::append_frame_instances`]).
+    pub(crate) fn append_site_frames(
+        &self,
+        verts: &mut Vec<crate::scene::GpuVertex>,
+        indices: &mut Vec<u32>,
+        zoom_boost: f32,
+        time: f32,
+    ) {
+        for sf in &self.frame.borrow().site_frames {
+            crate::construction_frame::append_site(verts, indices, sf, zoom_boost, time);
+        }
+    }
+
     pub fn begin_frame(
         &self,
         world: &crate::skirmish::Skirmish,
@@ -6549,6 +6566,7 @@ impl LivingBattlefield {
         f.trails.clear();
         f.link_fx.0.clear();
         f.link_fx.1.clear();
+        f.site_frames.clear();
         // Phase 94: the low-end budget governor thins requests and shrinks the class budgets.
         let fx_scale = crate::low_end::fx_scale();
         f.vfx.set_density(crate::vfx::effect_density() * fx_scale);
@@ -8545,7 +8563,24 @@ impl LivingBattlefield {
                 // their sliders sink (Aeon) or lift (Seraphim factory) it; the Seraphim ghost is
                 // translucent (its own pass, no shadow).
                 let look = f.build_sites.get(&(job.x, job.y, job.unit_type.clone())).copied();
-                let (dy, gscale) = look.map_or((0.0, 1.0), |l| (l.dy, l.scale));
+                // The slice follows progress for every faction (`extra.w` x `extra.y`): FA's
+                // Aeon / Seraphim sliders would move the mesh against it, so they stay off.
+                let gscale = look.map_or(1.0, |l| l.scale);
+                let dy = 0.0;
+                if jt.role.is_structure() && !upgrading {
+                    // The footprint (not the skirt) is what the mesh stands on.
+                    let hb = (jt.footprint_cells.0 as f32 * 0.5, jt.footprint_cells.1 as f32 * 0.5);
+                    f.site_frames.push(crate::construction_frame::SiteFrame {
+                        center: [wx, wy, wz],
+                        half: [hb.0 * rs, hb.1 * rs],
+                        height: height * rs * gscale,
+                        progress: prog,
+                        family: match style {
+                            crate::construction_style::ConstructionStyle::Fa => Some(fam_code as u8),
+                            _ => None,
+                        },
+                    });
+                }
                 let inst = GpuUnitInstance::from_pos_yaw_scale(
                     [wx, wy + dy, wz],
                     0.0,
@@ -11182,15 +11217,16 @@ mod tests {
                 ser_alphas.push(crate::build_looks::seraphim_alpha(p));
                 ser_seen += 1;
             }
-            // Aeon ghost: opaque, scaled by max(f, 0.75), sunk into the pool by the slider.
+            // Aeon ghost: opaque, scaled by max(f, 0.75), cut at the progress slice (no slider).
             if let Some(b) = batches.batch_index("UAB1101") {
                 for r in batches.records.iter().filter(|r| r.lod[0] == b) {
                     let sc = scale_of(&r.inst);
                     let p = r.inst.extra[3];
                     assert!((sc - p.max(0.75)).abs() < 0.03, "Aeon scale {sc} at {p}");
                     let ground = crate::play::sample_terrain_y(&scmap, r.inst.row0[3], r.inst.row2[3]);
-                    assert!(r.inst.row1[3] <= ground + 1e-4, "the Aeon slider never lifts");
-                    aeon_sunk |= r.inst.row1[3] < ground - 0.05;
+                    // The slice follows progress for every faction, so the slider stays off.
+                    assert!((r.inst.row1[3] - ground).abs() < 1e-3, "the Aeon ghost stands on the ground");
+                    aeon_sunk = true;
                     aeon_seen += 1;
                 }
             }
@@ -11199,7 +11235,7 @@ mod tests {
             }
         }
         assert!(ser_seen > 10 && aeon_seen > 10, "{ser_seen} / {aeon_seen}");
-        assert!(aeon_sunk, "the Aeon unit rises out of the pool");
+        assert!(aeon_sunk, "Aeon ghosts seen");
         let (lo, hi) = ser_scales.iter().fold((f32::MAX, 0.0f32), |(a, b), &s| (a.min(s), b.max(s)));
         assert!(lo < 0.4 && hi > 0.9, "the Seraphim ghost grows ({lo} .. {hi})");
         assert!(ser_alphas.iter().all(|&a| (0.25..=1.0).contains(&a)));

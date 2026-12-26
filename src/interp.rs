@@ -263,6 +263,13 @@ struct UnitSnap {
     /// SEB-135: the drawn heading currently differs from the sim heading because the unit is
     /// (or just was) turned toward its work.
     work_facing: bool,
+    /// The sim heading behind `heading`.
+    sim_heading: f32,
+    /// Direction (+1 / -1, 0 none) of the last turn before the work: a half turn toward the work
+    /// goes the other way, so a builder never goes round in a full circle.
+    turn_sign: f32,
+    /// The work is over and the unit turned or walked again: ease back to the sim heading.
+    releasing: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -398,6 +405,9 @@ fn snapshot_unit(u: &Unit, prev: Option<&UnitSnap>) -> UnitSnap {
         max_step_m: (u.speed as f32 / scale).max(0.0),
         has_heading,
         work_facing: false,
+        sim_heading: heading,
+        turn_sign: prev.map_or(0.0, |p| p.turn_sign),
+        releasing: false,
     }
 }
 
@@ -425,25 +435,49 @@ fn work_focus(u: &Unit, world: &Skirmish) -> Option<[f32; 2]> {
 }
 
 /// SEB-135: eases the drawn heading of a working builder toward its work at the unit's turn
-/// rate, and back to the sim heading afterwards. The sim heading is untouched.
+/// rate. The sim heading is untouched. When the work is over the builder keeps the way it stands
+/// until the sim turns or moves it; it then turns straight toward where it walks. (Owner
+/// playtest: turning back to the old sim heading after each job, and half turns that carried on
+/// the turn before them, looked like a commander going round in circles.)
 fn apply_work_facing(cur: &mut UnitSnap, prev: Option<&UnitSnap>, u: &Unit, world: &Skirmish) {
-    let focus = work_focus(u, world);
-    let was = prev.is_some_and(|p| p.work_facing);
     let Some(p) = prev else { return };
-    if focus.is_none() && !was {
+    let focus = work_focus(u, world);
+    let sim = cur.heading;
+    let sim_turn = if p.has_heading { shortest_angle_delta(p.sim_heading, sim) } else { 0.0 };
+    if focus.is_none() && !p.work_facing {
+        if sim_turn.abs() > 1e-3 {
+            cur.turn_sign = sim_turn.signum();
+        }
         return;
     }
-    let sim = cur.heading;
-    let want = match focus {
-        Some(f) => {
-            let (dx, dz) = (f[0] - cur.xz[0], f[1] - cur.xz[1]);
-            if dx * dx + dz * dz < 1e-4 { sim } else { wrap_angle_pi(dx.atan2(dz)) }
-        }
-        None => sim,
+    let toward = |x: f32, z: f32| {
+        let (dx, dz) = (x - cur.xz[0], z - cur.xz[1]);
+        (dx * dx + dz * dz > 1e-2).then(|| wrap_angle_pi(dx.atan2(dz)))
     };
     let start = if p.has_heading { p.heading } else { sim };
-    let turn = if u.motion.turn_rate_mrad > 0 { u.motion.turn_rate_mrad as f32 / 1000.0 } else { 0.1 };
-    let d = shortest_angle_delta(start, want);
+    let mut turn = if u.motion.turn_rate_mrad > 0 { u.motion.turn_rate_mrad as f32 / 1000.0 } else { 0.1 };
+    let want = match focus {
+        Some(f) => toward(f[0], f[1]).unwrap_or(sim),
+        None => {
+            cur.releasing = p.releasing || u.moving || u.cur_speed != 0 || sim_turn.abs() > 1e-3;
+            if !cur.releasing {
+                start
+            } else if u.cur_speed != 0 {
+                // Under way the hull must catch up with a sim hull that may still be turning.
+                turn *= 1.5;
+                sim
+            } else {
+                // The sim hull turns on the spot first: go straight for the way out.
+                let scale = SCALE as f32;
+                u.next_waypoint().and_then(|(x, z)| toward(x as f32 / scale, z as f32 / scale)).unwrap_or(sim)
+            }
+        }
+    };
+    let mut d = shortest_angle_delta(start, want);
+    // About a half turn: either way is as short, so undo the last turn instead of adding to it.
+    if focus.is_some() && d.abs() > 2.6 && d * p.turn_sign > 0.0 {
+        d -= std::f32::consts::TAU * d.signum();
+    }
     cur.heading = wrap_angle_pi(start + d.clamp(-turn, turn));
     cur.has_heading = true;
     // A turret at rest sits on the hull in the sim (world yaw = sim heading); carry it along,
@@ -1135,6 +1169,54 @@ mod tests {
         assert!(checked > 20, "the ACU started building at once; the site is not far enough");
     }
 
+    /// Owner playtest: a commander told to build where it stands walks off the site, turns to
+    /// face it and stays that way. The turns must not add up to a circle.
+    #[test]
+    fn builder_leaving_its_own_site_does_not_go_round_in_a_circle() {
+        let mut w = mini_world(1);
+        let acu = w.commander_of(0).unwrap().id;
+        let (px, py) = (w.unit(acu).unwrap().pos.x, w.unit(acu).unwrap().pos.y);
+        w.issue(0, Command::Build { builder: acu, unit_type: "RF".into(), x: px, y: py, queue: false });
+        let mut interp = RenderInterp::default();
+        interp.sync_world(&w);
+        interp.set_alpha(1.0);
+        let mut last = interp.unit_visual(w.unit(acu).unwrap()).heading;
+        let (mut sum, mut lo, mut hi) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut built, mut idle, mut after) = (false, 0, None);
+        for _ in 0..20_000 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let u = w.unit(acu).unwrap();
+            let h = interp.unit_visual(u).heading;
+            sum += shortest_angle_delta(last, h);
+            (lo, hi, last) = (lo.min(sum), hi.max(sum), h);
+            built |= u.build.is_some();
+            if built && u.orders.is_empty() {
+                let first = *after.get_or_insert(h);
+                assert!(shortest_angle_delta(first, h).abs() < 1e-3, "turned back after the work");
+                idle += 1;
+                if idle > 60 {
+                    break;
+                }
+            }
+        }
+        assert!(built && idle > 60, "the factory was not finished");
+        assert!(hi - lo < 1.1 * std::f32::consts::PI, "turned through {} rad", hi - lo);
+        // It walks off again and ends on the sim heading.
+        w.issue(0, Command::Move { units: vec![acu], x: px + 30 * SCALE, y: py + 20 * SCALE, queue: false });
+        for _ in 0..60 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+        }
+        interp.set_alpha(1.0);
+        let u = w.unit(acu).unwrap();
+        let sim = wrap_angle_pi(u.heading_mrad as f32 / 1000.0);
+        assert!(shortest_angle_delta(interp.unit_visual(u).heading, sim).abs() < 1e-3);
+    }
+
     #[test]
     fn first_frame_and_consecutive_tick_interpolation_work_cleanly() {
         let mut w = mini_world(1);
@@ -1188,6 +1270,9 @@ mod tests {
             max_step_m: 0.4,
             has_heading: true,
             work_facing: false,
+            sim_heading: 0.0,
+            turn_sign: 0.0,
+            releasing: false,
         };
         let mut c = p;
         c.xz = [120.0, 50.0];

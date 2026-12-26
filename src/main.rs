@@ -59,6 +59,7 @@ mod colorblind;
 mod combat;
 mod command_card;
 mod community_servers;
+mod construction_frame;
 mod construction_style;
 mod contact_shadows;
 mod content_look;

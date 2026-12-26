@@ -583,9 +583,16 @@ fn build_wgsl() -> String {
 /// The fragment branch: Aeon and Seraphim ghosts (`extra.z` = -3 / -4) leave the cut look; the
 /// Seraphim one returns its own alpha (drawn by the translucent ghost pass only).
 const BRANCH_WGSL: &str = "    if (in.extra.w > 0.01 && in.extra.w < 0.99 && in.extra.z < -2.5 && in.extra.z > -4.5) {
-        // Phase 202: FA's `SeraphimBuild` / `AeonBuild` (no cut line).
+        // Phase 202: FA's `SeraphimBuild` / `AeonBuild`, grown from the bottom: nothing above the
+        // progress slice is drawn, a bright seam marks it (all four FA factions share the slice).
+        let bh = max(in.extra.y, 0.25);
+        let bcut = in.extra.w * bh;
+        if (in.local_y > bcut) {
+            discard;
+        }
+        let bseam = 1.0 - smoothstep(0.0, 0.05 * bh, bcut - in.local_y);
         if (in.extra.z < -3.5) {
-            var sc = fa_seraphim_build(base_rgb, sg.r * use_tex, n, v);
+            var sc = fa_seraphim_build(base_rgb, sg.r * use_tex, n, v) + vec3<f32>(1.0, 0.95, 0.75) * (bseam * 1.5);
             let sdist = length(u.eye_pos.xyz - in.world_pos);
             let sfog_start = max(u.fog_params.x, max(u.eye_pos.y, 40.0) * 1.35 + 280.0);
             let sfog_end = max(u.fog_params.y + 800.0, sfog_start + 1800.0);
@@ -593,7 +600,8 @@ const BRANCH_WGSL: &str = "    if (in.extra.w > 0.01 && in.extra.w < 0.99 && in.
             return vec4<f32>(sc, max(in.extra.w, 0.25));
         }
         lit = fa_aeon_build(tex, sg.r * use_tex, use_tex, in.team_color.rgb, in.flags.w, n, l, v, pre_light, \
-in.uv, in.extra.w, u.eye_pos.w) + emissive;
+in.uv, in.extra.w, u.eye_pos.w) + emissive
+            + vec3<f32>(1.0, 0.80, 0.35) * (bseam * 1.4);
     } else ";
 
 /// Phase 202: the scene instanced shader with FA's Aeon / Seraphim build shaders. Applied after
