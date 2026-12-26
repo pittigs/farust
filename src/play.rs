@@ -2784,7 +2784,9 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let _ov = crate::profiler::scope("render.ui_overlays");
     let (mut soft_v, mut soft_i) = (Vec::new(), Vec::new());
     append_build_grid_for_session(session, scmap, &mut soft_v, &mut soft_i, zoom_boost);
-    meshes.living.append_site_frames(&mut soft_v, &mut soft_i, zoom_boost);
+    // Sim time, so the haze stands still in a paused match.
+    let site_time = (session.world.tick() as f32 + session.interp.borrow().alpha()) / TICK_HZ as f32;
+    meshes.living.append_site_frames(&mut soft_v, &mut soft_i, zoom_boost, site_time);
     dyn_mesh.soft = (soft_v, soft_i);
     append_build_placement_ghost(session, scmap, &mut verts, &mut indices, zoom_boost);
 
@@ -7270,6 +7272,7 @@ mod tests {
                 family: None,
             },
             1.0,
+            0.0,
         );
         d.soft = (v, i);
         let (flat_v, _) = d.flatten();

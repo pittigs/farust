@@ -6501,9 +6501,10 @@ impl LivingBattlefield {
         verts: &mut Vec<crate::scene::GpuVertex>,
         indices: &mut Vec<u32>,
         zoom_boost: f32,
+        time: f32,
     ) {
         for sf in &self.frame.borrow().site_frames {
-            crate::construction_frame::append_site(verts, indices, sf, zoom_boost);
+            crate::construction_frame::append_site(verts, indices, sf, zoom_boost, time);
         }
     }
 
