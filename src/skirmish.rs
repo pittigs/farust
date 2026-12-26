@@ -6089,6 +6089,30 @@ mod isqrt_tests {
 /// A small-group A* job: the unit, its path request and the goal it routes to.
 type AstarJob = (UnitId, PathRequest, (i64, i64));
 
+/// Why a surface unit does not stand on open ground ([`Skirmish::standing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Standing {
+    /// The terrain itself is closed to the unit's layer.
+    Terrain,
+    /// Inside the FA footprint of a structure or of someone else's construction site.
+    Footprint,
+    /// On a cell a wall section touches.
+    Wall,
+    /// Inside the footprint of the site it is building itself: allowed when no edge of the site
+    /// is free, and for mobile builders, which build underneath themselves.
+    OwnSite,
+    /// On a 4 m cell a structure closes for path planning, but outside its footprint: allowed
+    /// since rules 39.
+    BesideStructure,
+}
+
+impl Standing {
+    /// Whether the movement rules forbid standing there.
+    pub fn is_fault(self) -> bool {
+        matches!(self, Standing::Terrain | Standing::Footprint | Standing::Wall)
+    }
+}
+
 #[allow(dead_code)]
 impl Skirmish {
     pub fn new(
@@ -6307,6 +6331,28 @@ impl Skirmish {
     /// Phase 98: the pathing layer of a unit (`None` for aircraft).
     pub fn unit_layer(u: &Unit) -> Option<NavLayer> {
         (u.domain != NavDomain::Air).then(|| NavLayer::of(u.domain, u.motion.motion_kind == MotionKind::Hover))
+    }
+
+    /// Where a surface unit stands against its layer (`move-soak`, #90); `None` on an open cell.
+    pub fn standing(&self, u: &Unit) -> Option<Standing> {
+        let layer = Self::unit_layer(u)?;
+        let p = (u.pos.x, u.pos.y);
+        let blocked = |g: &PathGrid| {
+            let c = g.world_to_cell(p.0, p.1);
+            g.is_blocked(c.0, c.1)
+        };
+        if blocked(self.base_layer_grid(layer)) {
+            return Some(Standing::Terrain);
+        }
+        let mut inside = self.obstacles_at(p, 0).peekable();
+        if inside.peek().is_some() {
+            let own = inside.all(|i| self.obstacle_owner[i] == u.id);
+            return Some(if own { Standing::OwnSite } else { Standing::Footprint });
+        }
+        if !blocked(self.layer_grid(layer)) {
+            return None;
+        }
+        Some(if self.is_true_wall_cell(p) { Standing::Wall } else { Standing::BesideStructure })
     }
 
     /// Phase 98: diagnostic text for `move-soak --verbose`: path state plus the unit's layer
