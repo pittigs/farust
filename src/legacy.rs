@@ -827,32 +827,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The `farust` binary next to this test harness, built or refreshed on demand (`cargo test`
-    /// alone does not produce it); `None` where it cannot exist (a nextest archive). Honors `CARGO_BUILD_JOBS` like cargo does.
+    /// The `farust` binary of this checkout, built or refreshed on demand (`cargo test` alone does
+    /// not produce it); `None` under nextest. Honors
+    /// `CARGO_BUILD_JOBS` like cargo does. Cargo itself says where the binary is: the place next
+    /// to the test harness is not part of its interface (cargo 1.101 moved the harness).
     fn built_binary() -> Option<PathBuf> {
-        let bin = match option_env!("CARGO_BIN_EXE_farust") {
-            Some(p) => PathBuf::from(p),
-            None => {
-                let exe = std::env::current_exe().expect("test harness path");
-                exe.parent().and_then(|d| d.parent()).expect("target dir").join(exe_name())
-            }
-        };
-        // A nextest archive (the CI test shards) carries only the test harness: there is no
-        // `farust` binary next to it and no build tree to make one, so the test is skipped there.
-        if !bin.is_file() && std::env::var_os("NEXTEST").is_some() {
-            eprintln!("legacy test: no {} in a nextest archive, skipped", bin.display());
+        // The CI test shards run a nextest archive: only the test harness, no build tree to make
+        // a binary from. `cargo test`, which the release workflow runs, does the test.
+        if std::env::var_os("NEXTEST").is_some() {
+            eprintln!("legacy test: no build tree under nextest, skipped");
             return None;
         }
         // Always ask cargo (a no-op when fresh): an existing binary may be stale, built from
         // another checkout state with a different RULES_VERSION.
-        eprintln!("legacy test: building {} ...", bin.display());
+        eprintln!("legacy test: building {} ...", exe_name());
         let mut cmd = std::process::Command::new("cargo");
-        cmd.arg("build")
-            .arg("--release")
-            .arg("--bin")
-            .arg("farust")
-            .arg("--manifest-path")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+        cmd.args([
+            "build",
+            "--release",
+            "--bin",
+            "farust",
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
         if let Ok(j) = std::env::var("CARGO_BUILD_JOBS") {
             cmd.arg("--jobs").arg(j);
         }
@@ -862,8 +860,31 @@ mod tests {
             "cargo build --release --bin farust failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let bin = built_executable(&String::from_utf8_lossy(&out.stdout)).expect("cargo names the binary it built");
         assert!(bin.is_file(), "{} was not built", bin.display());
         Some(bin)
+    }
+
+    /// The `"executable"` of the `farust` program in cargo's JSON messages (one per line).
+    fn built_executable(messages: &str) -> Option<PathBuf> {
+        messages.lines().filter(|l| l.contains("\"reason\":\"compiler-artifact\"")).find_map(|l| {
+            let raw = l.split_once("\"executable\":\"")?.1.split_once('"')?.0;
+            let path = PathBuf::from(raw.replace("\\\\", "\\"));
+            (path.file_name()? == std::ffi::OsStr::new(&exe_name())).then_some(path)
+        })
+    }
+
+    #[test]
+    fn cargo_messages_name_the_built_binary() {
+        let bin = exe_name();
+        let msgs = format!(
+            "{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"wgpu\"}},\"executable\":null}}\n\
+             {{\"reason\":\"compiler-artifact\",\"executable\":\"/t/release/frontier-rift\",\"fresh\":true}}\n\
+             {{\"reason\":\"compiler-artifact\",\"executable\":\"/t/release/{bin}\",\"fresh\":true}}\n\
+             {{\"reason\":\"build-finished\",\"success\":true}}"
+        );
+        assert_eq!(built_executable(&msgs), Some(PathBuf::from(format!("/t/release/{bin}"))));
+        assert_eq!(built_executable("{\"reason\":\"build-finished\",\"success\":true}"), None);
     }
 
     /// SEB-53: the release-asset path end to end with a real binary. A loopback server answers
