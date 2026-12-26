@@ -1158,13 +1158,11 @@ impl Skirmish {
             })
             .collect();
         for (army, pos, rad, rate, yield_pct) in harvesters {
-            let r2 = (rad as i128) * (rad as i128);
             let target = self
                 .props
-                .iter()
-                .filter(|(_, p)| p.mass > 0 || p.energy > 0)
-                .map(|(&pid, p)| (dist_sq(pos, p.pos), pid))
-                .filter(|&(d, _)| d <= r2)
+                .within(pos, rad)
+                .filter(|(_, _, p)| p.mass > 0 || p.energy > 0)
+                .map(|(d, pid, _)| (d, pid))
                 .min();
             let Some((_, pid)) = target else {
                 continue;
