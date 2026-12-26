@@ -1,0 +1,29 @@
+# Known vulnerabilities, licences and sources of the crates in Cargo.lock (deny.toml).
+# Runs when the dependencies change and every night. It is not part of ci.yml on purpose: a new
+# advisory must not block a pull request that has nothing to do with it.
+name: Dependencies
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, Cargo.toml, deny.toml, .github/workflows/dependencies.yml]
+  pull_request:
+    paths: [Cargo.lock, Cargo.toml, deny.toml, .github/workflows/dependencies.yml]
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo deny (advisories, licences, sources)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check

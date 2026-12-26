@@ -441,7 +441,7 @@ fn extract_zip_rust(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let mut all_share_top = true;
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| format!("zip entry {i}: {e}"))?;
-        let norm = entry.name().replace('\\', "/");
+        let norm = scd::entry_name(&entry).replace('\\', "/");
         let trimmed = norm.trim_start_matches('/');
         if trimmed.is_empty() {
             continue;
@@ -471,7 +471,7 @@ fn extract_zip_rust(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let strip_prefix = if all_share_top { common_top } else { None };
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("zip entry {i}: {e}"))?;
-        let raw_name = entry.name().replace('\\', "/");
+        let raw_name = scd::entry_name(&entry).replace('\\', "/");
         let mut rel = raw_name.trim_start_matches('/');
         if let Some(ref top) = strip_prefix
             && let Some(rest) = rel.strip_prefix(top.as_str())
@@ -484,14 +484,14 @@ fn extract_zip_rust(zip_path: &Path, dest: &Path) -> Result<(), String> {
         let rel_path = Path::new(rel);
         for comp in rel_path.components() {
             if !matches!(comp, Component::Normal(_)) {
-                return Err(format!("unsafe zip entry path: {}", entry.name()));
+                return Err(format!("unsafe zip entry path: {}", scd::entry_name(&entry)));
             }
         }
         let out_path = dest.join(rel_path);
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
-        let (size, compressed, name) = (entry.size(), entry.compressed_size(), entry.name().to_string());
+        let (size, compressed, name) = (entry.size(), entry.compressed_size(), scd::entry_name(&entry));
         let data =
             scd::read_entry_bounded(&mut entry, size, compressed, &name).map_err(|e| format!("extract {name}: {e}"))?;
         fs::write(&out_path, &data).map_err(|e| format!("write {}: {e}", out_path.display()))?;

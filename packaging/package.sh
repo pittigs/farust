@@ -151,6 +151,7 @@ if [[ $server -eq 0 && -z "$target" && "$(uname -s)" == "Linux" ]] && command -v
   done
   printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/farust" "$@"\n' > "$appdir/AppRun"
   chmod +x "$appdir/AppRun"
-  ARCH="$(uname -m)" appimagetool "$appdir" "dist/Frontier_Rift-$version-$(uname -m).AppImage"
+  # APPIMAGE_RUNTIME: a runtime file already on disk; without it appimagetool downloads one.
+  ARCH="$(uname -m)" appimagetool ${APPIMAGE_RUNTIME:+--runtime-file "$APPIMAGE_RUNTIME"} "$appdir" "dist/Frontier_Rift-$version-$(uname -m).AppImage"
   echo "dist/Frontier_Rift-$version-$(uname -m).AppImage"
 fi

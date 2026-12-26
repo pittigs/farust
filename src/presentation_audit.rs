@@ -809,7 +809,7 @@ mod tests {
     fn phase128_presentation_audit_real_fa_install_when_present() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let content_dir = default_content_dir();
         let rep = audit(&game_dir, &content_dir).unwrap();

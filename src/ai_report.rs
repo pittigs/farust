@@ -1262,12 +1262,16 @@ mod tests {
         use crate::skirmish::{Catalog, MapContext};
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
-        let Ok(cat) = Catalog::load(&game_dir) else { return };
+        let Ok(cat) = Catalog::load(&game_dir) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let hard = Contestant::level(Difficulty::Hard);
         for (map_id, what) in [("SCMP_023", "Varga Pass"), ("SCMP_013", "Winter Duel")] {
-            let Ok(map) = MapContext::load(&game_dir, map_id) else { return };
+            let Ok(map) = MapContext::load(&game_dir, map_id) else {
+                return crate::test_support::skip::skip_no_fa();
+            };
             let w = Skirmish::on_map(cat.clone(), &map, &[(0, 0), (1, 0)], 1).unwrap();
             // 20 min: on the merged tree Varga's second side techs at ~15:02.
             let r = play_report_game(w, &hard, &hard, 12_000);

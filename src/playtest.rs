@@ -1396,17 +1396,16 @@ mod tests {
     fn report_reproduces_the_same_frame_headless() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::platform::is_fa_install(&game_dir) {
-            eprintln!("playtest reproduction: no FA install, skipped");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Ok(mut catalog) = crate::skirmish::Catalog::load(&game_dir) else {
             eprintln!("playtest reproduction: catalog load failed, skipped");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let _ = &mut catalog;
         let Ok(map) = crate::skirmish::MapContext::load(&game_dir, "SCMP_001") else {
             eprintln!("playtest reproduction: map load failed, skipped");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let Ok(world) = crate::skirmish::Skirmish::on_map(catalog.clone(), &map, &[(0, 0), (1, 1)], 147) else {
             return;

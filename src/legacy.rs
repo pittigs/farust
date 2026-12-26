@@ -1120,7 +1120,7 @@ mod tests {
         let game_dir = crate::scd::default_game_dir();
         if !game_dir.join("gamedata").is_dir() {
             eprintln!("skipped: no FA data at {}", game_dir.display());
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let Some(repo) = find_repo() else {
             eprintln!("skipped: no farust checkout for the era content");

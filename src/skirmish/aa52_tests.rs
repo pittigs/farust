@@ -164,10 +164,11 @@ fn a_beam_stays_instant() {
 fn fa_aa_weapons_report_their_projectile_data() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("projectiles.scd").is_file() {
-        eprintln!("skipping fa_aa_weapons_report_their_projectile_data: no FA install (set FA_PATH)");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
-    let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else { return };
+    let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+        return crate::test_support::skip::skip_no_fa();
+    };
     let (mut tracking, mut guns, mut flak, mut other) = (0, 0, 0, 0);
     for (id, t) in &cat.types {
         for w in t.weapons.iter().filter(|w| w.anti_air && !w.beam && w.damage > 0) {

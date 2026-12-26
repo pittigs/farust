@@ -273,10 +273,10 @@ fn buff_stacking_rules_and_expiry() {
 fn fa_acu_enhancements_enable_weapons_launchers_and_teleport() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let mut w = world(cat);
     let spawn = |w: &mut Skirmish, id: &str, x: i64| w.spawn_unit(0, id, (x * SCALE, 60 * SCALE)).unwrap();
@@ -411,10 +411,10 @@ fn scu_overcharge_needs_its_enhancement() {
 fn fa_seraphim_scu_overcharge_enhancement() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     };
     let oc = cat.get("XSL0301").and_then(|t| t.ext.overcharge).expect("XSL0301 OverCharge weapon");
     assert_eq!((oc.damage, oc.splash, oc.range), (12_000 * SCALE, 2_500, 25 * SCALE));

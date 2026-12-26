@@ -1724,7 +1724,7 @@ mod tests {
     fn phase207_two_nukes_stay_within_the_particle_budget_on_fa_data() {
         let g = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&g).join("effects.scd").is_file() {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let lib = crate::effects::load_effect_library(&g, &[]);
         assert!(lib.nuke_emitter("nuke_concussion_ring_01").is_some(), "FA nuke emitters load");

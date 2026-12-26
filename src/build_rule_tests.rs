@@ -124,7 +124,7 @@ fn check_every_pair(cat: &Catalog, infos: &BTreeMap<String, BpInfo>) -> usize {
 fn every_installed_builder_builds_exactly_what_its_blueprint_allows() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let roots = Catalog::read_blueprints(&game_dir).unwrap();
     let (cat, infos) = catalog_and_infos(roots, &game_dir);

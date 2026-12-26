@@ -936,8 +936,7 @@ mod tests {
     fn phase139_fa_roster_touches_the_ground() {
         let game_dir = crate::scd::default_game_dir();
         if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-            eprintln!("skipping phase139_fa_roster_touches_the_ground: no FA install (set FA_PATH)");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let cat = Catalog::load_with_mods(&game_dir, &[]).unwrap();
         let rows = audit(Some(&game_dir), &cat, None);
@@ -966,8 +965,7 @@ mod tests {
         let game_dir = crate::scd::default_game_dir();
         let units_scd = crate::scd::gamedata_dir(&game_dir).join("units.scd");
         if !units_scd.is_file() {
-            eprintln!("skipping phase159_unit_scale_matches_fa_ratios: no FA install (set FA_PATH)");
-            return;
+            return crate::test_support::skip::skip_no_fa();
         }
         let cat = Catalog::load_with_mods(&game_dir, &[]).unwrap();
         let meshes = UnitMeshCache::load(Some(&game_dir), &cat);

@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "../src/test_support/skip.rs"]
+mod skip;
+
 /// The `farust` binary under test: the path nextest sets at run time in an archive run, else the
 /// one cargo built (see `tests/match_runner.rs`).
 fn farust_bin() -> Option<PathBuf> {
@@ -40,11 +43,7 @@ const TICKS: &str = "1200";
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn game_dir() -> Option<PathBuf> {
-    let d = std::env::var_os("FA_PATH").map(PathBuf::from).filter(|d| d.join("gamedata/units.scd").is_file());
-    if d.is_none() {
-        eprintln!("skipping dedicated supervisor test: no FA install (set FA_PATH)");
-    }
-    d
+    std::env::var_os("FA_PATH").map(PathBuf::from).filter(|d| d.join("gamedata/units.scd").is_file())
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -166,7 +165,9 @@ fn start_supervisor(game: &Path, tag: &str) -> Supervised {
 #[test]
 fn four_concurrent_matches_end_with_the_reference_hash() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(game) = game_dir() else { return };
+    let Some(game) = game_dir() else {
+        return skip::skip_no_fa();
+    };
     let want = reference_hash(&game, "four");
     let mut s = start_supervisor(&game, "four");
     // Two clients per match; the pair of match `i` sits at indices 2i and 2i+1.
@@ -191,7 +192,9 @@ fn four_concurrent_matches_end_with_the_reference_hash() {
 #[test]
 fn killing_one_match_leaves_the_others_running() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(game) = game_dir() else { return };
+    let Some(game) = game_dir() else {
+        return skip::skip_no_fa();
+    };
     let want = reference_hash(&game, "kill");
     let mut s = start_supervisor(&game, "kill");
     let report = std::fs::read_to_string(&s.out).unwrap();
@@ -239,7 +242,9 @@ fn a_partly_filled_match_is_closed_and_its_client_told_why() {
         return;
     }
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(game) = game_dir() else { return };
+    let Some(game) = game_dir() else {
+        return skip::skip_no_fa();
+    };
     let dir = scratch("fill");
     let port = free_ports(1);
     let log = dir.join("server.txt");

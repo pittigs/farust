@@ -1824,7 +1824,7 @@ mod tests {
     #[test]
     fn phase208_cybran_weapon_fire_matches_fa_on_fa_data() {
         let Some(g) = fa_game_dir() else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         if !crate::effects::per_weapon_fx_enabled() {
             return;
@@ -1896,7 +1896,7 @@ mod tests {
     #[test]
     fn phase208_sim_records_the_firing_weapon_slot_on_fa_data() {
         let Some(g) = fa_game_dir() else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let cat = Catalog::load(&g).expect("catalog");
         let t = cat.get("URL0303").expect("Loyalist");
@@ -1930,7 +1930,7 @@ mod tests {
     #[test]
     fn phase214_uef_weapon_fire_matches_fa_on_fa_data() {
         let Some(g) = fa_game_dir() else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         if !crate::effects::per_weapon_fx_enabled() {
             return;
@@ -2000,7 +2000,7 @@ mod tests {
     #[test]
     fn phase215_aeon_weapon_fire_matches_fa_on_fa_data() {
         let Some(g) = fa_game_dir() else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         if !crate::effects::per_weapon_fx_enabled() {
             return;
@@ -2046,7 +2046,7 @@ mod tests {
     #[test]
     fn phase216_seraphim_weapon_fire_matches_fa_on_fa_data() {
         let Some(g) = fa_game_dir() else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         if !crate::effects::per_weapon_fx_enabled() {
             return;

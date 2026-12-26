@@ -483,8 +483,7 @@ fn challenge_runs_verify_and_score_from_the_replay_on_synthetic_data() {
 fn phase104_exit_every_solution_reaches_gold() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        eprintln!("skipping phase104_exit_every_solution_reaches_gold: no FA install (set FA_PATH)");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     let defs = ach::definitions();
     let mut live = Ledger::default();
@@ -523,8 +522,7 @@ fn phase104_exit_every_solution_reaches_gold() {
 fn phase128_faction_tutorial_challenges_complete_and_verify() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
-        eprintln!("skipping phase128_faction_tutorial_challenges_complete_and_verify: no FA install");
-        return;
+        return crate::test_support::skip::skip_no_fa();
     }
     for (id, faction) in [("bloom_roots", "bloom"), ("rustborn_salvage", "rustborn"), ("lattice_network", "lattice")] {
         let ch = find(id).unwrap_or_else(|| panic!("missing tutorial challenge '{id}'"));

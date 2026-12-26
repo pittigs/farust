@@ -14,14 +14,18 @@
 # cleanly when signing secrets are unset), plus an additive `manifests` job that generates and
 # validates AUR, Homebrew, winget, Scoop and Flathub manifests plus SHA256SUMS.txt and uploads
 # them as draft release artifacts (nothing is submitted automatically).
+# A manual run (Actions -> Release -> Run workflow) is a dry run: the same jobs, but the draft is
+# called `dry-run-<run id>`. No tag is created as long as nobody publishes it; delete it afterwards.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
+# Only the publish job may write (it creates the draft release).
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,16 +42,28 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - name: Tests (a release must pass them on its own platform)
         run: cargo test --release --locked
+      # Fixed versions with checksums. The runtime (the part of the AppImage that starts it) is
+      # pinned too: without --runtime-file appimagetool downloads the newest one on every run.
       - name: AppImage tool (Linux x86_64)
         if: matrix.os == 'ubuntu-latest'
+        env:
+          TOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          TOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
         run: |
-          curl -fsSL -o /usr/local/bin/appimagetool \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x /usr/local/bin/appimagetool
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" "$TOOL_URL"
+          curl -fsSL -o "$RUNNER_TEMP/appimage-runtime" "$RUNTIME_URL"
+          echo "$TOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum --check --strict
+          echo "$RUNTIME_SHA256  $RUNNER_TEMP/appimage-runtime" | sha256sum --check --strict
+          sudo install -m755 "$RUNNER_TEMP/appimagetool" /usr/local/bin/appimagetool
+          echo "APPIMAGE_RUNTIME=$RUNNER_TEMP/appimage-runtime" >> "$GITHUB_ENV"
           sudo apt-get update && sudo apt-get install -y libfuse2
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -68,7 +84,7 @@ jobs:
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: bash packaging/package.sh --skip-build
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         if: runner.os == 'Windows'
         with:
           dotnet-version: 8.0.x
@@ -157,7 +173,7 @@ jobs:
           $rules = [regex]::Match($v, 'rules v(\d+)').Groups[1].Value
           $m = [regex]::Match($v, ', ([a-z]+)/([a-z0-9_]+), build')
           Copy-Item target/release/farust.exe "dist/farust-rules$rules-$($m.Groups[1].Value)-$($m.Groups[2].Value).exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: farust-${{ matrix.os }}
           path: |
@@ -176,8 +192,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -185,12 +201,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y appstream desktop-file-utils
       - name: Generate and validate channel manifests
         shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           python3 packaging/channels/generate_manifests.py \
             --version "$version" \
-            --tag "${{ github.ref_name }}" \
+            --tag "$RELEASE_TAG" \
             --commit "${{ github.sha }}" \
             --dist-dir dist \
             --require-all-arches \
@@ -201,7 +219,7 @@ jobs:
             --expected-version "$version" \
             --expected-commit "${{ github.sha }}"
           tar -C target -czf "target/release-extras/frontier-rift-${version}-channel-manifests.tar.gz" channel-manifests
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: channel-manifests
           path: |
@@ -215,13 +233,16 @@ jobs:
     needs: [build, manifests]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/*
+          tag_name: ${{ github.event_name == 'push' && github.ref_name || format('dry-run-{0}', github.run_id) }}
           draft: true
           generate_release_notes: true

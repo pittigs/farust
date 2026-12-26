@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../src/test_support/skip.rs"]
+mod skip;
+
 /// The `farust` binary under test. Cargo bakes the build path in at compile time, but a nextest
 /// archive run (the CI test shards) has no `farust` binary at that path; nextest sets
 /// `CARGO_BIN_EXE_farust` at run time there, so that one is tried first.
@@ -125,10 +128,7 @@ fn launcher_survives_a_crash_and_plays_three_matches() {
     let Some(game_dir) =
         std::env::var_os("FA_PATH").map(PathBuf::from).filter(|d| d.join("gamedata/units.scd").is_file())
     else {
-        eprintln!(
-            "skipping launcher_survives_a_crash_and_plays_three_matches: no FA install (set FA_PATH to a folder with gamedata/units.scd)"
-        );
-        return;
+        return skip::skip_no_fa();
     };
     let dir = scratch("loop");
     let mut script = String::new();

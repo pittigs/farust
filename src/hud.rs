@@ -8480,12 +8480,14 @@ mod tests {
     fn phase142b_content_faction_mesh_icons_are_pairwise_distinct() {
         // Real content catalog + mesh cache; skips cleanly without an install.
         let game_dir = crate::scd::default_game_dir();
-        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let content_dir = std::path::Path::new("content/farust-content");
         let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
         let mod_list = vec![content];
         let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &catalog);
         for prefix in ["bloom_", "lattice_", "rustborn_"] {
@@ -8517,12 +8519,14 @@ mod tests {
         // Phase 149: no two units of a content faction share a symbol tile
         // (symbol + callsign + weapon mark), with no mesh needed.
         let game_dir = crate::scd::default_game_dir();
-        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let content_dir = std::path::Path::new("content/farust-content");
         let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
         let mod_list = vec![content];
         let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         for prefix in ["bloom_", "lattice_", "rustborn_"] {
             let types: Vec<&crate::skirmish::UnitType> =
@@ -8564,12 +8568,14 @@ mod tests {
         // (and therefore also passes under `FA_PATH=/nonexistent`, where the
         // synthetic-catalog test above covers the fallback).
         let game_dir = crate::scd::default_game_dir();
-        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else {
+            return crate::test_support::skip::skip_no_fa();
+        };
         let content_dir = std::path::Path::new("content/farust-content");
         let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
         let mod_list = vec![content];
         let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
-            return;
+            return crate::test_support::skip::skip_no_fa();
         };
         assert!(catalog.factions.len() >= 7, "expected 7 factions, got {}", catalog.factions.len());
         crate::command_card::set_atlas_ids(None);

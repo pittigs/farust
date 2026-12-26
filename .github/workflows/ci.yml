@@ -22,6 +22,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   # A newer push to the same PR supersedes the older run; branch pushes always finish (the
@@ -44,15 +47,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: nextest
       - name: Build and archive the test binary
         run: cargo nextest archive --release --locked --archive-file tests.tar.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tests-${{ matrix.os }}
           path: tests.tar.zst
@@ -86,25 +91,38 @@ jobs:
     # Shards take 5-12 min.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tests-${{ matrix.os }}
       - name: Unit, loopback-network & golden-hash tests (shard ${{ matrix.shard }}/${{ matrix.shards }})
+        env:
+          # Every test that skips itself for want of game data adds its name here
+          # (src/test_support/skip.rs). `ci-ok` prints the total.
+          FARUST_SKIP_LOG: ${{ github.workspace }}/skipped-tests-${{ matrix.shard }}.txt
         run: >-
           cargo nextest run --profile ci --archive-file tests.tar.zst --workspace-remap .
           --partition count:${{ matrix.shard }}/${{ matrix.shards }}
+      # The same tests skip on every system, so one of them is enough for the total.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && matrix.os == 'ubuntu-latest'
+        with:
+          name: skipped-tests-${{ matrix.shard }}
+          path: skipped-tests-${{ matrix.shard }}.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
   fmt:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt
       - name: Formatting
         run: cargo fmt --all --check
@@ -126,12 +144,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: clippy-${{ matrix.name }}
       - name: Clippy (warnings are errors)
@@ -142,12 +161,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The base commit is built from history in the same job.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build
         run: cargo build --release --locked
       - name: Phase 4 synthetic sim golden hash (CLI)
@@ -169,7 +190,7 @@ jobs:
         run: target/release/farust ui-audit --baseline docs/ui-audit/baseline.json --out target/ui-audit --png-limit 200
       - name: Upload the UI audit report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-audit
           path: target/ui-audit
@@ -182,7 +203,7 @@ jobs:
         run: target/release/farust ui-snapshots --check --out target/ui-snapshots
       - name: Upload the UI snapshot diffs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-snapshots
           path: target/ui-snapshots
@@ -219,7 +240,7 @@ jobs:
           cat target/perf-gate/menu-profile.json
       - name: Upload sim profiles
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sim-profiles
           path: target/perf-gate/**/*.json
@@ -230,9 +251,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install mdBook
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: mdbook@0.5.4
       - name: Build docs/modding (warnings are errors)
@@ -242,7 +263,7 @@ jobs:
           if grep -q 'WARN' mdbook.log; then echo "mdBook reported warnings"; exit 1; fi
           test -f target/modding-book/index.html
       - name: Upload the site
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: modding-book
           path: target/modding-book
@@ -263,10 +284,12 @@ jobs:
     env:
       WIX_VERSION: 5.0.2
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 8.0.x
       - name: Install WiX ${{ env.WIX_VERSION }} and its UI extension
@@ -283,7 +306,7 @@ jobs:
       - name: MSI smoke test (install, upgrade, downgrade refused, uninstall)
         shell: pwsh
         run: ./packaging/windows/smoke-test-msi.ps1 -Msi (Get-ChildItem dist/*.msi | Select-Object -First 1).FullName -TestUpgrade
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-downloads-${{ matrix.os }}
           path: |
@@ -293,7 +316,7 @@ jobs:
           retention-days: 7
       - name: Upload msiexec logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: msi-logs-${{ matrix.os }}
           path: target/msi/logs
@@ -309,3 +332,30 @@ jobs:
         run: |
           echo '${{ toJSON(needs) }}'
           test '${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}' = false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: always()
+        continue-on-error: true
+        with:
+          pattern: skipped-tests-*
+          path: skipped
+          merge-multiple: true
+      - name: Tests skipped because Forged Alliance data is missing
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p skipped
+          # A retried test is listed twice.
+          find skipped -name '*.txt' -exec cat {} + | sort -u > all.txt
+          n="$(wc -l < all.txt)"
+          echo "::notice title=Skipped tests::$n tests passed without testing anything: no Forged Alliance data on this runner"
+          {
+            echo "### $n tests skipped: no Forged Alliance data"
+            echo
+            echo "They count as passed above. Run \`cargo test --release --locked\` with the game installed to run them."
+            echo
+            echo '<details><summary>Names</summary>'
+            echo
+            sed 's/^/- /' all.txt
+            echo
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
