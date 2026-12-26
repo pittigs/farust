@@ -8,7 +8,6 @@ use crate::scmap::ScMap;
 use crate::sim::SCALE;
 
 /// Maximum number of cached flow fields before deterministic LRU eviction.
-#[allow(dead_code)]
 pub const MAX_FLOW_FIELDS: usize = 64;
 
 /// One flow-field request for [`FlowFieldCache::prefetch`]: layer, its grid and the goal cell.
@@ -29,7 +28,6 @@ const DIRS: [(i8, i8, u32); 8] =
 /// Navigation domain derived from a unit's blueprint motion type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
-#[allow(dead_code)]
 pub enum NavDomain {
     Land = 0,
     Naval = 1,
@@ -39,7 +37,6 @@ pub enum NavDomain {
 
 impl NavDomain {
     /// Maps a Forged Alliance `RULEUMT_*` motion type string to a [`NavDomain`].
-    #[allow(dead_code)]
     pub fn from_motion_type(motion: &str) -> Self {
         match motion {
             "RULEUMT_Air" => Self::Air,
@@ -83,7 +80,6 @@ impl NavLayer {
 
 /// Deterministic integer Dijkstra cost-to-goal flow field over a [`PathGrid`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct FlowField {
     pub width: u32,
     pub height: u32,
@@ -166,7 +162,6 @@ fn step_is_valid(grid: &PathGrid, cx: u32, cz: u32, dx: i8, dz: i8) -> Option<(u
 impl FlowField {
     /// Computes an integer Dijkstra cost-to-goal flow field outward from `goal_cell`
     /// (falling back to the nearest passable cell within BFS radius 6 if blocked).
-    #[allow(dead_code)]
     pub fn compute(grid: &PathGrid, goal_cell: (u32, u32)) -> Self {
         Self::compute_masked(grid, goal_cell, None)
     }
@@ -277,7 +272,6 @@ impl FlowField {
     }
 
     /// Converts world milli-unit coordinates `(x_milli, z_milli)` to grid cell coordinates.
-    #[allow(dead_code)]
     pub fn world_to_cell(&self, x_milli: i64, z_milli: i64) -> (u32, u32) {
         let cs = self.cell_size_milli.max(1);
         let cx = (x_milli / cs).clamp(0, (self.width.max(1) as i64) - 1) as u32;
@@ -286,7 +280,6 @@ impl FlowField {
     }
 
     /// Converts grid cell coordinates `(cx, cz)` to the world milli-unit center of that cell.
-    #[allow(dead_code)]
     pub fn cell_to_world(&self, cx: u32, cz: u32) -> (i64, i64) {
         let half = self.cell_size_milli / 2;
         ((cx as i64) * self.cell_size_milli + half, (cz as i64) * self.cell_size_milli + half)
@@ -295,7 +288,6 @@ impl FlowField {
     /// Returns the next world-space waypoint from `pos` toward `final_goal`.
     /// Returns `final_goal` when already at `goal_cell`, one valid step from `goal_cell`,
     /// or on an unreachable `(0, 0)` cell.
-    #[allow(dead_code)]
     pub fn next_waypoint(&self, pos: (i64, i64), final_goal: (i64, i64)) -> (i64, i64) {
         let (cx, cz) = self.world_to_cell(pos.0, pos.1);
         if (cx, cz) == self.goal_cell {
@@ -322,7 +314,6 @@ impl FlowField {
 
 /// Deterministic bounded flow-field cache backed by a `BTreeMap` (max [`MAX_FLOW_FIELDS`]).
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct FlowFieldCache {
     entries: BTreeMap<(NavLayer, u32, u32), (u64, Arc<FlowField>)>,
 }
@@ -335,19 +326,18 @@ impl Default for FlowFieldCache {
 
 impl FlowFieldCache {
     /// Creates an empty [`FlowFieldCache`].
-    #[allow(dead_code)]
     pub fn new() -> Self {
         Self { entries: BTreeMap::new() }
     }
 
     /// Returns the number of currently cached flow fields.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Returns `true` if no flow fields are cached.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -358,7 +348,6 @@ impl FlowFieldCache {
     }
 
     /// Clears all cached flow fields.
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.entries.clear();
     }
@@ -385,7 +374,6 @@ impl FlowFieldCache {
 
     /// Looks up `(domain, goal_cell)` or computes and caches a new [`FlowField`],
     /// deterministically evicting the entry with smallest `(last_used_tick, key)` if full.
-    #[allow(dead_code)]
     pub fn get_or_compute(&mut self, domain: NavLayer, grid: &PathGrid, goal: (i64, i64), tick: u64) -> Arc<FlowField> {
         let goal_cell = grid.world_to_cell(goal.0, goal.1);
         let key = (domain, goal_cell.0, goal_cell.1);
@@ -467,7 +455,6 @@ pub fn build_hover_grid(scmap: &ScMap, step: u32, max_slope_milli: i64) -> PathG
 }
 
 /// Builds `(land_grid, naval_grid, amphib_grid)` from a parsed [`ScMap`].
-#[allow(dead_code)]
 pub fn build_domain_grids(scmap: &ScMap, step: u32, max_slope_milli: i64) -> (PathGrid, PathGrid, PathGrid) {
     let land_grid = PathGrid::from_scmap(scmap, step, max_slope_milli, false);
     let amphib_grid = PathGrid::from_scmap(scmap, step, max_slope_milli, true);
