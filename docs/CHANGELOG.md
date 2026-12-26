@@ -27,6 +27,8 @@ of every phase are in `docs/PLAN.md`.
   Until then the lobby shows that the code is offline. A public lobby is listed again too.
 - **A replay that could not be saved is reported** (#66), in the chat line on the score screen,
   in the menu's status line after leaving a match, or on the console when the game closes.
+- **Tidy buttons on the factory queue** (#69). Repeat and Upgrade no longer stick out of the
+  bottom of the queue strip, and the bar of a running upgrade sits exactly where its button was.
 - **Direct joins and rejoins keep working after a network hiccup** (#59). One aborted connection
   used to stop the host from accepting players over direct TCP for the rest of the session.
 - **A refused sign-in always says why** (#51). On Windows the reason could get lost and only

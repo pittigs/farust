@@ -1508,6 +1508,13 @@ const ORD_BH: f32 = 48.0;
 const ORD_COLS: usize = 6;
 const ORD_W: f32 = 6.0 + ORD_COLS as f32 * (ORD_BW + 4.0) + 2.0;
 const QUEUE_H: f32 = 64.0;
+/// Factory queue strip: the Repeat and Upgrade buttons stack on the right. Both must end
+/// inside the strip (Y1 + H <= QUEUE_H); a 24 px button at +44 used to spill 4 px past the bottom.
+/// 24 px is the minimum touch target the UI audit accepts.
+const QUEUE_BTN_Y0: f32 = 5.0;
+const QUEUE_BTN_Y1: f32 = 35.0;
+const QUEUE_BTN_H: f32 = 24.0;
+const _: () = assert!(QUEUE_BTN_Y1 + QUEUE_BTN_H <= QUEUE_H);
 /// Phase 198: enhancement rows show icon, name, cost / time and a one-line effect; the
 /// compact height (no effect line) is used when the full rows do not fit above the cluster.
 const ENH_ROW_H: f32 = 46.0;
@@ -1579,8 +1586,8 @@ pub struct QueueLayout {
     pub repeat: Option<([f32; 4], bool)>,
     /// Upgrade button and its target type.
     pub upgrade: Option<([f32; 4], String)>,
-    /// `(target, per-mille)` of an upgrade in progress.
-    pub upgrading: Option<(String, i64)>,
+    /// Progress bar of a running upgrade (in the Upgrade button's place) and its per-mille.
+    pub upgrading: Option<([f32; 4], i64)>,
 }
 
 impl QueueLayout {
@@ -1596,6 +1603,7 @@ impl QueueLayout {
         let panel = [x0, top - QUEUE_H, full_w, QUEUE_H];
         let right = x0 + full_w - 8.0;
         let btn_x = right - 128.0;
+        let button = |y: f32| [btn_x, panel[1] + y, 128.0, QUEUE_BTN_H];
         let max_entries = ((btn_x - 8.0 - (x0 + 8.0)) / 48.0).floor().max(1.0) as usize;
         let entries = session
             .queue_panel_entries()
@@ -1604,9 +1612,9 @@ impl QueueLayout {
             .enumerate()
             .map(|(i, e)| ([x0 + 8.0 + i as f32 * 48.0, panel[1] + 24.0, 44.0, 44.0], e))
             .collect();
-        let repeat =
-            fac.and_then(|id| session.world.unit(id)).map(|u| ([btn_x, panel[1] + 18.0, 128.0, 24.0], u.repeat_queue));
-        let upgrade = upgrade.filter(|_| upgrading.is_none()).map(|(t, _)| ([btn_x, panel[1] + 44.0, 128.0, 24.0], t));
+        let repeat = fac.and_then(|id| session.world.unit(id)).map(|u| (button(QUEUE_BTN_Y0), u.repeat_queue));
+        let upgrade = upgrade.filter(|_| upgrading.is_none()).map(|(t, _)| (button(QUEUE_BTN_Y1), t));
+        let upgrading = upgrading.map(|(_, p)| (button(QUEUE_BTN_Y1), p));
         Some(Self { panel, entries, repeat, upgrade, upgrading })
     }
 }
@@ -5356,21 +5364,117 @@ fn trunc(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// Colours of the slots, buttons and titles in the bottom command cluster.
+#[derive(Clone, Copy)]
+struct SlotColors {
+    bg: [f32; 4],
+    hover: [f32; 4],
+    active: [f32; 4],
+    border: [f32; 4],
+    border_active: [f32; 4],
+    title: [f32; 4],
+}
+
+impl SlotColors {
+    fn of(b: &HudBufs) -> Self {
+        match b.pal {
+            Some(p) => Self {
+                bg: p.btn,
+                hover: p.btn_hover,
+                active: darken(p.btn_active, 0.35),
+                border: p.border_outer,
+                border_active: p.bracket,
+                title: p.title_gold,
+            },
+            None => Self {
+                bg: ct::with_alpha(ct::RAISED, 0.95),
+                hover: ct::with_alpha(ct::HOVER, 0.95),
+                active: ct::with_alpha(ct::ACCENT, 0.30),
+                border: ct::with_alpha(ct::TEXT, 0.18),
+                border_active: ct::ACCENT,
+                title: ct::TEXT,
+            },
+        }
+    }
+}
+
+/// Factory queue strip: title, queued units, Repeat, and Upgrade or its progress bar.
+fn draw_queue_panel(session: &PlaySession, q: &QueueLayout, b: &mut HudBufs) {
+    let SlotColors { bg: slot_bg, border: slot_brd, border_active: slot_brd_active, title: title_col, .. } =
+        SlotColors::of(b);
+    b.panel(q.panel);
+    let title = match session.queue_panel_unit().and_then(|id| session.world.unit(id)) {
+        Some(u) => {
+            let fb = session.world.catalog().get(&u.type_id).map(|t| t.name.trim()).unwrap_or(&u.type_id);
+            let ql = crate::loc::tr("hud.queue", "Queue");
+            format!("{ql}  {}", trunc(&crate::loc::unit_display_name(&u.type_id, fb), 28))
+        }
+        None => crate::loc::tr("hud.upgrade", "Upgrade"),
+    };
+    b.text(q.panel[0] + 8.0, q.panel[1] + 7.0, ct::SCALE_SMALL, &title, title_col);
+    if q.entries.is_empty() && session.queue_panel_unit().is_some() {
+        b.text(
+            q.panel[0] + 10.0,
+            q.panel[1] + 40.0,
+            ct::SCALE_SMALL,
+            &crate::loc::tr("ui.hud.queue_empty", "Empty - click a unit on the card"),
+            ct::ALLY,
+        );
+    }
+    for (k, (r, e)) in q.entries.iter().enumerate() {
+        let hover = session.ui.hud_hover == Some(HudAction::QueueItem(k as u16));
+        b.bg(*r, if hover { ct::with_alpha(ct::RAISED, 0.95) } else { slot_bg });
+        b.outline(*r, 1.0, if e.progress.is_some() { slot_brd_active } else { slot_brd });
+        if !b.icon_or_fallback(
+            &e.unit_type,
+            session.world.catalog().get(&e.unit_type),
+            [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
+        ) {
+            b.text(r[0] + 3.0, r[1] + 16.0, ct::SCALE_SMALL, &trunc(&e.unit_type, 7), ct::TEXT);
+        }
+        let s = format!("{}", e.count);
+        let tw = text_w(&s, 1.5) + 4.0;
+        b.fg([r[0] + r[2] - tw - 1.0, r[1] + r[3] - 11.0, tw, 10.0], ct::with_alpha(ct::BLACK, 0.7));
+        b.text(r[0] + r[2] - tw + 1.0, r[1] + r[3] - 9.5, ct::SCALE_SMALL, &s, ct::TEXT);
+        if let Some(p) = e.progress {
+            b.fg([r[0], r[1] + r[3] + 2.0, r[2], 4.0], ct::with_alpha(ct::RAISED, 0.95));
+            b.fg([r[0], r[1] + r[3] + 2.0, r[2] * p as f32 / 1000.0, 4.0], ct::with_alpha(ct::GOOD, 0.95));
+        }
+    }
+    if let Some((r, on)) = &q.repeat {
+        let label = if *on {
+            crate::loc::tr("hud.repeat_on", "Repeat: on")
+        } else {
+            crate::loc::tr("hud.repeat_off", "Repeat: off")
+        };
+        b.button(*r, &label, *on, true);
+    }
+    if let Some((r, target)) = &q.upgrade {
+        let tier = session.world.catalog().get(target).map(|t| t.tier).unwrap_or(0);
+        let lbl = crate::loc::tr("hud.upgrade_to", "Upgrade > T{t}").replace("{t}", &tier.to_string());
+        b.button(*r, &lbl, session.ui.hud_hover == Some(HudAction::Upgrade), true);
+    }
+    if let Some((r, p)) = &q.upgrading {
+        b.bg(*r, slot_bg);
+        b.bg([r[0], r[1], r[2] * *p as f32 / 1000.0, r[3]], ct::with_alpha(ct::GOOD, 0.95));
+        b.outline(*r, 1.0, slot_brd_active);
+        let lbl = crate::loc::tr("hud.upgrading", "UPGRADING {p}%").replace("{p}", &(p / 10).to_string());
+        b.text(r[0] + 5.0, r[1] + 8.0, ct::SCALE_SMALL, &lbl, ct::TEXT);
+    }
+}
+
 /// Phase 23 bottom command cluster: command card, orders, queue / upgrade, enhancements.
 fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
     let keymap = crate::keymap::active_arc();
     let card_keys = crate::settings::card_hotkeys_enabled();
-    let (slot_bg, slot_hover, slot_active, slot_brd, slot_brd_active, title_col) = match b.pal {
-        Some(p) => (p.btn, p.btn_hover, darken(p.btn_active, 0.35), p.border_outer, p.bracket, p.title_gold),
-        None => (
-            ct::with_alpha(ct::RAISED, 0.95),
-            ct::with_alpha(ct::HOVER, 0.95),
-            ct::with_alpha(ct::ACCENT, 0.30),
-            ct::with_alpha(ct::TEXT, 0.18),
-            ct::ACCENT,
-            ct::TEXT,
-        ),
-    };
+    let SlotColors {
+        bg: slot_bg,
+        hover: slot_hover,
+        active: slot_active,
+        border: slot_brd,
+        border_active: slot_brd_active,
+        title: title_col,
+    } = SlotColors::of(b);
 
     // --- Command card -------------------------------------------------------
     let _p_card = crate::profiler::scope("hud.cmd.card");
@@ -5552,66 +5656,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     // --- Factory queue / upgrade -------------------------------------------
     let _p_queue = crate::profiler::scope("hud.cmd.queue");
     if let Some(q) = &layout.queue {
-        b.panel(q.panel);
-        let title = match session.queue_panel_unit().and_then(|id| session.world.unit(id)) {
-            Some(u) => {
-                let fb = session.world.catalog().get(&u.type_id).map(|t| t.name.trim()).unwrap_or(&u.type_id);
-                let ql = crate::loc::tr("hud.queue", "Queue");
-                format!("{ql}  {}", trunc(&crate::loc::unit_display_name(&u.type_id, fb), 28))
-            }
-            None => crate::loc::tr("hud.upgrade", "Upgrade"),
-        };
-        b.text(q.panel[0] + 8.0, q.panel[1] + 7.0, ct::SCALE_SMALL, &title, title_col);
-        if q.entries.is_empty() && session.queue_panel_unit().is_some() {
-            b.text(
-                q.panel[0] + 10.0,
-                q.panel[1] + 40.0,
-                ct::SCALE_SMALL,
-                &crate::loc::tr("ui.hud.queue_empty", "Empty - click a unit on the card"),
-                ct::ALLY,
-            );
-        }
-        for (k, (r, e)) in q.entries.iter().enumerate() {
-            let hover = session.ui.hud_hover == Some(HudAction::QueueItem(k as u16));
-            b.bg(*r, if hover { ct::with_alpha(ct::RAISED, 0.95) } else { slot_bg });
-            b.outline(*r, 1.0, if e.progress.is_some() { slot_brd_active } else { slot_brd });
-            if !b.icon_or_fallback(
-                &e.unit_type,
-                session.world.catalog().get(&e.unit_type),
-                [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
-            ) {
-                b.text(r[0] + 3.0, r[1] + 16.0, ct::SCALE_SMALL, &trunc(&e.unit_type, 7), ct::TEXT);
-            }
-            let s = format!("{}", e.count);
-            let tw = text_w(&s, 1.5) + 4.0;
-            b.fg([r[0] + r[2] - tw - 1.0, r[1] + r[3] - 11.0, tw, 10.0], ct::with_alpha(ct::BLACK, 0.7));
-            b.text(r[0] + r[2] - tw + 1.0, r[1] + r[3] - 9.5, ct::SCALE_SMALL, &s, ct::TEXT);
-            if let Some(p) = e.progress {
-                b.fg([r[0], r[1] + r[3] + 2.0, r[2], 4.0], ct::with_alpha(ct::RAISED, 0.95));
-                b.fg([r[0], r[1] + r[3] + 2.0, r[2] * p as f32 / 1000.0, 4.0], ct::with_alpha(ct::GOOD, 0.95));
-            }
-        }
-        if let Some((r, on)) = &q.repeat {
-            let label = if *on {
-                crate::loc::tr("hud.repeat_on", "Repeat: on")
-            } else {
-                crate::loc::tr("hud.repeat_off", "Repeat: off")
-            };
-            b.button(*r, &label, *on, true);
-        }
-        if let Some((r, target)) = &q.upgrade {
-            let tier = session.world.catalog().get(target).map(|t| t.tier).unwrap_or(0);
-            let lbl = crate::loc::tr("hud.upgrade_to", "Upgrade > T{t}").replace("{t}", &tier.to_string());
-            b.button(*r, &lbl, session.ui.hud_hover == Some(HudAction::Upgrade), true);
-        }
-        if let Some((_, p)) = &q.upgrading {
-            let r = [q.panel[0] + q.panel[2] - 136.0, q.panel[1] + 48.0, 128.0, 22.0];
-            b.bg(r, slot_bg);
-            b.bg([r[0], r[1], r[2] * *p as f32 / 1000.0, r[3]], ct::with_alpha(ct::GOOD, 0.95));
-            b.outline(r, 1.0, slot_brd_active);
-            let lbl = crate::loc::tr("hud.upgrading", "UPGRADING {p}%").replace("{p}", &(p / 10).to_string());
-            b.text(r[0] + 5.0, r[1] + 8.0, ct::SCALE_SMALL, &lbl, ct::TEXT);
-        }
+        draw_queue_panel(session, q, b);
     }
 
     drop(_p_queue);
@@ -8057,6 +8102,37 @@ mod tests {
         crate::loc::set_thread_language(None);
     }
 
+    /// An own factory that can be upgraded is selected.
+    fn factory_session() -> PlaySession {
+        let mut sess = PlaySession::new(test_world(50), 0, false, 1);
+        let fac = sess.world.spawn_unit(0, "RF", (80 * SCALE, 80 * SCALE)).expect("factory");
+        sess.selected = vec![fac];
+        sess
+    }
+
+    /// Issue #69: a running upgrade is drawn where the Upgrade button was, inside the strip.
+    #[test]
+    fn upgrade_progress_takes_the_place_of_its_button() {
+        let mut sess = factory_session();
+        let queue = |s: &PlaySession| HudLayout::compute(s, 1280, 720).queue.expect("queue panel");
+        let before = queue(&sess);
+        let (button, _) = before.upgrade.clone().expect("the factory can be upgraded");
+        assert!(before.upgrading.is_none());
+        sess.trigger_upgrade();
+        sess.world.run(2);
+        let after = queue(&sess);
+        assert!(after.upgrade.is_none(), "no button while the upgrade runs");
+        assert_eq!(after.upgrading.expect("progress bar").0, button);
+        let (repeat, _) = before.repeat.expect("repeat button");
+        for r in [button, repeat] {
+            assert!(
+                r[1] >= before.panel[1] && r[1] + r[3] <= before.panel[1] + before.panel[3],
+                "{r:?} leaves the strip"
+            );
+        }
+        assert!(repeat[1] + repeat[3] <= button[1], "the two buttons overlap");
+    }
+
     /// Phase 90 exit: the match HUD (command card, orders, queue / enhancement panels, minimap,
     /// caster panels, replay timeline, pause / score menus) fits every window from 1280×720 to
     /// 4K at every UI scale: nothing off-screen, no overlapping panels or targets, every
@@ -8068,8 +8144,17 @@ mod tests {
         let player = PlaySession::new(test_world(50), 0, false, 1);
         let mut enhance = player.clone();
         crate::command_card::snapshot_select(&mut enhance, "enhance");
-        let mut factory = player.clone();
-        let has_factory = crate::command_card::snapshot_select(&mut factory, "factory");
+        let mut factory = factory_session();
+        let mut upgrading = factory.clone();
+        upgrading.trigger_upgrade();
+        upgrading.world.run(2);
+        assert!(upgrading.upgrade_progress().is_some());
+        for t in ["RT", "RENG"] {
+            let fac = factory.selected[0];
+            factory.world.issue(0, crate::skirmish::Command::Produce { factory: fac, unit_type: t.into(), count: 5 });
+        }
+        factory.world.run(5);
+        assert!(!factory.queue_panel_entries().is_empty());
         let mut observer = PlaySession::new(test_world(72), 0, true, 1);
         observer.caster.pip = true;
         // Phase 100: multi-selection grid (many types, overflow cell), unit view with a
@@ -8124,9 +8209,8 @@ mod tests {
             ("enhqueue", enhq),
             ("alerts", with_alerts),
         ];
-        if has_factory {
-            sessions.push(("factory", factory));
-        }
+        sessions.push(("factory", factory));
+        sessions.push(("upgrading", upgrading));
         let mut errors = Vec::new();
         for theme in [UiTheme::Modern, UiTheme::Classic] {
             for (name, sess) in &sessions {
@@ -8161,6 +8245,9 @@ mod tests {
                             }
                             if let Some((r, _)) = &q.upgrade {
                                 targets.push(("upgrade".into(), *r));
+                            }
+                            if let Some((r, _)) = &q.upgrading {
+                                targets.push(("upgrade progress".into(), *r));
                             }
                         }
                         if let Some(e) = &l.enh {
