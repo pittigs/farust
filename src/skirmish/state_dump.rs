@@ -375,7 +375,7 @@ impl Skirmish {
             w.put(format!("hydro_claims[{i}]"), opt(*c));
         }
         w.put("props.len", self.props.len());
-        for (k, p) in &self.props {
+        for (k, p) in self.props.iter() {
             w.put(format!("props[{k}]"), format!("({}, {})", p.pos.0, p.pos.1));
             w.put(format!("props[{k}].mass"), p.mass);
             w.put(format!("props[{k}].energy"), p.energy);
@@ -404,7 +404,11 @@ impl Skirmish {
                 q("kind"),
                 format!(
                     "overcharge={} missile={} nuke={} air={} direct={}",
-                    p.is_overcharge, p.is_missile, p.is_nuke, p.target_air, p.direct
+                    p.is_overcharge(),
+                    p.is_missile(),
+                    p.is_nuke(),
+                    p.target_air,
+                    p.direct
                 ),
             );
         }

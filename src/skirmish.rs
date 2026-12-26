@@ -71,6 +71,7 @@ mod movement_tests;
 mod parity152_tests;
 #[cfg(test)]
 mod pathing190_tests;
+mod props;
 #[cfg(test)]
 mod reach57_tests;
 pub mod salvage;
@@ -5204,6 +5205,20 @@ impl UnitSpatialSnap {
     }
 }
 
+/// What kind of shot a [`Projectile`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShellClass {
+    /// A shell, bolt or bomb.
+    #[default]
+    Plain,
+    /// An Overcharge shot: flies flat and hits with [`DamageKind::Overcharge`].
+    Overcharge,
+    /// A tactical missile (missile defences intercept it).
+    Missile,
+    /// A strategic missile. It is a missile too ([`Projectile::is_missile`]).
+    Nuke,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projectile {
     pub id: u32,
@@ -5217,9 +5232,8 @@ pub struct Projectile {
     pub arc_height: i64,
     pub ticks_lived: u32,
     pub total_ticks: u32,
-    pub is_overcharge: bool,
-    pub is_missile: bool,
-    pub is_nuke: bool,
+    /// What was fired ([`ShellClass`]); it sets the flight time, the arc and who intercepts it.
+    pub class: ShellClass,
     pub target_air: bool,
     /// Phase 29: straight-flying single-target direct-fire shell.
     pub direct: bool,
@@ -5252,6 +5266,21 @@ pub struct Projectile {
     pub drop_alt: i64,
     /// SEB-9: a `TORPEDO`-category projectile (torpedo defenses intercept these).
     pub is_torpedo: bool,
+}
+
+impl Projectile {
+    pub fn is_overcharge(&self) -> bool {
+        self.class == ShellClass::Overcharge
+    }
+
+    /// A tactical or strategic missile.
+    pub fn is_missile(&self) -> bool {
+        matches!(self.class, ShellClass::Missile | ShellClass::Nuke)
+    }
+
+    pub fn is_nuke(&self) -> bool {
+        self.class == ShellClass::Nuke
+    }
 }
 
 /// Phase 193 (rules 35): what an artillery shell or tactical missile carries beyond the
@@ -5786,7 +5815,7 @@ pub struct Skirmish {
     /// Phase 29: integer terrain heights (flat on synthetic maps).
     terrain: Arc<HeightField>,
     /// Phase 34: reclaimable map props still standing (key = index in the map's list).
-    props: BTreeMap<u32, MapProp>,
+    props: props::PropField,
     /// Phase 34: `.scmap` position bits of props reclaimed so far (render hides them).
     /// SEB-10: weapon-destroyed props join the list too (their instances hide; the
     /// render fells / burns the trees among them from `props_destroyed`).
@@ -6051,7 +6080,7 @@ impl Skirmish {
             next_formation: 1,
             base_naval: grid_arc,
             terrain: Arc::new(HeightField::flat()),
-            props: BTreeMap::new(),
+            props: props::PropField::default(),
             props_gone: Vec::new(),
             props_destroyed: Vec::new(),
             mission: None,
@@ -6809,9 +6838,7 @@ impl Skirmish {
             8 * SCALE / TICK_HZ as i64,
             70_000 * SCALE,
             30 * SCALE,
-            false,
-            true,
-            true,
+            ShellClass::Nuke,
             false,
         );
         if let Some(p) = self.projectiles.get_mut(&id) {
@@ -6834,9 +6861,7 @@ impl Skirmish {
             SCALE,
             50 * SCALE,
             3 * SCALE,
-            false,
-            false,
-            false,
+            ShellClass::Plain,
             air,
         );
         id
@@ -6967,7 +6992,7 @@ impl Skirmish {
 
     /// Phase 34: reclaimable props (tests and map attachment).
     pub fn set_props(&mut self, props: Vec<MapProp>) {
-        self.props = props.into_iter().enumerate().map(|(i, p)| (i as u32, p)).collect();
+        self.props = props::PropField::new(props);
         self.props_gone.clear();
         self.props_destroyed.clear();
     }
@@ -6989,13 +7014,7 @@ impl Skirmish {
 
     /// Phase 34: nearest standing prop to `p` within `max_dist` (ties by index).
     pub fn prop_at(&self, p: (i64, i64), max_dist: i64) -> Option<(u32, (i64, i64))> {
-        let max_sq = (max_dist as i128) * (max_dist as i128);
-        self.props
-            .iter()
-            .map(|(&i, q)| (dist_sq(p, q.pos), i, q.pos))
-            .filter(|(d, _, _)| *d <= max_sq)
-            .min()
-            .map(|(_, i, pos)| (i, pos))
+        self.props.within(p, max_dist).map(|(d, i, q)| (d, i, q.pos)).min().map(|(_, i, pos)| (i, pos))
     }
 
     /// Phase 34: what a reclaim order at `p` works on: a wreck (snap 16 m) first, else a prop
@@ -7023,13 +7042,11 @@ impl Skirmish {
 
     /// Phase 34: nearest reclaimable mass to `p` within `r` (wrecks, then mass-bearing props).
     pub fn reclaimable_mass_near(&self, p: (i64, i64), r: i64) -> Option<(i64, i64)> {
-        let max_sq = (r as i128) * (r as i128);
         self.wreck_at(p, r).map(|(_, wp)| wp).or_else(|| {
             self.props
-                .iter()
-                .filter(|(_, q)| q.mass > 0)
-                .map(|(&i, q)| (dist_sq(p, q.pos), i, q.pos))
-                .filter(|(d, _, _)| *d <= max_sq)
+                .within(p, r)
+                .filter(|(_, _, q)| q.mass > 0)
+                .map(|(d, i, q)| (d, i, q.pos))
                 .min()
                 .map(|(_, _, pos)| pos)
         })
@@ -11145,9 +11162,7 @@ impl Skirmish {
                         if is_nuke { 8 * SCALE / TICK_HZ as i64 } else { 14 * SCALE / TICK_HZ as i64 },
                         dmg,
                         spl,
-                        false,
-                        true,
-                        is_nuke,
+                        if is_nuke { ShellClass::Nuke } else { ShellClass::Missile },
                         false,
                     );
                     // Rules 53: the launcher gets the credit for the kills.
@@ -14074,31 +14089,24 @@ impl Skirmish {
         speed: i64,
         damage: i64,
         splash_radius: i64,
-        is_overcharge: bool,
-        is_missile: bool,
-        is_nuke: bool,
+        class: ShellClass,
         target_air: bool,
     ) {
         let id = self.next_projectile_id;
         self.next_projectile_id += 1;
         let d = isqrt(dist_sq((start.x, start.y), (target.x, target.y))).max(1);
         let spd = speed.max(SCALE / 2);
-        let max_ticks = if is_nuke {
-            400
-        } else if is_missile {
-            250
-        } else {
-            120
+        let max_ticks = match class {
+            ShellClass::Nuke => 400,
+            ShellClass::Missile => 250,
+            ShellClass::Plain | ShellClass::Overcharge => 120,
         };
         let total_ticks = ((d + spd - 1) / spd).clamp(1, max_ticks) as u32;
-        let arc_height = if is_overcharge {
-            0
-        } else if is_nuke {
-            95 * SCALE
-        } else if is_missile {
-            35 * SCALE
-        } else {
-            (d / 4).min(18 * SCALE)
+        let arc_height = match class {
+            ShellClass::Overcharge => 0,
+            ShellClass::Nuke => 95 * SCALE,
+            ShellClass::Missile => 35 * SCALE,
+            ShellClass::Plain => (d / 4).min(18 * SCALE),
         };
         self.projectiles.insert(
             id,
@@ -14114,9 +14122,7 @@ impl Skirmish {
                 arc_height,
                 ticks_lived: 0,
                 total_ticks,
-                is_overcharge,
-                is_missile,
-                is_nuke,
+                class,
                 target_air,
                 direct: false,
                 shooter: 0,
@@ -14127,7 +14133,7 @@ impl Skirmish {
                 stun_radius: 0,
                 emp_shield_break: false,
                 wreck_mass: 0,
-                kind: if is_overcharge { DamageKind::Overcharge } else { DamageKind::Normal },
+                kind: if class == ShellClass::Overcharge { DamageKind::Overcharge } else { DamageKind::Normal },
                 outer: (0, 0),
                 shell: ShellExtra::default(),
                 weapon_slot: NO_BP_SLOT,
@@ -14463,9 +14469,7 @@ impl Skirmish {
                         oc.speed,
                         oc.damage,
                         oc.splash,
-                        true,
-                        false,
-                        false,
+                        ShellClass::Overcharge,
                         false,
                     );
                     if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
@@ -15145,7 +15149,7 @@ impl Skirmish {
         let mut target = tp;
         let mut plan: Option<(u32, i64)> = None;
         let mut extra = ShellExtra::default();
-        let mut is_missile = false;
+        let mut class = ShellClass::Plain;
         if let Some(a) = w.fire.arty.filter(|_| !t_air) {
             let h0 = self.terrain.height_at(pos.0, pos.1);
             let flight = |s: &Self, p: (i64, i64)| {
@@ -15173,7 +15177,7 @@ impl Skirmish {
             extra.fragment_ring = a.fragment_ring;
             extra.fragment_seed = splitmix(&mut rng);
         } else if let Some(m) = w.fire.missile.filter(|_| !t_air) {
-            is_missile = true;
+            class = ShellClass::Missile;
             let d = isqrt(dist_sq(pos, target));
             // Tactical missiles climb and dive: about 5 / 4 of the ground distance.
             plan = Some((missile_flight_ticks(&m, d * 5 / 4), (d * 3 / 10).clamp(6 * SCALE, 25 * SCALE)));
@@ -15188,9 +15192,7 @@ impl Skirmish {
             spd,
             w.damage,
             w.splash_radius,
-            false,
-            is_missile,
-            false,
+            class,
             t_air,
         );
         if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
@@ -15273,9 +15275,7 @@ impl Skirmish {
             SCALE,
             w.damage,
             w.splash_radius,
-            false,
-            false,
-            false,
+            ShellClass::Plain,
             false,
         );
         if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
@@ -15427,9 +15427,7 @@ impl Skirmish {
                 arc_height: 0,
                 ticks_lived: 0,
                 total_ticks,
-                is_overcharge: false,
-                is_missile: false,
-                is_nuke: false,
+                class: ShellClass::Plain,
                 target_air: false,
                 direct: true,
                 shooter,
@@ -15869,11 +15867,11 @@ impl Skirmish {
                 p.pos.x = p.start.x + ((p.target.x - p.start.x) as i128 * t_num / t_den) as i64;
                 p.pos.y = p.start.y + ((p.target.y - p.start.y) as i128 * t_num / t_den) as i64;
 
-                if p.is_missile {
+                if p.is_missile() {
                     let parm = p.army;
                     let px = p.pos.x;
                     let py = p.pos.y;
-                    let is_nuke = p.is_nuke;
+                    let is_nuke = p.is_nuke();
                     let team_map = &self.armies;
                     let p_team = team_map.get(parm as usize).map(|a| a.team).unwrap_or(parm);
                     for (si, &(did, darm, dx, dy, drad, vs_tac, vs_strat)) in def_sites.iter().enumerate() {
@@ -15954,7 +15952,7 @@ impl Skirmish {
                 self.emit_event(SimEvent::Explosion {
                     pos: (at.0, at.1, SCALE / 2),
                     radius: p.splash_radius.max(2 * SCALE),
-                    is_nuke: p.is_nuke,
+                    is_nuke: p.is_nuke(),
                     army: p.army,
                     kind: if p.kind == DamageKind::Normal && p.stun_ticks > 0 { DamageKind::Emp } else { p.kind },
                     layer,
@@ -15962,7 +15960,7 @@ impl Skirmish {
                 let r = p.splash_radius.max(SCALE);
                 // SEB-10: a damaging surface impact clears props (trees, rocks) in
                 // the blast; air-burst flak leaves the ground alone.
-                if (p.damage > 0 || p.outer.0 > 0) && !(p.target_air && !p.is_nuke) {
+                if (p.damage > 0 || p.outer.0 > 0) && !(p.target_air && !p.is_nuke()) {
                     self.destroy_props_in_radius(at, r.max(p.outer.1));
                 }
                 cand.clear();
@@ -15984,12 +15982,12 @@ impl Skirmish {
                     if self.are_allies(p.army, t_army) {
                         continue;
                     }
-                    if t_alt > 4 * SCALE && !p.target_air && !p.is_nuke {
+                    if t_alt > 4 * SCALE && !p.target_air && !p.is_nuke() {
                         continue;
                     }
                     // AA flak bursts are air-only: a shell aimed at an air target
                     // never damages surface units in its blast (SEB-3).
-                    if p.target_air && !p.is_nuke && !t_air {
+                    if p.target_air && !p.is_nuke() && !t_air {
                         continue;
                     }
                     let reach = (r + tr) as i128;
@@ -16135,12 +16133,7 @@ impl Skirmish {
     /// impact itself). FA props have no HP — a blast just clears them — and give
     /// no resources when destroyed (only reclaim pays).
     fn destroy_props_in_radius(&mut self, p: (i64, i64), radius: i64) {
-        if self.props.is_empty() {
-            return;
-        }
-        let lim = (radius.max(SCALE) as i128).pow(2);
-        let dead: Vec<u32> = self.props.iter().filter(|(_, pr)| dist_sq(p, pr.pos) <= lim).map(|(id, _)| *id).collect();
-        for id in dead {
+        for id in self.props.ids_within(p, radius.max(SCALE)) {
             if let Some(pr) = self.props.remove(&id) {
                 self.props_gone.push(pr.src_xz);
                 self.props_destroyed.push(pr.pos);
@@ -16924,7 +16917,7 @@ impl Skirmish {
         }
         for (pid, p) in &self.projectiles {
             m(&mut h, &pid.to_le_bytes());
-            m(&mut h, &[p.army, u8::from(p.is_overcharge), u8::from(p.is_missile), u8::from(p.is_nuke)]);
+            m(&mut h, &[p.army, u8::from(p.is_overcharge()), u8::from(p.is_missile()), u8::from(p.is_nuke())]);
             for v in [p.pos.x, p.pos.y, p.damage] {
                 m(&mut h, &v.to_le_bytes());
             }
@@ -19404,9 +19397,7 @@ pub(crate) mod tests {
                     arc_height: 0,
                     ticks_lived: 0,
                     total_ticks: 20,
-                    is_overcharge: false,
-                    is_missile: true,
-                    is_nuke: false,
+                    class: ShellClass::Missile,
                     target_air: false,
                     direct: false,
                     shooter: 0,
@@ -19940,9 +19931,7 @@ pub(crate) mod tests {
             SCALE,
             50 * SCALE,
             3 * SCALE,
-            false,
-            false,
-            false,
+            ShellClass::Plain,
             true,
         );
         w.run(10);

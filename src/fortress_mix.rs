@@ -332,7 +332,7 @@ impl MixTrack {
         let c = w.catalog();
         let mut live = std::collections::BTreeSet::new();
         for p in w.projectiles() {
-            if p.is_nuke && self.nuke_proj.insert(p.id) {
+            if p.is_nuke() && self.nuke_proj.insert(p.id) {
                 self.sides[side_of(p.army)].nukes += 1;
             }
             if p.splash_radius > 0 && !p.target_air {
