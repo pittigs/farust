@@ -605,6 +605,14 @@ mod tests {
                 );
                 let worst = a.samples.iter().zip(&b.samples).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
                 assert!(worst <= 2.0 / 32768.0, "{rel}: samples differ by {worst}");
+            } else if rel.ends_with(".png") {
+                // The pixels must match; the compressed bytes change with the png encoder's version.
+                let (a, b) = (
+                    crate::asset_import::decode_png(bytes).unwrap(),
+                    crate::asset_import::decode_png(&committed).unwrap(),
+                );
+                assert_eq!((a.width, a.height), (b.width, b.height), "{rel}");
+                assert!(a.pixels == b.pixels, "{rel}: pixels differ from a fresh import");
             } else {
                 assert!(*bytes == committed, "{rel} differs from a fresh import (re-run `farust asset import`)");
             }
@@ -614,7 +622,7 @@ mod tests {
 
     /// Re-importing the committed sources reproduces the committed engine files (SCM/SCA floats
     /// within 1e-5 and WAV samples within 2 LSB: transcendental functions in slerp and the Ogg
-    /// decoder may differ by an ulp between platforms; everything else byte for byte).
+    /// decoder may differ by an ulp between platforms; PNGs pixel for pixel; everything else byte for byte).
     #[test]
     fn committed_sample_matches_a_fresh_import() {
         let pkg = repo_package();
@@ -911,6 +919,14 @@ mod tests {
                     );
                     let worst = a.samples.iter().zip(&b.samples).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
                     assert!(worst <= 2.0 / 32768.0, "{rel}: samples differ by {worst}");
+                } else if rel.ends_with(".png") {
+                    // The pixels must match; the compressed bytes change with the png encoder's version.
+                    let (a, b) = (
+                        crate::asset_import::decode_png(bytes).unwrap(),
+                        crate::asset_import::decode_png(&committed).unwrap(),
+                    );
+                    assert_eq!((a.width, a.height), (b.width, b.height), "{rel}");
+                    assert!(a.pixels == b.pixels, "{rel}: pixels differ from a fresh import");
                 } else {
                     assert!(*bytes == committed, "{rel} differs from a fresh import (re-run `farust asset import`)");
                 }
@@ -1031,6 +1047,14 @@ mod tests {
                     );
                     let worst = a.samples.iter().zip(&b.samples).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
                     assert!(worst <= 2.0 / 32768.0, "{rel}: samples differ by {worst}");
+                } else if rel.ends_with(".png") {
+                    // The pixels must match; the compressed bytes change with the png encoder's version.
+                    let (a, b) = (
+                        crate::asset_import::decode_png(bytes).unwrap(),
+                        crate::asset_import::decode_png(&committed).unwrap(),
+                    );
+                    assert_eq!((a.width, a.height), (b.width, b.height), "{rel}");
+                    assert!(a.pixels == b.pixels, "{rel}: pixels differ from a fresh import");
                 } else {
                     assert!(*bytes == committed, "{rel} differs from a fresh import (re-run `farust asset import`)");
                 }

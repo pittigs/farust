@@ -855,7 +855,7 @@ pub fn decode_png_bytes(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(data));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().map_err(|e| format!("png decode error: {e}"))?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let mut buf = vec![0u8; reader.output_buffer_size().ok_or("png decode error: image too large")?];
     let info = reader.next_frame(&mut buf).map_err(|e| format!("png decode error: {e}"))?;
     buf.truncate(info.buffer_size());
     // EXPAND normalises palette/grey to RGB(A); make sure we end with 4 bytes/px.
