@@ -15717,7 +15717,8 @@ impl Skirmish {
             }
             hits.push((t, u.id));
         };
-        let reach = self.snap_reach.any.max(DIRECT_HIT_REACH);
+        // One more metre: the segment's middle and half length are rounded down.
+        let reach = self.snap_reach.any.max(DIRECT_HIT_REACH) + SCALE;
         if alliances.is_some() {
             self.spatial.for_each_in_radius(mid.0, mid.1, seg / 2 + reach, visit_proj);
         } else {
