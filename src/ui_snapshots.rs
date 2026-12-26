@@ -96,8 +96,8 @@ pub fn save_rgb_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width, img.height);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
-    enc.set_compression(png::Compression::Best);
-    enc.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+    enc.set_compression(png::Compression::High);
+    enc.set_filter(png::Filter::Adaptive);
     enc.write_header().and_then(|mut w| w.write_image_data(&rgb)).map_err(|e| format!("png write error: {e}"))
 }
 

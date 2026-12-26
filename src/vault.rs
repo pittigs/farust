@@ -760,10 +760,14 @@ pub fn save_rgba_png(path: &Path, img: &RgbaImage) -> Result<(), String> {
 
 pub fn load_rgba_png(path: &Path) -> Result<RgbaImage, String> {
     let file = File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
-    let mut decoder = png::Decoder::new(file);
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
     let mut reader = decoder.read_info().map_err(|e| format!("png read info {}: {e}", path.display()))?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let mut buf =
+        vec![
+            0u8;
+            reader.output_buffer_size().ok_or_else(|| format!("png decode {}: image too large", path.display()))?
+        ];
     let info = reader.next_frame(&mut buf).map_err(|e| format!("png decode {}: {e}", path.display()))?;
     let raw = &buf[..info.buffer_size()];
     let pixels = match info.color_type {

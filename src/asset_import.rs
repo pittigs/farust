@@ -1443,7 +1443,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 8192 * 8192 {
         return Err(format!("PNG size {w}x{h} is out of range"));
     }
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let mut buf = vec![0u8; reader.output_buffer_size().ok_or("PNG: image too large")?];
     let info = reader.next_frame(&mut buf).map_err(|e| format!("PNG: {e}"))?;
     let raw = &buf[..info.buffer_size()];
     let px: Vec<u8> = match info.color_type {
