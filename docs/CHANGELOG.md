@@ -10,6 +10,10 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v57 — current (protocol v37, replay header v12, save v3, settings schema 21)
 
+- **Big battles run much faster** (#40). The simulation keeps its units in a list with direct
+  access instead of a search tree, and looks at flying shells and formation routes on all cores.
+  10 000 fighting units on SCMP_001 (20 threads): 23 → 61 ticks per second, with the faster prop
+  search of #62. Results are identical, so replays are not affected.
 - **Large ships can no longer be missed by accident** (#61; rules bump, replays of rules 56 play
   in the archived build `f80a958a`). Whether a blast at the edge of a battleship or carrier hit,
   whether a shell crossing its hull counted, and whether small units made room for it depended on

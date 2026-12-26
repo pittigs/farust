@@ -85,6 +85,7 @@ pub mod team_share;
 mod team_share_tests;
 #[cfg(test)]
 mod unfinished213_tests;
+mod unit_map;
 pub use abilities::{
     ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
     TeleportSpec, buff_calc,
@@ -98,6 +99,7 @@ pub use salvage::{DeployMode, EnhSalvage, SalvageSpec, UnitSalvage};
 #[cfg(test)]
 pub use state_dump::DebugPerturb;
 pub use state_dump::{FieldDiff, StateDump};
+use unit_map::UnitMap;
 
 pub type ArmyId = u8;
 pub type UnitId = u32;
@@ -5288,6 +5290,56 @@ impl Projectile {
     }
 }
 
+/// Issue #40: items from which a pure per-item pass goes to the worker pool.
+const PAR_MIN: usize = 128;
+
+/// Issue #40: how a formation follower gets to its moving slot this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowerLeg {
+    /// The straight line is open.
+    Straight,
+    /// It stands on a blocked cell.
+    OffGrid,
+    /// Something blocks the straight line.
+    Blocked,
+}
+
+/// Issue #40: the parts of a flying direct shell its collision scan reads; points are
+/// `(x, y, height)`.
+struct ShellFlight {
+    army: ArmyId,
+    team: u8,
+    shooter: UnitId,
+    pos: (i64, i64, i64),
+    start: (i64, i64, i64),
+    target: (i64, i64, i64),
+    ticks_lived: u32,
+    total_ticks: u32,
+}
+
+/// Issue #40: what a collision scan reads of the world; fixed for the whole projectile step.
+struct ShellWorld {
+    terrain: Arc<HeightField>,
+    spatial: Arc<SpatialGrid>,
+    snap: Arc<Vec<UnitSpatialSnap>>,
+    /// [`SnapReach::any`].
+    reach: i64,
+    alliances: Option<[[u8; MAX_ARMIES]; MAX_ARMIES]>,
+}
+
+/// Issue #40: one tick of a direct shell's flight.
+struct ShellScan {
+    /// Its age after this tick, and whether that is the end of its flight.
+    t1: u32,
+    last: bool,
+    /// Where it gets to when nothing stops it.
+    b: (i64, i64, i64),
+    /// First terrain contact: `(1/1000 of the way, point)`.
+    ground: Option<(i128, (i64, i64, i64))>,
+    /// Bodies on the way as `(1/1000 of the way, id)`, nearest first.
+    hits: Vec<(i128, UnitId)>,
+}
+
 /// Phase 193 (rules 35): what an artillery shell or tactical missile carries beyond the
 /// Phase 29 projectile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -5776,7 +5828,7 @@ pub struct Skirmish {
     next_project: u64,
     next_projectile_id: u32,
     armies: Vec<Army>,
-    units: BTreeMap<UnitId, Unit>,
+    units: UnitMap,
     wrecks: BTreeMap<UnitId, Wreck>,
     projectiles: BTreeMap<u32, Projectile>,
     grid: Arc<PathGrid>,
@@ -6061,7 +6113,7 @@ impl Skirmish {
             next_project: 0,
             next_projectile_id: 1,
             armies: Vec::new(),
-            units: BTreeMap::new(),
+            units: UnitMap::new(),
             wrecks: BTreeMap::new(),
             projectiles: BTreeMap::new(),
             wall_cells: vec![0; (grid_arc.width as usize) * (grid_arc.height as usize)],
@@ -13313,6 +13365,44 @@ impl Skirmish {
         Some(ff.next_waypoint(pos, ff.cell_to_world(ff.goal_cell.0, ff.goal_cell.1)))
     }
 
+    /// Issue #40: how each ground follower of `goals` (in that order) reaches its slot.
+    fn follower_legs(
+        &self,
+        goals: &[(UnitId, NavDomain, MoveIntent)],
+        follow: &BTreeMap<UnitId, ((i64, i64), i64)>,
+    ) -> Vec<FollowerLeg> {
+        type Leg = (NavLayer, (i64, i64), (i64, i64));
+        let lines: Vec<Leg> = goals
+            .iter()
+            .filter(|g| g.1 != NavDomain::Air)
+            .filter_map(|&(id, ..)| {
+                let &(target, _) = follow.get(&id)?;
+                let u = &self.units[&id];
+                Some((Self::unit_layer(u)?, (u.pos.x, u.pos.y), target))
+            })
+            .collect();
+        let check = |g: &PathGrid, pos: (i64, i64), target: (i64, i64)| {
+            let cell = g.world_to_cell(pos.0, pos.1);
+            if g.is_blocked(cell.0, cell.1) {
+                FollowerLeg::OffGrid
+            } else if formation::line_clear(g, pos, target) {
+                FollowerLeg::Straight
+            } else {
+                FollowerLeg::Blocked
+            }
+        };
+        match &self.pool {
+            Some(pool) if lines.len() >= PAR_MIN && pool.threads() > 1 => {
+                let grids = NavLayer::ALL.map(|l| Arc::clone(self.layer_grid(l)));
+                pool.par_map_ordered_arc(
+                    Arc::new(lines),
+                    Arc::new(move |_: usize, &(l, a, b): &Leg| check(&grids[l.index()], a, b)),
+                )
+            }
+            _ => lines.iter().map(|&(l, a, b)| check(self.layer_grid(l), a, b)).collect(),
+        }
+    }
+
     fn step_movement(&mut self) {
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for u in self.units.values_mut() {
@@ -13374,30 +13464,33 @@ impl Skirmish {
             self.flow_cache.prefetch(&wanted, cur_tick, self.pool.as_deref());
         }
 
+        // Issue #40: the followers' straight-line checks only read the grids, so they run ahead
+        // of the loop (in parallel when a pool is attached).
+        let mut legs = self.follower_legs(&active_goals, &follow).into_iter();
+
         for &(id, domain, intent) in &active_goals {
             if domain == NavDomain::Air {
                 continue;
             }
-            let Some(layer) = Self::unit_layer(&self.units[&id]) else { continue };
-            let pos = (self.units[&id].pos.x, self.units[&id].pos.y);
+            let u = &self.units[&id];
+            let Some(layer) = Self::unit_layer(u) else { continue };
+            let pos = (u.pos.x, u.pos.y);
             if let Some(&(target, _)) = follow.get(&id) {
-                let fid = self.units[&id].formation;
-                let mut path = VecDeque::with_capacity(2);
-                let g = Arc::clone(self.layer_grid(layer));
-                let cell = g.world_to_cell(pos.0, pos.1);
-                if g.is_blocked(cell.0, cell.1) {
+                let fid = u.formation;
+                let via = match legs.next().expect("one leg per follower") {
+                    FollowerLeg::Straight => None,
                     // Pushed or spawned onto a blocked cell: back to the nearest open one.
-                    if let Some(c) = self.hierarchy(layer).nearest_open(cell, 4) {
-                        path.push_back(g.cell_to_world(c.0, c.1));
+                    FollowerLeg::OffGrid => {
+                        let hier = self.hierarchy(layer);
+                        let g = self.layer_grid(layer);
+                        hier.nearest_open(g.world_to_cell(pos.0, pos.1), 4).map(|c| g.cell_to_world(c.0, c.1))
                     }
-                } else if !formation::line_clear(&g, pos, target)
-                    && let Some(wp) = self.formation_detour(fid, layer, pos)
-                {
-                    path.push_back(wp);
-                }
-                path.push_back(target);
+                    FollowerLeg::Blocked => self.formation_detour(fid, layer, pos),
+                };
                 let u = self.units.get_mut(&id).unwrap();
-                u.path = path;
+                u.path.clear();
+                u.path.extend(via);
+                u.path.push_back(target);
                 u.path_goal = None;
                 u.path_snap = None;
                 continue;
@@ -15629,6 +15722,101 @@ impl Skirmish {
         }
     }
 
+    /// Issue #40: where a direct shell gets to this tick and what lies on its way, read from the
+    /// terrain and the spatial snapshot alone. Neither changes while the shells land, so all
+    /// shells can be looked at ahead of the first hit (and in parallel).
+    fn scan_direct_shell(p: &ShellFlight, w: &ShellWorld) -> ShellScan {
+        let tt = p.total_ticks.max(1);
+        let t1 = (p.ticks_lived + 1).min(tt);
+        let lerp = |a: i64, b: i64| a + ((b - a) as i128 * t1 as i128 / tt as i128) as i64;
+        let a = p.pos;
+        let b = (lerp(p.start.0, p.target.0), lerp(p.start.1, p.target.1), lerp(p.start.2, p.target.2));
+        let last = t1 >= tt;
+        let (sx, sy, sz) = ((b.0 - a.0) as i128, (b.1 - a.1) as i128, (b.2 - a.2) as i128);
+        let seg2 = sx * sx + sy * sy;
+        let seg = isqrt(seg2);
+
+        // Terrain: parameter along the segment in 1/1000ths.
+        let skip_start = if p.ticks_lived == 0 { SCALE } else { 0 };
+        let skip_end = if last { SCALE * 3 / 2 } else { 0 };
+        let ground = w.terrain.segment_hit(a, b, LOF_CLEARANCE, skip_start, skip_end).map(|h| {
+            let along = isqrt(dist_sq((a.0, a.1), (h.0, h.1)));
+            (along as i128 * 1000 / (seg as i128).max(1), h)
+        });
+
+        // Units: closest approach of the segment to each candidate's centre, from the
+        // spatial snapshot (positions as of this tick's weapons pass). Candidates are tried in
+        // (t, id) order and the first one still alive takes the hit.
+        let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+        let (team, alliances, terrain, snap) = (p.team, w.alliances, &w.terrain, &w.snap);
+        let mut hits: Vec<(i128, UnitId)> = Vec::new();
+        let mut visit_proj = |idx: u32| {
+            let u = &snap[idx as usize];
+            if !is_enemy_with_matrix(alliances.as_ref(), p.army, team, u.army, u.team)
+                || u.domain == NavDomain::Air
+                || u.id == p.shooter
+            {
+                return;
+            }
+            let (px, py) = ((u.x - a.0) as i128, (u.y - a.1) as i128);
+            let t = if seg2 == 0 { 1000 } else { ((px * sx + py * sy) * 1000 / seg2).clamp(0, 1000) };
+            let c = (a.0 + (sx * t / 1000) as i64, a.1 + (sy * t / 1000) as i64);
+            let r = u.radius as i128;
+            if dist_sq(c, (u.x, u.y)) > r * r {
+                return;
+            }
+            let z = a.2 + (sz * t / 1000) as i64;
+            let base = terrain.height_at(u.x, u.y);
+            if z > base + u.height + LOF_CLEARANCE || z + SCALE < base {
+                return;
+            }
+            hits.push((t, u.id));
+        };
+        // One more metre: the segment's middle and half length are rounded down.
+        let reach = w.reach.max(DIRECT_HIT_REACH) + SCALE;
+        if alliances.is_some() {
+            w.spatial.for_each_in_radius(mid.0, mid.1, seg / 2 + reach, visit_proj);
+        } else {
+            w.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + reach, team, &mut visit_proj);
+        }
+        hits.sort_unstable();
+        ShellScan { t1, last, b, ground, hits }
+    }
+
+    /// Looks at the flying direct shells `ids` ([`Self::scan_direct_shell`]), in order.
+    fn scan_direct_shells(&self, ids: &[u32]) -> Vec<ShellScan> {
+        let shells: Vec<ShellFlight> = ids
+            .iter()
+            .map(|id| {
+                let p = &self.projectiles[id];
+                ShellFlight {
+                    army: p.army,
+                    team: self.armies.get(p.army as usize).map(|a| a.team).unwrap_or(p.army),
+                    shooter: p.shooter,
+                    pos: (p.pos.x, p.pos.y, p.z),
+                    start: (p.start.x, p.start.y, p.start_z),
+                    target: (p.target.x, p.target.y, p.target_z),
+                    ticks_lived: p.ticks_lived,
+                    total_ticks: p.total_ticks,
+                }
+            })
+            .collect();
+        let world = ShellWorld {
+            terrain: Arc::clone(&self.terrain),
+            spatial: Arc::clone(&self.spatial),
+            snap: Arc::clone(&self.spatial_snap),
+            reach: self.snap_reach.any,
+            alliances: self.alliances,
+        };
+        match &self.pool {
+            Some(pool) if shells.len() >= PAR_MIN && pool.threads() > 1 => pool.par_map_ordered_arc(
+                Arc::new(shells),
+                Arc::new(move |_: usize, p: &ShellFlight| Self::scan_direct_shell(p, &world)),
+            ),
+            _ => shells.iter().map(|p| Self::scan_direct_shell(p, &world)).collect(),
+        }
+    }
+
     /// Phase 29: advances direct-fire shell `pid` one tick. The shell hits the first thing on
     /// its path this tick — terrain (more than [`LOF_CLEARANCE`] below the ground) or a
     /// non-allied surface unit whose hit box (footprint radius × height) it passes through,
@@ -15639,16 +15827,10 @@ impl Skirmish {
         shield_ids: &[UnitId],
         torp_sites: &[(UnitId, ArmyId, i64, i64, i64, i64)],
         torp_used: &mut [bool],
+        scan: ShellScan,
     ) {
-        if self.projectiles.get(&pid).is_some_and(|p| p.shell.aa) {
-            return self.step_aa_projectile(pid, shield_ids);
-        }
         let Some(p) = self.projectiles.get(&pid).cloned() else { return };
-        let tt = p.total_ticks.max(1);
-        let t1 = (p.ticks_lived + 1).min(tt);
-        let lerp = |a: i64, b: i64| a + ((b - a) as i128 * t1 as i128 / tt as i128) as i64;
-        let a = (p.pos.x, p.pos.y, p.z);
-        let b = (lerp(p.start.x, p.target.x), lerp(p.start.y, p.target.y), lerp(p.start_z, p.target_z));
+        let ShellScan { t1, last, b, ground, hits } = scan;
         // SEB-9: an enemy torpedo defense kills the torpedo at its new position (FA
         // 1-hp torpedo vs 2-damage countermeasure: one shot), outside its `MinRadius`.
         if p.is_torpedo && !torp_sites.is_empty() {
@@ -15676,58 +15858,6 @@ impl Skirmish {
                 }
             }
         }
-        let last = t1 >= tt;
-        let (sx, sy, sz) = ((b.0 - a.0) as i128, (b.1 - a.1) as i128, (b.2 - a.2) as i128);
-        let seg2 = sx * sx + sy * sy;
-        let seg = isqrt(seg2);
-
-        // Terrain: parameter along the segment in 1/1000ths.
-        let skip_start = if p.ticks_lived == 0 { SCALE } else { 0 };
-        let skip_end = if last { SCALE * 3 / 2 } else { 0 };
-        let ground = self.terrain.segment_hit(a, b, LOF_CLEARANCE, skip_start, skip_end).map(|h| {
-            let along = isqrt(dist_sq((a.0, a.1), (h.0, h.1)));
-            (along as i128 * 1000 / (seg as i128).max(1), h)
-        });
-
-        // Units: closest approach of the segment to each candidate's centre, from the
-        // spatial snapshot (positions as of this tick's weapons pass). Candidates are tried in
-        // (t, id) order and the first one still alive takes the hit.
-        let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
-        let team = self.armies.get(p.army as usize).map(|a| a.team).unwrap_or(p.army);
-        let alliances = self.alliances;
-        let terrain = &self.terrain;
-        let snap = &self.spatial_snap;
-        let mut hits: Vec<(i128, UnitId)> = Vec::new();
-        let mut visit_proj = |idx: u32| {
-            let u = &snap[idx as usize];
-            if !is_enemy_with_matrix(alliances.as_ref(), p.army, team, u.army, u.team)
-                || u.domain == NavDomain::Air
-                || u.id == p.shooter
-            {
-                return;
-            }
-            let (px, py) = ((u.x - a.0) as i128, (u.y - a.1) as i128);
-            let t = if seg2 == 0 { 1000 } else { ((px * sx + py * sy) * 1000 / seg2).clamp(0, 1000) };
-            let c = (a.0 + (sx * t / 1000) as i64, a.1 + (sy * t / 1000) as i64);
-            let r = u.radius as i128;
-            if dist_sq(c, (u.x, u.y)) > r * r {
-                return;
-            }
-            let z = a.2 + (sz * t / 1000) as i64;
-            let base = terrain.height_at(u.x, u.y);
-            if z > base + u.height + LOF_CLEARANCE || z + SCALE < base {
-                return;
-            }
-            hits.push((t, u.id));
-        };
-        // One more metre: the segment's middle and half length are rounded down.
-        let reach = self.snap_reach.any.max(DIRECT_HIT_REACH) + SCALE;
-        if alliances.is_some() {
-            self.spatial.for_each_in_radius(mid.0, mid.1, seg / 2 + reach, visit_proj);
-        } else {
-            self.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + reach, team, &mut visit_proj);
-        }
-        hits.sort_unstable();
         let best =
             hits.into_iter().find(|&(_, id)| self.units.get(&id).is_some_and(|u| u.alive && u.carried_by.is_none()));
 
@@ -15833,9 +15963,17 @@ impl Skirmish {
         let mut torp_used = vec![false; torp_sites.len()];
 
         // Phase 29: direct-fire shells fly and collide on their own.
-        let direct: Vec<u32> = self.projectiles.values().filter(|p| p.direct).map(|p| p.id).collect();
-        for pid in direct {
-            self.step_direct_projectile(pid, &shield_ids, &torp_sites, &mut torp_used);
+        let direct: Vec<(u32, bool)> =
+            self.projectiles.values().filter(|p| p.direct).map(|p| (p.id, p.shell.aa)).collect();
+        let on_ground: Vec<u32> = direct.iter().filter(|(_, aa)| !aa).map(|&(id, _)| id).collect();
+        let mut scans = self.scan_direct_shells(&on_ground).into_iter();
+        for (pid, aa) in direct {
+            if aa {
+                self.step_aa_projectile(pid, &shield_ids);
+            } else {
+                let scan = scans.next().expect("one scan per ground shell");
+                self.step_direct_projectile(pid, &shield_ids, &torp_sites, &mut torp_used, scan);
+            }
         }
         let pids: Vec<u32> = self.projectiles.values().filter(|p| !p.direct).map(|p| p.id).collect();
         // Phase 193: tracking missiles steer onto their target's current position.
@@ -16709,7 +16847,7 @@ impl Skirmish {
         for c in &self.hydro_claims {
             m(&mut h, &c.unwrap_or(0).to_le_bytes());
         }
-        for (id, u) in &self.units {
+        for (id, u) in self.units.iter() {
             m(&mut h, &id.to_le_bytes());
             m(&mut h, &[u.army, u.role.code(), u.tier, u.vet_level, u8::from(u.shield_on)]);
             m(&mut h, &(u.type_id.len() as u32).to_le_bytes());
