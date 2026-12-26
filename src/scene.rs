@@ -5,7 +5,7 @@
 //! splat data and water depth from the [`ScMap`], unit and prop meshes
 //! (`.scm`) with their textures and LOD chains ([`MeshLodSpec`], [`PropMeshBatch`]), decals,
 //! the strategic icon atlas ([`StrategicIconAtlas`]), per-faction UI themes
-//! ([`faction_theme`]) and the weapon / death display data the effects use. Assets load in
+//! (`faction_theme`, tests only) and the weapon / death display data the effects use. Assets load in
 //! parallel through the job pool; [`LoadedScene`] is what `view-unit` / `view-map` render.
 
 use bytemuck::{Pod, Zeroable};
