@@ -22,3 +22,11 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    # These follow another crate and only move together with it by hand (see Cargo.toml):
+    # naga has to be the one wgpu uses, windows-sys the one winit uses, and a new wgpu major
+    # needs changes all over the renderer.
+    ignore:
+      - dependency-name: naga
+      - dependency-name: windows-sys
+      - dependency-name: wgpu
+        update-types: ['version-update:semver-major']

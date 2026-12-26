@@ -1110,6 +1110,31 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, ReadErr> {
     Ok(ParsedRequest { method, path, content_length, content_type, chunked, body })
 }
 
+/// Ends a connection whose request was not read to its end: says that the answer is complete,
+/// then reads and drops what the client still sends. Closing with unread data makes the system
+/// reset the connection, and the client then loses the answer with the reason (seen on Windows).
+/// Bounded in bytes and in time, so a client cannot hold the thread.
+fn close_after_refusal(mut stream: TcpStream) {
+    const MOST_BYTES: usize = 64 * 1024;
+    const LONGEST: Duration = Duration::from_secs(1);
+    if stream.shutdown(std::net::Shutdown::Write).is_err() {
+        return;
+    }
+    let start = Instant::now();
+    let mut tmp = [0u8; 4096];
+    let mut seen = 0;
+    while seen < MOST_BYTES {
+        let Some(left) = LONGEST.checked_sub(start.elapsed()).filter(|d| !d.is_zero()) else { return };
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => seen += n,
+        }
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, peer_ip: IpAddr, shared: &SharedState) {
     let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
     let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
@@ -1120,7 +1145,7 @@ fn handle_connection(mut stream: TcpStream, peer_ip: IpAddr, shared: &SharedStat
         Err(ReadErr::BadRequest(msg)) => {
             let body = format!("{{\"error\":{}}}", json_escape(msg));
             let _ = write_http_response(&mut stream, 400, "Bad Request", "application/json", body.as_bytes(), false);
-            return;
+            return close_after_refusal(stream);
         }
         Err(ReadErr::HeadersTooLarge) => {
             let _ = write_http_response(
@@ -1131,7 +1156,7 @@ fn handle_connection(mut stream: TcpStream, peer_ip: IpAddr, shared: &SharedStat
                 br#"{"error":"headers too large"}"#,
                 false,
             );
-            return;
+            return close_after_refusal(stream);
         }
         Err(ReadErr::PayloadTooLarge) => {
             let _ = write_http_response(
@@ -1142,7 +1167,7 @@ fn handle_connection(mut stream: TcpStream, peer_ip: IpAddr, shared: &SharedStat
                 br#"{"error":"payload exceeds 8192 byte limit"}"#,
                 false,
             );
-            return;
+            return close_after_refusal(stream);
         }
         Err(ReadErr::LengthRequired) => {
             let _ = write_http_response(
@@ -1153,7 +1178,7 @@ fn handle_connection(mut stream: TcpStream, peer_ip: IpAddr, shared: &SharedStat
                 br#"{"error":"explicit Content-Length required"}"#,
                 false,
             );
-            return;
+            return close_after_refusal(stream);
         }
         Err(ReadErr::UnsupportedMedia) => {
             let _ = write_http_response(
@@ -1164,7 +1189,7 @@ fn handle_connection(mut stream: TcpStream, peer_ip: IpAddr, shared: &SharedStat
                 br#"{"error":"Content-Type must be application/json"}"#,
                 false,
             );
-            return;
+            return close_after_refusal(stream);
         }
     };
     let _ = (&req.content_length, &req.content_type, req.chunked);
