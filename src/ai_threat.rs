@@ -96,6 +96,41 @@ pub fn decay(v: i32, dt: u64, half_life: u64) -> i32 {
     x.max(0) as i32
 }
 
+/// Rules 57 (issue #54): the fraction a remembered value lost to whole numbers, carried from one
+/// decision to the next. Decaying a stored value a little at a time with [`decay`] rounds the
+/// loss of each step down to zero once the value is small (below 600 for structures when the AI
+/// decides every second), so such a value never faded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fade(u16);
+
+impl Fade {
+    /// `v` after `dt` more ticks, halving every `half_life` (linear within one, as [`decay`]).
+    pub fn step(&mut self, v: i64, dt: u64, half_life: u64) -> i64 {
+        if v <= 0 {
+            self.0 = 0;
+            return 0;
+        }
+        if dt == 0 {
+            return v;
+        }
+        let hl = half_life.max(1);
+        let halvings = dt / hl;
+        if halvings >= 63 {
+            self.0 = 0;
+            return 0;
+        }
+        let mut x = (((v as i128) << 16) + self.0 as i128) >> halvings;
+        x -= x * (dt % hl) as i128 / (2 * hl as i128);
+        self.0 = (x & 0xFFFF) as u16;
+        (x >> 16) as i64
+    }
+
+    /// [`Self::step`] for the map layers' 32-bit values.
+    pub fn step_i32(&mut self, v: i32, dt: u64, half_life: u64) -> i32 {
+        self.step(v as i64, dt, half_life) as i32
+    }
+}
+
 fn d2(a: (i64, i64), b: (i64, i64)) -> i128 {
     let dx = (a.0 - b.0) as i128;
     let dy = (a.1 - b.1) as i128;
@@ -126,6 +161,8 @@ pub struct ThreatMap {
     /// Visibility at the last update ([`VIS_NONE`], [`VIS_RADAR`], [`VIS_SIGHT`]).
     pub vis: Vec<u8>,
     pub last_update: u64,
+    /// Rules 57: carried fractions of `mobile`, `air`, `anti_air`, `defense` and `eco`.
+    fades: [Vec<Fade>; 5],
 }
 
 impl ThreatMap {
@@ -148,6 +185,7 @@ impl ThreatMap {
             ally_aa: vec![0; n],
             vis: vec![VIS_NONE; n],
             last_update: 0,
+            fades: std::array::from_fn(|_| vec![Fade::default(); n]),
         }
     }
 
@@ -175,20 +213,17 @@ impl ThreatMap {
     pub fn begin(&mut self, tick: u64) {
         let dt = tick.saturating_sub(self.last_update);
         if dt > 0 {
-            for v in &mut self.mobile {
-                *v = decay(*v, dt, MOBILE_HALF_LIFE);
-            }
-            for v in &mut self.air {
-                *v = decay(*v, dt, AIR_HALF_LIFE);
-            }
-            for v in &mut self.anti_air {
-                *v = decay(*v, dt, AIR_HALF_LIFE);
-            }
-            for v in &mut self.defense {
-                *v = decay(*v, dt, STATIC_HALF_LIFE);
-            }
-            for v in &mut self.eco {
-                *v = decay(*v, dt, STATIC_HALF_LIFE);
+            let [mobile, air, anti_air, defense, eco] = &mut self.fades;
+            for (layer, fades, half_life) in [
+                (&mut self.mobile, mobile, MOBILE_HALF_LIFE),
+                (&mut self.air, air, AIR_HALF_LIFE),
+                (&mut self.anti_air, anti_air, AIR_HALF_LIFE),
+                (&mut self.defense, defense, STATIC_HALF_LIFE),
+                (&mut self.eco, eco, STATIC_HALF_LIFE),
+            ] {
+                for (v, f) in layer.iter_mut().zip(fades) {
+                    *v = f.step_i32(*v, dt, half_life);
+                }
             }
         }
         self.last_update = tick;
@@ -506,6 +541,48 @@ mod tests {
         }
     }
 
+    /// Issue #54: a small value fades however often the AI decides, and about as fast.
+    #[test]
+    fn small_values_fade_at_every_think_interval() {
+        for think in [1u64, 5, 10, 20, 40, 50] {
+            for (v0, hl) in [(1i64, 300u64), (40, 300), (100, 600), (36, 3_000), (500, 3_000), (1_000, 6_000)] {
+                let (mut f, mut v) = (Fade::default(), v0);
+                let mut t = 0;
+                while t < hl {
+                    let next = f.step(v, think, hl);
+                    assert!(next <= v, "a memory grew: {v} -> {next}");
+                    v = next;
+                    t += think;
+                }
+                // Linear within a step: one half-life in small steps leaves 1/sqrt(e) = 60.7 %,
+                // in one step 50 %.
+                let (lo, hi) = (v0 * 49 / 100 - 1, v0 * 62 / 100 + 1);
+                assert!((lo..=hi).contains(&v), "{v0} after one half-life {hl}, think {think}: {v}");
+                while t < 40 * hl {
+                    v = f.step(v, think, hl);
+                    t += think;
+                }
+                assert_eq!(v, 0, "{v0} with half-life {hl}, think {think} never faded");
+            }
+        }
+    }
+
+    /// Issue #54: the same for a remembered extractor in the map itself.
+    #[test]
+    fn threat_map_forgets_a_small_structure_nobody_looks_at() {
+        let mut tm = ThreatMap::new((1024 * SCALE, 1024 * SCALE));
+        let far = (600 * SCALE, 600 * SCALE);
+        tm.begin(10);
+        tm.add_enemy(far, Power { surface: 20, aa: 20 }, false, true, 36);
+        let mut tick = 10;
+        while tick < 10 + 20 * STATIC_HALF_LIFE {
+            tick += 10;
+            tm.begin(tick);
+            tm.clear_observed();
+        }
+        assert_eq!((tm.sum(&tm.eco, far, 0), tm.sum(&tm.defense, far, 0), tm.sum(&tm.anti_air, far, 0)), (0, 0, 0));
+    }
+
     #[test]
     fn flight_route_goes_round_known_anti_air() {
         let mut tm = ThreatMap::new((1024 * SCALE, 1024 * SCALE));
@@ -570,7 +647,7 @@ mod tests {
         tm.mark_eye(base, 26 * SCALE, 0);
         tm.clear_observed();
         assert_eq!(tm.surface_threat(far, 0), 85);
-        assert_eq!(tm.sum(&tm.eco, far, 0), decay(36, 300, STATIC_HALF_LIFE) as i64);
+        assert_eq!(tm.sum(&tm.eco, far, 0), 34, "36 - 36 * 300 / 6000 = 34.2");
         assert_eq!(tm.sum(&tm.ally, base, 0), 0, "friendly layer is rebuilt every pass");
 
         // Tick 320: `far` observed again and empty -> memory wiped.
@@ -587,7 +664,7 @@ mod tests {
         tm.clear_observed();
         assert_eq!(tm.visibility(far), VIS_RADAR);
         tm.add_blip(far);
-        assert_eq!(tm.sum(&tm.defense, far, 0), 400);
+        assert_eq!(tm.sum(&tm.defense, far, 0), 399, "400 less a third of a point in one second");
         assert_eq!(tm.sum(&tm.mobile, far, 0), RADAR_BLIP_POWER as i64);
     }
 

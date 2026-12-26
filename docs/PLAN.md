@@ -21862,6 +21862,64 @@ shot goes at a unit its army sees). Legacy entry for rules 53: `d57d96d9`.
 return fire, attack-move, mask == `intel_visibility` over 150 random units),
 `scu_overcharge_needs_its_enhancement`, `fa_seraphim_scu_overcharge_enhancement`.
 
+## Issues #61, #54 and engineers in every factory (done 2026-12-26; rules 57, no protocol change)
+
+One rules bump for three changes to the simulation.
+
+**#61, neighbour searches.** The spatial grid files a unit under its centre in 6 m cells. A search
+for bodies therefore has to look as far as the largest body reaches; several searches used a fixed
+margin instead, so units with a larger radius (battleships about 8 m, carriers 8.5 m) were found or
+missed depending on their place in the grid. `SnapReach`, computed with every spatial snapshot,
+holds the largest extents on the map, and these searches use it: the blast of a shell (was + 4 m),
+a direct shell's path (+ 5 m), crowd separation (+ 3 m, so a small unit did not see the large one
+that pushed it), "the goal is taken" (2 m), an anti-air shot's path (+ 12 m, now at least the
+largest airframe) and the unit under the cursor (+ 12 m). The searches for enemies in weapon range
+compare centres and were right.
+
+**#54, threat memory.** `ai_threat::decay` works on whole numbers. Applied to a stored value every
+second, the loss of one step rounds to zero below 600 (structures, five-minute half-life), 120
+(aircraft and anti-air), 60 (ground) and 1 200 (the "enemy air / defence seen" totals), so such values never
+faded. `ai_threat::Fade` carries the lost fraction to the next step. Used by the threat map, the
+air / defence totals, the hunt's strongest force and the fronts of the need model.
+
+**Engineers.** An air or naval factory offers the engineers its blueprint lists. The engineers of
+all four FA factions are amphibious, so those of a naval factory reach the shore. The AI does not
+use it: with this change alone every match ends with the same hash as before.
+
+Measured with `ai-arena --maps SCMP_009,SCMP_016 --matchups hard:normal,hard:hard` on FA data,
+base `847151e0` (rules 56):
+
+| | rules 56 | rules 57 |
+|---|---|---|
+| assassination, seeds 1-10: hard beats normal | 4/20 (0 draws) | 5/20 (0 draws) |
+| assassination, seeds 1-10: hard vs hard decided | 20/20 | 19/20 |
+
+Annihilation, 48 seeds, 54 000 tick cap, 192 games each, only the #54 change against the base (the
+first 12 seeds showed more draws with it, which the larger sample does not confirm):
+
+| | rules 56 | with #54 |
+|---|---|---|
+| hard beats normal | 33/96 | 26/96 |
+| draws, hard vs normal | 21/96 | 13/96 |
+| draws, hard vs hard | 3/96 | 6/96 |
+
+The difference in wins is within the noise of 96 games. The base itself draws 24 of 192 games: the
+0 of 12 reported for #47 came from its first six seeds.
+
+Tests: `skirmish::reach57_tests` moves a blast, a direct shell and a separation pair over a whole
+grid cell metre by metre and expects the same result every time (all three fail with the old
+margins); `ai_threat::tests::small_values_fade_at_every_think_interval` and
+`threat_map_forgets_a_small_structure_nobody_looks_at`; two roster tests for the engineers.
+
+**Golden hashes.** Rules 56 -> 57. No pin moved: the test-catalog units are smaller than the old
+margins, and in 3 000 ticks nothing fades far enough to change a decision. `sim.selftest_10k` stays
+35db8f2bd7a6faf2. Legacy entry for rules 56: `f80a958a`. Cost (`farust sim-profile`, three
+alternating runs of five, best of each): separation 0.047 -> 0.036 ms per tick (the search is now
+only as wide as needed when all units are small), projectiles 0.017 -> 0.018 ms, spatial rebuild
+0.043 -> 0.044 ms, whole tick 0.843 -> 0.832 ms. That battle has no large ships.
+With the search forced to the 8.5 m of a carrier for every unit, separation costs 0.080 ms and the
+tick 0.882 ms (about 5 % more).
+
 ## Issue #47 — AI annihilation draws (done 2026-12-24; rules 56, no protocol change)
 
 After rules 55, annihilation hard vs normal on SCMP_009 / SCMP_016 (seeds 1-6) drew 7 of 12

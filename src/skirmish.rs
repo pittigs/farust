@@ -71,6 +71,8 @@ mod movement_tests;
 mod parity152_tests;
 #[cfg(test)]
 mod pathing190_tests;
+#[cfg(test)]
+mod reach57_tests;
 pub mod salvage;
 #[cfg(test)]
 mod salvage_tests;
@@ -1258,11 +1260,11 @@ struct DeathFx {
     airborne: bool,
 }
 
-/// Phase 29: spatial reach (beyond half a shell's per-tick segment) searched for units the
-/// shell passes through; hit boxes wider than this are only hit near their centre line.
+/// Phase 29: least spatial reach (beyond half a shell's per-tick segment) searched for units the
+/// shell passes through; rules 57 widens it to the largest unit on the map.
 const DIRECT_HIT_REACH: i64 = 5 * SCALE;
 /// Rules 52: how far past an anti-air shot's segment aircraft are looked up (the spatial grid
-/// is a tick old and fighters cover several metres a tick).
+/// is a tick old and fighters cover several metres a tick); at least the largest airframe.
 const AA_HIT_REACH: i64 = 12 * SCALE;
 /// Rules 52: smallest hit sphere (milli) of an airframe.
 const AA_HIT_MIN: i64 = SCALE;
@@ -1567,7 +1569,14 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      a place a group gets no closer to for a map crossing is left to other domains; the
 ///      hunt leaves waiting factories their orders; at the unit cap, when only amphibious
 ///      units reach what is left, engineers reclaim the cheapest land units for room.
-pub const RULES_VERSION: u32 = 56;
+/// Rules 57: large units are found wherever they stand (issue #61): blasts, direct shells,
+///      crowd separation, "the goal is taken" and picking a unit under the cursor look as far
+///      as the largest body on the map reaches, not a fixed margin, so a battleship or carrier
+///      no longer dodges a hit depending on its place in the spatial grid. The AI's threat
+///      memory carries the fractions its decay used to round away (issue #54), so small
+///      remembered values fade. Air and naval factories offer the engineers their blueprint
+///      lists. Changes games with units over 3 m radius and every AI game.
+pub const RULES_VERSION: u32 = 57;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -5145,6 +5154,48 @@ struct UnitSpatialSnap {
     tpl: u32,
 }
 
+/// Rules 57 (issue #61): largest extents in the current spatial snapshot. The grid files a unit
+/// under its centre, so a search for everything whose *body* is within `r` has to look `r` plus
+/// the largest body away; a fixed margin missed large ships depending on where they stood in
+/// the grid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SnapReach {
+    /// Largest radius of any unit or structure.
+    any: i64,
+    /// Largest radius of a land or naval unit that is not a structure.
+    surface_unit: i64,
+    /// Largest radius of an aircraft.
+    air: i64,
+    /// Largest anti-air hit sphere of an aircraft (radius or half its height).
+    air_hit: i64,
+    /// Largest half extent of a structure's footprint.
+    footprint: i64,
+}
+
+impl SnapReach {
+    fn of(snaps: &[UnitSpatialSnap]) -> Self {
+        let mut m = Self::default();
+        for s in snaps {
+            m.any = m.any.max(s.radius);
+            if s.is_struct {
+                m.footprint = m.footprint.max(s.hx).max(s.hz);
+            } else if s.domain != NavDomain::Air {
+                m.surface_unit = m.surface_unit.max(s.radius);
+            }
+            if s.domain == NavDomain::Air {
+                m.air = m.air.max(s.radius);
+                m.air_hit = m.air_hit.max(s.radius).max(s.height / 2);
+            }
+        }
+        m
+    }
+
+    /// Largest radius of the movers that crowd each other in one layer (air or surface).
+    fn movers(&self, air: bool) -> i64 {
+        if air { self.air } else { self.surface_unit }
+    }
+}
+
 impl UnitSpatialSnap {
     /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it. Rules 54:
     /// acquisition also needs intel ([`intel_gate::IntelOracle::has`], asked last).
@@ -5762,6 +5813,8 @@ pub struct Skirmish {
     group_fields: BTreeMap<(u32, NavLayer), Arc<flowfield::FlowField>>,
     spatial: Arc<SpatialGrid>,
     spatial_snap: Arc<Vec<UnitSpatialSnap>>,
+    /// Rules 57: how far units of `spatial_snap` reach past their centres (search margins).
+    snap_reach: SnapReach,
     /// Rules 54 (SEB-139): who has intel on each `spatial_snap` entry.
     intel_oracle: Arc<intel_gate::IntelOracle>,
     /// SEB-11: `[list][type]` first-match priority classes, shared with Pass A workers.
@@ -6021,6 +6074,7 @@ impl Skirmish {
             group_fields: BTreeMap::new(),
             spatial,
             spatial_snap: Arc::new(Vec::new()),
+            snap_reach: SnapReach::default(),
             intel_oracle: Arc::new(intel_gate::IntelOracle::off()),
             target_priority_classes,
             pool: None,
@@ -7578,7 +7632,8 @@ impl Skirmish {
         let mut best: Option<(i128, UnitId)> = None;
         let host_team = hostile_to.and_then(|a| self.army(a).map(|x| x.team));
         let pick_sq = (pick_radius as i128) * (pick_radius as i128);
-        self.spatial.for_each_in_radius(p.0, p.1, pick_radius + 12 * SCALE, |idx| {
+        let widest = self.snap_reach.any.max(self.snap_reach.footprint);
+        self.spatial.for_each_in_radius(p.0, p.1, pick_radius + widest, |idx| {
             let u = &self.spatial_snap[idx as usize];
             if army_filter.is_some_and(|a| u.army != a)
                 || hostile_to.is_some_and(|ha| {
@@ -9671,6 +9726,7 @@ impl Skirmish {
         } else {
             intel_gate::IntelOracle::off()
         });
+        self.snap_reach = SnapReach::of(&snaps);
         self.spatial_snap = Arc::new(snaps);
     }
 
@@ -11683,7 +11739,7 @@ impl Skirmish {
             return false;
         }
         let mut taken = false;
-        self.spatial.for_each_in_radius(goal.0, goal.1, 2 * SCALE, |i| {
+        self.spatial.for_each_in_radius(goal.0, goal.1, self.snap_reach.movers(u.domain == NavDomain::Air), |i| {
             let o = &self.spatial_snap[i as usize];
             if o.id != id
                 && o.army == u.army
@@ -13555,12 +13611,13 @@ impl Skirmish {
             return;
         }
 
-        let compute_delta = |idx: usize, snap: &[UnitSpatialSnap], grid: &SpatialGrid| -> (UnitId, i64, i64) {
+        let widest = self.snap_reach;
+        let compute_delta = move |idx: usize, snap: &[UnitSpatialSnap], grid: &SpatialGrid| -> (UnitId, i64, i64) {
             let u = &snap[idx];
             let mut push_x: i64 = 0;
             let mut push_y: i64 = 0;
             let u_air = u.domain == NavDomain::Air;
-            grid.for_each_in_radius(u.x, u.y, u.radius + 3 * SCALE, |oidx| {
+            grid.for_each_in_radius(u.x, u.y, u.radius + widest.movers(u_air) + SCALE / 2, |oidx| {
                 let o = &snap[oidx as usize];
                 if o.id == u.id || o.is_struct || ((o.domain == NavDomain::Air) != u_air) {
                     return;
@@ -15514,7 +15571,7 @@ impl Skirmish {
         let team = self.armies.get(p.army as usize).map(|a| a.team).unwrap_or(p.army);
         let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
         let mut cand: Vec<UnitId> = Vec::new();
-        let reach = isqrt(seg2) / 2 + AA_HIT_REACH;
+        let reach = isqrt(seg2) / 2 + AA_HIT_REACH.max(self.snap_reach.air_hit + SCALE);
         let alliances = self.alliances;
         self.spatial.for_each_in_radius(mid.0, mid.1, reach, |idx| {
             let u = &self.spatial_snap[idx as usize];
@@ -15660,10 +15717,11 @@ impl Skirmish {
             }
             hits.push((t, u.id));
         };
+        let reach = self.snap_reach.any.max(DIRECT_HIT_REACH);
         if alliances.is_some() {
-            self.spatial.for_each_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, visit_proj);
+            self.spatial.for_each_in_radius(mid.0, mid.1, seg / 2 + reach, visit_proj);
         } else {
-            self.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, team, &mut visit_proj);
+            self.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + reach, team, &mut visit_proj);
         }
         hits.sort_unstable();
         let best =
@@ -15907,7 +15965,7 @@ impl Skirmish {
                     self.destroy_props_in_radius(at, r.max(p.outer.1));
                 }
                 cand.clear();
-                self.spatial.for_each_in_radius(at.0, at.1, r.max(p.outer.1) + 4 * SCALE, |idx| {
+                self.spatial.for_each_in_radius(at.0, at.1, r.max(p.outer.1) + self.snap_reach.any, |idx| {
                     cand.push(self.spatial_snap[idx as usize].id);
                 });
                 cand.sort_unstable();

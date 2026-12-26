@@ -307,6 +307,8 @@ pub(super) struct Front {
     pub traffic: i64,
     pub own_def: i64,
     pub counted: Vec<UnitId>,
+    /// Rules 57: carried fractions of `ground`, `air` and `traffic`.
+    pub fades: [ai_threat::Fade; 3],
 }
 
 impl Front {
@@ -933,9 +935,10 @@ impl Smart {
         let fronts = &mut self.needs.fronts;
         let hl_s = wt.fade_struct_s.max(1) as u64 * TICK_HZ;
         for f in fronts.iter_mut() {
-            f.ground = decay_i64(f.ground, dt, hl);
-            f.air = decay_i64(f.air, dt, hl);
-            f.traffic = decay_i64(f.traffic, dt, hl_s);
+            let [ground, air, traffic] = &mut f.fades;
+            f.ground = ground.step(f.ground, dt, hl);
+            f.air = air.step(f.air, dt, hl);
+            f.traffic = traffic.step(f.traffic, dt, hl_s);
         }
         // This think's sightings per front: (ground, air, x * mass, y * mass).
         let mut acc: Vec<(i64, i64, i128, i128)> = vec![(0, 0, 0, 0); fronts.len()];
@@ -973,6 +976,7 @@ impl Smart {
                         traffic: 0,
                         own_def: 0,
                         counted: Vec::new(),
+                        fades: Default::default(),
                     });
                     acc.push((0, 0, 0, 0));
                     fronts.len() - 1
@@ -1370,6 +1374,7 @@ mod tests {
             traffic,
             own_def,
             counted: Vec::new(),
+            fades: Default::default(),
         }
     }
 

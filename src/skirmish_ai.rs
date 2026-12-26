@@ -2426,6 +2426,8 @@ struct Smart {
     enemy_acu: BTreeMap<ArmyId, ((i64, i64), u64)>,
     enemy_air_seen: i32,
     enemy_def_seen: i32,
+    /// Rules 57: carried fractions of `enemy_air_seen` and `enemy_def_seen`.
+    enemy_seen_fades: [ai_threat::Fade; 2],
     /// Phase 124: highest per-unit DPS of enemy mobile artillery (`INDIRECTFIRE`) seen.
     enemy_arty_dps: i32,
     /// Phase 127: enemy faction mechanics seen (`AiReact::FIELD | BIOMASS | SALVAGE` bits).
@@ -2562,6 +2564,7 @@ impl Smart {
             enemy_acu: BTreeMap::new(),
             enemy_air_seen: 0,
             enemy_def_seen: 0,
+            enemy_seen_fades: Default::default(),
             enemy_arty_dps: 0,
             enemy_mechanics: 0,
             base_hit_tick: 0,
@@ -3181,8 +3184,9 @@ impl Smart {
                 _ => {}
             }
         }
-        self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
-        self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
+        let [air_fade, def_fade] = &mut self.enemy_seen_fades;
+        self.enemy_air_seen = air_fade.step_i32(self.enemy_air_seen, dt, 6_000).max(air_now);
+        self.enemy_def_seen = def_fade.step_i32(self.enemy_def_seen, dt, 6_000).max(def_now);
         // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
         // Phase 155: tracked for every faction — it is also the generic `Ai.ReactArty`
         // input (and what `ai-report` prints); only the production answer is

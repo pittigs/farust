@@ -8,7 +8,18 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v56 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v57 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Large ships can no longer be missed by accident** (#61; rules bump, replays of rules 56 play
+  in the archived build `f80a958a`). Whether a blast at the edge of a battleship or carrier hit,
+  whether a shell crossing its hull counted, and whether small units made room for it depended on
+  where the ship stood in the game's internal grid. Now the result is the same everywhere.
+- **The AI forgets old sightings** (#54). Small remembered threats never faded while the AI
+  decided often; an old glimpse of an aircraft or an extractor stayed for the whole match.
+- **Engineers from every factory.** Air and naval factories offer the engineers of their tier, as
+  in Forged Alliance.
+
+### rules v56 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Sound comes back after an output failure** (#60). When the audio device fails during a match
   (a device change, a wake from sleep), the game tries again every 3 seconds instead of staying
