@@ -156,7 +156,7 @@ fn run_scenario() -> u64 {
     assert!(w.apply_command_direct(0, Command::LaunchMissile { unit: hero, x: 155 * SCALE, y: 100 * SCALE }));
     w.step();
     assert_eq!(w.units[&hero].silo_missiles, 1);
-    assert!(w.projectiles.values().any(|p| p.is_missile && p.damage == 900 * SCALE));
+    assert!(w.projectiles.values().any(|p| p.is_missile() && p.damage == 900 * SCALE));
     w.run(60);
     assert!(w.unit(foe).is_none(), "the 900-damage missile kills the 200-hp tank");
 

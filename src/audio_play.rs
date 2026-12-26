@@ -2155,8 +2155,8 @@ impl GameAudio {
             army: p.army,
             shooter_type: world.unit(p.shooter).map(|u| u.type_id.clone()),
             slot: p.weapon_slot,
-            is_missile: p.is_missile,
-            is_nuke: p.is_nuke,
+            is_missile: p.is_missile(),
+            is_nuke: p.is_nuke(),
             direct: p.direct,
             pos: (p.pos.x, p.pos.y),
             target: (p.target.x, p.target.y),
@@ -2216,7 +2216,7 @@ impl GameAudio {
         self.enemy_nukes = s
             .world
             .projectiles()
-            .filter(|p| p.is_nuke && !s.world.are_allies(focus, p.army))
+            .filter(|p| p.is_nuke() && !s.world.are_allies(focus, p.army))
             .map(|p| (p.id, p.ticks_lived * 2 >= p.total_ticks.max(1)))
             .collect();
         self.at_cap_prev = s.world.at_unit_cap(focus);
@@ -2878,7 +2878,7 @@ impl GameAudio {
         // 1. Strategic missile launch / inbound / intercepted
         let mut live_nukes: HashMap<u32, bool> = HashMap::new();
         for p in world.projectiles() {
-            if !p.is_nuke || world.are_allies(focus, p.army) {
+            if !p.is_nuke() || world.are_allies(focus, p.army) {
                 continue;
             }
             let prev_inbound = self.enemy_nukes.get(&p.id).copied();
@@ -5573,7 +5573,7 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
                 s.step_sim();
             }
             // Follow the missile (else the silo).
-            let at = s.world.projectiles().find(|p| p.is_nuke).map(|p| (p.pos.x, p.pos.y)).unwrap_or((cx, cy));
+            let at = s.world.projectiles().find(|p| p.is_nuke()).map(|p| (p.pos.x, p.pos.y)).unwrap_or((cx, cy));
             let mut cam = play::battle_snapshot_camera(&s.world, &map.scmap, 16.0 / 9.0);
             cam.target = [at.0 as f32 / scale, cam.target[1], at.1 as f32 / scale];
             cam.distance = 90.0;

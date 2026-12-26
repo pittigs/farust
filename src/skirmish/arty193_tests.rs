@@ -313,7 +313,7 @@ fn tactical_missile_tracks_and_flies_its_speed_profile() {
         w.step();
         let by = w.unit(b).unwrap().pos.y;
         // The aim point follows the target (one tick behind its movement).
-        assert!(w.projectiles().all(|p| !p.is_missile || (p.shell.homing == b && (p.target.y - by).abs() <= SCALE)));
+        assert!(w.projectiles().all(|p| !p.is_missile() || (p.shell.homing == b && (p.target.y - by).abs() <= SCALE)));
         if w.unit(b).is_some_and(|u| u.hp < u.max_hp) {
             hit = true;
             break;

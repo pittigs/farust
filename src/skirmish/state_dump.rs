@@ -404,7 +404,11 @@ impl Skirmish {
                 q("kind"),
                 format!(
                     "overcharge={} missile={} nuke={} air={} direct={}",
-                    p.is_overcharge, p.is_missile, p.is_nuke, p.target_air, p.direct
+                    p.is_overcharge(),
+                    p.is_missile(),
+                    p.is_nuke(),
+                    p.target_air,
+                    p.direct
                 ),
             );
         }
