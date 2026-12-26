@@ -842,8 +842,15 @@ mod tests {
         // another checkout state with a different RULES_VERSION.
         eprintln!("legacy test: building {} ...", exe_name());
         let mut cmd = std::process::Command::new("cargo");
-        cmd.args(["build", "--release", "--bin", "farust", "--message-format=json", "--manifest-path"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+        cmd.args([
+            "build",
+            "--release",
+            "--bin",
+            "farust",
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
         if let Ok(j) = std::env::var("CARGO_BUILD_JOBS") {
             cmd.arg("--jobs").arg(j);
         }
