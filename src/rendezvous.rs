@@ -274,6 +274,11 @@ pub use slots::{
 };
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+/// A host's control connection that has not heard anything (not even the answer to a ping) for
+/// this long is dead, also when no error was reported (a network drop closes nothing).
+const CTRL_SILENCE_LIMIT: Duration = Duration::from_secs(35);
+/// Longest wait between two attempts to register a lost invite code again.
+const REGISTER_BACKOFF_MAX: Duration = Duration::from_secs(30);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn mix64(mut x: u64) -> u64 {
@@ -1432,6 +1437,20 @@ impl ServerState {
         self.matchmaker.drain_flags(|f| self.moderation.flag_result(f));
     }
 
+    /// Ends the room of a control connection that is over, unless the host has registered the
+    /// code again on a newer connection.
+    fn remove_room_of(&self, code: &str, token: u64, writer: &Arc<Mutex<TcpStream>>) {
+        let replaced = self
+            .rooms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(code)
+            .is_some_and(|r| !Arc::ptr_eq(&r.ctrl_writer, writer));
+        if !replaced {
+            self.remove_room_if_token(code, token);
+        }
+    }
+
     fn remove_room_if_token(&self, code: &str, token: u64) {
         if let Ok(mut rooms) = self.rooms.lock()
             && rooms.get(code).is_some_and(|r| r.token == token)
@@ -1706,6 +1725,12 @@ impl RendezvousServer {
         if let Some(h) = self.accept_thread.take() {
             let _ = h.join();
         }
+        // The hosts learn at once that their codes are gone, as when the process ends.
+        for r in self.state.rooms.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            if let Ok(w) = r.ctrl_writer.try_lock() {
+                let _ = w.shutdown(Shutdown::Both);
+            }
+        }
         if let Some(h) = self.udp_thread.take() {
             let _ = h.join();
         }
@@ -1963,10 +1988,22 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             let ctrl_writer = Arc::new(Mutex::new(writer_clone));
             {
                 let mut rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                if rooms.contains_key(&norm) {
-                    let _ = send_msg(&mut stream, &RvMsg::Error(format!("code {norm} already in use")));
-                    return;
-                }
+                // The same host (it knows the token) comes back before its lost connection was
+                // noticed here: the new connection takes the code over, the old one is ended.
+                let listing = match rooms.get(&norm) {
+                    Some(r) if r.token != token => {
+                        let _ = send_msg(&mut stream, &RvMsg::Error(format!("code {norm} already in use")));
+                        return;
+                    }
+                    Some(r) => {
+                        // `try_lock`: a write to the dead connection may be holding it.
+                        if let Ok(w) = r.ctrl_writer.try_lock() {
+                            let _ = w.shutdown(Shutdown::Both);
+                        }
+                        r.listing.clone()
+                    }
+                    None => None,
+                };
                 rooms.insert(
                     norm.clone(),
                     RoomEntry {
@@ -1977,7 +2014,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                         udp_local_addrs: Vec::new(),
                         host_name,
                         map_id,
-                        listing: None,
+                        listing,
                         version: register_version,
                     },
                 );
@@ -1985,7 +2022,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             if let Ok(mut w) = ctrl_writer.lock()
                 && send_msg(&mut w, &RvMsg::Registered { code: norm.clone(), addrs }).is_err()
             {
-                state.remove_room_if_token(&norm, token);
+                state.remove_room_of(&norm, token, &ctrl_writer);
                 return;
             }
             // Control stream stays open until the host closes it or disconnects.
@@ -2039,7 +2076,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                     Err(_) => break,
                 }
             }
-            state.remove_room_if_token(&norm, token);
+            state.remove_room_of(&norm, token, &ctrl_writer);
         }
         RvMsg::Lookup { code } => {
             let Some(norm) = normalize_code(&code) else {
@@ -2353,10 +2390,208 @@ pub struct HostRegistration {
     #[allow(dead_code)]
     pub rendezvous_addr: SocketAddr,
     token: u64,
-    stop: Arc<AtomicBool>,
-    ctrl_writer: Arc<Mutex<TcpStream>>,
+    link: Arc<ControlLink>,
     udp_mux: Option<Arc<UdpMux>>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// State of a host's control connection, shared with the thread that keeps it.
+struct ControlLink {
+    stop: AtomicBool,
+    /// Whether the server currently knows the code.
+    online: AtomicBool,
+    /// How often the code was registered (1 = never lost). A server that restarted has
+    /// forgotten the lobby's browser listing, so a change means: publish it again.
+    registrations: AtomicU64,
+    /// The current connection, replaced on every reconnect.
+    writer: Mutex<TcpStream>,
+}
+
+impl ControlLink {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn send(&self, m: &RvMsg) -> Result<(), String> {
+        send_msg(&mut self.writer.lock().unwrap_or_else(|p| p.into_inner()), m)
+    }
+
+    /// Tells the server that the code is no longer used and ends the connection.
+    fn unregister(&self, code: &str, token: u64) {
+        let mut w = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = send_msg(&mut w, &RvMsg::Unregister { code: code.to_string(), token });
+        let _ = w.shutdown(Shutdown::Both);
+    }
+}
+
+/// Why a registration did not work.
+enum RegisterError {
+    /// The server answered and refused.
+    Refused(String),
+    /// No usable answer.
+    Failed(String),
+}
+
+/// What a host registers. Kept for the lifetime of the registration, so a lost code can be
+/// registered again.
+struct RegisterRequest {
+    rendezvous: String,
+    bound: SocketAddr,
+    host_name: String,
+    map_id: String,
+    token: u64,
+    version: GameVersion,
+    connect_timeout: Duration,
+    on_tunnel: TunnelCallback,
+    udp: Option<(Arc<UdpMux>, PunchCallback)>,
+}
+
+impl RegisterRequest {
+    /// Opens a control connection and registers `code` on it. Returns the connection, the
+    /// server's address and the code as the server knows it.
+    fn register(&self, code: &str) -> Result<(TcpStream, SocketAddr, String), RegisterError> {
+        match self.register_as(code, false) {
+            // Phase 276: a pre-276 server does not know the versioned message; it only ever
+            // served its own build, which is this version.
+            Err(RegisterError::Refused(e)) if e.contains("unknown rendezvous message") => self.register_as(code, true),
+            r => r,
+        }
+    }
+
+    fn register_as(&self, code: &str, legacy: bool) -> Result<(TcpStream, SocketAddr, String), RegisterError> {
+        let failed = RegisterError::Failed;
+        let (mut ctrl, rv_sa) = connect_with_timeout(&self.rendezvous, self.connect_timeout).map_err(failed)?;
+        let _ = ctrl.set_nodelay(true);
+        let _ = ctrl.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = ctrl.set_write_timeout(Some(Duration::from_secs(3)));
+        // Collected on every attempt: a reconnect often follows a change of network.
+        let local_addrs = discover_local_addrs(self.bound);
+        let (code, token, listen_port) = (code.to_string(), self.token, self.bound.port());
+        let (host_name, map_id, version) = (self.host_name.clone(), self.map_id.clone(), self.version);
+        let msg = if legacy {
+            RvMsg::Register { code, token, listen_port, local_addrs, host_name, map_id }
+        } else {
+            RvMsg::RegisterV2 { code, token, listen_port, local_addrs, host_name, map_id, version }
+        };
+        send_msg(&mut ctrl, &msg).map_err(failed)?;
+        match recv_msg(&mut ctrl).map_err(failed)? {
+            RvMsg::Registered { code, .. } => {
+                self.register_udp(&mut ctrl, rv_sa, &code);
+                let _ = ctrl.set_read_timeout(Some(Duration::from_millis(400)));
+                Ok((ctrl, rv_sa, code))
+            }
+            RvMsg::Error(e) => Err(RegisterError::Refused(e)),
+            other => Err(RegisterError::Failed(format!("unexpected register reply: {other:?}"))),
+        }
+    }
+
+    /// Best-effort UDP endpoint observation + local UDP addr publication. Even if UDP
+    /// registration fails (e.g. strict firewall), the TCP relay still works.
+    fn register_udp(&self, ctrl: &mut TcpStream, rv_sa: SocketAddr, code: &str) {
+        let Some((mux, _)) = &self.udp else { return };
+        let timeout = self.connect_timeout.min(Duration::from_secs(2));
+        if mux.register_rendezvous_udp(rv_sa, ROLE_HOST, self.token, code.to_string(), timeout, true).is_err() {
+            return;
+        }
+        let udp_local_addrs = discover_local_addrs(mux.local_addr());
+        if send_msg(ctrl, &RvMsg::RegisterUdp { code: code.to_string(), token: self.token, udp_local_addrs }).is_ok() {
+            let _ = recv_msg(ctrl);
+        }
+    }
+
+    /// Answers the server's requests on `ctrl` until the connection is lost or the
+    /// registration is closed.
+    fn serve(&self, ctrl: &mut TcpStream, rv_sa: SocketAddr, code: &str, link: &ControlLink) {
+        let mut last_ping = Instant::now();
+        let mut last_heard = Instant::now();
+        while !link.stopped() {
+            let msg = recv_msg(ctrl);
+            if msg.is_ok() {
+                last_heard = Instant::now();
+            }
+            match msg {
+                Ok(RvMsg::OpenTunnel { tunnel_id, client_addr }) => {
+                    let (cb, code, token) = (self.on_tunnel.clone(), code.to_string(), self.token);
+                    std::thread::spawn(move || {
+                        // Phase 113: v2 first (may be redirected to a relay node).
+                        if let Some(s) = relay_node::host_tunnel(rv_sa, &code, token, tunnel_id) {
+                            cb(s, client_addr);
+                        }
+                    });
+                }
+                Ok(RvMsg::HostPunch { punch_token, client_udp_addrs }) => {
+                    if let Some((_, on_punch)) = &self.udp {
+                        on_punch(punch_token, client_udp_addrs);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.contains("TimedOut") || e.contains("WouldBlock") => {
+                    if last_heard.elapsed() >= CTRL_SILENCE_LIMIT {
+                        return;
+                    }
+                    if last_ping.elapsed() >= CTRL_HEARTBEAT_INTERVAL {
+                        last_ping = Instant::now();
+                        if link.send(&RvMsg::Ping).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// Keeps `code` registered until the registration is closed: serves the connection, and
+    /// when it is lost registers the same code again, waiting longer after every failure.
+    fn keep_registered(&self, mut ctrl: TcpStream, mut rv_sa: SocketAddr, code: &str, link: &ControlLink) {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let served = Instant::now();
+            self.serve(&mut ctrl, rv_sa, code, link);
+            if link.stopped() {
+                break;
+            }
+            link.online.store(false, Ordering::SeqCst);
+            let _ = ctrl.shutdown(Shutdown::Both);
+            eprintln!("rendezvous {}: connection lost, invite code {code} is offline", self.rendezvous);
+            if served.elapsed() > REGISTER_BACKOFF_MAX {
+                backoff = Duration::from_secs(1);
+            }
+            let mut last_error = String::new();
+            (ctrl, rv_sa) = loop {
+                let until = Instant::now() + backoff;
+                while Instant::now() < until {
+                    if link.stopped() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                backoff = (backoff * 2).min(REGISTER_BACKOFF_MAX);
+                match self.register(code).and_then(|(c, sa, _)| {
+                    c.try_clone().map(|w| (c, sa, w)).map_err(|e| RegisterError::Failed(e.to_string()))
+                }) {
+                    Ok((c, sa, w)) => {
+                        *link.writer.lock().unwrap_or_else(|p| p.into_inner()) = w;
+                        break (c, sa);
+                    }
+                    Err(RegisterError::Refused(e) | RegisterError::Failed(e)) => {
+                        if e != last_error {
+                            eprintln!("rendezvous {}: cannot register {code} again yet: {e}", self.rendezvous);
+                            last_error = e;
+                        }
+                    }
+                }
+            };
+            link.registrations.fetch_add(1, Ordering::SeqCst);
+            link.online.store(true, Ordering::SeqCst);
+            eprintln!("rendezvous {}: invite code {code} is online again", self.rendezvous);
+        }
+        // Closed while a reconnect was under way: `close` could not reach this connection.
+        link.unregister(code, self.token);
+        if let Some((mux, _)) = &self.udp {
+            mux.clear_rendezvous_keepalive();
+        }
+    }
 }
 
 type TunnelCallback = Arc<dyn Fn(TcpStream, SocketAddr) + Send + Sync + 'static>;
@@ -2475,153 +2710,68 @@ impl HostRegistration {
         udp: Option<(Arc<UdpMux>, PunchCallback)>,
         version: GameVersion,
     ) -> Result<Self, String> {
-        let local_addrs = discover_local_addrs(bound);
-        let token = generate_token();
+        let udp_mux = udp.as_ref().map(|(mux, _)| mux.clone());
+        let req = RegisterRequest {
+            rendezvous: rendezvous_addr.to_string(),
+            bound,
+            host_name: host_name.to_string(),
+            map_id: map_id.to_string(),
+            token: generate_token(),
+            version,
+            connect_timeout,
+            on_tunnel,
+            udp,
+        };
         let mut last_err = String::new();
-        let mut legacy_server = false;
-
         for _attempt in 0..4 {
             let code = fixed_code.map_or_else(generate_code, str::to_string);
-            let (mut ctrl, rv_sa) = connect_with_timeout(rendezvous_addr, connect_timeout)?;
-            let _ = ctrl.set_nodelay(true);
-            let _ = ctrl.set_read_timeout(Some(Duration::from_secs(3)));
-            let _ = ctrl.set_write_timeout(Some(Duration::from_secs(3)));
-
-            // Phase 276: register with this build's version; a pre-276
-            // server answers `unknown rendezvous message` and the retry
-            // below then uses the old `Register` (that server only ever
-            // served its own build, which is this version).
-            if legacy_server {
-                send_msg(
-                    &mut ctrl,
-                    &RvMsg::Register {
-                        code: code.clone(),
-                        token,
-                        listen_port: bound.port(),
-                        local_addrs: local_addrs.clone(),
-                        host_name: host_name.to_string(),
-                        map_id: map_id.to_string(),
-                    },
-                )?;
-            } else {
-                send_msg(
-                    &mut ctrl,
-                    &RvMsg::RegisterV2 {
-                        code: code.clone(),
-                        token,
-                        listen_port: bound.port(),
-                        local_addrs: local_addrs.clone(),
-                        host_name: host_name.to_string(),
-                        map_id: map_id.to_string(),
-                        version,
-                    },
-                )?;
-            }
-            match recv_msg(&mut ctrl)? {
-                RvMsg::Registered { code: assigned, .. } => {
-                    let (udp_mux, on_punch) = match &udp {
-                        Some((mux, cb)) => {
-                            // Best-effort UDP endpoint observation + local UDP addr publication.
-                            // Even if UDP registration fails (e.g. strict firewall), TCP relay still works.
-                            if mux
-                                .register_rendezvous_udp(
-                                    rv_sa,
-                                    ROLE_HOST,
-                                    token,
-                                    assigned.clone(),
-                                    connect_timeout.min(Duration::from_secs(2)),
-                                    true,
-                                )
-                                .is_ok()
-                            {
-                                let udp_local_addrs = discover_local_addrs(mux.local_addr());
-                                if send_msg(
-                                    &mut ctrl,
-                                    &RvMsg::RegisterUdp { code: assigned.clone(), token, udp_local_addrs },
-                                )
-                                .is_ok()
-                                {
-                                    let _ = recv_msg(&mut ctrl);
-                                }
-                            }
-                            (Some(mux.clone()), Some(cb.clone()))
-                        }
-                        None => (None, None),
-                    };
-
-                    let ctrl_writer = Arc::new(Mutex::new(ctrl.try_clone().map_err(|e| format!("ctrl clone: {e}"))?));
-                    let stop = Arc::new(AtomicBool::new(false));
-                    let _ = ctrl.set_read_timeout(Some(Duration::from_millis(400)));
-
-                    let (c_code, c_stop, c_writer) = (assigned.clone(), stop.clone(), ctrl_writer.clone());
-                    let c_tunnel = on_tunnel.clone();
-                    let thread = std::thread::spawn(move || {
-                        let mut last_ping = Instant::now();
-                        while !c_stop.load(Ordering::Relaxed) {
-                            match recv_msg(&mut ctrl) {
-                                Ok(RvMsg::OpenTunnel { tunnel_id, client_addr }) => {
-                                    let cb = c_tunnel.clone();
-                                    let t_code = c_code.clone();
-                                    std::thread::spawn(move || {
-                                        // Phase 113: v2 first (may be redirected to a relay node).
-                                        if let Some(s) = relay_node::host_tunnel(rv_sa, &t_code, token, tunnel_id) {
-                                            cb(s, client_addr);
-                                        }
-                                    });
-                                }
-                                Ok(RvMsg::HostPunch { punch_token, client_udp_addrs }) => {
-                                    if let Some(cb) = &on_punch {
-                                        cb(punch_token, client_udp_addrs);
-                                    }
-                                }
-                                Ok(RvMsg::Pong | RvMsg::UdpRegistered) => {}
-                                Ok(_) => {}
-                                Err(e) if e.contains("TimedOut") || e.contains("WouldBlock") => {
-                                    if last_ping.elapsed() >= CTRL_HEARTBEAT_INTERVAL {
-                                        last_ping = Instant::now();
-                                        if let Ok(mut w) = c_writer.lock()
-                                            && send_msg(&mut w, &RvMsg::Ping).is_err()
-                                        {
-                                            break;
-                                        }
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    });
-                    return Ok(Self {
-                        code: assigned,
-                        rendezvous_addr: rv_sa,
-                        token,
-                        stop,
-                        ctrl_writer,
-                        udp_mux,
-                        thread: Some(thread),
-                    });
-                }
-                RvMsg::Error(e) if e.contains("unknown rendezvous message") && !legacy_server => {
-                    legacy_server = true;
+            let (ctrl, rv_sa, code) = match req.register(&code) {
+                Ok(r) => r,
+                Err(RegisterError::Failed(e)) => return Err(e),
+                Err(RegisterError::Refused(e)) => {
                     last_err = e;
+                    continue;
                 }
-                RvMsg::Error(e) => last_err = e,
-                other => return Err(format!("unexpected register reply: {other:?}")),
-            }
+            };
+            let link = Arc::new(ControlLink {
+                stop: AtomicBool::new(false),
+                online: AtomicBool::new(true),
+                registrations: AtomicU64::new(1),
+                writer: Mutex::new(ctrl.try_clone().map_err(|e| format!("ctrl clone: {e}"))?),
+            });
+            let token = req.token;
+            let (t_code, t_link) = (code.clone(), link.clone());
+            let thread = std::thread::spawn(move || req.keep_registered(ctrl, rv_sa, &t_code, &t_link));
+            return Ok(Self { code, rendezvous_addr: rv_sa, token, link, udp_mux, thread: Some(thread) });
         }
         Err(if last_err.is_empty() { "failed to register invite code".into() } else { last_err })
+    }
+
+    /// Whether the server currently knows the code. `false` while the connection is lost: the
+    /// code is registered again as soon as the server answers, but nobody can join with it now.
+    pub fn online(&self) -> bool {
+        self.link.online.load(Ordering::SeqCst)
+    }
+
+    /// How often the code was registered: 1, plus one per recovered connection.
+    pub fn registrations(&self) -> u64 {
+        self.link.registrations.load(Ordering::SeqCst)
     }
 
     pub fn close(&mut self) {
         if let Some(mux) = self.udp_mux.take() {
             mux.clear_rendezvous_keepalive();
         }
-        if !self.stop.swap(true, Ordering::Relaxed)
-            && let Ok(mut w) = self.ctrl_writer.lock()
-        {
-            let _ = send_msg(&mut w, &RvMsg::Unregister { code: self.code.clone(), token: self.token });
-            let _ = w.shutdown(Shutdown::Both);
+        let first = !self.link.stop.swap(true, Ordering::SeqCst);
+        // While the code is offline the thread may be waiting for a connection attempt. It sees
+        // the flag afterwards and cleans up by itself; the caller (the UI) does not wait for it.
+        let online = self.online();
+        if first && online {
+            self.link.unregister(&self.code, self.token);
         }
-        if let Some(h) = self.thread.take() {
+        if let Some(h) = self.thread.take()
+            && online
+        {
             let _ = h.join();
         }
     }
@@ -3268,6 +3418,126 @@ mod tests {
         assert!(!via_d.is_relayed());
         let _ = host_listener.accept().unwrap();
         drop(reg);
+    }
+
+    fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !ok() {
+            assert!(Instant::now() < deadline, "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Starts a server on `addr`, which a server that just ended may still hold for a moment.
+    fn server_again(addr: &str) -> RendezvousServer {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match RendezvousServer::bind(addr) {
+                Ok(s) => return s,
+                Err(e) if Instant::now() > deadline => panic!("cannot bind {addr} again: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+
+    /// Issue #58: the server restarts under a waiting host. The host reports the outage,
+    /// registers the same code again, and a client joins with it.
+    #[test]
+    fn a_host_keeps_its_code_over_a_server_restart() {
+        let mut rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (tunnel_tx, tunnel_rx) = mpsc::channel();
+        let mut reg = HostRegistration::register(
+            &rv_addr,
+            listener.local_addr().unwrap(),
+            "Ash",
+            "SCMP_001",
+            Duration::from_secs(2),
+            Box::new(move |s, a| {
+                let _ = tunnel_tx.send((s, a));
+            }),
+        )
+        .unwrap();
+        let code = reg.code.clone();
+        assert!(reg.online());
+        assert_eq!(reg.registrations(), 1);
+
+        rv.shutdown();
+        drop(rv);
+        wait_for("the outage is reported", || !reg.online());
+
+        let rv = server_again(&rv_addr);
+        wait_for("the code is back", || reg.online());
+        assert_eq!(reg.registrations(), 2);
+        assert_eq!(reg.code, code);
+        let (mut cs, via) = connect_via_code(&rv_addr, &code, true, Duration::from_millis(500)).unwrap();
+        assert!(via.is_relayed());
+        let (mut hs, _) = tunnel_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        tcp_write_frame(&mut cs, b"after the restart").unwrap();
+        assert_eq!(tcp_read_frame(&mut hs).unwrap(), b"after the restart");
+
+        // Closing still withdraws the code.
+        reg.close();
+        wait_for("the code is gone", || {
+            connect_via_code(&rv_addr, &code, true, Duration::from_millis(500))
+                .is_err_and(|e| e.contains("unknown or expired"))
+        });
+        drop(rv);
+    }
+
+    /// Issue #58: closing a lobby whose server is away does not wait for the server, and the
+    /// code does not come back later.
+    #[test]
+    fn closing_an_offline_host_is_quick_and_final() {
+        let mut rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let bound: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        let mut reg =
+            HostRegistration::register(&rv_addr, bound, "Ash", "M", Duration::from_secs(2), Box::new(|_, _| {}))
+                .unwrap();
+        let code = reg.code.clone();
+        rv.shutdown();
+        drop(rv);
+        wait_for("the outage is reported", || !reg.online());
+        let t = Instant::now();
+        reg.close();
+        assert!(t.elapsed() < Duration::from_millis(500), "close took {:?}", t.elapsed());
+        let _rv = server_again(&rv_addr);
+        std::thread::sleep(Duration::from_millis(2500));
+        let e = connect_via_code(&rv_addr, &code, true, Duration::from_millis(500)).unwrap_err();
+        assert!(e.contains("unknown or expired"), "{e}");
+    }
+
+    /// Issue #58: after a network drop the server may still believe in the old connection. The
+    /// host that knows the token takes its code over at once and keeps the listing; the end of
+    /// the old connection does not remove the new room, and another host cannot take the code.
+    #[test]
+    fn a_reconnecting_host_takes_its_code_over() {
+        let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let request = |token| RegisterRequest {
+            rendezvous: rv_addr.clone(),
+            bound: "127.0.0.1:4000".parse().unwrap(),
+            host_name: "Ash".into(),
+            map_id: "M".into(),
+            token,
+            version: GameVersion::LOCAL,
+            connect_timeout: Duration::from_secs(2),
+            on_tunnel: Arc::new(|_, _| {}),
+            udp: None,
+        };
+        let code = generate_code();
+        let ours = request(7);
+        let Ok((mut old, ..)) = ours.register(&code) else { panic!("first registration") };
+        assert!(matches!(request(8).register(&code), Err(RegisterError::Refused(e)) if e.contains("already in use")));
+        let Ok((_new, ..)) = ours.register(&code) else { panic!("the same host is let in again") };
+        // The server ends the old connection, and with it the old handler.
+        old.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(recv_msg(&mut old).is_err_and(|e| !e.contains("TimedOut") && !e.contains("WouldBlock")));
+        std::thread::sleep(Duration::from_millis(200));
+        let rooms = rv.state.rooms.lock().unwrap();
+        assert_eq!(rooms.get(&code).map(|r| r.token), Some(7), "the new room survives the old connection");
     }
 
     #[test]

@@ -22,6 +22,11 @@ of every phase are in `docs/PLAN.md`.
   room for amphibious ones. Hard vs normal on SCMP_009 / SCMP_016, annihilation seeds 1-6:
   0 draws in 12 games (was 7). Numbers in `docs/PLAN.md`.
 
+- **An invite code survives a server restart** (#58). A host that loses the connection to the
+  server registers the same code again by itself, in the lobby and during the match (rejoins).
+  Until then the lobby shows that the code is offline. A public lobby is listed again too.
+- **A replay that could not be saved is reported** (#66), in the chat line on the score screen,
+  in the menu's status line after leaving a match, or on the console when the game closes.
 - **Direct joins and rejoins keep working after a network hiccup** (#59). One aborted connection
   used to stop the host from accepting players over direct TCP for the rest of the session.
 - **A refused sign-in always says why** (#51). On Windows the reason could get lost and only
