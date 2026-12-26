@@ -42,6 +42,7 @@ pub(super) struct Hunt {
     /// map's structure memory fades, and the tick it was last updated.
     pub peak: i64,
     pub peak_tick: u64,
+    pub peak_fade: ai_threat::Fade,
     /// Issue #47: radar contacts standing where the army's own eyes cover the whole cell, yet unseen:
     /// cloaked units (a player reads the same off a blip inside their own sight circle). Their
     /// positions this think, and the last tick one was noticed.
@@ -115,11 +116,8 @@ impl Smart {
             }
         }
         let now: i64 = v.contacts.iter().filter(|k| !k.air).map(|k| k.power.surface as i64).sum();
-        let faded = ai_threat::decay(
-            self.hunt.peak.min(i32::MAX as i64) as i32,
-            tick.saturating_sub(self.hunt.peak_tick),
-            ai_threat::STATIC_HALF_LIFE,
-        ) as i64;
+        let dt = tick.saturating_sub(self.hunt.peak_tick);
+        let faded = self.hunt.peak_fade.step(self.hunt.peak, dt, ai_threat::STATIC_HALF_LIFE);
         self.hunt.peak = faded.max(now);
         self.hunt.peak_tick = tick;
         let (cols, rows, cell) = (tm.cols, tm.rows, tm.cell);

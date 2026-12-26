@@ -452,7 +452,9 @@ fn sim_options(
             };
             let producible = matches!(r, Role::Mobile | Role::Engineer)
                 || (c.has("DEPLOYABLE") && matches!(r, Role::PointDefense | Role::AntiAir | Role::Radar));
-            if producible && (mobile_factory || mobile_domain_group(c) == want) {
+            // Engineers are land units, but every factory (land, air, naval) may build them.
+            let engineer = matches!(r, Role::Engineer);
+            if producible && (mobile_factory || engineer || mobile_domain_group(c) == want) {
                 out.push(BuildOption {
                     id: id.clone(),
                     tier: c.tier(),
@@ -1582,6 +1584,49 @@ mod tests {
         let cov = coverage(&r);
         assert_eq!(cov[0][0], (7, 8));
         assert_eq!(cov[0][3], (1, 1));
+    }
+
+    /// Rules 57: air and naval factories offer the engineers their blueprints list, and still
+    /// no other land unit.
+    #[test]
+    fn every_factory_offers_the_engineers_it_lists() {
+        let mut bps = synthetic();
+        for (id, cat) in [("TSB0102", "AIR"), ("TSB0103", "NAVAL")] {
+            let src = format!(
+                "UnitBlueprint {{ Categories = {{'UEF','STRUCTURE','{cat}','FACTORY','TECH1','BUILTBYCOMMANDER'}}, \
+                 Economy = {{ BuildableCategory = {{'BUILTBYTIER1FACTORY UEF MOBILE'}} }} }}"
+            );
+            let (id, info) = bp(id, &src);
+            bps.insert(id, info);
+        }
+        let r = derive(&bps, &BTreeMap::new());
+        for id in ["TSB0101", "TSB0102", "TSB0103"] {
+            assert!(r.can(id, "TSL0105", BuildKind::Produce), "{id} builds the engineer");
+            assert_eq!(r.can(id, "TSL0201", BuildKind::Produce), id == "TSB0101", "{id} and the tank");
+        }
+    }
+
+    /// Rules 57, on game data: what a naval factory builds can leave the water it is born on.
+    #[test]
+    fn engineers_from_naval_factories_are_amphibious() {
+        use crate::flowfield::NavDomain;
+        let gd = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&gd).join("units.scd").is_file() {
+            return crate::test_support::skip::skip_no_fa();
+        }
+        let cat = crate::skirmish::Catalog::load(&gd).unwrap();
+        let mut seen = BTreeSet::new();
+        for (b, opts) in &cat.roster.options {
+            let Some(f) = cat.get(b).filter(|t| t.role == Role::NavalFactory) else { continue };
+            for t in opts.iter().filter(|o| o.kind == BuildKind::Produce).filter_map(|o| cat.get(&o.id)) {
+                if t.role == Role::Engineer {
+                    assert_eq!(t.domain, NavDomain::Amphibious, "{} from {}", t.id, f.id);
+                    seen.insert((f.id.clone(), t.id.clone()));
+                }
+            }
+        }
+        println!("{seen:?}");
+        assert!(seen.len() >= 4, "a naval factory of each faction builds an engineer: {seen:?}");
     }
 
     /// SEB-137: a faction index beyond the four FA factions (content / mod factions) must not
