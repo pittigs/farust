@@ -8403,6 +8403,18 @@ impl Skirmish {
         (centre.0 + c * r / SCALE, centre.1 + sn * r / SCALE)
     }
 
+    /// Phase 98: rank of an aircraft in its block: short-ranged ones in front, long-ranged ones
+    /// behind them, unarmed ones at the back.
+    fn air_rank(u: &Unit) -> u8 {
+        if u.weapons.is_empty() {
+            2
+        } else if u.max_range > 28 * SCALE {
+            1
+        } else {
+            0
+        }
+    }
+
     /// Issue #44 (rules 58): what a surface unit does in a formation block, from its blueprint
     /// categories; without them (test catalogs, mods) from its weapons and shield.
     fn slot_role(&self, u: &Unit) -> formation::SlotRole {
@@ -8535,7 +8547,7 @@ impl Skirmish {
                 .iter()
                 .map(|id| {
                     let u = &self.units[id];
-                    (u.id, (u.pos.x, u.pos.y), 0)
+                    (u.id, (u.pos.x, u.pos.y), Self::air_rank(u))
                 })
                 .collect();
             let centre = formation::centroid(info.iter().map(|i| i.1));

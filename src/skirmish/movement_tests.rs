@@ -502,3 +502,27 @@ fn fa_units_get_their_formation_roles() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// Aircraft keep the plain block of Phase 98: unarmed ones (transports, scouts) at the back.
+#[test]
+fn aircraft_keep_their_ranks_in_a_group_move() {
+    let mut w = test_world(25);
+    let mut unarmed = w.catalog.types["RAIR"].clone();
+    unarmed.id = "RTRANS".into();
+    unarmed.weapons.clear();
+    w.catalog.types.insert("RTRANS".into(), unarmed);
+    // The unarmed ones first: by id alone they would stand in front.
+    let mut ids: Vec<UnitId> =
+        (0..3).map(|i| w.spawn_unit(0, "RTRANS", (40 * SCALE, (60 + 3 * i) * SCALE)).unwrap()).collect();
+    ids.extend((0..3).map(|i| w.spawn_unit(0, "RAIR", (44 * SCALE, (60 + 3 * i) * SCALE)).unwrap()));
+    w.issue(0, Command::Move { units: ids.clone(), x: 200 * SCALE, y: 63 * SCALE, queue: false });
+    w.step();
+    let x: Vec<i64> = ids
+        .iter()
+        .map(|&id| match w.unit(id).unwrap().orders.front() {
+            Some(UnitOrder::Move { x, .. }) => *x,
+            o => panic!("{o:?}"),
+        })
+        .collect();
+    assert!(x[3..].iter().min() > x[..3].iter().max(), "armed aircraft in front: {x:?}");
+}
