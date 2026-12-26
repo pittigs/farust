@@ -29,7 +29,7 @@ jobs:
     env:
       FA_PATH: /nonexistent
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
@@ -63,7 +63,7 @@ jobs:
         run: target/release/farust desync-bisect --demo
       - name: Sim profile (ticks/s, per-system ms/tick)
         run: target/release/farust sim-profile --out sim-profile.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: nightly-synthetic
@@ -98,7 +98,7 @@ jobs:
     env:
       FA_PATH: ${{ vars.FARUST_FA_PATH }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The legacy exit builds an old commit from history.
           fetch-depth: 0
@@ -124,7 +124,7 @@ jobs:
         run: target/release/farust move-soak --maps SCMP_009 --seeds 1,2
       - name: Stability soak, 30 min (Phase 95)
         run: target/release/farust soak --hours 0.5 --out soak-out
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: nightly-fa-data
