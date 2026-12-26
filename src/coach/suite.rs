@@ -475,10 +475,15 @@ pub fn synthetic_suite_cases() -> Vec<SuiteCase> {
                     // the idle window first and the overflow after it.
                     (15, MistakeKind::IdleFactory2m) => inj.target_start_tick = 600,
                     (15, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2400,
-                    (19, MistakeKind::IdleFactory2m) => inj.target_start_tick = 900,
+                    (19, MistakeKind::IdleFactory2m) => inj.target_start_tick = 1000,
                     (19, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2700,
-                    (20, MistakeKind::IdleFactory2m) => inj.target_start_tick = 600,
+                    (20, MistakeKind::IdleFactory2m) => inj.target_start_tick = 700,
                     (20, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2400,
+                    // Rules 58 (formation presets): case 17 ends at 05:31, so its overflow
+                    // moves into the idle window. (The idle windows of 19 and 20 above start
+                    // 10 s later than under rules 39: their factories pause on their own just
+                    // before.)
+                    (17, MistakeKind::MassOverflow1m) => inj.target_start_tick = 1950,
                     _ => {}
                 }
             }

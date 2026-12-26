@@ -138,6 +138,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "f80a958aa2970bb8fa678da799f7035b7a67dcb8",
         "main with omni, naval and unit-cap hunting, before the wide neighbour searches (rules 56)",
     ),
+    lb(
+        57,
+        "730f837ffb9900ffd6c4ff58434c126fa3d9bb9c",
+        "main with square group blocks, before FA's two formation presets (rules 57)",
+    ),
 ];
 
 /// How a replay of `rules` is played.
