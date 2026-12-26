@@ -378,11 +378,11 @@ pub enum ArcKind {
 
 impl ArcKind {
     pub fn of(p: &crate::skirmish::Projectile) -> Self {
-        if p.is_overcharge || p.arc_height <= 0 {
+        if p.is_overcharge() || p.arc_height <= 0 {
             ArcKind::Flat
-        } else if p.is_nuke {
+        } else if p.is_nuke() {
             ArcKind::Strategic
-        } else if p.is_missile {
+        } else if p.is_missile() {
             ArcKind::Missile
         } else {
             ArcKind::Ballistic
@@ -6319,7 +6319,7 @@ impl LivingBattlefield {
             return (None, None);
         };
         let shooter_type = Some(shooter.type_id.clone());
-        if p.is_overcharge {
+        if p.is_overcharge() {
             return (None, shooter_type);
         }
         let fx = self.fx_info(&shooter.type_id);
@@ -6329,7 +6329,7 @@ impl LivingBattlefield {
         if let Some(k) = fx.slot_proj.get(usize::from(p.weapon_slot)) {
             return (k.clone(), shooter_type);
         }
-        let mesh_key = if p.is_missile || p.is_nuke { fx.missile_proj } else { fx.shell_proj };
+        let mesh_key = if p.is_missile() || p.is_nuke() { fx.missile_proj } else { fx.shell_proj };
         (mesh_key, shooter_type)
     }
 
@@ -7293,7 +7293,7 @@ impl LivingBattlefield {
                 let dist_travelled = dist3(start_pos, pos);
                 let speed_per_tick = (p.speed as f32 / scale).max(0.2);
                 let speed_mps = speed_per_tick * crate::sim::TICK_HZ as f32;
-                let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) };
+                let r = if p.is_nuke() { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) };
                 let key = proj_kind.get(&p.id).and_then(Option::as_ref);
                 let shooter_tid = proj_shooter.get(&p.id).map(String::as_str);
                 // Phase 208: a per-weapon unit's shell carries its own weapon's FA effects.
@@ -7301,9 +7301,9 @@ impl LivingBattlefield {
                 let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
                 // Phase 181: draw projectile meshes at exact blueprint scale (`UniformScale`),
                 // lifting ONLY at zoom-out to meet the Phase 140 screen-pixel floor.
-                let (min_px, max_len_m, max_mul) = if p.is_nuke {
+                let (min_px, max_len_m, max_mul) = if p.is_nuke() {
                     (10.0, 14.0, 2.5)
-                } else if p.is_missile {
+                } else if p.is_missile() {
                     (6.5, 5.0, 2.8)
                 } else {
                     (4.0, 2.2, 2.6)
@@ -7374,7 +7374,7 @@ impl LivingBattlefield {
                     id,
                     PrevProj {
                         army: p.army,
-                        nuke: p.is_nuke,
+                        nuke: p.is_nuke(),
                         last_pos: pos,
                         last_dir: dir,
                         target_pos,
@@ -7398,7 +7398,7 @@ impl LivingBattlefield {
             let mut next_trail_tail = prev_trail_tail.unwrap_or(tail);
             let trail_scale = proj_wfx.map_or(1.0, |w| w.trail_scale);
 
-            if p.is_overcharge {
+            if p.is_overcharge() {
                 let max_oc_len = 5.5f32;
                 let tlen = (speed_mps * shutter_secs * 1.4).clamp(1.6, max_oc_len).min(dist_travelled);
                 f.glows.push((pos, 1.35, 7.5, 4.0, [0.45, 0.96, 1.0, 0.98]));
@@ -7421,9 +7421,9 @@ impl LivingBattlefield {
                     }
                 }
                 next_trail_tail = tail;
-            } else if p.is_missile || p.is_nuke {
+            } else if p.is_missile() || p.is_nuke() {
                 // Missile / nuke thruster core glow + FA exhaust beam + poly-trails + continuous smoke.
-                let (glow_base, glow_px, glow_max) = if p.is_nuke { (2.6, 10.0, 7.5) } else { (0.85, 5.5, 2.8) };
+                let (glow_base, glow_px, glow_max) = if p.is_nuke() { (2.6, 10.0, 7.5) } else { (0.85, 5.5, 2.8) };
                 f.glows.push((tail, glow_base, glow_px, glow_max, style.exhaust));
 
                 // Attached FA missile exhaust flame (`BeamName`, negative `Length` in FA).
@@ -7445,8 +7445,8 @@ impl LivingBattlefield {
                     }
                 } else {
                     // Fallback / content-faction rocket thruster plume.
-                    let max_ex: f32 = if p.is_nuke { 4.2 } else { 1.6 };
-                    let ex_len = (if p.is_nuke { 3.5f32 } else { 1.15f32 }).min(dist_travelled + 0.25).min(max_ex);
+                    let max_ex: f32 = if p.is_nuke() { 4.2 } else { 1.6 };
+                    let ex_len = (if p.is_nuke() { 3.5f32 } else { 1.15f32 }).min(dist_travelled + 0.25).min(max_ex);
                     if ex_len >= 0.06 {
                         let (pts, count) =
                             sample_trail_curve(p, scmap, tail, dir, t_frac, total_path_len, ex_len, scale);
@@ -7454,9 +7454,9 @@ impl LivingBattlefield {
                             f.streaks.push(RibbonDraw {
                                 pts,
                                 count,
-                                width: if p.is_nuke { 0.9 } else { 0.28 },
-                                min_px: if p.is_nuke { 4.5 } else { 2.4 },
-                                max_w: if p.is_nuke { 2.4 } else { 1.1 },
+                                width: if p.is_nuke() { 0.9 } else { 0.28 },
+                                min_px: if p.is_nuke() { 4.5 } else { 2.4 },
+                                max_w: if p.is_nuke() { 2.4 } else { 1.1 },
                                 head_color: [1.0, 0.96, 0.78, 0.98],
                                 tail_color: style.exhaust,
                                 additive: true,
@@ -7491,7 +7491,7 @@ impl LivingBattlefield {
 
                 // Continuous missile smoke emitters along the flight path.
                 let fa_trails = proj_wfx.map(|w| w.trail_emitters.as_slice()).unwrap_or(&[]);
-                let spacing = if p.is_nuke { 1.4 } else { 0.85 };
+                let spacing = if p.is_nuke() { 1.4 } else { 0.85 };
                 match prev_trail_tail {
                     Some(a) if f.primed => {
                         if dist3(a, tail) >= spacing {
@@ -7674,7 +7674,7 @@ impl LivingBattlefield {
                 id,
                 PrevProj {
                     army: p.army,
-                    nuke: p.is_nuke,
+                    nuke: p.is_nuke(),
                     last_pos: pos,
                     last_dir: dir,
                     target_pos,
@@ -11879,9 +11879,7 @@ mod tests {
             arc_height: 8 * crate::sim::SCALE,
             ticks_lived: 5,
             total_ticks: 13,
-            is_overcharge: false,
-            is_missile: false,
-            is_nuke: false,
+            class: crate::skirmish::ShellClass::Plain,
             target_air: false,
             direct: false,
             shooter: 0,

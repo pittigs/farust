@@ -189,8 +189,9 @@ impl Smart {
         // Enemy strategic missiles in flight that our intel covers.
         let tm = self.tm();
         if self.strat.nuke_seen == 0
-            && w.projectiles()
-                .any(|p| p.is_nuke && !w.are_allies(self.army, p.army) && tm.visibility((p.pos.x, p.pos.y)) != VIS_NONE)
+            && w.projectiles().any(|p| {
+                p.is_nuke() && !w.are_allies(self.army, p.army) && tm.visibility((p.pos.x, p.pos.y)) != VIS_NONE
+            })
         {
             self.strat.nuke_seen = tick;
         }

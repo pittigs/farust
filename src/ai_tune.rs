@@ -293,7 +293,7 @@ impl StratWatch {
         use crate::skirmish::Role;
         let tick = w.tick();
         let mut live = BTreeSet::new();
-        for p in w.projectiles().filter(|p| p.is_nuke && p.army < 2) {
+        for p in w.projectiles().filter(|p| p.is_nuke() && p.army < 2) {
             live.insert(p.id);
             if !self.nukes.contains_key(&p.id) {
                 let side = p.army as usize;

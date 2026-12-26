@@ -306,7 +306,7 @@ impl DecalTracker {
         if staged {
             let now: Vec<(u32, (f32, f32, crate::skirmish::ArmyId, f32))> = w
                 .projectiles()
-                .filter(|p| p.is_nuke)
+                .filter(|p| p.is_nuke())
                 .map(|p| {
                     let frac = p.ticks_lived as f32 / p.total_ticks.max(1) as f32;
                     (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.army, frac))
@@ -345,7 +345,7 @@ impl DecalTracker {
         now.clear();
         now.extend(
             w.projectiles()
-                .filter(|p| p.splash_radius > 0 && !p.target_air && !(staged && p.is_nuke))
+                .filter(|p| p.splash_radius > 0 && !p.target_air && !(staged && p.is_nuke()))
                 .map(|p| (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.splash_radius as f32 / s))),
         );
         let old = std::mem::replace(&mut self.shells, now);
