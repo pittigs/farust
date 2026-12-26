@@ -29,6 +29,8 @@ of every phase are in `docs/PLAN.md`.
   in the menu's status line after leaving a match, or on the console when the game closes.
 - **Direct joins and rejoins keep working after a network hiccup** (#59). One aborted connection
   used to stop the host from accepting players over direct TCP for the rest of the session.
+- **No hitch when a new kind of structure appears** (#50). The ground pad texture of a structure
+  is loaded in the background; until now the game could stop for up to 0.4 s for it.
 - **A refused sign-in always says why** (#51). On Windows the reason could get lost and only
   "connection closed" was shown.
 

@@ -661,12 +661,12 @@ pub fn geometry(
     out
 }
 
-/// Decodes `paths` from the install's `env.scd` and builds their mip chains (in parallel;
-/// `None` = missing).
-pub(crate) fn decode_textures(
-    rules: &TarmacRules,
-    paths: &[String],
-) -> Vec<(String, Option<crate::viewer::MippedRgba>)> {
+/// A tarmac texture path with its decoded image (`None` = missing in the install).
+pub(crate) type DecodedTexture = (String, Option<crate::viewer::MippedRgba>);
+
+/// Decodes `paths` from the install's `env.scd` and builds their mip chains on up to `threads`
+/// threads (`None` = missing).
+pub(crate) fn decode_textures(rules: &TarmacRules, paths: &[String], threads: usize) -> Vec<DecodedTexture> {
     let Some(gamedata) = rules.gamedata.as_deref() else {
         return paths.iter().map(|p| (p.clone(), None)).collect();
     };
@@ -680,11 +680,70 @@ pub(crate) fn decode_textures(
     .into_iter()
     .map(|(n, b)| (crate::effects::norm_asset_path(&n), b))
     .collect();
-    let images = crate::jobs::par_map_ordered(paths, crate::jobs::default_thread_count(), |_, p| {
+    let images = crate::jobs::par_map_ordered(paths, threads, |_, p| {
         let img = crate::dds_decode::decode_dds_rgba8(files.get(p)?).ok()?;
         Some(crate::viewer::MippedRgba::new(&img))
     });
     paths.iter().cloned().zip(images).collect()
+}
+
+/// Issue #50: textures a pad needs first in the middle of a match, decoded on a thread of their
+/// own (one archive pass took 400 ms on the frame thread once). The pad shows as soon as its
+/// texture is here.
+#[derive(Default)]
+pub(crate) struct LateTextures {
+    running: Option<(Vec<String>, std::sync::mpsc::Receiver<Vec<DecodedTexture>>)>,
+    ready: VecDeque<DecodedTexture>,
+}
+
+impl LateTextures {
+    /// Asks for `missing`; a request made while another one runs is picked up by a later call.
+    pub(crate) fn request(&mut self, rules: &Arc<TarmacRules>, missing: Vec<String>) {
+        let rules = Arc::clone(rules);
+        // One thread: nobody waits for it, and the frame and the sim keep their cores.
+        self.request_with(missing, move |paths| decode_textures(&rules, paths, 1));
+    }
+
+    fn request_with(
+        &mut self,
+        mut missing: Vec<String>,
+        decode: impl FnOnce(&[String]) -> Vec<DecodedTexture> + Send + 'static,
+    ) {
+        missing.retain(|p| !self.ready.iter().any(|(r, _)| r == p));
+        if self.running.is_some() || missing.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let paths = missing.clone();
+        let spawned = std::thread::Builder::new().name("tarmac-decode".into()).spawn(move || {
+            // The match may have ended meanwhile; then nobody listens.
+            let _ = tx.send(decode(&paths));
+        });
+        // Without a thread the sender is gone, and `take_ready` files the paths as missing.
+        if let Err(e) = spawned {
+            eprintln!("[tarmacs] cannot start the decode thread: {e}");
+        }
+        self.running = Some((missing, rx));
+    }
+
+    /// The next finished texture (one per call, so a frame uploads at most one).
+    pub(crate) fn take_ready(&mut self) -> Option<DecodedTexture> {
+        use std::sync::mpsc::TryRecvError;
+        if let Some((paths, rx)) = self.running.take() {
+            match rx.try_recv() {
+                Ok(done) => self.ready.extend(done),
+                Err(TryRecvError::Empty) => self.running = Some((paths, rx)),
+                // The decoder died: no pad with these textures, and no new try every frame.
+                Err(TryRecvError::Disconnected) => self.ready.extend(paths.into_iter().map(|p| (p, None))),
+            }
+        }
+        self.ready.pop_front()
+    }
+
+    /// A texture is on its way or waits for its upload (the caller keeps drawing frames).
+    pub(crate) fn pending(&self) -> bool {
+        self.running.is_some() || !self.ready.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +751,49 @@ mod tests {
     use super::*;
     use crate::sim::SCALE;
     use crate::skirmish::Command;
+
+    /// Polls like the frame loop does until a texture is there (at most 10 s).
+    fn wait_ready(late: &mut LateTextures) -> DecodedTexture {
+        for _ in 0..10_000 {
+            if let Some(t) = late.take_ready() {
+                return t;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no texture after 10 s");
+    }
+
+    #[test]
+    fn late_textures_never_block_and_come_one_at_a_time() {
+        let mut late = LateTextures::default();
+        assert!(!late.pending() && late.take_ready().is_none());
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let none = |paths: &[String]| paths.iter().map(|p| (p.clone(), None)).collect::<Vec<_>>();
+        late.request_with(vec!["a".into(), "b".into()], move |p| {
+            gate.recv().expect("released");
+            none(p)
+        });
+        // The decode is held back: the caller gets nothing, but is not held up either.
+        assert!(late.take_ready().is_none() && late.pending());
+        // Asked again while it runs (every frame does): no second decode.
+        late.request_with(vec!["a".into(), "b".into(), "c".into()], |_| panic!("second decode"));
+        go.send(()).expect("decoder waits");
+        assert_eq!(wait_ready(&mut late).0, "a");
+        // `b` is decoded and only waits for its upload: not asked for again.
+        late.request_with(vec!["b".into()], |_| panic!("decoded twice"));
+        assert_eq!(late.take_ready().map(|t| t.0).as_deref(), Some("b"));
+        assert!(!late.pending());
+        late.request_with(vec!["c".into()], none);
+        assert_eq!(wait_ready(&mut late).0, "c");
+    }
+
+    #[test]
+    fn a_dead_decoder_files_its_textures_as_missing() {
+        let mut late = LateTextures::default();
+        late.request_with(vec!["a".into()], |_| std::panic::resume_unwind(Box::new(())));
+        let (path, img) = wait_ready(&mut late);
+        assert!(path == "a" && img.is_none() && !late.pending());
+    }
 
     const BP: &str = r#"UnitBlueprint {
         Display = {
