@@ -140,7 +140,11 @@ of this issue (a 27 ms frame at 60 Hz is two refreshes late but was not counted)
 * First frame after load: 264–297 ms in these runs on both base and head (shader /
   pipeline warm-up, first render prep). Not part of the tick path.
 * Late tarmac texture decode on the frame thread (first time a structure with a tarmac
-  appears).
+  appears): fixed in issue #50. The match window decodes it on a thread of its own and
+  uploads at most one texture per frame. With the preload emptied and `env.scd` kept out of
+  the file cache (`play-perf SCMP_009 --scenario ai --armies 4 --minutes 1 --speed 4`, two
+  runs each) the worst match frame goes from 382 / 393 ms (5 stutters) to 16.8 / 16.8 ms
+  (none), with the same final state hash.
 * Bone buffer growth (GPU buffer reallocation when the animated unit count grows).
 * About 37 ms on a window resize or DPI change (surface and target reallocation).
 * A rejoin catch-up burst still runs in the frame (by design: a one-off re-simulation

@@ -3530,7 +3530,8 @@ pub(crate) fn upload_unit_templates(
 }
 
 /// Phase 219: FA's tarmac pads — loads the textures this map's structures can draw (on first
-/// use; the rest when a pad first needs one), resolves new pads against the map and rebuilds
+/// use; the rest when a pad first needs one: in the match window on a thread of its own, see
+/// [`crate::tarmacs::LateTextures`]), resolves new pads against the map and rebuilds
 /// the geometry when the pads or their camera-distance fade change.
 pub(crate) fn sync_tarmacs(
     device: &wgpu::Device,
@@ -3544,6 +3545,7 @@ pub(crate) fn sync_tarmacs(
     if !crate::tarmacs::enabled() || rules.book.is_empty() {
         return;
     }
+    let threads = crate::jobs::default_thread_count();
     if !resources.tarmac_preloaded {
         resources.tarmac_preloaded = true;
         let factions: std::collections::BTreeSet<usize> = world
@@ -3553,7 +3555,10 @@ pub(crate) fn sync_tarmacs(
             .filter_map(|f| crate::tarmacs::faction_index(&f.commander))
             .collect();
         let wanted: Vec<String> = rules.textures_for_map(scmap, &factions).into_iter().collect();
-        resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &wanted));
+        resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &wanted, threads));
+    }
+    if let Some(done) = resources.tarmac_late.as_mut().and_then(|l| l.take_ready()) {
+        resources.add_tarmac_textures(device, vec![done]);
     }
     pads.resolve(scmap);
     let list = pads.pads();
@@ -3565,7 +3570,11 @@ pub(crate) fn sync_tarmacs(
         .into_iter()
         .collect();
     if !missing.is_empty() {
-        resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &missing));
+        if let Some(late) = resources.tarmac_late.as_mut() {
+            late.request(&rules, missing);
+        } else {
+            resources.add_tarmac_textures(device, crate::tarmacs::decode_textures(&rules, &missing, threads));
+        }
     }
     let key = (pads.revision, crate::tarmacs::fade_signature(&list, eye));
     if key != resources.tarmac_key {
@@ -4734,6 +4743,7 @@ impl PlayApp {
         let mut resources =
             GpuSceneResources::new(&device, &queue, &terrain_scene, format, width, height, msaa4_ok, &camera);
         resources.enable_gpu_timer(&device, &queue);
+        resources.load_late_tarmacs_in_background();
         resources.enable_gpu_culling(&adapter, &device);
         if let Some(ref mm) = minimap_img {
             resources.set_minimap_texture(&device, &queue, mm);
@@ -6000,6 +6010,11 @@ impl ApplicationHandler for PlayApp {
             && now.duration_since(st.last_ambient_frame) >= Duration::from_millis(AMBIENT_FRAME_MS)
         {
             st.last_ambient_frame = now;
+            st.window.request_redraw();
+        }
+        // Issue #50: a paused game too shows a pad as soon as its texture is decoded.
+        if st.resources.tarmac_pending() && !st.occluded && !st.minimized {
+            st.dirty_dynamic = true;
             st.window.request_redraw();
         }
         let wake_ms = if animating_sim || cam_anim || markers_active || nis_anim { 4 } else { 16 };

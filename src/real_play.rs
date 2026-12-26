@@ -801,6 +801,7 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut resources = GpuSceneResources::new(device, queue, &scene, format, width, height, msaa4_ok, &camera);
     resources.enable_gpu_timer(device, queue);
+    resources.load_late_tarmacs_in_background();
     resources.enable_gpu_culling(&gpu.adapter, device);
     if let Some(ref mm) = minimap {
         resources.set_minimap_texture(device, queue, mm);

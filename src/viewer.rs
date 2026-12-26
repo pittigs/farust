@@ -2159,6 +2159,9 @@ pub(crate) struct GpuSceneResources {
     pub tarmac_key: (u64, u64),
     /// The map's pad textures were loaded (once per match).
     pub tarmac_preloaded: bool,
+    /// Issue #50: the match window's late tarmac textures (`None`: decoded in the frame, so an
+    /// offscreen picture has every pad).
+    pub(crate) tarmac_late: Option<crate::tarmacs::LateTextures>,
     /// Phase 153: [`crate::tree_fx::TreeFx::revision`] of the uploaded felled trees.
     pub trees_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -5683,6 +5686,7 @@ impl GpuSceneResources {
             tarmac_geo: Vec::new(),
             tarmac_key: (u64::MAX, 0),
             tarmac_preloaded: false,
+            tarmac_late: None,
             dyn_decal_rev: [u64::MAX; crate::decals::KINDS],
             trees_rev: u64::MAX,
             static_overlay,
@@ -6493,6 +6497,16 @@ impl GpuSceneResources {
             .collect();
         self.dyn_decal_geo = (0..images.len()).map(|_| None).collect();
         self.dyn_decal_rev = [u64::MAX; crate::decals::KINDS];
+    }
+
+    /// Issue #50: decode late tarmac textures off the frame thread from now on.
+    pub(crate) fn load_late_tarmacs_in_background(&mut self) {
+        self.tarmac_late = Some(crate::tarmacs::LateTextures::default());
+    }
+
+    /// Issue #50: a late tarmac texture is on its way (needs further frames to show).
+    pub(crate) fn tarmac_pending(&self) -> bool {
+        self.tarmac_late.as_ref().is_some_and(crate::tarmacs::LateTextures::pending)
     }
 
     /// Phase 219: the tarmac texture paths uploaded so far (in bind-group order).
