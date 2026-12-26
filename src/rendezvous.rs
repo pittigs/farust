@@ -3919,18 +3919,23 @@ mod tests {
     fn lookup_flood_is_rate_limited_per_address() {
         let (srv, dir) = limited_server(ServerLimits::default());
         let addr = srv.local_addr().to_string();
-        let mut limited = String::new();
-        for _ in 0..1300 {
+        let lookup = || {
             let mut s = TcpStream::connect(srv.local_addr()).unwrap();
             send_msg(&mut s, &RvMsg::Lookup { code: "ABCD-2345".into() }).unwrap();
-            if let Ok(RvMsg::Error(e)) = recv_msg(&mut s)
-                && e.contains("rate limit")
-            {
-                limited = e;
-                break;
+            match recv_msg(&mut s) {
+                Ok(RvMsg::Error(e)) => e,
+                other => panic!("a lookup of an unknown code is an error: {other:?}"),
             }
+        };
+        assert!(!lookup().contains(moderation::RATE_LIMITED), "the first lookup is answered");
+        // The rest of the flood is counted directly: over a slow runner's sockets 1200 lookups
+        // take longer than the one-minute window and never reach the limit.
+        let max = moderation::Action::Lookup.limit().0;
+        for _ in 1..max {
+            srv.state.moderation.limit(moderation::Action::Lookup, "ip:127.0.0.1").unwrap();
         }
-        assert!(limited.contains("invite lookups"), "{limited}");
+        let limited = lookup();
+        assert!(limited.contains(moderation::RATE_LIMITED) && limited.contains("invite lookups"), "{limited}");
         assert!(srv.state.ops.rate_limited.load(Ordering::Relaxed) >= 1);
         // One fresh server-info query still works after the flood stops.
         assert!(query_server_info(&addr, Duration::from_secs(2)).is_ok());
