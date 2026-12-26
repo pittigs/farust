@@ -71,6 +71,7 @@ mod movement_tests;
 mod parity152_tests;
 #[cfg(test)]
 mod pathing190_tests;
+mod props;
 pub mod salvage;
 #[cfg(test)]
 mod salvage_tests;
@@ -5735,7 +5736,7 @@ pub struct Skirmish {
     /// Phase 29: integer terrain heights (flat on synthetic maps).
     terrain: Arc<HeightField>,
     /// Phase 34: reclaimable map props still standing (key = index in the map's list).
-    props: BTreeMap<u32, MapProp>,
+    props: props::PropField,
     /// Phase 34: `.scmap` position bits of props reclaimed so far (render hides them).
     /// SEB-10: weapon-destroyed props join the list too (their instances hide; the
     /// render fells / burns the trees among them from `props_destroyed`).
@@ -5998,7 +5999,7 @@ impl Skirmish {
             next_formation: 1,
             base_naval: grid_arc,
             terrain: Arc::new(HeightField::flat()),
-            props: BTreeMap::new(),
+            props: props::PropField::default(),
             props_gone: Vec::new(),
             props_destroyed: Vec::new(),
             mission: None,
@@ -6913,7 +6914,7 @@ impl Skirmish {
 
     /// Phase 34: reclaimable props (tests and map attachment).
     pub fn set_props(&mut self, props: Vec<MapProp>) {
-        self.props = props.into_iter().enumerate().map(|(i, p)| (i as u32, p)).collect();
+        self.props = props::PropField::new(props);
         self.props_gone.clear();
         self.props_destroyed.clear();
     }
@@ -6935,13 +6936,7 @@ impl Skirmish {
 
     /// Phase 34: nearest standing prop to `p` within `max_dist` (ties by index).
     pub fn prop_at(&self, p: (i64, i64), max_dist: i64) -> Option<(u32, (i64, i64))> {
-        let max_sq = (max_dist as i128) * (max_dist as i128);
-        self.props
-            .iter()
-            .map(|(&i, q)| (dist_sq(p, q.pos), i, q.pos))
-            .filter(|(d, _, _)| *d <= max_sq)
-            .min()
-            .map(|(_, i, pos)| (i, pos))
+        self.props.within(p, max_dist).map(|(d, i, q)| (d, i, q.pos)).min().map(|(_, i, pos)| (i, pos))
     }
 
     /// Phase 34: what a reclaim order at `p` works on: a wreck (snap 16 m) first, else a prop
@@ -6969,13 +6964,11 @@ impl Skirmish {
 
     /// Phase 34: nearest reclaimable mass to `p` within `r` (wrecks, then mass-bearing props).
     pub fn reclaimable_mass_near(&self, p: (i64, i64), r: i64) -> Option<(i64, i64)> {
-        let max_sq = (r as i128) * (r as i128);
         self.wreck_at(p, r).map(|(_, wp)| wp).or_else(|| {
             self.props
-                .iter()
-                .filter(|(_, q)| q.mass > 0)
-                .map(|(&i, q)| (dist_sq(p, q.pos), i, q.pos))
-                .filter(|(d, _, _)| *d <= max_sq)
+                .within(p, r)
+                .filter(|(_, _, q)| q.mass > 0)
+                .map(|(d, i, q)| (d, i, q.pos))
                 .min()
                 .map(|(_, _, pos)| pos)
         })
@@ -16076,12 +16069,7 @@ impl Skirmish {
     /// impact itself). FA props have no HP — a blast just clears them — and give
     /// no resources when destroyed (only reclaim pays).
     fn destroy_props_in_radius(&mut self, p: (i64, i64), radius: i64) {
-        if self.props.is_empty() {
-            return;
-        }
-        let lim = (radius.max(SCALE) as i128).pow(2);
-        let dead: Vec<u32> = self.props.iter().filter(|(_, pr)| dist_sq(p, pr.pos) <= lim).map(|(id, _)| *id).collect();
-        for id in dead {
+        for id in self.props.ids_within(p, radius.max(SCALE)) {
             if let Some(pr) = self.props.remove(&id) {
                 self.props_gone.push(pr.src_xz);
                 self.props_destroyed.push(pr.pos);
