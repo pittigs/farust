@@ -5,7 +5,7 @@
 //! splat data and water depth from the [`ScMap`], unit and prop meshes
 //! (`.scm`) with their textures and LOD chains ([`MeshLodSpec`], [`PropMeshBatch`]), decals,
 //! the strategic icon atlas ([`StrategicIconAtlas`]), per-faction UI themes
-//! ([`faction_theme`]) and the weapon / death display data the effects use. Assets load in
+//! (`faction_theme`, tests only) and the weapon / death display data the effects use. Assets load in
 //! parallel through the job pool; [`LoadedScene`] is what `view-unit` / `view-map` render.
 
 use bytemuck::{Pod, Zeroable};
@@ -34,7 +34,6 @@ pub struct GpuVertex {
 
 /// Multi-stratum terrain textures & blend maps for per-pixel GPU terrain splatting.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct TerrainSplatData {
     pub tm0: RgbaImage,
     pub tm1: RgbaImage,
@@ -43,7 +42,6 @@ pub struct TerrainSplatData {
     pub albedo_scales: [f32; 10],
     pub albedo_active: [u32; 10],
     pub normal_scales: [f32; 9],
-    pub normal_active: [u32; 9],
     pub lighting: ScMapLighting,
     /// Phase 146: FA technique family of the map's `TerrainShader` (see
     /// [`crate::terrain_audit::technique_for`]).
@@ -226,7 +224,6 @@ fn resample_nearest(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 /// Instanced environment prop batch (pine trees, boulders, logs) parsed from `.scmap`,
 /// partitioned into an `8x8` world XZ grid with conservative world AABBs for frustum culling.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)]
 pub struct PropMeshBatch {
     pub label: String,
     pub vertices: Vec<GpuVertex>,
@@ -256,7 +253,6 @@ pub struct PropLodLevel {
 
 /// Terrain-draped decal geometry grouped by albedo texture path from `.scmap`.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct DecalBatch {
     pub label: String,
     pub vertices: Vec<GpuVertex>,
@@ -285,7 +281,6 @@ pub enum IconSource {
 /// Packed strategic icon atlas (`16` columns of `32x32` cells, each icon at its native size in
 /// the cell's top-left corner) with `:rest`, `:sel`, `:over` and `:selover` rects per icon.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct StrategicIconAtlas {
     pub image: RgbaImage,
     pub rects: BTreeMap<String, IconRect>,
@@ -316,12 +311,6 @@ impl StrategicIconAtlas {
         })
     }
 
-    /// Uv rect of `name` (rest or selected).
-    #[allow(dead_code)]
-    pub fn uv(&self, name: &str, selected: bool) -> [f32; 4] {
-        self.rect(name, crate::strategic_icons::IconState::of(selected, false)).uv
-    }
-
     /// Uv rects of the count-label digits `0..=9`.
     pub fn digit_uvs(&self) -> Option<[[f32; 4]; 10]> {
         let v: Option<Vec<[f32; 4]>> = (0..10).map(|d| self.rects.get(&format!("digit:{d}")).map(|r| r.uv)).collect();
@@ -330,8 +319,8 @@ impl StrategicIconAtlas {
 }
 
 /// Faction-themed HUD color palette.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)]
 pub struct FactionTheme {
     pub name: &'static str,
     pub primary: [f32; 4],
@@ -343,7 +332,7 @@ pub struct FactionTheme {
 /// Returns the HUD color theme for `"uef"`, `"cybran"`, `"aeon"`, `"seraphim"` (Phase 122:
 /// the `Theme` of the built-in faction data) and the Phase 128 original factions (`"bloom"`,
 /// `"rustborn"`, `"lattice"`), falling back to a neutral steel theme for unrecognized keys.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn faction_theme(faction_key: &str) -> FactionTheme {
     if let Some(d) = crate::faction::builtin_def(faction_key) {
         return faction_theme_of(d);
@@ -376,7 +365,7 @@ pub fn faction_theme(faction_key: &str) -> FactionTheme {
 
 /// Phase 122: the HUD theme of a faction definition (its base FA faction's theme, or the
 /// neutral one, when it declares none).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn faction_theme_of(def: &'static crate::faction::FactionDef) -> FactionTheme {
     match def.theme {
         Some(t) => FactionTheme {
@@ -391,6 +380,7 @@ pub fn faction_theme_of(def: &'static crate::faction::FactionDef) -> FactionThem
     }
 }
 
+#[cfg(test)]
 fn neutral_theme() -> FactionTheme {
     FactionTheme {
         name: "Neutral",
@@ -422,11 +412,6 @@ pub struct LoadedScene {
     pub sky_dome: Option<crate::atmosphere::SkyDomeData>,
     pub prop_batches: Vec<PropMeshBatch>,
     pub decal_batches: Vec<DecalBatch>,
-}
-
-#[allow(dead_code)]
-pub fn load_unit_scene(game_dir: &Path, unit_id: &str, aspect: f32) -> Result<LoadedScene, String> {
-    load_unit_scene_posed(game_dir, unit_id, aspect, None, 0.0)
 }
 
 /// Per-weapon render metadata (Phase 17 + Phase 61): aim/recoil/muzzle bones, weapon clips and projectile blueprint.
@@ -849,7 +834,7 @@ pub fn parse_projectile_display_info(bp: &Value) -> ProjectileDisplayInfo {
     ProjectileDisplayInfo { uniform_scale, mesh_blueprint, missile, has_mesh }
 }
 
-/// Like [`load_unit_scene`] but CPU-poses the mesh with a skeletal clip: `anim` is `walk`, `idle`,
+/// A one-unit scene with the mesh CPU-posed by a skeletal clip: `anim` is `walk`, `idle`,
 /// or a substring of a `.sca` file name in the unit's folder; `anim_time` is in clip seconds.
 pub fn load_unit_scene_posed(
     game_dir: &Path,
@@ -1170,7 +1155,7 @@ pub fn build_map_scene_from_parts(
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn build_terrain_mesh(scmap: &ScMap, markers: Option<&scenario::SaveMarkers>) -> (Vec<GpuVertex>, Vec<u32>) {
     let (mut verts, mut idx, ov_v, ov_i) = build_terrain_and_overlay_meshes(scmap, markers, false);
     let base = verts.len() as u32;
@@ -1182,6 +1167,7 @@ pub fn build_terrain_mesh(scmap: &ScMap, markers: Option<&scenario::SaveMarkers>
 /// Builds `(terrain_vertices, terrain_indices, overlay_vertices, overlay_indices)` where
 /// water and beacons are placed in the overlay buffer so baked terrain strata textures
 /// do not color the water surface.
+#[cfg(test)]
 pub fn build_terrain_and_overlay_meshes(
     scmap: &ScMap,
     markers: Option<&scenario::SaveMarkers>,
@@ -1472,20 +1458,6 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
     Some(RgbaImage { width: size, height: size, pixels })
 }
 
-/// Loads `{unit_id}_Albedo.dds` + `{unit_id}_SpecTeam.dds` from `units.scd` and packs
-/// `(r, g, b, team_mask)` into one RGBA8 texture for hardware-instanced team-colored units.
-#[allow(dead_code)]
-pub fn load_unit_albedo_and_team_mask(game_dir: &Path, unit_id: &str) -> Option<RgbaImage> {
-    let gamedata = scd::gamedata_dir(game_dir);
-    let albedo_paths =
-        [format!("units/{unit_id}/{unit_id}_Albedo.dds"), format!("units/{unit_id}/{unit_id}_albedo.dds")];
-    let albedo = decode_first_dds(&gamedata, &["units.scd", "textures.scd"], &albedo_paths)?;
-    let spec_paths =
-        [format!("units/{unit_id}/{unit_id}_SpecTeam.dds"), format!("units/{unit_id}/{unit_id}_specteam.dds")];
-    let spec = decode_first_dds(&gamedata, &["units.scd"], &spec_paths);
-    Some(pack_albedo_team_mask(albedo, spec.as_ref()))
-}
-
 /// Phase 140: FA unit shader family of an art id. FA's own units name their `ShaderName` by
 /// faction (`Unit` UEF, `Insect` Cybran, `Aeon`, `Seraphim`), which follows the id's second
 /// letter (`uel0201`, `url0107`, `ual0201`, `xsl0201`); other art uses `Unit`.
@@ -1674,13 +1646,11 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
 
     let mut strata_normal = Vec::with_capacity(9);
     let mut normal_scales = [0.0_f32; 9];
-    let mut normal_active = [0u32; 9];
     for i in 0..9 {
         if let Some(ref img) = decoded[10 + i] {
             strata_normal.push(img.clone());
             let raw = tt.strata_normal.get(i).map(|s| s.scale).unwrap_or(4.0);
             normal_scales[i] = if raw.is_finite() && raw > 0.05 { raw } else { 4.0 };
-            normal_active[i] = 1;
         } else {
             strata_normal.push(neutral_normal.clone());
         }
@@ -1697,7 +1667,6 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
         albedo_scales,
         albedo_active,
         normal_scales,
-        normal_active,
         lighting: scmap.lighting.clone(),
         technique: crate::terrain_audit::technique_for(&scmap.terrain_shader),
         map_size: [mw, mh],
@@ -1829,7 +1798,6 @@ fn resolve_rel_vfs_path(base_dir: &str, raw: &str) -> String {
     parts.join("/")
 }
 
-#[allow(dead_code)]
 /// Heightmap samples between two vertices of the drawn terrain mesh (1 up to 512 samples per
 /// edge, 2 on 20 km maps, 4 on 40 km, 8 on 81 km).
 pub(crate) fn terrain_mesh_step(scmap: &ScMap) -> u32 {
@@ -1894,7 +1862,6 @@ pub(crate) fn sample_scmap_height(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
     h0 + (h1 - h0) * tz
 }
 
-#[allow(dead_code)]
 pub(crate) fn sample_scmap_normal(scmap: &ScMap, wx: f32, wz: f32) -> [f32; 3] {
     let hm_w = scmap.heightmap_width;
     let hm_h = scmap.heightmap_height;
@@ -1930,7 +1897,6 @@ pub const NO_DECAL_CUTOFF: f32 = 1.0e7;
 
 /// Loads terrain-draped albedo decals from `scmap`, grouped by texture path (top 24 by count),
 /// subdivided into `2x2` terrain-sampled quads lifted `+0.08m` above the terrain.
-#[allow(dead_code)]
 pub fn load_map_decals(game_dir: &Path, scmap: &ScMap) -> Vec<DecalBatch> {
     let Some(ref tt) = scmap.terrain_textures else {
         return Vec::new();
@@ -2265,7 +2231,6 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
     built.into_iter().flatten().collect()
 }
 
-#[allow(dead_code)]
 const CORE_STRATEGIC_ICONS: &[&str] = &[
     "icon_commander_generic",
     "icon_land1_engineer",
@@ -2306,7 +2271,6 @@ fn push_icon_base_name(out: &mut String, raw: &str) {
     out.extend(base.chars().map(|c| c.to_ascii_lowercase()));
 }
 
-#[allow(dead_code)]
 fn normalize_icon_base_name(raw: &str) -> String {
     let s = raw.trim().replace('\\', "/");
     let leaf = s.rsplit('/').next().unwrap_or(&s);
@@ -2334,7 +2298,6 @@ fn procedural_strategic_icon(name: &str, state: crate::strategic_icons::IconStat
 /// `16`-column atlas of `32x32` cells. `farust_*` names (content factions) and every name
 /// without an FA texture (no install) are drawn procedurally in FA's symbol language
 /// ([`crate::strategic_icons::render`]); nothing from FA is ever written to disk.
-#[allow(dead_code)]
 pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String]) -> StrategicIconAtlas {
     use crate::strategic_icons::{IconState, PROCEDURAL_PREFIX};
     const CELL: u32 = 32;
@@ -2444,41 +2407,6 @@ pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String])
         .unwrap_or(IconRect { uv: [0.0, 0.0, 1.0, 1.0], size: [16.0, 16.0] });
 
     StrategicIconAtlas { image: RgbaImage { width: atlas_w, height: atlas_h, pixels }, rects, sources, default_rect }
-}
-
-/// Loads FA `64x64` HUD unit icons from `textures.scd` into a horizontal `(64*N)x64` atlas.
-#[allow(dead_code)]
-pub fn load_hud_icon_atlas(game_dir: &Path, unit_ids: &[&str]) -> Option<RgbaImage> {
-    if unit_ids.is_empty() {
-        return None;
-    }
-    let gamedata = scd::gamedata_dir(game_dir);
-    let cell = 64usize;
-    let total_w = unit_ids.len() * cell;
-    let mut pixels = vec![0u8; total_w * cell * 4];
-    let mut found_any = false;
-
-    for (slot, id) in unit_ids.iter().enumerate() {
-        let up = id.to_ascii_uppercase();
-        let candidates = [
-            format!("textures/ui/common/icons/units/{up}_icon.dds"),
-            format!("textures/ui/common/icons/units/{}_icon.dds", id.to_ascii_lowercase()),
-        ];
-        if let Some(img) = decode_first_dds(&gamedata, &["textures.scd"], &candidates) {
-            let icon = resize_rgba_bilinear(&img, cell as u32, cell as u32);
-            found_any = true;
-            for y in 0..cell {
-                let src_row = &icon.pixels[y * cell * 4..(y + 1) * cell * 4];
-                let dst_start = (y * total_w + slot * cell) * 4;
-                pixels[dst_start..dst_start + cell * 4].copy_from_slice(src_row);
-            }
-        }
-    }
-
-    if !found_any {
-        return None;
-    }
-    Some(RgbaImage { width: total_w as u32, height: cell as u32, pixels })
 }
 
 fn terrain_vertex_color(

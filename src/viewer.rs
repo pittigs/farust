@@ -100,7 +100,6 @@ pub fn aces_tonemap_scalar(x: f32) -> f32 {
 }
 
 /// CPU mirror of the tonemap + relative gamma curve (`gamma` in `0.8..1.4`, `1.0` = neutral).
-#[allow(dead_code)]
 pub fn tonemap_rgb(hdr: [f32; 3], exposure: f32, gamma: f32) -> [f32; 3] {
     let exp = if exposure.is_finite() { exposure.max(0.0) } else { 1.0 };
     let inv_gamma = 1.0 / gamma.clamp(0.8, 1.4);
@@ -284,7 +283,6 @@ impl GpuUnitInstance {
         }
     }
 
-    #[allow(dead_code)]
     pub fn with_extra(mut self, extra: [f32; 4]) -> Self {
         self.extra = extra;
         self
@@ -2082,7 +2080,6 @@ pub(crate) struct GpuSceneResources {
     bloom_strength: f32,
 
     bone_bgl: wgpu::BindGroupLayout,
-    #[allow(dead_code)]
     bone_buf: wgpu::Buffer,
     bone_buf_cap: usize,
     bone_bind_group: wgpu::BindGroup,
@@ -5817,15 +5814,6 @@ impl GpuSceneResources {
         self.particle_stats
     }
 
-    /// Test / bench readback of the compute pool's drawn quads (`None` on the CPU path).
-    #[allow(dead_code)]
-    pub(crate) fn read_gpu_particle_quads(
-        &self,
-        device: &wgpu::Device,
-    ) -> Option<Vec<crate::gpu_particles::GpuBillboard>> {
-        self.particles.as_ref().map(|p| p.read_quads(device))
-    }
-
     /// Switches between the GPU culling path (`on`, caller checked support) and the CPU fallback.
     pub(crate) fn set_gpu_culling(&mut self, device: &wgpu::Device, on: bool) -> bool {
         if on && self.unit_cull.is_none() {
@@ -7029,12 +7017,6 @@ impl GpuSceneResources {
         self.cull_props(&queue, self.last_eye);
     }
 
-    /// Phase 153: shoreline wave sprites drawn this frame (bench / tests).
-    #[allow(dead_code)]
-    pub(crate) fn shore_wave_count(&self) -> usize {
-        self.shore_mesh.as_ref().and_then(DynamicMeshBuf::active).map_or(0, |(_, _, n)| n as usize / 6)
-    }
-
     /// Phase 76: this frame's wake ribbons (see [`crate::water::WakeTracker::geometry`]).
     pub(crate) fn set_wakes(&mut self, device: &wgpu::Device, vertices: &[GpuVertex], indices: &[u32]) {
         DynamicMeshBuf::upload(&mut self.wake_mesh, device, &self.queue, vertices, indices, "water_wakes");
@@ -7174,7 +7156,7 @@ impl GpuSceneResources {
     }
 
     /// Phase 194: the shader clock the last encoded frame used (tests).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn frame_shader_time(&self) -> f32 {
         self.last_uniforms.eye_pos[3]
     }
