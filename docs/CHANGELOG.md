@@ -16,6 +16,8 @@ of every phase are in `docs/PLAN.md`.
   almost the same goal settle beside each other. A member of a group far away on the other side of
   the goal walks there at once instead of standing still until the group has come all the way.
   A unit caught inside a building with neighbours on all four sides gets out at the nearest corner.
+  When only amphibious units can reach what is left of the enemy, the AI no longer keeps its only one
+  at home as a guard.
 
 ### rules v58 (protocol v37, replay header v12, save v3, settings schema 21)
 
