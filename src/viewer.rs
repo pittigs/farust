@@ -7156,6 +7156,30 @@ impl GpuSceneResources {
         self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32())
     }
 
+    /// Issue #50: draws the current frame once off screen and waits for the GPU. The first submit
+    /// carries every texture and mesh upload the load queued (about 150 ms on an M2); without
+    /// this it lands in the first visible frame, while the match clock already runs. Not timed:
+    /// the dynamic resolution would take it for a slow frame.
+    pub(crate) fn warm_up(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, clear_color: [f64; 4]) {
+        let timer = self.gpu_timer.take();
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("warm_up_target"),
+            size: wgpu::Extent3d { width: self.out_size.0, height: self.out_size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("warm_up") });
+        self.encode_draw(&mut enc, &view, clear_color);
+        queue.submit(Some(enc.finish()));
+        device.poll(wgpu::Maintain::Wait);
+        self.gpu_timer = timer;
+    }
+
     /// Phase 194: rewrites the scene uniforms (and the mirrored ones of the water reflection)
     /// with the current shader clock. Before this the clock was only written by
     /// [`Self::update_camera`], which the play loop calls when the camera moves: the water,

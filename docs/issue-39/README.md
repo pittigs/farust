@@ -137,16 +137,26 @@ of this issue (a 27 ms frame at 60 Hz is two refreshes late but was not counted)
 
 ## Open
 
-* First frame after load: 264–297 ms in these runs on both base and head (shader /
-  pipeline warm-up, first render prep). Not part of the tick path.
+* First frame after load: 264–297 ms in these runs on both base and head. Fixed in issue #50.
+  Split on an Apple M2 (`play-perf SCMP_009 --scenario ai --armies 4 --minutes 0.5 --speed 4
+  --window-events`, three runs each): of 173–208 ms, about 150 ms were the GPU working off the
+  uploads the load had queued and 29 ms the first render prep, which the real window already did
+  while loading. The window now draws one frame off screen before the match clock starts
+  (`GpuSceneResources::warm_up`), and `play-perf` does the same. First visible frame 24 ms, worst
+  frame of the first second 173–209 → 37 ms, load to first frame unchanged (4.4–4.7 → 4.6 s).
 * Late tarmac texture decode on the frame thread (first time a structure with a tarmac
   appears): fixed in issue #50. The match window decodes it on a thread of its own and
   uploads at most one texture per frame. With the preload emptied and `env.scd` kept out of
   the file cache (`play-perf SCMP_009 --scenario ai --armies 4 --minutes 1 --speed 4`, two
   runs each) the worst match frame goes from 382 / 393 ms (5 stutters) to 16.8 / 16.8 ms
   (none), with the same final state hash.
-* Bone buffer growth (GPU buffer reallocation when the animated unit count grows).
-* About 37 ms on a window resize or DPI change (surface and target reallocation).
+* Bone buffer growth (GPU buffer reallocation when the animated unit count grows): not a hitch.
+  Measured on an M2 in two 14-minute games with four AIs (500 and 668 units): four growths per
+  game, 256 → 4096 matrices, 0.04–0.08 ms each (issue #50).
+* About 37 ms on a window resize or DPI change. On an M2 the targets are rebuilt in 0.2–1.0 ms
+  for every size up to 3840x2160 (`play-perf --window-events` prints it per resize); the slow
+  frames after a resize there are the GPU drawing at 4K. The 37 ms on the RTX 5080 still have to
+  be split there.
 * A rejoin catch-up burst still runs in the frame (by design: a one-off re-simulation
   with its own budget).
 

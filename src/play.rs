@@ -4777,6 +4777,7 @@ impl PlayApp {
             width,
             height,
         );
+        resources.warm_up(&device, &queue, clear_color);
 
         let smooth_cam = crate::camera::SmoothCamera::new(&camera);
 
