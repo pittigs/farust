@@ -1773,7 +1773,8 @@ impl<'a> ObstacleView<'a> {
     /// over half-metre steps at most [`DETOUR_REACH`] steps away (footprints lie on that raster),
     /// outside every box grown by `c` and, like every step, never from an open cell of `grid`
     /// onto a blocked one. Ends where the straight line to `wp` is clear. Returns the corners to
-    /// drive to before `wp`, or `None` when these boxes leave no way.
+    /// drive to before `wp`, or `None` when these boxes leave no way. No corners at all when the
+    /// search cannot start, in a gap between two raster lines: that says nothing about a way.
     fn detour(
         self,
         grid: &PathGrid,
@@ -1821,6 +1822,9 @@ impl<'a> ObstacleView<'a> {
                 cost[i as usize] = g;
                 open.push(Reverse((g + isqrt(dist_sq(at(i), wp)), i)));
             }
+        }
+        if open.is_empty() {
+            return Some(Vec::new());
         }
         let mut done = vec![false; cost.len()];
         let end = loop {

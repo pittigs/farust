@@ -1614,3 +1614,29 @@ fn a_unit_in_the_notch_of_two_buildings_finds_the_way_round() {
     let p = w.unit(id).unwrap().pos;
     assert!(done && dist_sq((p.x, p.y), goal) < (SCALE as i128).pow(2), "at {p:?}, {}", w.path_debug(id));
 }
+
+/// #90: only a search that ran and found nothing says there is no way (the unit then counts as
+/// arrived up to 6 m short). In a gap that no raster line of the search passes it cannot start.
+#[test]
+fn a_detour_that_cannot_start_does_not_say_there_is_no_way() {
+    let w = test_world(90);
+    let detour = |boxes: &[RectBox]| {
+        let all: Vec<u32> = (0..boxes.len() as u32).collect();
+        let cells = (0..w.base_grid.width * w.base_grid.height).map(|k| (k, all.clone())).collect();
+        let obs = ObstacleView { boxes, cells: &cells, grid: &w.base_grid, size: w.size };
+        obs.detour(&w.base_grid, &w.base_grid, (80_200, 80_200), (80_200, 85_000), 500)
+    };
+    let rect = |x0, z0, x1, z1| RectBox { x0, z0, x1, z1 };
+    // Grown by 0.5 m the two leave a lane from x = 80.1 m to 80.3 m.
+    let lane = [rect(76_000, 78_000, 79_600, 84_000), rect(80_800, 78_000, 84_000, 84_000)];
+    assert_eq!(detour(&lane), Some(vec![]));
+    // A closed yard around the unit.
+    let yard = [
+        rect(76_000, 76_000, 78_000, 84_000),
+        rect(82_000, 76_000, 84_000, 84_000),
+        rect(76_000, 76_000, 84_000, 78_000),
+        rect(76_000, 82_000, 84_000, 84_000),
+    ];
+    assert_eq!(detour(&yard), None);
+    assert!(detour(&yard[..3]).is_some_and(|way| !way.is_empty()), "open to one side");
+}
