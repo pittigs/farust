@@ -14,6 +14,9 @@ of every phase are in `docs/PLAN.md`.
   access instead of a search tree, and looks at flying shells and formation routes on all cores.
   10 000 fighting units on SCMP_001 (20 threads): 23 → 61 ticks per second, with the faster prop
   search of #62. Results are identical, so replays are not affected.
+- **A match starts without a hitch** (#50). The first frame is drawn off screen while the match
+  still loads, so the uploads the load queued no longer hold up the first visible frame with the
+  clock already running (Apple M2: 173–208 → 24 ms). Loading takes as long as before.
 - **Large ships can no longer be missed by accident** (#61; rules bump, replays of rules 56 play
   in the archived build `f80a958a`). Whether a blast at the edge of a battleship or carrier hit,
   whether a shell crossing its hull counted, and whether small units made room for it depended on

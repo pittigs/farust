@@ -814,6 +814,11 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     let templates = play::upload_unit_templates(device, queue, &resources, &meshes);
     stage("unit templates", &mut stages);
     let mut target = make_target(device, width, height);
+    // As the match window does before it starts the clock (`PlayApp::init_window`).
+    play::upload_frame_resources(device, &mut resources, &templates, &session, &map, &meshes, &camera, width, height);
+    stage("first frame's data", &mut stages);
+    resources.warm_up(device, queue, clear_color);
+    stage("warm-up frame", &mut stages);
     let bounds = (map.scmap.map_width, map.scmap.map_height);
     let mut smooth = SmoothCamera::new(&camera);
 
@@ -992,12 +997,14 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
                     let before = gpu.gpu_mem().map(|b| b.0).unwrap_or(0);
                     // `WindowEvent::Resized` in play.rs (zero sizes are skipped there; 1×1 is
                     // the smallest a compositor hands out).
+                    let t_resize = Instant::now();
                     resources.resize(device, w, h);
                     camera.set_aspect(w, h);
                     resources.set_shadow_quality(device, crate::settings::shadow_quality());
                     resources.set_water_quality(device, crate::settings::water_quality());
                     resources.sync_render_settings(device, queue);
                     resources.update_camera(queue, &camera);
+                    let resize_ms = t_resize.elapsed().as_secs_f64() * 1000.0;
                     target = make_target(device, w, h);
                     (width, height) = (w, h);
                     tags |= tag::RESIZE;
@@ -1007,7 +1014,7 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
                         name: format!("resize {w}x{h}"),
                         ok: gpu.error_count() == errors_before,
                         detail: format!(
-                            "GPU memory {:.0} -> {:.0} MiB",
+                            "targets rebuilt in {resize_ms:.1} ms, GPU memory {:.0} -> {:.0} MiB",
                             before as f64 / 1048576.0,
                             after as f64 / 1048576.0
                         ),
@@ -1230,6 +1237,9 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
             first_frame_ms = start.elapsed().as_secs_f64() * 1000.0;
             load_to_first = t0.elapsed().as_secs_f64() * 1000.0;
             stages.push(("first frame (sim + prep + GPU)", first_frame_ms));
+            stages.push(("  of it: prep", prep_ms));
+            stages.push(("  of it: encode + submit", submit_ms));
+            stages.push(("  of it: GPU after submit", first_frame_ms - work_ms));
             after_load = MemSample {
                 wall_s: 0.0,
                 tick,
@@ -2296,6 +2306,9 @@ mod tests {
         assert!(r.gpu_errors.is_empty(), "{:?}", r.gpu_errors);
         assert!(!r.memory.is_empty());
         assert!(r.load_to_first_frame_ms > 0.0);
+        // Issue #50: the load ends with an off-screen frame, so the first visible one is cheap.
+        let at = |name: &str| r.load_stages.iter().position(|(n, _)| n.starts_with(name));
+        assert!(at("warm-up frame").is_some() && at("warm-up frame") < at("first frame ("), "{:?}", r.load_stages);
         let names: Vec<&str> = r.window.iter().map(|w| w.name.as_str()).collect();
         assert!(names.iter().any(|n| n.starts_with("resize 3840x2160")), "{names:?}");
         assert!(names.iter().any(|n| n.starts_with("monitor change")), "{names:?}");
