@@ -38,6 +38,10 @@
 # energy_margin 110 -> 100, energy_ratio 5 -> 6: under the split the old power margins held
 # back the army (hard won 28 % against the need-model normal on SCMP_016, 40 % with these;
 # `pre250:` plays the old values).
+# Rules 60 (issue #53): proj_state and power_fit switched on (experimentals, launchers, their T3
+# engineers and a pre-emptive anti-nuke start when the army's lead over the enemy seen plus the
+# mass in store pays for them, not at exp_income / nuke_income; generators by what covers the
+# energy target for the least mass).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -116,3 +120,5 @@ power_site = 1  # hard52 0
 air_war = 20  # hard52 0
 intel = 2  # hard52 0
 need = 1  # hard52 0
+proj_state = 1  # hard52 0
+power_fit = 1  # hard52 0

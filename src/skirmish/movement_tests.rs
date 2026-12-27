@@ -526,3 +526,71 @@ fn aircraft_keep_their_ranks_in_a_group_move() {
         .collect();
     assert!(x[3..].iter().min() > x[..3].iter().max(), "armed aircraft in front: {x:?}");
 }
+
+/// Ticks until `id` has finished its orders (`None`: not within `max`).
+fn ticks_to_finish(w: &mut Skirmish, id: UnitId, max: u32) -> Option<u32> {
+    (0..max).find(|_| {
+        w.step();
+        w.unit(id).unwrap().orders.is_empty()
+    })
+}
+
+/// #90: crowd separation holds two ships of 1.1 m radius 2.7 m apart, more than the "radius +
+/// 1 m" that used to count as arrived, so the second one pushed for good. The positions are those
+/// of the stuck ship on SCMP_009 (seed 4, tick 9000).
+#[test]
+fn a_large_unit_held_off_by_the_one_on_its_goal_has_arrived() {
+    let mut w = test_world(90);
+    let goal = (128 * SCALE, 128 * SCALE);
+    let parked = w.spawn_unit(0, "RT", (goal.0, goal.1 + 149)).unwrap();
+    let id = w.spawn_unit(0, "RT", (goal.0 + 107, goal.1 - 2_329)).unwrap();
+    let foe = w.spawn_unit(1, "RT", (goal.0 + 40 * SCALE, goal.1)).unwrap();
+    for u in [parked, id, foe] {
+        w.units.get_mut(&u).unwrap().radius = 1_100;
+    }
+    w.rebuild_spatial();
+    assert!(w.goal_taken(id, goal));
+    // The two crowd each other whatever they move on (engineers and tanks at one rally point).
+    w.units.get_mut(&parked).unwrap().domain = NavDomain::Amphibious;
+    w.rebuild_spatial();
+    assert!(w.goal_taken(id, goal));
+    // Not from further out, and not for a free goal.
+    w.units.get_mut(&id).unwrap().pos.y -= SCALE;
+    w.rebuild_spatial();
+    assert!(!w.goal_taken(id, goal));
+    assert!(!w.goal_taken(id, (goal.0, goal.1 - 20 * SCALE)));
+}
+
+/// #90: two units whose goals lie closer together than they can stand settle instead of pushing
+/// each other off for good.
+#[test]
+fn units_with_overlapping_goals_both_arrive() {
+    let mut w = test_world(91);
+    let goals = [(128 * SCALE, 128 * SCALE), (128 * SCALE + 350, 128 * SCALE - 700)];
+    let ids: Vec<UnitId> = goals.iter().map(|g| w.spawn_unit(0, "RT", (g.0 - 20 * SCALE, g.1)).unwrap()).collect();
+    w.step();
+    for (id, g) in ids.iter().zip(goals) {
+        w.issue(0, Command::Move { units: vec![*id], x: g.0, y: g.1, queue: false });
+    }
+    for id in ids {
+        assert!(ticks_to_finish(&mut w, id, 400).is_some(), "still pushing at {:?}", w.unit(id).unwrap().pos);
+    }
+}
+
+/// #90: with one member far beyond the goal the block's anchor starts there and comes back. The
+/// others used to stand still until it had reached the goal; now they set off at once.
+#[test]
+fn members_across_the_goal_from_the_anchor_do_not_wait_for_it() {
+    let mut w = test_world(92);
+    let start = |i: i64| ((20 + 4 * (i % 2)) * SCALE, (120 + 4 * (i / 2)) * SCALE);
+    let mut ids: Vec<UnitId> = (0..4).map(|i| w.spawn_unit(0, "RT", start(i)).unwrap()).collect();
+    ids.push(w.spawn_unit(0, "RT", (250 * SCALE, 120 * SCALE)).unwrap());
+    w.issue(0, Command::Move { units: ids.clone(), x: 150 * SCALE, y: 120 * SCALE, queue: false });
+    w.run(60);
+    let gone: Vec<i64> = (0..4).map(|i| w.unit(ids[i as usize]).unwrap().pos.x - start(i).0).collect();
+    let speed = w.unit(ids[0]).unwrap().speed;
+    assert!(gone.iter().all(|&g| g > 40 * speed), "{gone:?} in 60 ticks at {speed}/tick");
+    for &id in &ids {
+        assert!(ticks_to_finish(&mut w, id, 2_000).is_some(), "{id} arrives");
+    }
+}

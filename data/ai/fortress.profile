@@ -41,6 +41,9 @@ need = 3
 # keeps the ones it was measured with.
 energy_margin = 110
 energy_ratio = 5
+# Its endgame choice sets the start of its projects (rules 60 leaves the Fortress as it was).
+proj_state = 0
+power_fit = 0
 
 # --- fortress knobs ------------------------------------------------------------------------
 # Ring radii (world units): inner gate and outer firebase on each approach path.

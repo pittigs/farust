@@ -1562,3 +1562,30 @@ fn standing_tells_faults_from_units_beside_a_structure() {
     assert!(faults.into_iter().all(Standing::is_fault));
     assert!(!Standing::OwnSite.is_fault() && !Standing::BesideStructure.is_fault());
 }
+
+/// #90: a unit pushed into a building whose four sides all have a neighbour gets out at the
+/// nearest corner. Before rules 59 only the straight ways out were tried, and it stayed inside.
+#[test]
+fn a_unit_between_adjoining_buildings_leaves_at_a_corner() {
+    let mut w = test_world(90);
+    let c = (128 * SCALE, 128 * SCALE);
+    let b = fp_box(&w, "RP", c);
+    let (sx, sz) = (b.x1 - b.x0, b.z1 - b.z0);
+    for (dx, dz) in [(0, 0), (sx, 0), (-sx, 0), (0, sz), (0, -sz)] {
+        w.spawn_unit(0, "RP", (c.0 + dx, c.1 + dz)).unwrap();
+    }
+    w.sync_walls();
+    let at = (b.x1 - 300, b.z1 - 200);
+    let id = w.spawn_unit(0, "RT", at).unwrap();
+    w.units.get_mut(&id).unwrap().pos = Vec2 { x: at.0, y: at.1 };
+    let r = w.unit(id).unwrap().radius.min(FOOTPRINT_CLEARANCE);
+    assert!(w.obstacles_at(at, r).next().is_some());
+    assert_eq!(w.footprint_exit(at, b, r, Some(NavLayer::Land)), None, "every straight way ends in a neighbour");
+    w.resolve_footprints();
+    let p = w.unit(id).unwrap().pos;
+    assert!(w.obstacles_at((p.x, p.y), r).next().is_none(), "still inside at ({}, {})", p.x, p.y);
+    // Onto a cell the buildings leave open, as `footprint_exit` prefers, and no further than that.
+    let g = w.layer_grid(NavLayer::Land);
+    let cell = g.world_to_cell(p.x, p.y);
+    assert!(!g.is_blocked(cell.0, cell.1) && dist_sq((p.x, p.y), at) < (3 * SCALE as i128).pow(2));
+}

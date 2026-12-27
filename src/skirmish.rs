@@ -1585,7 +1585,18 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      block, artillery at the back; frigates, destroyers, capital ships, carriers at sea).
 ///      The formation waits for stragglers within its longer side, not only its depth. Changes
 ///      every game with a group order.
-pub const RULES_VERSION: u32 = 58;
+/// Rules 59 (issue #90): no unit pushes or waits for good at the end of a move. A unit held off
+///      by the one on its goal has arrived, also when both are large and the other cannot make
+///      room; two units whose goals overlap settle; a member far beyond its place in the block,
+///      on the other side of the goal, walks there instead of waiting for the block. A unit
+///      inside a building with neighbours on every side gets out at the nearest corner. Changes
+///      most games.
+/// Rules 60 (issue #53): the `hard` AI starts experimentals, missile launchers, the T3 engineers
+///      for them and a pre-emptive anti-nuke when its lead over the enemy army it has seen, plus
+///      the mass in store, pays for them, instead of from a fixed mass income; it builds the
+///      generator tier that covers its energy target for the least mass, and no second large one
+///      in an energy emergency the first one ends. Changes games with a hard or Nemesis AI.
+pub const RULES_VERSION: u32 = 60;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -7299,6 +7310,46 @@ impl Skirmish {
         fallback
     }
 
+    /// Rules 59 (#90): the way out for a unit at `p` inside box `b` when all four straight ways
+    /// ([`Skirmish::footprint_exit`]) end in a neighbouring building, as in the corner between two:
+    /// the nearest free point on the outline of the whole group of overlapping boxes, preferring
+    /// one on a cell the structure overlay leaves open. The nearest point off a union of boxes
+    /// lies on an edge beside `p` or where two edges meet, so only those are tried.
+    fn footprint_group_exit(
+        &self,
+        p: (i64, i64),
+        b: RectBox,
+        clearance: i64,
+        layer: Option<NavLayer>,
+    ) -> Option<(i64, i64)> {
+        let mut group = vec![b.expanded(clearance)];
+        let mut k = 0;
+        while k < group.len() {
+            for o in &self.obstacles {
+                let o = o.expanded(clearance);
+                if group[k].overlaps(&o) && !group.contains(&o) {
+                    group.push(o);
+                }
+            }
+            k += 1;
+        }
+        let xs: BTreeSet<i64> = group.iter().flat_map(|g| [g.x0, g.x1]).chain([p.0]).collect();
+        let zs: BTreeSet<i64> = group.iter().flat_map(|g| [g.z0, g.z1]).chain([p.1]).collect();
+        let open = |g: &PathGrid, q: (i64, i64)| {
+            let c = g.world_to_cell(q.0, q.1);
+            !g.is_blocked(c.0, c.1)
+        };
+        xs.iter()
+            .flat_map(|&x| zs.iter().map(move |&z| (x, z)))
+            .filter(|&q| {
+                (0..=self.size.0).contains(&q.0)
+                    && (0..=self.size.1).contains(&q.1)
+                    && layer.is_none_or(|l| open(self.base_layer_grid(l), q))
+                    && self.obstacles_at(q, clearance).next().is_none()
+            })
+            .min_by_key(|&q| (layer.is_some_and(|l| !open(self.layer_grid(l), q)), dist_sq(p, q), q))
+    }
+
     /// Phase 190 (rules 35): a ground unit whose centre stands inside a structure's or
     /// construction site's FA `Footprint` (grown by `min(radius, FOOTPRINT_CLEARANCE)`) is
     /// pushed to the nearest free edge of that box, like FA pushes units off a building that is
@@ -7325,7 +7376,8 @@ impl Skirmish {
                 // a builder without one (or laying an egg) keeps working in place.
                 self.site_keys.iter().find(|k| k.0 == u.id).and_then(|k| self.site_walk_off(u.id, &k.1, (k.2, k.3)))
             } else {
-                self.footprint_exit(p, self.obstacles[i], c, Self::unit_layer(u))
+                let (b, layer) = (self.obstacles[i], Self::unit_layer(u));
+                self.footprint_exit(p, b, c, layer).or_else(|| self.footprint_group_exit(p, b, c, layer))
             };
             if let Some(q) = exit {
                 moves.push((u.id, q));
@@ -11916,24 +11968,41 @@ impl Skirmish {
     }
 
     /// Phase 98: unit `id` is within a step of `goal` but a friendly unit already stands on it:
-    /// close enough (two units can never share one point, they would jostle forever).
+    /// close enough (two units can never share one point, they would jostle forever). Rules 59
+    /// (#90): a unit held off by the one on its goal is close enough too, however large both are;
+    /// so is one within a step of it while a unit that is itself finishing there overlaps the place.
     fn goal_taken(&self, id: UnitId, goal: (i64, i64)) -> bool {
         let Some(u) = self.units.get(&id) else { return false };
-        let reach = u.radius + SCALE;
-        if dist_sq((u.pos.x, u.pos.y), goal) > (reach as i128) * (reach as i128) {
+        let pos = (u.pos.x, u.pos.y);
+        let within = |a: (i64, i64), b: (i64, i64), r: i64| dist_sq(a, b) <= (r as i128) * (r as i128);
+        let air = u.domain == NavDomain::Air;
+        let widest = self.snap_reach.movers(air);
+        // Crowd separation keeps two centres this far apart and only tells aircraft from surface
+        // units (`step_separation`); the other unit may stand its own radius off the goal.
+        let hold_off = |r: i64| u.radius + r + SCALE / 2;
+        if !within(pos, goal, (u.radius + SCALE).max(hold_off(widest) + widest)) {
             return false;
         }
+        let near = within(pos, goal, u.radius + SCALE);
+        let finishing = |o: UnitId, r: i64| {
+            self.units.get(&o).is_some_and(|o| {
+                matches!((o.orders.front(), o.orders.len()),
+                    (Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }), 1)
+                        if within((o.pos.x, o.pos.y), (*x, *y), r + SCALE))
+            })
+        };
         let mut taken = false;
-        self.spatial.for_each_in_radius(goal.0, goal.1, self.snap_reach.movers(u.domain == NavDomain::Air), |i| {
+        self.spatial.for_each_in_radius(goal.0, goal.1, u.radius + widest, |i| {
             let o = &self.spatial_snap[i as usize];
-            if o.id != id
-                && o.army == u.army
-                && !o.is_struct
-                && o.domain == u.domain
-                && dist_sq((o.x, o.y), goal) <= (o.radius as i128) * (o.radius as i128)
-            {
-                taken = true;
+            if taken || o.id == id || o.army != u.army || o.is_struct || (o.domain == NavDomain::Air) != air {
+                return;
             }
+            let at = (o.x, o.y);
+            taken = if within(at, goal, o.radius) {
+                near || within(pos, at, hold_off(o.radius))
+            } else {
+                near && within(at, goal, u.radius + o.radius) && finishing(o.id, o.radius)
+            };
         });
         taken
     }
@@ -13416,6 +13485,12 @@ impl Skirmish {
                 let cap = u.speed.min(step + catch_up);
                 if sf.lag >= 0 {
                     out.insert(m.id, (t, cap));
+                    continue;
+                }
+                // Rules 59 (#90): out of the block's reach on the far side of its own destination.
+                // The block comes towards it, so waiting gains nothing: it walks there itself.
+                let to_slot = (m.slot.0 - pos.0, m.slot.1 - pos.1);
+                if -sf.lag > reach && formation::dot(to_slot, sf.dir) < 0 {
                     continue;
                 }
                 // Ahead of the slot: keep driving along the route, slower than the slot by the
