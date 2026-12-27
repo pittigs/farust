@@ -69,6 +69,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# After a force push the commit the push event names is not in the clone any more.
+if [ -n "$base_rev" ] && ! git cat-file -e "$base_rev^{commit}" 2>/dev/null; then
+  echo "perf-budget-gate: base $base_rev is not in this clone, using the default base"
+  base_rev=""
+fi
+
 mkdir -p "$work"
 summary() { if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$@" >>"$GITHUB_STEP_SUMMARY"; fi; }
 

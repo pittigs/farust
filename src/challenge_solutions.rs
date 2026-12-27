@@ -388,6 +388,9 @@ fn army_ids(w: &Skirmish, me: ArmyId) -> Vec<UnitId> {
 /// Rules 54 (SEB-139): a Pillar sees 20 m, so it fires at an Aurora only inside its sight; the
 /// retreat starts 2 m outside the shorter of its reach and its sight, and runs at 45° off the
 /// Pillar's line of advance, so the attack-moving Pillar walks past instead of following.
+///
+/// Rules 58 (issue #44): the five Auroras open four abreast instead of three, so the outer ones
+/// have further to turn; the retreat starts 3 m outside.
 #[derive(Default)]
 struct HitAndRun {
     last: BTreeMap<UnitId, (UnitId, u64)>,
@@ -402,9 +405,9 @@ impl Solver for HitAndRun {
             let Some(u) = w.unit(id).filter(|u| u.alive) else { continue };
             let Some(th) = foes.iter().min_by_key(|f| (d2(pos(f), pos(u)), f.id)) else { continue };
             let d = d2(pos(th), pos(u));
-            // Where the Pillar can fire and two metres: its reach, or (rules 54) its sight
+            // Where the Pillar can fire and three metres (rules 58; two before): its reach, or (rules 54) its sight
             // when that is shorter (a weapon only acquires what its army sees).
-            let danger = th.max_range.min(th.vision_radius + u.radius) + 2 * U;
+            let danger = th.max_range.min(th.vision_radius + u.radius) + 3 * U;
             if d <= (danger as i128).pow(2) {
                 // Inside it: back away from the threat and, rules 54, half to the side, off
                 // the Pillar's line of advance (45°): an attack-moving Pillar only turns for

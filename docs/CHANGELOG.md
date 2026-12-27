@@ -8,7 +8,16 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v57 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v58 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Groups form up like in Forged Alliance** (#44; rules bump, replays of rules 57 play in the
+  archived build `730f837f`). A move travels in a compact block, an attack-move advances in a
+  wide line that brings more guns to bear. Tanks and bots stand in front, mobile shields and
+  anti-air are spread through the block, artillery fires from the back; commander and engineers
+  stay behind the line. Fleets line up by class, frigates and submarines first. Aircraft and
+  formations drawn with the mouse are unchanged.
+
+### rules v57 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Big battles run much faster** (#40). The simulation keeps its units in a list with direct
   access instead of a search tree, and looks at flying shells and formation routes on all cores.

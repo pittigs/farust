@@ -853,6 +853,9 @@ mod tests {
     #[test]
     fn learned_policy_plays_a_full_match_and_replays_from_its_header() {
         const TICKS: u64 = 7_000;
+        // A game in which the layer acts: rules 58 has it act in 30 of the 40 seeds
+        // 1350-1389, no longer in 1361, the seed used before.
+        const SEED: u64 = 1362;
         let row = shipped_policy().rows.iter().find(|r| r.class == "kite").unwrap().clone();
         let model = super::super::build_model("Human", &[]);
         let ai = || ScriptedAi::with_difficulty(1, Difficulty::Nemesis).with_nemesis(model.clone(), None, 0).unwrap();
@@ -860,13 +863,13 @@ mod tests {
         append_to_blob(&mut blob, &row);
         let entry =
             crate::replay::NemesisEntry { army: 1, plan: String::new(), seed: 0, context: String::new(), model: blob };
-        let (a, a_ai) = record_vs_hard(1361, ai().with_micro(row.params), vec![entry.clone()], TICKS);
-        let (b, _) = record_vs_hard(1361, ai().with_micro(row.params), vec![entry], TICKS);
+        let (a, a_ai) = record_vs_hard(SEED, ai().with_micro(row.params), vec![entry.clone()], TICKS);
+        let (b, _) = record_vs_hard(SEED, ai().with_micro(row.params), vec![entry], TICKS);
         assert_eq!((a.final_tick, a.final_hash), (b.final_tick, b.final_hash));
         let stats = a_ai.micro_stats();
         println!("layer in the match: {stats:?}, final tick {}", a.final_tick);
         assert!(stats.backsteps > 0 || stats.holds > 0, "the layer acted: {stats:?}");
-        let (plain, plain_ai) = record_vs_hard(1361, ai(), Vec::new(), TICKS);
+        let (plain, plain_ai) = record_vs_hard(SEED, ai(), Vec::new(), TICKS);
         assert_eq!(plain_ai.micro_stats(), crate::skirmish_ai::engage::LayerStats::default());
         assert_ne!(a.final_hash, plain.final_hash, "the policy changes play");
         // Live re-play from the header entry alone.
@@ -875,7 +878,7 @@ mod tests {
             .with_nemesis(super::super::PlayerModel::from_bytes(&e.model).unwrap(), None, e.seed)
             .unwrap()
             .with_micro(from_blob(&e.model).unwrap().params);
-        let (live, _) = record_vs_hard(1361, live_ai, Vec::new(), TICKS);
+        let (live, _) = record_vs_hard(SEED, live_ai, Vec::new(), TICKS);
         assert_eq!((live.final_tick, live.final_hash), (a.final_tick, a.final_hash));
         // Extraction from the replay (re-simulated, hash-verified) is deterministic and
         // sees the Nemesis army giving ground.

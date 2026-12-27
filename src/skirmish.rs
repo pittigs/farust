@@ -120,7 +120,7 @@ pub const TURRET_REST_HOLD_TICKS: u64 = 40;
 /// Spacing between units in a formation (milli).
 pub const FORMATION_SPACING: i64 = 3 * SCALE;
 /// Phase 152 (rules 34): a formation's anchor paces only for members within this many spacings
-/// of their slot (and within the block's depth + 4 spacings)...
+/// of their slot (and within the block's longer side + 4 spacings)...
 pub const FORMATION_PACE_REACH_SPACINGS: i64 = 12;
 /// ... and only while it still has at least this many spacings of route ahead.
 pub const FORMATION_PACE_ROUTE_SPACINGS: i64 = 10;
@@ -1579,7 +1579,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      memory carries the fractions its decay used to round away (issue #54), so small
 ///      remembered values fade. Air and naval factories offer the engineers their blueprint
 ///      lists. Changes games with units over 3 m radius and every AI game.
-pub const RULES_VERSION: u32 = 57;
+/// Rules 58 (issue #44): group orders form FA's two surface blocks. A move travels in a compact
+///      block, an attack-move advances in a wide line, with FA's columns per group size; each
+///      unit stands by its role (armour in front, shields and anti-air spread through the
+///      block, artillery at the back; frigates, destroyers, capital ships, carriers at sea).
+///      The formation waits for stragglers within its longer side, not only its depth. Changes
+///      every game with a group order.
+pub const RULES_VERSION: u32 = 58;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -8443,15 +8449,59 @@ impl Skirmish {
         (centre.0 + c * r / SCALE, centre.1 + sn * r / SCALE)
     }
 
-    /// Phase 98: formation rank of a unit — direct-fire units in front, long-ranged ones
-    /// (artillery, missiles) behind them, weaponless support at the back.
-    fn formation_rank(u: &Unit) -> u8 {
+    /// Phase 98: rank of an aircraft in its block: short-ranged ones in front, long-ranged ones
+    /// behind them, unarmed ones at the back.
+    fn air_rank(u: &Unit) -> u8 {
         if u.weapons.is_empty() {
             2
         } else if u.max_range > 28 * SCALE {
             1
         } else {
             0
+        }
+    }
+
+    /// Issue #44 (rules 58): what a surface unit does in a formation block, from its blueprint
+    /// categories; without them (test catalogs, mods) from its weapons and shield.
+    fn slot_role(&self, u: &Unit) -> formation::SlotRole {
+        use formation::SlotRole as R;
+        let cats = self.catalog.get(&u.type_id).map_or(&[][..], |t| &t.ext.categories);
+        let has = |names: &[&str]| cats.iter().any(|c| names.contains(&c.as_str()));
+        if u.domain == NavDomain::Naval {
+            let ships: [(&[&str], R); 6] = [
+                (&["T1SUBMARINE", "T2SUBMARINE"], R::Submarine),
+                (&["FRIGATE", "LIGHTBOAT"], R::Frigate),
+                (&["DESTROYER"], R::Destroyer),
+                (&["BATTLESHIP"], R::Battleship),
+                (&["CRUISER"], R::Cruiser),
+                (&["NAVALCARRIER"], R::Carrier),
+            ];
+            let known = ships.iter().find(|(names, _)| has(names)).map(|s| s.1);
+            return known.unwrap_or(if u.weapons.is_empty() || has(&["NUKESUB", "MOBILESONAR", "DEFENSIVEBOAT"]) {
+                R::Auxiliary
+            } else {
+                R::Frigate
+            });
+        }
+        let indirect = if cats.is_empty() {
+            u.max_range > 28 * SCALE
+        } else {
+            has(&["ARTILLERY", "INDIRECTFIRE"]) || (!has(&["DIRECTFIRE"]) && u.max_range > 28 * SCALE)
+        };
+        if u.role.is_builder() {
+            R::Engineer
+        } else if u.role == Role::Experimental && !u.weapons.is_empty() {
+            R::Experimental
+        } else if u.shield_radius > 0 && u.weapons.is_empty() {
+            R::Shield
+        } else if u.weapons.is_empty() || has(&["SCOUT"]) {
+            R::Utility
+        } else if u.can_fire_aa && !u.can_fire_surface {
+            R::AntiAir
+        } else if indirect {
+            R::Artillery
+        } else {
+            R::Direct
         }
     }
 
@@ -8499,9 +8549,10 @@ impl Skirmish {
     }
 
     /// Phase 98: group `Move` / `AttackMove` / `FormationMove`. Air, naval and other surface
-    /// units each get a slot block around the destination (rows across the travel direction,
-    /// ranked by [`Self::formation_rank`]; `FormationMove` keeps its explicit line), slots are
-    /// made reachable, and non-queued groups of two or more surface units march as one
+    /// units each get a slot block around the destination (rows across the travel direction;
+    /// surface units by [`Self::slot_role`] in the compact travel block for a `Move`, in the
+    /// wide attack block for an `AttackMove`; `FormationMove` keeps its explicit line), slots
+    /// are made reachable, and non-queued groups of two or more surface units march as one
     /// [`Formation`] at their slowest member's speed.
     fn group_move(
         &mut self,
@@ -8542,18 +8593,32 @@ impl Skirmish {
                 .iter()
                 .map(|id| {
                     let u = &self.units[id];
-                    (u.id, (u.pos.x, u.pos.y), Self::formation_rank(u))
+                    (u.id, (u.pos.x, u.pos.y), Self::air_rank(u))
                 })
                 .collect();
             let centre = formation::centroid(info.iter().map(|i| i.1));
             let max_r = members.iter().map(|id| self.units[id].radius).max().unwrap_or(0);
             let spacing = shape.map_or((2 * max_r + SCALE).max(FORMATION_SPACING), |(_, sp)| sp.max(2 * SCALE));
+            // Issue #44 (rules 58): the slots of a surface group and how far they reach.
+            let roles: Vec<formation::SlotUnit> = members
+                .iter()
+                .map(|id| {
+                    let u = &self.units[id];
+                    formation::SlotUnit { id: u.id, pos: (u.pos.x, u.pos.y), role: self.slot_role(u), tier: u.tier }
+                })
+                .collect();
+            let preset = if attack { formation::Preset::Attack } else { formation::Preset::Growth };
+            let block = |at, fwd| formation::preset_slots(&roles, preset, k == 1, at, fwd, spacing);
             // Phase 190 (rules 35): a destination within the block's own extent keeps the
             // group's facing (the mean hull heading). The centroid -> destination direction
             // there only reflects the uneven last row, so every re-issued gather order turned
             // the block around and sent each member through it (the "shaking" hover block).
-            let cols = isqrt(members.len() as i128).max(1) + 1;
-            let near = cols * spacing / 2 + spacing;
+            let reach = if k == 2 || shape.is_some() {
+                (isqrt(members.len() as i128).max(1) + 1) * spacing / 2
+            } else {
+                block(dest, (0, SCALE)).1
+            };
+            let near = reach + spacing;
             let in_place = dist_sq(centre, dest) <= (near as i128) * (near as i128);
             let fwd = if in_place {
                 // The block's last facing (lowest member id that has one), else the mean hull
@@ -8571,8 +8636,10 @@ impl Skirmish {
             };
             let raw: Vec<(UnitId, (i64, i64))> = if shape.is_some() {
                 members.iter().map(|id| (*id, shaped[id])).collect()
-            } else {
+            } else if k == 2 {
                 formation::layout_slots(&info, dest, fwd, spacing)
+            } else {
+                block(dest, fwd).0
             };
             let mut slots: Vec<formation::MemberStart> = Vec::with_capacity(raw.len());
             let mut taken = BTreeSet::new();
@@ -13316,7 +13383,7 @@ impl Skirmish {
             // formation speed). In a choke (a squeezed lateral offset) and on a short move (a
             // gather, a nudge: members finish to their exact slots once the anchor has arrived
             // anyway) the block keeps its full speed.
-            let reach = (f.depth + 4 * f.spacing).min(FORMATION_PACE_REACH_SPACINGS * f.spacing);
+            let reach = (f.extent + 4 * f.spacing).min(FORMATION_PACE_REACH_SPACINGS * f.spacing);
             let mut full_speed = !f.route_left_at_least(FORMATION_PACE_ROUTE_SPACINGS * f.spacing);
             let mut pace = f.speed;
             let floor = (f.speed / 2).max(1);

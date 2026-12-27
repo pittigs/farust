@@ -21862,6 +21862,53 @@ shot goes at a unit its army sees). Legacy entry for rules 53: `d57d96d9`.
 return fire, attack-move, mask == `intel_visibility` over 150 random units),
 `scu_overcharge_needs_its_enhancement`, `fa_seraphim_scu_overcharge_enhancement`.
 
+## Issue #44: formation presets (done 2026-12-26; rules 58, no protocol change)
+
+Phase 98 left one square block per command, with three ranks (guns, long range, unarmed). FA's
+`formations.lua` gives surface groups two shapes, `GrowthFormation` and `AttackFormation`, and a
+place by unit class. What was taken over and what is farust's own:
+
+| | from FA's data | farust's own |
+|---|---|---|
+| columns | land growth 3 / 4 / 5 / 6 / 7 / 8 (up to 3 / 12 / 20 / 30 / 42 units), land attack 8 to 20 (`2 r + 4` for `r` rows), ships 3 / 5 / 7 and 5 / 7 / 9 | |
+| which shape | travel uses growth (`PickBestTravelFormationIndex`) | an attack-move uses attack; FA's choice for it is made in the engine |
+| places | which classes stand in front, inside, at the back; what replaces a missing class | a regular pattern (every third column, the same on both flanks) instead of FA's hand-written tables |
+| front row | armour first | only armour while there is any, so three tanks still stand in front of six guns (FA fills the row with the guns) |
+| rows of ships | half a spacing more | submarines share the front with the frigates (FA lays a second block over the first, here they would push each other) |
+
+`formation::preset_slots` builds the block, `Skirmish::slot_role` reads the class from the
+blueprint categories (from weapons and shield where a catalog has none). Direct-fire units with a
+long range (Percival, Brick) now stand in the line; the old rule sorted by range alone and put
+them behind it. Drawn formations (`FormationMove`) and aircraft are unchanged, FA's chevrons for
+aircraft and its guard circle are not ported.
+
+A formation waits for a straggler within "depth + 4 spacings" (Phase 152). A wide line has next to
+no depth, so the distance is now measured from the longer side of the block.
+
+Measured against `730f837f` (rules 57), FA data:
+
+| | rules 57 | rules 58 |
+|---|---|---|
+| `choke-bench`, 200 units, move: time against the ideal stream (limit 1.2) | 1.045 | 0.993 |
+| the same, attack-move | 1.045 | 1.079 |
+| `sim-profile`, ticks per second (3 runs) | 1769-1785 | 1784-1808 |
+| `ai-tune matrix`, SCMP_007 + 016, seeds 1-4, 256 games a pair: normal beats hard | 24.2 % | 20.7 % |
+| hard beats fortress | 62.5 % | 67.2 % |
+| normal beats fortress | 54.3 % | 57.8 % |
+| draws in all 1 536 games | 2 | 0 |
+
+One standard error is about 3 points, so no pair moved clearly. `move-soak` on SCMP_007 and 009,
+seeds 1-3: no stuck unit (rules 57: one). Its check for units on blocked cells fails in both
+builds, so that is older than this change.
+
+Test fixtures moved with the rules: the coach suite's synthetic cases 17, 19 and 20 (injection
+windows; case 17 now ends at 05:31) and the scripted player of the challenge "Hit and Run", which
+retreats 3 m outside the enemy's reach instead of 2 m (five tanks open four abreast, not three). The test game of the learned micro layer uses
+seed 1362; the layer acts in 30 of the 40 seeds 1350-1389, no longer in 1361.
+
+**Golden hashes.** `ai.hard_vs_normal_4242` 590dc242a0522ffc -> cfa263b87fb21815; the others and
+`sim.selftest_10k` (35db8f2bd7a6faf2) stay. Legacy entry for rules 57: `730f837f`.
+
 ## Issues #61, #54 and engineers in every factory (done 2026-12-26; rules 57, no protocol change)
 
 One rules bump for three changes to the simulation.

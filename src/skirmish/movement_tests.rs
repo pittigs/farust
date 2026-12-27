@@ -415,3 +415,114 @@ fn formation_far_straggler_does_not_slow_the_block() {
     // the reach would hold the block near half speed.
     assert!(moved >= 49 * speed, "anchor held back by the straggler: {moved} in 50 ticks at {speed}/tick");
 }
+
+/// Issue #44 (rules 58): a `Move` lays out the compact travel block, an `AttackMove` the wide line.
+#[test]
+fn attack_move_forms_a_wide_line_and_move_a_compact_block() {
+    let sides = |attack: bool| {
+        let mut w = test_world(24);
+        let units: Vec<UnitId> = (0..30)
+            .map(|i| w.spawn_unit(0, "RT", ((40 + 3 * (i % 6)) * SCALE, (80 + 3 * (i / 6)) * SCALE)).unwrap())
+            .collect();
+        let (x, y) = (180 * SCALE, 86 * SCALE);
+        let ids = units.clone();
+        w.issue(
+            0,
+            if attack {
+                Command::AttackMove { units: ids, x, y, queue: false }
+            } else {
+                Command::Move { units: ids, x, y, queue: false }
+            },
+        );
+        w.step();
+        let slots: BTreeSet<(i64, i64)> = units
+            .iter()
+            .map(|&id| match w.unit(id).unwrap().orders.front() {
+                Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) => (*x, *y),
+                o => panic!("{o:?}"),
+            })
+            .collect();
+        assert_eq!(slots.len(), 30, "one slot each");
+        let span = |v: Vec<i64>| (v.iter().max().unwrap() - v.iter().min().unwrap()) / FORMATION_SPACING + 1;
+        // Travel is along x: depth, then width.
+        (span(slots.iter().map(|s| s.0).collect()), span(slots.iter().map(|s| s.1).collect()))
+    };
+    assert_eq!(sides(false), (5, 6));
+    assert_eq!(sides(true), (3, 10));
+}
+
+/// FA data: every kind of unit gets the place its blueprint categories ask for.
+#[test]
+fn fa_units_get_their_formation_roles() {
+    use crate::formation::SlotRole as R;
+    let game_dir = crate::scd::default_game_dir();
+    if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+        return crate::test_support::skip::skip_no_fa();
+    }
+    let Ok(cat) = Catalog::load_with_mods(&game_dir, &[]) else {
+        return crate::test_support::skip::skip_no_fa();
+    };
+    let mut w = world_on(PathGrid::new(64, 64, 4 * SCALE));
+    w.catalog = cat;
+    let roles = [
+        ("UEL0001", R::Engineer),
+        ("UEL0105", R::Engineer),
+        ("UEL0201", R::Direct),
+        ("UEL0303", R::Direct),
+        // Long-ranged guns with direct fire belong in the line (range 34 and 35 m).
+        ("XEL0305", R::Direct),
+        ("XRL0305", R::Direct),
+        ("UEL0101", R::Utility),
+        ("UEL0103", R::Artillery),
+        ("UEL0111", R::Artillery),
+        ("UEL0304", R::Artillery),
+        ("UEL0104", R::AntiAir),
+        ("UEL0205", R::AntiAir),
+        ("UEL0307", R::Shield),
+        ("UAL0307", R::Shield),
+        ("XSL0307", R::Shield),
+        ("URL0306", R::Utility),
+        ("URL0402", R::Experimental),
+        ("UES0103", R::Frigate),
+        ("UES0203", R::Submarine),
+        ("UES0201", R::Destroyer),
+        ("UES0202", R::Cruiser),
+        ("UES0302", R::Battleship),
+        ("UAS0303", R::Carrier),
+        ("UES0304", R::Auxiliary),
+        ("UES0305", R::Auxiliary),
+    ];
+    let mut wrong = Vec::new();
+    for (id, want) in roles {
+        let u = w.spawn_unit(0, id, (60 * SCALE, 60 * SCALE)).unwrap_or_else(|| panic!("{id}"));
+        let got = w.slot_role(w.unit(u).unwrap());
+        if got != want {
+            wrong.push((id, got, want));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Aircraft keep the plain block of Phase 98: unarmed ones (transports, scouts) at the back.
+#[test]
+fn aircraft_keep_their_ranks_in_a_group_move() {
+    let mut w = test_world(25);
+    let mut unarmed = w.catalog.types["RAIR"].clone();
+    unarmed.id = "RTRANS".into();
+    unarmed.weapons.clear();
+    w.catalog.types.insert("RTRANS".into(), unarmed);
+    // The unarmed ones first: by id alone they would stand in front.
+    let mut ids: Vec<UnitId> =
+        (0..3).map(|i| w.spawn_unit(0, "RTRANS", (40 * SCALE, (60 + 3 * i) * SCALE)).unwrap()).collect();
+    ids.extend((0..3).map(|i| w.spawn_unit(0, "RAIR", (44 * SCALE, (60 + 3 * i) * SCALE)).unwrap()));
+    w.issue(0, Command::Move { units: ids.clone(), x: 200 * SCALE, y: 63 * SCALE, queue: false });
+    w.step();
+    let x: Vec<i64> = ids
+        .iter()
+        .map(|&id| match w.unit(id).unwrap().orders.front() {
+            Some(UnitOrder::Move { x, .. }) => *x,
+            o => panic!("{o:?}"),
+        })
+        .collect();
+    assert!(x[3..].iter().min() > x[..3].iter().max(), "armed aircraft in front: {x:?}");
+}
