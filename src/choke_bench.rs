@@ -19,6 +19,7 @@
 //!
 //! Exit (Phase 98): `actual ≤ 1.2 × ideal`, 0 stuck, equal hashes.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -28,7 +29,7 @@ use crate::pathfinding::PathGrid;
 use crate::perf_cmds;
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
-    ArmySetup, Catalog, Command, MotionKind, MotionSpec, Skirmish, UnitId, UnitOrder, VictoryCondition,
+    ArmySetup, Catalog, Command, MotionKind, MotionSpec, Skirmish, Standing, UnitId, UnitOrder, VictoryCondition,
 };
 
 /// Grid cell size of the synthetic choke map (milli-units, same as real maps: 4 m).
@@ -464,9 +465,20 @@ pub struct SoakGame {
     pub hash_threads: Option<u64>,
     /// Surface units that held the same `Move` order for 60 s without moving 2 m.
     pub stuck_units: usize,
-    /// Samples (every 100 ticks) of surface units standing on a blocked cell of their layer.
-    pub blocked_samples: usize,
+    /// Samples (every 100 ticks) of surface units that do not stand on open ground, by cause.
+    pub standing: BTreeMap<Standing, usize>,
     pub units_built: u64,
+}
+
+impl SoakGame {
+    /// Samples of units standing where the movement rules forbid it.
+    pub fn blocked_samples(&self) -> usize {
+        self.standing.iter().filter(|(s, _)| s.is_fault()).map(|(_, n)| n).sum()
+    }
+
+    fn passed(&self) -> bool {
+        self.stuck_units == 0 && self.blocked_samples() == 0 && self.hash_threads.is_none_or(|h| h == self.hash)
+    }
 }
 
 fn soak_once(
@@ -478,7 +490,6 @@ fn soak_once(
     verbose: bool,
 ) -> Result<SoakGame, String> {
     use crate::skirmish_ai::{Difficulty, ScriptedAi};
-    use std::collections::BTreeMap;
     let nf = catalog.factions.len().max(1);
     let setups: Vec<ArmySetup> = map
         .starts
@@ -502,7 +513,7 @@ fn soak_once(
     type Watch = ((i64, i64), (i64, i64), u64);
     let mut watch: BTreeMap<UnitId, Watch> = BTreeMap::new();
     let mut stuck = std::collections::BTreeSet::new();
-    let mut blocked = 0usize;
+    let mut standing: BTreeMap<Standing, usize> = BTreeMap::new();
     while w.tick() < max_ticks && w.result().is_none() {
         for ai in &mut ais {
             ai.think(&mut w);
@@ -515,10 +526,19 @@ fn soak_once(
         let mut seen = BTreeMap::new();
         for u in w.units().filter(|u| u.alive && u.speed > 0 && u.carried_by.is_none()) {
             let Some(layer) = Skirmish::unit_layer(u) else { continue };
-            let g = w.layer_grid(layer);
-            let c = g.world_to_cell(u.pos.x, u.pos.y);
-            if g.is_blocked(c.0, c.1) {
-                blocked += 1;
+            if let Some(st) = w.standing(u) {
+                *standing.entry(st).or_default() += 1;
+                if st.is_fault() && verbose {
+                    eprintln!(
+                        "blocked t={t} {st:?} id={} {} army={} pos=({}, {}) layer={layer:?} order={:?}",
+                        u.id,
+                        u.type_id,
+                        u.army,
+                        u.pos.x,
+                        u.pos.y,
+                        u.orders.front()
+                    );
+                }
             }
             let Some(UnitOrder::Move { x, y }) = u.orders.front() else { continue };
             let p = (u.pos.x, u.pos.y);
@@ -561,13 +581,14 @@ fn soak_once(
         hash: w.state_hash(),
         hash_threads: None,
         stuck_units: stuck.len(),
-        blocked_samples: blocked,
+        standing,
         units_built,
     })
 }
 
 /// `farust move-soak [GAME_DIR] --maps A,B --seeds 1,2 [--max-ticks T] [--threads N] [--verbose]`: hard AI
-/// vs hard AI on real maps; reports stuck movers, units on blocked cells and 1t-vs-Nt hashes.
+/// vs hard AI on real maps; reports stuck movers, units standing where they must not and 1t-vs-Nt
+/// hashes. The braces list every sample off open ground by cause ([`Standing`]); only faults fail.
 pub fn cmd_move_soak(args: &[String]) -> Result<(), String> {
     let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).map(String::as_str);
     let game_dir = args
@@ -595,19 +616,20 @@ pub fn cmd_move_soak(args: &[String]) -> Result<(), String> {
             if threads > 1 {
                 g.hash_threads = Some(soak_once(&catalog, &ctx, seed, max_ticks, threads, false)?.hash);
             }
-            let ok = g.stuck_units == 0 && g.blocked_samples == 0 && g.hash_threads.is_none_or(|h| h == g.hash);
+            let ok = g.passed();
             if !ok {
                 bad += 1;
             }
             println!(
-                "{} seed {}: {} ticks, winner {:?}, built {}, stuck {}, blocked samples {}, hash {:016x} {} ({:.0} s) {}",
+                "{} seed {}: {} ticks, winner {:?}, built {}, stuck {}, blocked samples {} {:?}, hash {:016x} {} ({:.0} s) {}",
                 g.map,
                 g.seed,
                 g.ticks,
                 g.winner,
                 g.units_built,
                 g.stuck_units,
-                g.blocked_samples,
+                g.blocked_samples(),
+                g.standing,
                 g.hash,
                 match g.hash_threads {
                     Some(h) if h == g.hash => format!("== {threads}t"),
@@ -620,4 +642,31 @@ pub fn cmd_move_soak(args: &[String]) -> Result<(), String> {
         }
     }
     if bad == 0 { Ok(()) } else { Err(format!("move-soak: {bad} game(s) failed")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skirmish::MapContext;
+    use std::path::Path;
+
+    /// The invariant `move-soak` checks on real maps, on a generated map without game data (#90:
+    /// the check itself had gone stale unnoticed, because it only ran with game data).
+    #[test]
+    fn move_soak_finds_no_unit_on_forbidden_ground() {
+        let none = Path::new("/nonexistent");
+        let catalog = Catalog::from_roots_with_mods(none, crate::faction::tests::synthetic_fa_roots(), &[]).unwrap();
+        let root = crate::map_pack::TempDir::new("move_soak");
+        let spec = crate::mapgen_check::case_spec(1, 5).unwrap();
+        let g = crate::mapgen::generate(&spec, 2).unwrap();
+        let dir = g.write_to(&root.0).unwrap();
+        let files = crate::scenario::map_files_from_dir(&g.id, &dir, none, crate::scenario::MapSource::Farust)
+            .unwrap()
+            .unwrap();
+        let map = MapContext::load_files(none, &files).unwrap();
+        let r = soak_once(&catalog, &map, 1, 6_000, 1, true).unwrap();
+        assert!(r.units_built > 20, "a real game was played: {r:?}");
+        assert!(r.standing.contains_key(&Standing::BesideStructure), "the allowed case occurs too: {r:?}");
+        assert_eq!(r.blocked_samples(), 0, "{r:?}");
+    }
 }

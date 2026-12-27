@@ -1522,3 +1522,43 @@ fn phase190_probe_builders() {
         }
     }
 }
+
+/// #90: what `move-soak` counts. Inside a footprint, on closed terrain or on a wall is a fault;
+/// a cell that a structure closes for path planning is fine outside the footprint.
+#[test]
+fn standing_tells_faults_from_units_beside_a_structure() {
+    let mut w = test_world(190);
+    let f = (102 * SCALE + 500, 102 * SCALE + 500);
+    w.spawn_unit(0, "RF", f).unwrap();
+    let id = w.spawn_unit(0, "RT", (140 * SCALE, 140 * SCALE)).unwrap();
+    w.step();
+    let b = fp_box(&w, "RF", f);
+    let at = |w: &Skirmish, p: (i64, i64)| {
+        let mut u = w.unit(id).unwrap().clone();
+        u.pos = Vec2 { x: p.0, y: p.1 };
+        w.standing(&u)
+    };
+    assert_eq!(at(&w, (140 * SCALE, 140 * SCALE)), None);
+    assert_eq!(at(&w, f), Some(Standing::Footprint));
+
+    let grid = Arc::clone(w.layer_grid(NavLayer::Land));
+    let beside = (90..116)
+        .flat_map(|x| (90..116).map(move |z| (x * SCALE + 250, z * SCALE + 250)))
+        .find(|&p| {
+            let c = grid.world_to_cell(p.0, p.1);
+            grid.is_blocked(c.0, c.1) && !strictly_inside(&b, p)
+        })
+        .expect("the factory closes more than its footprint");
+    assert_eq!(at(&w, beside), Some(Standing::BesideStructure));
+
+    let (cx, cz) = grid.world_to_cell(beside.0, beside.1);
+    w.wall_flags[(cz * grid.width + cx) as usize] = true;
+    assert_eq!(at(&w, beside), Some(Standing::Wall));
+
+    Arc::make_mut(&mut w.base_grid).set_blocked(cx, cz, true);
+    assert_eq!(at(&w, beside), Some(Standing::Terrain));
+
+    let faults = [Standing::Terrain, Standing::Footprint, Standing::Wall];
+    assert!(faults.into_iter().all(Standing::is_fault));
+    assert!(!Standing::OwnSite.is_fault() && !Standing::BesideStructure.is_fault());
+}

@@ -14,6 +14,11 @@ of every phase are in `docs/PLAN.md`.
   access instead of a search tree, and looks at flying shells and formation routes on all cores.
   10 000 fighting units on SCMP_001 (20 threads): 23 → 61 ticks per second, with the faster prop
   search of #62. Results are identical, so replays are not affected.
+- **`farust move-soak` reports real faults again** (#90; a check only, the simulation is unchanged).
+  Since rules 39 a unit may stand next to a building on a 4 m cell the building only partly covers,
+  but the check still counted those cells and failed on every map. It now fails for units on closed
+  terrain, on a wall or inside a building, and lists the other cases by cause. A test runs the same
+  check on a generated map without game data.
 - **Large ships can no longer be missed by accident** (#61; rules bump, replays of rules 56 play
   in the archived build `f80a958a`). Whether a blast at the edge of a battleship or carrier hit,
   whether a shell crossing its hull counted, and whether small units made room for it depended on
