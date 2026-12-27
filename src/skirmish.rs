@@ -12201,6 +12201,13 @@ impl Skirmish {
         }
     }
 
+    /// Rules 62 (#90): [`Self::guard_step`] on a layer's grid `g` and then on its terrain alone
+    /// (`base`). A unit on a cell that only a structure blocks may go on over such cells, and used
+    /// to get from there onto closed terrain as well.
+    fn guard_layer_step(g: &PathGrid, base: &PathGrid, from: (i64, i64), to: (i64, i64)) -> (i64, i64) {
+        Self::guard_step(base, from, Self::guard_step(g, from, to))
+    }
+
     /// Rules 52 (SEB-134): the speed (per tick) a unit of top speed `max_speed` keeps while its
     /// hull is `ang` mrad off the direction it is steering for: full speed within 20°, a third
     /// of it at 60° (Phase 59), a sixth at 120°; beyond that it turns on the spot. (Rules
@@ -12421,9 +12428,9 @@ impl Skirmish {
                 (u.pos.x + (step * s as i128 / SCALE as i128) as i64).clamp(0, max_x),
                 (u.pos.y + (step * c as i128 / SCALE as i128) as i64).clamp(0, max_y),
             );
-            let to = match &grid {
-                Some(g) => Self::guard_step(g, (u.pos.x, u.pos.y), to),
-                None => to,
+            let to = match (&grid, base) {
+                (Some(g), Some(base)) => Self::guard_layer_step(g, base, (u.pos.x, u.pos.y), to),
+                _ => to,
             };
             u.pos = Vec2 { x: to.0, y: to.1 };
         }
@@ -12435,8 +12442,8 @@ impl Skirmish {
             Self::approach(&mut u.pos, wp, budget);
             // Phase 98: never step from an open cell onto a blocked one (corner clipping of
             // off-centre legs); slide along the edge on the free axis instead.
-            if let Some(g) = &grid {
-                let p = Self::guard_step(g, (before.x, before.y), (u.pos.x, u.pos.y));
+            if let (Some(g), Some(base)) = (&grid, base) {
+                let p = Self::guard_layer_step(g, base, (before.x, before.y), (u.pos.x, u.pos.y));
                 if p != (u.pos.x, u.pos.y) {
                     // The plan runs into a blocked cell (built over, or a stale leg): re-plan.
                     u.path_goal = None;
@@ -12448,8 +12455,10 @@ impl Skirmish {
             // along its face toward the corner that leads on to the waypoint instead. A goal
             // inside the box is as close as the unit gets: it arrives at the face.
             if let Some((q, goal_inside)) = obs.slide((before.x, before.y), (u.pos.x, u.pos.y), wp, clearance) {
-                let q = match &grid {
-                    Some(g) if Self::guard_step(g, (before.x, before.y), q) != q => (before.x, before.y),
+                let q = match (&grid, base) {
+                    (Some(g), Some(base)) if Self::guard_layer_step(g, base, (before.x, before.y), q) != q => {
+                        (before.x, before.y)
+                    }
                     _ => q,
                 };
                 u.pos = Vec2 { x: q.0, y: q.1 };
@@ -14061,7 +14070,15 @@ impl Skirmish {
                 .get(&id)
                 .filter(|u| u.cur_speed > 0 && u.domain != NavDomain::Air && u.heading_init)
                 .and_then(Self::unit_layer)
-                .map(|l| Arc::clone(self.layer_grid(l)));
+                .map(|l| {
+                    let base = match l {
+                        NavLayer::Land => &self.base_grid,
+                        NavLayer::Amphibious => &self.base_amphib,
+                        NavLayer::Naval => &self.base_naval,
+                        NavLayer::Hover => &self.base_hover,
+                    };
+                    (Arc::clone(self.layer_grid(l)), Arc::clone(base))
+                });
             let Some(u) = self.units.get_mut(&id) else {
                 continue;
             };
@@ -14112,7 +14129,7 @@ impl Skirmish {
             } else {
                 let brake = u.motion.brake_per_tick.max(1);
                 u.cur_speed = (u.cur_speed - brake).max(0);
-                if let Some(g) = coast_grid
+                if let Some((g, base)) = coast_grid
                     && u.cur_speed > 0
                 {
                     let (c, sn) = Self::cos_sin_mrad(u.heading_mrad);
@@ -14121,7 +14138,7 @@ impl Skirmish {
                         (u.pos.x + (step * sn as i128 / SCALE as i128) as i64).clamp(0, max_x),
                         (u.pos.y + (step * c as i128 / SCALE as i128) as i64).clamp(0, max_y),
                     );
-                    let to = Self::guard_step(&g, (u.pos.x, u.pos.y), to);
+                    let to = Self::guard_layer_step(&g, &base, (u.pos.x, u.pos.y), to);
                     if to == (u.pos.x, u.pos.y) {
                         u.cur_speed = 0;
                     }
@@ -14261,6 +14278,11 @@ impl Skirmish {
                 }
             }
             let Some(np) = self.footprint_safe_push(u, np) else { continue };
+            // Rules 62 (#90): nor from a cell that a structure blocks onto closed terrain.
+            let cur = (u.pos.x, u.pos.y);
+            if Self::unit_layer(u).is_some_and(|l| Self::guard_step(self.base_layer_grid(l), cur, np) != np) {
+                continue;
+            }
             let u = self.units.get_mut(&id).unwrap();
             u.pos.x = np.0;
             u.pos.y = np.1;

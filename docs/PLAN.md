@@ -21944,7 +21944,7 @@ seen, so an AI that scouts badly thinks it is further ahead than it is.
 ## Issue #90: units shut in between buildings (2026-12-27; rules 62, no protocol change)
 
 With more seeds `move-soak` found many more stuck units than the ones left after rules 59. The verbose
-output now lists each one's neighbours and footprint boxes; four causes:
+output now lists each one's neighbours and footprint boxes; five causes:
 
 1. **A goal that was built over.** Six or more units bound for one cell use a flow field, which leads
    into the goal cell even when a building stands on it. `guard_step` forbids that last step, so the
@@ -21960,6 +21960,10 @@ output now lists each one's neighbours and footprint boxes; four causes:
    into the box the corner led around. The line must now be clear of footprints too.
 4. **The last centimetres.** A unit on its goal but for its own radius, touched by an idle one, was
    pushed back as fast as it closed in. It has arrived.
+5. **From a building onto closed terrain.** `guard_step` stops a step from an open cell onto a blocked
+   one. A unit beside a building stands on a cell the building blocks, so nothing stopped it from
+   going on from there onto closed terrain: driving, coasting or pushed. `guard_layer_step` checks
+   the terrain on its own as well (the assisting hover engineers on SCMP_007, seed 57).
 
 Two kinds of reports were no jams and are no longer counted: Lattice drones outside their army's
 control fields may not drive, and artillery that is set up stands still while it has a target, even
@@ -21972,11 +21976,8 @@ fix was made:
 |---|---|---|
 | SCMP_012, 013, 016 seeds 1-100, SCMP_007, 009 seeds 1-40: games with a stuck unit | 13 / 380 | 0 / 380 |
 | SCMP_007, 009 seeds 41-90, 013 seeds 101-150, 016 seeds 101-160, 010, 015, 019, 023 seeds 1-25 | 20 / 310 | 0 / 310 |
-| games with a unit on forbidden ground (both sets) | 1 | 1 |
+| games with a unit on forbidden ground (both sets) | 1 | 0 |
 | games without a winner (first / second set) | 57 / 59 | 35 / 58 |
-
-Left: in one game a hover engineer stood on closed terrain while it assisted, as an amphibious one did
-in one game before. The cause is not known yet.
 
 Strength and speed are unchanged: hard against normal, seeds 1-20, wins 21 / 40 (Cybran) and 33 / 40
 (UEF) on SCMP_009 and 25 / 40 and 35 / 40 on SCMP_016 (rules 61: 21, 36, 25, 34); 10 000 units on

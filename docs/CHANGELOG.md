@@ -14,7 +14,8 @@ of every phase are in `docs/PLAN.md`.
   archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building
   instead of pushing at it for the rest of the game. A unit caught in the notch or the narrow lane
   between several buildings looks for the way round all of them. Corners are no longer cut through a
-  building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived.
+  building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived. A unit
+  beside a building no longer gets from there onto closed terrain.
 
 ### rules v61 (protocol v37, replay header v12, save v3, settings schema 21)
 

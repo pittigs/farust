@@ -1640,3 +1640,46 @@ fn a_detour_that_cannot_start_does_not_say_there_is_no_way() {
     assert_eq!(detour(&yard), None);
     assert!(detour(&yard[..3]).is_some_and(|way| !way.is_empty()), "open to one side");
 }
+
+/// #90: a unit on a cell that a building closes does not get from there onto closed terrain, be it
+/// coasting, driving or pushed: the assisting hover engineer on SCMP_007 (seed 57, tick 9593).
+#[test]
+fn a_unit_beside_a_building_stays_off_closed_terrain() {
+    for how in ["coasting", "driving", "pushed"] {
+        let mut w = test_world(90);
+        // Cell 30 is closed by a building only, cell 31 by the terrain.
+        for x in [30, 31] {
+            Arc::make_mut(&mut w.grid).set_blocked(x, 30, true);
+        }
+        Arc::make_mut(&mut w.base_grid).set_blocked(31, 30, true);
+        let (at, goal) = ((123_900, 122_000), (130_000, 122_000));
+        let spawn = |w: &mut Skirmish, p: (i64, i64)| {
+            let id = w.spawn_unit(0, "RT", p).unwrap();
+            w.units.get_mut(&id).unwrap().pos = Vec2 { x: p.0, y: p.1 };
+            id
+        };
+        let id = spawn(&mut w, at);
+        if how == "pushed" {
+            spawn(&mut w, (at.0 - 300, at.1));
+            w.rebuild_spatial();
+        }
+        for _ in 0..20 {
+            let u = w.units.get_mut(&id).unwrap();
+            if how != "pushed" {
+                u.cur_speed = u.speed;
+                u.heading_init = true;
+                u.heading_mrad = combat::TWO_PI_MRAD / 4;
+            }
+            if how == "driving" {
+                u.path = [goal].into();
+                u.path_goal = Some(goal);
+                let cap = u.speed;
+                w.advance_along_path(id, goal, cap, GoalExit::Stop);
+            } else {
+                w.step();
+            }
+            let u = w.unit(id).unwrap();
+            assert_ne!(w.standing(u), Some(Standing::Terrain), "{how}: at {:?}", u.pos);
+        }
+    }
+}
