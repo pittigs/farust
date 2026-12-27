@@ -42,14 +42,14 @@ if [[ -n "$target" ]]; then
   if [[ $skip_build -eq 0 ]]; then
     cargo build --release --locked --target "$target"
   fi
-  bin_dir="target/$target/release"
+  bin_dir="${CARGO_TARGET_DIR:-target}/$target/release"
   os_arch="$target"
   [[ $server -eq 1 ]] && os_arch="linux-x86_64-server"
 else
   if [[ $skip_build -eq 0 ]]; then
     cargo build --release --locked
   fi
-  bin_dir="target/release"
+  bin_dir="${CARGO_TARGET_DIR:-target}/release"
   os_arch="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 fi
 

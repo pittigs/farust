@@ -44,9 +44,8 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       by the desktop file, AppStream metadata (with a homepage `<url>`) and Flatpak manifest.
       Player downloads are `frontier-rift-<version>-<os>-<arch>` and
       `Frontier_Rift-<version>-<arch>.AppImage`.
-- [ ] **Remote + CI.** `roadmap-28-57` must be pushed to `github.com/pittigs/farust`: at the
-      2026-12-20 audit only `main` and `t3/*` branches were on origin, yet README and
-      CONTRIBUTING tell contributors to use it. CI (`ci.yml`) runs on push.
+- [x] **Remote + CI.** `main` is on `github.com/pittigs/farust`, protected and changed only by pull
+      requests; CI runs on each of them and on `main`.
 - [ ] **Steam (Phase 46)** stays out of 1.0 until a Steam App ID exists.
 - [ ] **Channel ids (Phase 112)**, before the first submission: keep the app id
       `eu.frontierrift.FrontierRift` for Flathub (it needs control of `frontierrift.eu`);
@@ -56,7 +55,8 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
 
 ## Before tagging
 
-- [ ] `Cargo.toml` `version = "1.0.0"`; update the `<release>` entry in the metainfo.
+- [x] `Cargo.toml` `version = "1.0.0"`; the metainfo has a `<release version="1.0.0">` entry.
+- [ ] Set the `date` of that `<release>` entry (now 2026-12-20) to the day of the tag.
 - [ ] CI green on all runners: Linux x86_64 + aarch64, Windows x86_64 + aarch64 (Windows on ARM), macOS arm64 (Apple Silicon only)
       (tests incl. `golden_hashes_pin_cross_platform_determinism`, sim golden
       `35db8f2bd7a6faf2`, parser fuzzers).
@@ -68,19 +68,18 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       Two-machine runbook: `docs/TWO-MACHINES.md`.
 - [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS (Apple Silicon)
       (`farust host 0.0.0.0:15000 SCMP_001 --players 3 --headless-ticks 6000`, then
-      `farust join HOST:15000` on each): all peers print the same final hash.
-- [ ] With game data: `farust skirmish SCMP_001` → `hash: 8304eee79e2ea383` (rules 51,
-      measured 2026-12-19: macOS arm64 on the server data set `~/fa-server` (install-check
-      passes); Linux x86_64 on a folder that install-check rejects (`fa-unpack`), same hash.
-      The old `9e04e8ecad30693b` was rules 30. Still to confirm on Windows 11 ARM64 and on a
-      full Forged Alliance install. The older value
-      `0fe934990406d829` (Phase 57) predates later rules versions. A new golden needs an
-      intentional rules change, with `RULES_VERSION` and `PROTOCOL_VERSION`
-      bumped.
+      `farust join HOST:15000` on each): all peers print the same final hash. Still open across
+      machines. On one Mac every scenario of `scripts/two-machines.sh local` passes (rules 61,
+      2026-12-27), and CI's Platform proof replays recorded matches on all five platforms.
+- [ ] With game data: `farust skirmish SCMP_001` → `hash: c0f7a7206fab8c29` (rules 60 and 61,
+      measured 2026-12-27 on macOS arm64 with the server data set). Still to confirm on Linux,
+      Windows and a full Forged Alliance install. The value changes with the rules version (rules
+      51: `8304eee79e2ea383`), so measure it again after a rules bump.
 - [x] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
       `Victory(0)`, all six primary objectives complete (2026-12-19, Linux, 21021 ticks).
-- [ ] Campaign shell: `farust campaign --op X1CA_001 --human-ai hard --progress /tmp/p.ini`
-      → briefing → `Victory(0)` → debrief, `/tmp/p.ini` records `completed`.
+- [x] Campaign shell: `farust campaign --op X1CA_001 --human-ai hard --progress /tmp/p.ini`
+      → briefing → `Victory(0)` → debrief, `/tmp/p.ini` records `completed`. 2026-12-27, macOS,
+      rules 61, all primary objectives complete.
 - [x] Reconnect: kill a client mid-match and `join … --rejoin N`; the final hash equals
       an uninterrupted run (Phase 45). 2026-12-19, loopback on Linux (`two-machines.sh local
       rejoin`); not yet across two machines.
@@ -88,19 +87,22 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       both finish on the same hash (Phase 51). 2026-12-19, loopback on Linux: client synced
       "Heavy Strikers v1", both at `4de0adc408a7a8fa` after 3000 ticks.
 - [ ] Performance: `farust bench-render SCMP_001 --units 10000` p50 ≤ 16.6 ms on the
-      reference GPU; `farust bench-scale` ≥ 60 ticks/s at 10k units.
-- [ ] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt`.
+      reference GPU; `farust bench-scale SCMP_001 --units 10000` ≥ 60 ticks/s (61 on the 20-thread
+      reference PC with rules 57). For comparison an Apple M2, 2026-12-27: 55 ticks/s, frame p50
+      78 ms.
+- [x] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt` (2026-12-27, macOS).
 - [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and
       `cargo fmt --all --check`; both fail the build.
-- [ ] README "getting started" reviewed; `FIRST-RUN.txt` (`packaging/FIRST-RUN.txt`) in the
-      archive is accurate.
+- [x] README "getting started" reviewed; `FIRST-RUN.txt` (`packaging/FIRST-RUN.txt`) in the
+      archive is accurate (2026-12-27: version, releases link and the macOS quarantine corrected).
 - [ ] Windows installer: CI's `msi` job green on x64 and arm64. Once by hand on a Windows PC
       (owner: the Windows-on-ARM laptop): double-click the MSI, SmartScreen
       "More info → Run anyway", license page, desktop shortcut on/off, install; the Start
       menu entry starts the game and the first-run wizard finds Forged Alliance; Settings →
       Apps shows the icon, publisher and version; installing the next version's MSI
       upgrades in place; uninstall leaves `%APPDATA%\farust` alone.
-- [ ] Code signing for the MSI and `farust.exe` (open; until then SmartScreen warns).
+- [ ] Code signing for the MSI and `farust.exe`, notarisation for macOS (open; until then
+      SmartScreen warns and macOS blocks the download until it is allowed by hand, see README).
 
 ## Tag and publish
 
