@@ -651,7 +651,9 @@ impl Smart {
             let exp = mass(&v.f.experimental).filter(|_| p.exps);
             let silo = self.silo_cost(v).filter(|_| p.nukes);
             let tick = v.tick;
-            self.strat.enemy_exps.values().any(|(_, _, t)| tick < *t + EXP_MEMORY)
+            // Heavy artillery still starts at its income.
+            (p.arty && inc >= p.arty_income)
+                || self.strat.enemy_exps.values().any(|(_, _, t)| tick < *t + EXP_MEMORY)
                 || exp.into_iter().chain(silo).min().is_some_and(|c| self.project_room(v) >= c + mass(t3).unwrap_or(0))
         } else {
             inc >= bar
