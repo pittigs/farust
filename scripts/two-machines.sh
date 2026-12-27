@@ -37,10 +37,15 @@ mkdir -p "$LOG_DIR"
 die() { echo "error: $*" >&2; exit 2; }
 stamp() { date -u +%Y%m%d-%H%M%S; }
 
-# Game dir argument (positional) for farust, if FA_DIR is set.
-fa_args() { if [[ -n "${FA_DIR:-}" ]]; then printf '%s\n' "$FA_DIR"; fi; }
-
-ai_args() { if [[ "$HUMAN_AI" != "none" ]]; then printf '%s\n' --human-ai "$HUMAN_AI"; fi; }
+# Sets the arrays `fa` (game dir argument, if FA_DIR is set) and `ai` (--human-ai). They may be
+# empty: expand them as ${fa[@]+"${fa[@]}"}, since macOS ships Bash 3.2, which has no mapfile and
+# takes an empty array for an unbound variable.
+read_args() {
+  fa=()
+  ai=()
+  if [[ -n "${FA_DIR:-}" ]]; then fa=("$FA_DIR"); fi
+  if [[ "$HUMAN_AI" != "none" ]]; then ai=(--human-ai "$HUMAN_AI"); fi
+}
 
 # result LOG ROLE: prints `RESULT role=.. status=.. hash=.. ticks=.. log=..` for one run log.
 result() {
@@ -83,10 +88,9 @@ cmd_host() {
   [[ "${1:-}" == "--" ]] && shift
   local log
   log="$LOG_DIR/$(stamp)-host-$map.log"
-  mapfile -t fa < <(fa_args)
-  mapfile -t ai < <(ai_args)
+  read_args
   echo "hosting $map for $ticks ticks on $bind (log $log); start the join on the other machine now"
-  run_role host "$log" host "$bind" "$map" "${fa[@]}" --headless-ticks "$ticks" "${ai[@]}" "$@"
+  run_role host "$log" host "$bind" "$map" ${fa[@]+"${fa[@]}"} --headless-ticks "$ticks" ${ai[@]+"${ai[@]}"} "$@"
 }
 
 cmd_join() {
@@ -96,9 +100,8 @@ cmd_join() {
   [[ "${1:-}" == "--" ]] && shift
   local log
   log="$LOG_DIR/$(stamp)-join.log"
-  mapfile -t fa < <(fa_args)
-  mapfile -t ai < <(ai_args)
-  run_role client "$log" join "$target" "${fa[@]}" "${ai[@]}" "$@"
+  read_args
+  run_role client "$log" join "$target" ${fa[@]+"${fa[@]}"} ${ai[@]+"${ai[@]}"} "$@"
 }
 
 # hash_of FILE: final hash from a run log or a RESULT line / file.
@@ -160,16 +163,15 @@ pair() {
   port="$(free_port)"
   hlog="$LOG_DIR/local-$name-host.log"
   jlog="$LOG_DIR/local-$name-join.log"
-  mapfile -t fa < <(fa_args)
-  mapfile -t ai < <(ai_args)
+  read_args
   # shellcheck disable=SC2086
-  ( run_role host "$hlog" host "127.0.0.1:$port" "$map" "${fa[@]}" --headless-ticks "$ticks" "${ai[@]}" $hargs >/dev/null ) &
+  ( run_role host "$hlog" host "127.0.0.1:$port" "$map" ${fa[@]+"${fa[@]}"} --headless-ticks "$ticks" ${ai[@]+"${ai[@]}"} $hargs >/dev/null ) &
   local hpid=$!
   sleep 1
   local cfa=()
   [[ -n "$cdir" ]] && cfa=("$cdir")
   # shellcheck disable=SC2086
-  BIN="$JOIN_BIN" run_role client "$jlog" join "127.0.0.1:$port" "${cfa[@]}" "${ai[@]}" $jargs >/dev/null
+  BIN="$JOIN_BIN" run_role client "$jlog" join "127.0.0.1:$port" ${cfa[@]+"${cfa[@]}"} ${ai[@]+"${ai[@]}"} $jargs >/dev/null
   wait "$hpid"
   if cmd_compare "$hlog" "$jlog" >/dev/null; then
     pass "$name: $map $ticks ticks, both peers $(hash_of "$hlog")"
@@ -201,18 +203,17 @@ PY
   hlog="$LOG_DIR/local-refuse-host.log"
   blog="$LOG_DIR/local-refuse-bad-join.log"
   jlog="$LOG_DIR/local-refuse-join.log"
-  mapfile -t fa < <(fa_args)
-  mapfile -t ai < <(ai_args)
-  ( run_role host "$hlog" host "127.0.0.1:$port" SCMP_023 "${fa[@]}" --headless-ticks 1500 "${ai[@]}" >/dev/null ) &
+  read_args
+  ( run_role host "$hlog" host "127.0.0.1:$port" SCMP_023 ${fa[@]+"${fa[@]}"} --headless-ticks 1500 ${ai[@]+"${ai[@]}"} >/dev/null ) &
   local hpid=$!
   sleep 1
-  BIN="$JOIN_BIN" run_role client "$blog" join "127.0.0.1:$port" "$bad" "${ai[@]}" >/dev/null
+  BIN="$JOIN_BIN" run_role client "$blog" join "127.0.0.1:$port" "$bad" ${ai[@]+"${ai[@]}"} >/dev/null
   if grep -q "mohodata.scd differs from the host's" "$blog"; then
     pass "refuse: mismatching join refused naming mohodata.scd"
   else
     fail "refuse: the mismatching join was not refused by name (log $blog)"
   fi
-  BIN="$JOIN_BIN" run_role client "$jlog" join "127.0.0.1:$port" "${fa[@]}" "${ai[@]}" >/dev/null
+  BIN="$JOIN_BIN" run_role client "$jlog" join "127.0.0.1:$port" ${fa[@]+"${fa[@]}"} ${ai[@]+"${ai[@]}"} >/dev/null
   wait "$hpid"
   if grep -q "turned away: .*mohodata.scd" "$hlog" && cmd_compare "$hlog" "$jlog" >/dev/null; then
     pass "refuse: host turned the peer away and played on with the matching client ($(hash_of "$hlog"))"
@@ -247,17 +248,16 @@ scenario_rejoin() {
   hlog="$LOG_DIR/local-rejoin-host.log"
   jlog="$LOG_DIR/local-rejoin-first.log"
   rlog="$LOG_DIR/local-rejoin-again.log"
-  mapfile -t fa < <(fa_args)
-  mapfile -t ai < <(ai_args)
-  ( run_role host "$hlog" host "127.0.0.1:$port" SCMP_019 "${fa[@]}" --headless-ticks 6000 --rejoin-grace 60 "${PACE[@]}" "${ai[@]}" >/dev/null ) &
+  read_args
+  ( run_role host "$hlog" host "127.0.0.1:$port" SCMP_019 ${fa[@]+"${fa[@]}"} --headless-ticks 6000 --rejoin-grace 60 "${PACE[@]}" ${ai[@]+"${ai[@]}"} >/dev/null ) &
   local hpid=$!
   sleep 1
-  "$JOIN_BIN" join "127.0.0.1:$port" "${fa[@]}" "${PACE[@]}" "${ai[@]}" >"$jlog" 2>&1 &
+  "$JOIN_BIN" join "127.0.0.1:$port" ${fa[@]+"${fa[@]}"} "${PACE[@]}" ${ai[@]+"${ai[@]}"} >"$jlog" 2>&1 &
   local cpid=$!
   sleep 3
   kill -9 "$cpid" 2>/dev/null
   wait "$cpid" 2>/dev/null
-  BIN="$JOIN_BIN" run_role client "$rlog" join "127.0.0.1:$port" "${fa[@]}" --rejoin 1 "${PACE[@]}" "${ai[@]}" >/dev/null
+  BIN="$JOIN_BIN" run_role client "$rlog" join "127.0.0.1:$port" ${fa[@]+"${fa[@]}"} --rejoin 1 "${PACE[@]}" ${ai[@]+"${ai[@]}"} >/dev/null
   wait "$hpid"
   if cmd_compare "$hlog" "$rlog" >/dev/null; then
     pass "rejoin: killed client rejoined, both peers $(hash_of "$hlog")"
@@ -273,15 +273,14 @@ scenario_observer() {
   hlog="$LOG_DIR/local-observer-host.log"
   jlog="$LOG_DIR/local-observer-join.log"
   olog="$LOG_DIR/local-observer-watch.log"
-  mapfile -t fa < <(fa_args)
-  mapfile -t ai < <(ai_args)
-  ( run_role host "$hlog" host "127.0.0.1:$port" SCMP_012 "${fa[@]}" --headless-ticks 6000 "${PACE[@]}" "${ai[@]}" >/dev/null ) &
+  read_args
+  ( run_role host "$hlog" host "127.0.0.1:$port" SCMP_012 ${fa[@]+"${fa[@]}"} --headless-ticks 6000 "${PACE[@]}" ${ai[@]+"${ai[@]}"} >/dev/null ) &
   local hpid=$!
   sleep 1
-  ( BIN="$JOIN_BIN" run_role client "$jlog" join "127.0.0.1:$port" "${fa[@]}" "${PACE[@]}" "${ai[@]}" >/dev/null ) &
+  ( BIN="$JOIN_BIN" run_role client "$jlog" join "127.0.0.1:$port" ${fa[@]+"${fa[@]}"} "${PACE[@]}" ${ai[@]+"${ai[@]}"} >/dev/null ) &
   local jpid=$!
   sleep 3
-  BIN="$JOIN_BIN" run_role client "$olog" join "127.0.0.1:$port" "${fa[@]}" --rejoin observer "${PACE[@]}" >/dev/null
+  BIN="$JOIN_BIN" run_role client "$olog" join "127.0.0.1:$port" ${fa[@]+"${fa[@]}"} --rejoin observer "${PACE[@]}" >/dev/null
   wait "$jpid" "$hpid"
   if cmd_compare "$hlog" "$jlog" "$olog" >/dev/null; then
     pass "observer: late observer and both players $(hash_of "$hlog")"

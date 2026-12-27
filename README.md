@@ -47,7 +47,7 @@ not affiliated with or endorsed by the owners of Supreme Commander.
 - **Mods**: blueprint mods, a mod index with dependencies, lobby mod sync, original-asset
   packages, and FA map scripts (sandboxed Lua).
 
-Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect rough edges; see
+The current version is **1.0.0**, the first release. Expect rough edges; see
 [project status](#project-status).
 
 ## Requirements
@@ -61,8 +61,8 @@ Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect roug
 
 ## Download
 
-Releases are published on the GitHub releases page (no tagged release yet; every CI run also
-keeps the Windows downloads as build artifacts). None of them contains Forged Alliance files.
+Releases are published on the [GitHub releases page](https://github.com/pittigs/farust/releases).
+None of them contains Forged Alliance files.
 
 - **Windows (x64 or ARM):** `frontier-rift-<version>-windows-x64.msi` or
   `…-windows-arm64.msi` (Windows on ARM, e.g. Snapdragon laptops). The installer puts the game
@@ -77,7 +77,9 @@ keeps the Windows downloads as build artifacts). None of them contains Forged Al
 - **Linux:** `Frontier_Rift-<version>-x86_64.AppImage`, or
   `frontier-rift-<version>-linux-<arch>.tar.gz` (x86_64, aarch64).
 - **macOS:** `frontier-rift-<version>-darwin-arm64.tar.gz` (Apple Silicon). Intel Macs are
-  not supported.
+  not supported. The program is **not notarised yet**, so macOS blocks it after a download with
+  a browser. Allow it once in a terminal, in the unpacked folder:
+  `xattr -dr com.apple.quarantine .`, then start `./farust`.
 
 ## Getting the game data in
 
