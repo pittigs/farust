@@ -21862,6 +21862,53 @@ shot goes at a unit its army sees). Legacy entry for rules 53: `d57d96d9`.
 return fire, attack-move, mask == `intel_visibility` over 150 random units),
 `scu_overcharge_needs_its_enhancement`, `fa_seraphim_scu_overcharge_enhancement`.
 
+## Issue #53: the hard AI times its projects by the war (2026-12-27; rules 60, no protocol change)
+
+Hard lost to normal in the Cybran mirror on SCMP_009. It crossed the fixed 100 mass/s of
+`exp_income` around minute 16-20 (50 while floating mass) and sank minutes of its income into
+projects that did not fight in time: experimentals, T3 engineers for them, and an anti-nuke in 27 of
+40 games although nobody had a launcher. Two switches, on in `hard` (and so in Nemesis), off
+elsewhere; the Fortress chooses its endgame itself and stays as it was:
+
+- **`proj_state`**: a project starts when `project_room` covers its price: own army mass, minus the
+  enemy army mass seen (the need model's faded count), plus the mass in store, minus what open
+  projects still cost. While one is paid for, an enemy of the same income puts as much into its army,
+  so a project that fits leaves the army no weaker than the enemy's. It holds for experimentals, the
+  launcher with its first missile, T3 engineers for the cheapest of these, and the anti-nuke before
+  any launcher was seen. Still at once: an anti-nuke against a launcher that was seen, one
+  experimental against an enemy one, and one at 85 % of the unit limit.
+  By state there is one project of a kind at a time, and a T3 engineer that still helps a builder
+  long finished is free for the next one (an assist never ends on its own; with ten engineers stuck
+  like that nobody started the Scrap Leviathan in `hard_ai_fields_the_scrap_leviathan...`).
+- **`power_fit`**: `power_tech` took the highest generator tier 120 s of income pay for. Now it is
+  the tier that covers the energy target for the least mass (with FA's prices T2 from about
+  320 energy/s, T3 from about 1 350), and in an energy emergency no second large generator is
+  started while the first one covers the target.
+
+Wins, both seatings, 36 000 ticks, FA data:
+
+| games | hard, old rule | hard, rules 60 |
+|---|---|---|
+| vs normal, SCMP_009, Cybran mirror, seeds 1-20 and 41-60 | 11 / 80 | 44 / 80 |
+| UEF mirror, seeds 1-20 | 23 / 40 | 37 / 40 |
+| Seraphim mirror | 32 / 40 | 34 / 40 |
+| Aeon mirror | 33 / 40 | 40 / 40 |
+| vs normal, SCMP_016, Cybran mirror | 22 / 40 | 25 / 40 |
+| UEF mirror | 29 / 40 | 34 / 40 |
+| vs Fortress, SCMP_016, four mirrors | 45 / 80 | 51 / 80 |
+| new against old, SCMP_009 / SCMP_016, four mirrors | | 67 / 80, 44 / 80 |
+
+One standard error is about 3 games of 40 and 4.5 of 80. The gain on SCMP_009 is clear, the one on
+SCMP_016 is not. Most of it comes from `proj_state`: a first version of `power_fit` on top of it
+won 110 of 160 games against 101 without, which is within the noise.
+
+What it costs: experimentals get rare. New against old on SCMP_009, hard built one in 5 of 80 games
+(median minute 31) instead of 17 of 80 (minute 24); against normal none in 280 games. The
+pre-emptive anti-nuke only waits: in the Cybran mirror it still came in 24 of 40 games (27 before). And the enemy army counts only as far as it was
+seen, so an AI that scouts badly thinks it is further ahead than it is.
+
+**Golden hashes** stay. Legacy entry for rules 59: `98505de3`.
+
 ## Issue #90: units that never finish a move (2026-12-27; rules 59, no protocol change)
 
 `move-soak` still found units that pushed at their goal for good. Traced on real maps, four causes:

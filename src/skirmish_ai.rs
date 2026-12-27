@@ -729,6 +729,15 @@ pub struct Profile {
     /// wants, and the Fortress's defence budget and army support. Off for the benchmarks,
     /// the stand-ins, the adaptive floor, Legacy and easy.
     pub need: i64,
+    /// Rules 60 (#53): experimentals, missile launchers and the T3 engineers kept for them
+    /// start when the war leaves room for their price ([`strategic`], `project_room`) instead of
+    /// at `exp_income` / `nuke_income`, and so does an anti-nuke before any launcher was seen.
+    /// Needs the need model. On in `hard`.
+    pub proj_state: bool,
+    /// Rules 60 (#53): with `power_tech`, the generator tier is the one that covers the army's
+    /// energy target for the least mass, among those `POWER_AFFORD_S` pays for, and in an energy
+    /// emergency no second large one is started while the first covers the target. On in `hard`.
+    pub power_fit: bool,
 }
 
 impl Profile {
@@ -815,6 +824,8 @@ impl Profile {
             air_war: 0,
             intel: 0,
             need: 0,
+            proj_state: false,
+            power_fit: false,
         };
         match d {
             Difficulty::Easy => Self {
@@ -1094,6 +1105,8 @@ profile_knobs!(
     air_war,
     intel,
     need,
+    proj_state,
+    power_fit,
 );
 
 impl Profile {
@@ -4205,9 +4218,18 @@ impl Smart {
     /// Phase 196: the generator tier the army should build now — the highest tier whose
     /// generator exists in the roster, that a living builder of at least that tech tier
     /// can build, and that `POWER_AFFORD_S` seconds of mass and energy income pay for.
+    /// Rules 60 (`power_fit`): of these, the one that covers the energy target for the least
+    /// mass, so a small base does not sink minutes of its income into one large generator.
     fn power_tier(&self, v: &View) -> u8 {
         let (w, f) = (v.w, v.f);
         let inc = v.inc_m_s();
+        // At least one generator, then by the share of the target each covers.
+        let price = |ty: &str| {
+            let t = w.catalog().get(ty)?;
+            let part = (t.cost_mass as i128) * (v.e_target.max(0) as i128) / (t.energy_per_tick.max(1) as i128);
+            Some(part.max(t.cost_mass as i128))
+        };
+        let mut best: (i128, u8) = (price(&f.generator).unwrap_or(i128::MAX), 1);
         for (tier, ty) in [(3u8, &f.t3_pgen), (2, &f.t2_pgen)] {
             let Some(t) = w.catalog().get(ty) else { continue };
             // Mass and energy: a T3 generator's 57 600 energy started on a small energy
@@ -4219,10 +4241,16 @@ impl Smart {
                 continue;
             }
             if v.engineers.iter().chain(v.acu.iter()).any(|b| b.tier >= tier && builder_may_build(w, f, b, ty)) {
-                return tier;
+                if !v.p.power_fit {
+                    return tier;
+                }
+                let cost = price(ty).unwrap_or(i128::MAX);
+                if cost < best.0 || (cost == best.0 && tier > best.1) {
+                    best = (cost, tier);
+                }
             }
         }
-        1
+        best.1
     }
 
     /// Phase 196: the energy job for builder `b` under `power_tech` (`None`: no energy
@@ -4264,11 +4292,13 @@ impl Smart {
         };
         let emergency = v.energy_emergency();
         let hi_planned: u32 = v.planned_gen[2..].iter().sum();
+        // Rules 60 (`power_fit`): what is under construction already covers the target.
+        let covered = v.p.power_fit && hi_planned > 0 && v.inc_e + v.planned_e >= v.e_target;
         // The best generator this builder can build: the army's tier, or a T2 one by a
         // T2 builder while the T3 builders are busy. In an emergency with two higher-tier
         // generators already under way it helps them instead.
         if let Some(t) = (1..=top).rev().find(|&t| can(t)).filter(|&t| t == top || t >= 2)
-            && !(emergency && t >= 2 && hi_planned >= 2)
+            && !(emergency && t >= 2 && (hi_planned >= 2 || covered))
             && let Some(job) = build(self, v, t)
         {
             return Some(job);
@@ -7722,8 +7752,9 @@ mod tests {
         // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
         // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
         // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need),
-        // +1 in Phase 206 (intel), +1 in Phase 250 (need).
-        assert_eq!(Profile::KNOBS.len(), 81);
+        // +1 in Phase 206 (intel), +1 in Phase 250 (need), +2 in rules 60 (proj_state,
+        // power_fit).
+        assert_eq!(Profile::KNOBS.len(), 83);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -7771,8 +7802,9 @@ mod tests {
             // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
             // (team_share, team_share_pct), +1 in Phase 196 (power_tech), +2 in Phase 204
             // (power_site, power_t1_cap), +1 in Phase 205 (air_war), +1 in Phase 260 (team_need),
-            // +1 in Phase 206 (intel), +1 in Phase 250 (need).
-            assert_eq!(Profile::KNOBS.len(), 81);
+            // +1 in Phase 206 (intel), +1 in Phase 250 (need), +2 in rules 60 (proj_state,
+            // power_fit).
+            assert_eq!(Profile::KNOBS.len(), 83);
         }
         let normal = Profile::of(Difficulty::Normal);
         assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
@@ -7904,6 +7936,8 @@ mod tests {
         g2.cost_energy = 12_000 * U;
         g2.energy_per_tick = 50_000;
         cat.types.insert("RP2".into(), g2);
+        let g1 = cat.types.get_mut("RP").unwrap();
+        (g1.cost_mass, g1.energy_per_tick) = (75 * U, 2_000);
         let mut e2 = ty("RENG2", Role::Engineer, 300, 2, 0, 0);
         e2.tier = 2;
         cat.types.insert("RENG2".into(), e2);
@@ -7956,6 +7990,22 @@ mod tests {
         assert_ne!(run(true, false, t1).as_deref(), Some("RP"), "no T1 generator for a plain shortfall");
         assert_eq!(run(true, true, t1).as_deref(), Some("RP"), "one T1 generator in an emergency");
         assert_eq!(run(false, false, t1).as_deref(), Some("RP"), "knob off: the old T1 answer");
+
+        // Rules 60 (`power_fit`): the tier that covers the target for the least mass. Two T2
+        // generators beat a field of T1 ones for 600 energy/s, but not for 40.
+        let tier = |power_fit: bool, dem_e: i64| -> u8 {
+            let p = Profile { power_fit, ..Profile::of(Difficulty::Hard) };
+            let mut ai = ScriptedAi::with_profile(0, p);
+            let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+            s.initialize(&w);
+            let f = w.faction(0).expect("faction").clone();
+            let mut v = s.view(&w, &f, p);
+            (v.inc_m, v.inc_e, v.dem_e) = (2_000, 30_000, dem_e);
+            v.e_target = dem_e;
+            s.power_tier(&v)
+        };
+        assert_eq!((tier(true, 60_000), tier(true, 4_000)), (2, 1));
+        assert_eq!((tier(false, 60_000), tier(false, 4_000)), (2, 2), "switched off: the highest affordable");
     }
 
     /// Phase 204: with `power_site`, T1 generators go flush against the factory's free
