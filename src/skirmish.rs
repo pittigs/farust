@@ -1585,7 +1585,12 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      block, artillery at the back; frigates, destroyers, capital ships, carriers at sea).
 ///      The formation waits for stragglers within its longer side, not only its depth. Changes
 ///      every game with a group order.
-pub const RULES_VERSION: u32 = 58;
+/// Rules 59 (issue #90): no unit pushes or waits for good at the end of a move. A unit held off
+///      by the one on its goal has arrived, also when both are large and the other cannot make
+///      room; two units whose goals overlap settle; a member far beyond its place in the block,
+///      on the other side of the goal, walks there instead of waiting for the block. Changes
+///      most games.
+pub const RULES_VERSION: u32 = 59;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -11916,24 +11921,41 @@ impl Skirmish {
     }
 
     /// Phase 98: unit `id` is within a step of `goal` but a friendly unit already stands on it:
-    /// close enough (two units can never share one point, they would jostle forever).
+    /// close enough (two units can never share one point, they would jostle forever). Rules 59
+    /// (#90): a unit held off by the one on its goal is close enough too, however large both are;
+    /// so is one within a step of it while a unit that is itself finishing there overlaps the place.
     fn goal_taken(&self, id: UnitId, goal: (i64, i64)) -> bool {
         let Some(u) = self.units.get(&id) else { return false };
-        let reach = u.radius + SCALE;
-        if dist_sq((u.pos.x, u.pos.y), goal) > (reach as i128) * (reach as i128) {
+        let pos = (u.pos.x, u.pos.y);
+        let within = |a: (i64, i64), b: (i64, i64), r: i64| dist_sq(a, b) <= (r as i128) * (r as i128);
+        let air = u.domain == NavDomain::Air;
+        let widest = self.snap_reach.movers(air);
+        // Crowd separation keeps two centres this far apart and only tells aircraft from surface
+        // units (`step_separation`); the other unit may stand its own radius off the goal.
+        let hold_off = |r: i64| u.radius + r + SCALE / 2;
+        if !within(pos, goal, (u.radius + SCALE).max(hold_off(widest) + widest)) {
             return false;
         }
+        let near = within(pos, goal, u.radius + SCALE);
+        let finishing = |o: UnitId, r: i64| {
+            self.units.get(&o).is_some_and(|o| {
+                matches!((o.orders.front(), o.orders.len()),
+                    (Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }), 1)
+                        if within((o.pos.x, o.pos.y), (*x, *y), r + SCALE))
+            })
+        };
         let mut taken = false;
-        self.spatial.for_each_in_radius(goal.0, goal.1, self.snap_reach.movers(u.domain == NavDomain::Air), |i| {
+        self.spatial.for_each_in_radius(goal.0, goal.1, u.radius + widest, |i| {
             let o = &self.spatial_snap[i as usize];
-            if o.id != id
-                && o.army == u.army
-                && !o.is_struct
-                && o.domain == u.domain
-                && dist_sq((o.x, o.y), goal) <= (o.radius as i128) * (o.radius as i128)
-            {
-                taken = true;
+            if taken || o.id == id || o.army != u.army || o.is_struct || (o.domain == NavDomain::Air) != air {
+                return;
             }
+            let at = (o.x, o.y);
+            taken = if within(at, goal, o.radius) {
+                near || within(pos, at, hold_off(o.radius))
+            } else {
+                near && within(at, goal, u.radius + o.radius) && finishing(o.id, o.radius)
+            };
         });
         taken
     }
@@ -13416,6 +13438,12 @@ impl Skirmish {
                 let cap = u.speed.min(step + catch_up);
                 if sf.lag >= 0 {
                     out.insert(m.id, (t, cap));
+                    continue;
+                }
+                // Rules 59 (#90): out of the block's reach on the far side of its own destination.
+                // The block comes towards it, so waiting gains nothing: it walks there itself.
+                let to_slot = (m.slot.0 - pos.0, m.slot.1 - pos.1);
+                if -sf.lag > reach && formation::dot(to_slot, sf.dir) < 0 {
                     continue;
                 }
                 // Ahead of the slot: keep driving along the route, slower than the slot by the

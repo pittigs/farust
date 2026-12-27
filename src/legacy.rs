@@ -143,6 +143,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "730f837ffb9900ffd6c4ff58434c126fa3d9bb9c",
         "main with square group blocks, before FA's two formation presets (rules 57)",
     ),
+    lb(
+        58,
+        "0c5241a22dbc9a6b7445928631a4d0c3d02f6ab6",
+        "FA's two formation presets, before units settle at a taken goal (rules 58)",
+    ),
 ];
 
 /// How a replay of `rules` is played.

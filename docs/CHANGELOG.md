@@ -8,7 +8,15 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v58 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v59 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Units no longer push or wait at the end of a move** (#90; rules bump, replays of rules 58 play
+  in the archived build `0c5241a2`). A large ship or tank held off by the one already parked on its
+  goal has arrived; before, it pushed for good when the other could not make room. Two units with
+  almost the same goal settle beside each other. A member of a group far away on the other side of
+  the goal walks there at once instead of standing still until the group has come all the way.
+
+### rules v58 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Groups form up like in Forged Alliance** (#44; rules bump, replays of rules 57 play in the
   archived build `730f837f`). A move travels in a compact block, an attack-move advances in a
