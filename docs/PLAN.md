@@ -21862,6 +21862,38 @@ shot goes at a unit its army sees). Legacy entry for rules 53: `d57d96d9`.
 return fire, attack-move, mask == `intel_visibility` over 150 random units),
 `scu_overcharge_needs_its_enhancement`, `fa_seraphim_scu_overcharge_enhancement`.
 
+## Issue #53: experimentals when hard out-earns the enemy (2026-12-27; rules 61, no protocol change)
+
+Rules 60 made experimentals rare. Its price test assumes an enemy of the same income. `hard` often
+earns more, and an experimental, unlike a launcher, joins the army, so it only has to be safe until
+it stands. `experimental_price`: paid with our whole income, a project of cost C takes C / ours, and
+the enemy's army grows by C * theirs / ours meanwhile. So C may be `project_room` * ours / theirs,
+with theirs from the extractors and fabricators seen (`Seen::mass_rate`). With no larger income, or
+none of theirs seen, the rule is the one of rules 60; behind in army mass there is still none.
+`choose_experimental` now takes the best one within that price; before, the best of all was chosen
+first and then found too dear. The T3 engineer for an experimental follows the same price. Launchers
+and the pre-emptive anti-nuke keep the rule of rules 60.
+
+Wins of hard, both seatings, 36 000 ticks, FA data (rules 60 values as in the entry below, except
+the first row, which was replayed):
+
+| games | rules 60 | rules 61 |
+|---|---|---|
+| vs the hard of rules 59, SCMP_009, four mirrors, seeds 1-40 | 69 / 80 | 63 / 80 |
+| games with an experimental of the new hard / of the old one | 9 / 25 | 33 / 33 |
+| vs the hard of rules 59, SCMP_016 | 44 / 80 | 43 / 80 |
+| vs normal, SCMP_009, Cybran mirror, seeds 1-20 and 41-60 | 44 / 80 | 44 / 80 |
+| UEF, Seraphim, Aeon mirror, seeds 1-20 | 37, 34, 40 / 40 | 36, 35, 40 / 40 |
+| vs normal, SCMP_016, Cybran, UEF mirror | 25, 34 / 40 | 25, 34 / 40 |
+| vs Fortress, SCMP_016, four mirrors | 51 / 80 | 51 / 80 |
+
+Against normal on SCMP_009 it built an experimental in 14 of 200 games (rules 60: none); most of
+those games end before one is affordable. The 6 wins fewer against the old hard are within the noise
+(one standard error is about 4), but a small loss is possible. An enemy economy that was only partly
+scouted counts as smaller than it is.
+
+**Golden hashes** stay. Legacy entry for rules 60: `5b51f173`.
+
 ## Issue #53: the hard AI times its projects by the war (2026-12-27; rules 60, no protocol change)
 
 Hard lost to normal in the Cybran mirror on SCMP_009. It crossed the fixed 100 mass/s of

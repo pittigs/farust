@@ -1596,7 +1596,10 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      the mass in store, pays for them, instead of from a fixed mass income; it builds the
 ///      generator tier that covers its energy target for the least mass, and no second large one
 ///      in an energy emergency the first one ends. Changes games with a hard or Nemesis AI.
-pub const RULES_VERSION: u32 = 60;
+/// Rules 61 (issue #53): in `hard`, an experimental may cost more than that lead by as much as its
+///      own income is above the enemy's seen, and it picks the best one it can afford. Changes
+///      games with a hard or Nemesis AI.
+pub const RULES_VERSION: u32 = 61;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.

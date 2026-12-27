@@ -8,7 +8,15 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v60 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v61 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **The hard AI builds experimentals again when it out-earns the enemy** (#53; rules bump, replays of
+  rules 60 play in the archived build `5b51f173`). Under rules 60 an experimental had to be paid for by
+  the army's lead alone, and hardly any were built. It may now cost more than that lead by as much as
+  hard's income is above the income of the enemy extractors it has seen, and hard picks the best
+  experimental it can afford instead of waiting for the best one of all. Nemesis plays the same way.
+
+### rules v60 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **The hard AI starts its big projects by the state of the war** (#53; rules bump, replays of rules
   59 play in the archived build `98505de3`). Experimentals, missile launchers, the T3 engineers for

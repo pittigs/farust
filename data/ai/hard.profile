@@ -42,6 +42,8 @@
 # engineers and a pre-emptive anti-nuke start when the army's lead over the enemy seen plus the
 # mass in store pays for them, not at exp_income / nuke_income; generators by what covers the
 # energy target for the least mass).
+# Rules 61 (issue #53): under proj_state an experimental may cost more than that lead by as much as
+# the own income is above the enemy's seen.
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10

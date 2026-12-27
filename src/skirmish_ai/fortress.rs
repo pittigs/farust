@@ -1555,7 +1555,7 @@ impl Smart {
             def: i64::from(self.enemy_def_seen),
             arty_site: self.arty_site(v).is_some(),
             nuke: has(v.w, &v.f.strat_missile),
-            exp: self.choose_experimental(v).is_some(),
+            exp: self.choose_experimental(v, None).is_some(),
         };
         let wts = finisher_weights(&input);
         let blocked = f.finisher.is_some_and(|x| wts[Finisher::ALL.iter().position(|y| *y == x).unwrap_or(0)] == 0);

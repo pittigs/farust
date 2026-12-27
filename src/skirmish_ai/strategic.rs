@@ -269,7 +269,8 @@ impl Smart {
     /// The experimental that suits the map: reachable (land / amphibious path, any air, a sea
     /// lane for ships), then the most surface power per mass; air experimentals lose a
     /// quarter against known enemy anti-air.
-    pub(super) fn choose_experimental(&self, v: &View) -> Option<String> {
+    /// Of those that cost no more than `price` (whole mass), if given.
+    pub(super) fn choose_experimental(&self, v: &View, price: Option<i64>) -> Option<String> {
         let w = v.w;
         let cat = w.catalog();
         let fi = cat.factions.iter().position(|x| x.key == v.f.key)?;
@@ -281,7 +282,7 @@ impl Smart {
             if t.role != Role::Experimental || t.speed_per_tick <= 0 || t.cost_mass > EXP_MAX_COST * SCALE {
                 return;
             }
-            if !self.can_build_now(v, &t.id) {
+            if price.is_some_and(|p| t.cost_mass / SCALE > p) || !self.can_build_now(v, &t.id) {
                 return;
             }
             let reach = match t.domain {
@@ -386,9 +387,8 @@ impl Smart {
                 let parallel = 1 + usize::from(!by_state && inc >= p.exp_income * 3);
                 if alive + building < p.exp_max && building < parallel {
                     let forced = (threat || capped) && building == 0;
-                    self.strat.want_exp = self.choose_experimental(v).filter(|ty| {
-                        !by_state || forced || cat.get(ty).is_some_and(|t| self.project_room(v) >= t.cost_mass / SCALE)
-                    });
+                    let price = (by_state && !forced).then(|| self.experimental_price(v));
+                    self.strat.want_exp = self.choose_experimental(v, price);
                 }
             }
         }
@@ -487,6 +487,21 @@ impl Smart {
             }
         }
         sum(&self.needs.alive) - sum(&self.needs.seen_mass) + (v.mass - open) / SCALE
+    }
+
+    /// Rules 61 (#53): the dearest experimental (whole mass) the war leaves room for. Unlike a
+    /// launcher it joins the army, so it only has to be safe until it stands. While our whole
+    /// income pays for it, the enemy's army grows by the enemy's income: with a lead of
+    /// [`Self::project_room`] it may cost that lead times our income over theirs, as far as the
+    /// extractors and fabricators seen tell. With no larger income, or none of theirs seen, the
+    /// lead itself has to pay for it.
+    fn experimental_price(&self, v: &View) -> i64 {
+        let room = self.project_room(v);
+        let theirs: i64 = self.strat.structs.values().map(|s| s.mass_rate).sum();
+        if room <= 0 || theirs <= 0 || theirs >= v.inc_m {
+            return room;
+        }
+        room.saturating_mul(v.inc_m) / theirs
     }
 
     /// The faction's launcher with its first missile (whole mass).
@@ -654,7 +669,9 @@ impl Smart {
             // Heavy artillery still starts at its income.
             (p.arty && inc >= p.arty_income)
                 || self.strat.enemy_exps.values().any(|(_, _, t)| tick < *t + EXP_MEMORY)
-                || exp.into_iter().chain(silo).min().is_some_and(|c| self.project_room(v) >= c + mass(t3).unwrap_or(0))
+                // An experimental may cost more than a launcher when we out-earn the enemy.
+                || exp.is_some_and(|c| self.experimental_price(v) >= c + mass(t3).unwrap_or(0))
+                || silo.is_some_and(|c| self.project_room(v) >= c + mass(t3).unwrap_or(0))
         } else {
             inc >= bar
         };
@@ -1404,8 +1421,9 @@ mod tests {
         w.rebuild_spatial();
         let mass = |ty: &str| w.catalog().get(ty).unwrap().cost_mass / U;
         let silo = mass("RNUKE") + 1;
-        // (launchers wanted, an experimental wanted) for an army worth `own` against `enemy` seen.
-        let run = |p: Profile, inc: i64, own: i64, enemy: i64, answer: bool| {
+        // (launchers wanted, an experimental wanted) for an army worth `own` against `enemy` seen,
+        // whose extractors seen make `theirs` mass a tick (milli) against `inc` * 100 of ours.
+        let run = |p: Profile, inc: i64, own: i64, enemy: i64, theirs: i64, answer: bool| {
             let mut ai = ScriptedAi::with_profile(0, p);
             let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
             s.initialize(&w);
@@ -1419,6 +1437,19 @@ mod tests {
             s.needs.seen_mass = [0; needs::ARMS];
             s.needs.alive[needs::LAND] = own;
             s.needs.seen_mass[needs::LAND] = enemy;
+            if theirs > 0 {
+                let seen = Seen {
+                    pos: (200 * U, 200 * U),
+                    role: Role::Extractor,
+                    tier: 1,
+                    value: 36,
+                    tick: v.tick,
+                    smd_radius: 0,
+                    shield_radius: 0,
+                    mass_rate: theirs,
+                };
+                s.strat.structs.insert(UnitId::MAX, seen);
+            }
             if answer {
                 s.strat.enemy_exps.insert(UnitId::MAX, ((200 * U, 200 * U), 0, v.tick));
             }
@@ -1427,12 +1458,27 @@ mod tests {
         };
         let hard = Profile::of(Difficulty::Hard);
         let price = silo.max(mass("REXP"));
-        assert_eq!(run(hard, 10, 1_000 + price, 1_000, false), (1, true), "a lead that pays for them, on any income");
-        assert_eq!(run(hard, 1_000, 1_000, 1_100, false), (0, false), "no lead: none, however large the income");
-        assert_eq!(run(hard, 1_000, 1_000, 1_100, true), (0, true), "an enemy experimental is answered");
+        assert_eq!(
+            run(hard, 10, 1_000 + price, 1_000, 0, false),
+            (1, true),
+            "a lead that pays for them, on any income"
+        );
+        assert_eq!(run(hard, 1_000, 1_000, 1_100, 0, false), (0, false), "no lead: none, however large the income");
+        assert_eq!(run(hard, 1_000, 1_000, 1_100, 0, true), (0, true), "an enemy experimental is answered");
         let old = Profile { proj_state: false, ..hard };
-        assert_eq!(run(old, 1_000, 1_000, 1_100, false), (2, true), "switched off: the income decides");
-        assert_eq!(run(old, 10, 1_000 + price, 1_000, false), (0, false));
+        assert_eq!(run(old, 1_000, 1_000, 1_100, 0, false), (2, true), "switched off: the income decides");
+        assert_eq!(run(old, 10, 1_000 + price, 1_000, 0, false), (0, false));
+        // Rules 61: a lead that pays for half an experimental, against several incomes seen.
+        let half = 1_000 + mass("REXP") / 2 - 99;
+        assert!(silo > mass("REXP") / 2 + 1, "too little for a launcher");
+        assert_eq!(
+            run(hard, 10, half, 1_000, 500, false),
+            (0, true),
+            "twice their income: the lead lasts until it stands"
+        );
+        assert_eq!(run(hard, 10, half, 1_000, 1_000, false), (0, false), "the same income: it does not");
+        assert_eq!(run(hard, 10, half, 1_000, 0, false), (0, false), "their income unknown: taken for ours");
+        assert_eq!(run(hard, 10, 800, 1_000, 1, false), (0, false), "behind: none, whatever the incomes");
     }
 
     /// SEB-38: an experimental with nobody to escort it stays at the gather point instead of
