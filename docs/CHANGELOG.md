@@ -15,6 +15,7 @@ of every phase are in `docs/PLAN.md`.
   goal has arrived; before, it pushed for good when the other could not make room. Two units with
   almost the same goal settle beside each other. A member of a group far away on the other side of
   the goal walks there at once instead of standing still until the group has come all the way.
+  A unit caught inside a building with neighbours on all four sides gets out at the nearest corner.
 
 ### rules v58 (protocol v37, replay header v12, save v3, settings schema 21)
 

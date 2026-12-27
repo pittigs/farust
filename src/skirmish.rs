@@ -1588,7 +1588,8 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// Rules 59 (issue #90): no unit pushes or waits for good at the end of a move. A unit held off
 ///      by the one on its goal has arrived, also when both are large and the other cannot make
 ///      room; two units whose goals overlap settle; a member far beyond its place in the block,
-///      on the other side of the goal, walks there instead of waiting for the block. Changes
+///      on the other side of the goal, walks there instead of waiting for the block. A unit
+///      inside a building with neighbours on every side gets out at the nearest corner. Changes
 ///      most games.
 pub const RULES_VERSION: u32 = 59;
 
@@ -7304,6 +7305,46 @@ impl Skirmish {
         fallback
     }
 
+    /// Rules 59 (#90): the way out for a unit at `p` inside box `b` when all four straight ways
+    /// ([`Skirmish::footprint_exit`]) end in a neighbouring building, as in the corner between two:
+    /// the nearest free point on the outline of the whole group of overlapping boxes, preferring
+    /// one on a cell the structure overlay leaves open. The nearest point off a union of boxes
+    /// lies on an edge beside `p` or where two edges meet, so only those are tried.
+    fn footprint_group_exit(
+        &self,
+        p: (i64, i64),
+        b: RectBox,
+        clearance: i64,
+        layer: Option<NavLayer>,
+    ) -> Option<(i64, i64)> {
+        let mut group = vec![b.expanded(clearance)];
+        let mut k = 0;
+        while k < group.len() {
+            for o in &self.obstacles {
+                let o = o.expanded(clearance);
+                if group[k].overlaps(&o) && !group.contains(&o) {
+                    group.push(o);
+                }
+            }
+            k += 1;
+        }
+        let xs: BTreeSet<i64> = group.iter().flat_map(|g| [g.x0, g.x1]).chain([p.0]).collect();
+        let zs: BTreeSet<i64> = group.iter().flat_map(|g| [g.z0, g.z1]).chain([p.1]).collect();
+        let open = |g: &PathGrid, q: (i64, i64)| {
+            let c = g.world_to_cell(q.0, q.1);
+            !g.is_blocked(c.0, c.1)
+        };
+        xs.iter()
+            .flat_map(|&x| zs.iter().map(move |&z| (x, z)))
+            .filter(|&q| {
+                (0..=self.size.0).contains(&q.0)
+                    && (0..=self.size.1).contains(&q.1)
+                    && layer.is_none_or(|l| open(self.base_layer_grid(l), q))
+                    && self.obstacles_at(q, clearance).next().is_none()
+            })
+            .min_by_key(|&q| (layer.is_some_and(|l| !open(self.layer_grid(l), q)), dist_sq(p, q), q))
+    }
+
     /// Phase 190 (rules 35): a ground unit whose centre stands inside a structure's or
     /// construction site's FA `Footprint` (grown by `min(radius, FOOTPRINT_CLEARANCE)`) is
     /// pushed to the nearest free edge of that box, like FA pushes units off a building that is
@@ -7330,7 +7371,8 @@ impl Skirmish {
                 // a builder without one (or laying an egg) keeps working in place.
                 self.site_keys.iter().find(|k| k.0 == u.id).and_then(|k| self.site_walk_off(u.id, &k.1, (k.2, k.3)))
             } else {
-                self.footprint_exit(p, self.obstacles[i], c, Self::unit_layer(u))
+                let (b, layer) = (self.obstacles[i], Self::unit_layer(u));
+                self.footprint_exit(p, b, c, layer).or_else(|| self.footprint_group_exit(p, b, c, layer))
             };
             if let Some(q) = exit {
                 moves.push((u.id, q));
