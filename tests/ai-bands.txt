@@ -49,5 +49,5 @@ phase103.survival_players_win_of_8     5     -     39  2026-12-13  Phase 228: lo
 # artillery, 1 cocoon (10 samples), 0 completed mutations.
 phase124.bloom_root_nodes_fa           8     -     39  2026-12-13  Phase 124 bar; moved here unchanged by Phase 228.
 phase124.bloom_counter_battery_fa      1     -     39  2026-12-13  Phase 124 bar; unchanged.
-phase124.bloom_cocoon_samples_fa       1     -     39  2026-12-13  Phase 124 bar ("the AI mutates units": it starts cocoons); unchanged.
+phase124.bloom_cocoon_samples_fa       1     -     62  2026-12-27  Phase 124 bar ("the AI mutates units": it starts cocoons); bound unchanged, the test plays up to 16 matches instead of 4 to see one (matches with a cocoon, 256 seeds: rules 60 109, 61 111, 62 123).
 phase124.bloom_mutations_completed_fa  0     -     39  2026-12-13  Phase 228 re-pin from 1: rules 36-39 games end by tick 8 300-9 600; the one cocoon (Thornback, tick 4 541) stalls at 46 % on an empty energy bank and dies. Phase 124 already saw 3 of many cocoons finish for the same reason; follow-up: the mutation planner does not check it can pay.

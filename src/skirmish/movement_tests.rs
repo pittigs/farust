@@ -561,6 +561,51 @@ fn a_large_unit_held_off_by_the_one_on_its_goal_has_arrived() {
     assert!(!w.goal_taken(id, (goal.0, goal.1 - 20 * SCALE)));
 }
 
+/// #90: a unit a few centimetres off its goal that an idle neighbour keeps pushing has arrived
+/// (SCMP_009, seed 11, tick 8300: 0.11 m off, for the rest of the game).
+#[test]
+fn a_unit_on_its_goal_that_a_neighbour_pushes_has_arrived() {
+    let mut w = test_world(90);
+    let goal = (128 * SCALE, 128 * SCALE);
+    let idle = w.spawn_unit(0, "RT", (goal.0 - 500, goal.1 + 630)).unwrap();
+    let id = w.spawn_unit(0, "RT", (goal.0 + 92, goal.1 - 65)).unwrap();
+    for u in [idle, id] {
+        w.units.get_mut(&u).unwrap().radius = 500;
+    }
+    w.rebuild_spatial();
+    assert!(w.goal_taken(id, goal));
+    w.units.get_mut(&id).unwrap().pos.x += 500;
+    w.rebuild_spatial();
+    assert!(!w.goal_taken(id, goal), "not from further than its own radius");
+    w.units.get_mut(&id).unwrap().pos.x -= 500;
+    w.units.get_mut(&idle).unwrap().pos.x -= 1_500;
+    w.rebuild_spatial();
+    assert!(!w.goal_taken(id, goal), "nobody touches it");
+}
+
+/// #90: six or more units bound for one cell follow a flow field. With a building on that cell
+/// they pushed at its edge for good (SCMP_009, seed 17: five tanks for the rest of the game); now
+/// they stop at the nearest open cell, as a smaller group always did.
+#[test]
+fn a_group_bound_for_a_goal_that_was_built_over_arrives_beside_it() {
+    let mut w = test_world(90);
+    let goal = (130 * SCALE, 130 * SCALE);
+    let ids: Vec<UnitId> =
+        (0..8).map(|i| w.spawn_unit(0, "RT", ((90 + 3 * i) * SCALE, 100 * SCALE)).unwrap()).collect();
+    for &id in &ids {
+        // One by one: a common order would give each its own slot.
+        w.issue(0, Command::Move { units: vec![id], x: goal.0, y: goal.1, queue: false });
+    }
+    w.run(30);
+    w.spawn_unit(0, "RP", goal).unwrap();
+    w.run(900);
+    for id in ids {
+        let u = w.unit(id).unwrap();
+        assert!(u.orders.is_empty(), "{id} still pushes at {:?}: {}", u.pos, w.path_debug(id));
+        assert!(dist_sq((u.pos.x, u.pos.y), goal) < (12 * SCALE as i128).pow(2), "{:?}", u.pos);
+    }
+}
+
 /// #90: two units whose goals lie closer together than they can stand settle instead of pushing
 /// each other off for good.
 #[test]

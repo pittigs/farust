@@ -546,6 +546,12 @@ fn soak_once(
                     );
                 }
             }
+            // Rules, not jams: a drone outside its army's control fields may not drive, and
+            // artillery that is set up stands still while it has a target.
+            let set_up = u.weapons.iter().any(|w| w.fire.unpack_locks_motion && w.unpacked > 0);
+            if u.lay.field.unpowered || set_up {
+                continue;
+            }
             let Some(UnitOrder::Move { x, y }) = u.orders.front() else { continue };
             let p = (u.pos.x, u.pos.y);
             let entry = match watch.get(&u.id) {

@@ -1589,3 +1589,28 @@ fn a_unit_between_adjoining_buildings_leaves_at_a_corner() {
     let cell = g.world_to_cell(p.x, p.y);
     assert!(!g.is_blocked(cell.0, cell.1) && dist_sq((p.x, p.y), at) < (3 * SCALE as i128).pow(2));
 }
+
+/// #90: a unit in the notch of two buildings gets out. The 4 m grid shows open cells straight to
+/// the goal, sliding along the first building ends at the second, and the unit stood there for
+/// good: the engineer on SCMP_007 (seed 12, tick 11900) with its goal in a yard between buildings.
+#[test]
+fn a_unit_in_the_notch_of_two_buildings_finds_the_way_round() {
+    let mut w = test_world(90);
+    w.catalog.types.get_mut("RP").unwrap().footprint_cells = (2, 2);
+    for p in [(78_000, 88_000), (81_000, 90_000), (80_000, 88_000), (81_000, 85_000), (74_000, 88_500)] {
+        let id = w.spawn_unit(0, "RP", p).unwrap();
+        w.units.get_mut(&id).unwrap().pos = Vec2 { x: p.0, y: p.1 };
+    }
+    w.rebuild_spatial();
+    w.sync_walls();
+    let (start, goal) = ((79_500, 89_500), (78_000, 86_000));
+    let id = w.spawn_unit(0, "RT", start).unwrap();
+    w.units.get_mut(&id).unwrap().pos = Vec2 { x: start.0, y: start.1 };
+    w.issue(0, Command::Move { units: vec![id], x: goal.0, y: goal.1, queue: false });
+    let done = (0..600).any(|_| {
+        w.step();
+        w.unit(id).unwrap().orders.is_empty()
+    });
+    let p = w.unit(id).unwrap().pos;
+    assert!(done && dist_sq((p.x, p.y), goal) < (SCALE as i128).pow(2), "at {p:?}, {}", w.path_debug(id));
+}

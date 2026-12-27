@@ -22,7 +22,8 @@
 //! computes is a rules change: bump [`RULES_VERSION`] (see CONTRIBUTING.md). Content-faction
 //! mechanics and their tests live in `skirmish/`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1599,7 +1600,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// Rules 61 (issue #53): in `hard`, an experimental may cost more than that lead by as much as its
 ///      own income is above the enemy's seen, and it picks the best one it can afford. Changes
 ///      games with a hard or Nemesis AI.
-pub const RULES_VERSION: u32 = 61;
+/// Rules 62 (issue #90): six or more units sent to a cell that was built over stop beside it
+///      instead of pushing at its edge; a unit shut in by several footprints looks for the way
+///      round all of them; rounding a corner no longer cuts through a footprint; a unit within its
+///      radius of its goal that an idle one touches has arrived. Changes most games.
+pub const RULES_VERSION: u32 = 62;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -1751,7 +1756,126 @@ impl<'a> ObstacleView<'a> {
         let ok = q.0 >= 0 && q.1 >= 0 && q.0 <= self.size.0 && q.1 <= self.size.1 && self.at(q, c).next().is_none();
         Some((if ok { q } else { from }, false))
     }
+
+    /// Rules 62 (#90): the first 12 m of the line `a -> b` enter no box grown by `c`. Rounding a
+    /// corner that leads round a building used to cut back into it.
+    fn clear_line(self, a: (i64, i64), b: (i64, i64), c: i64) -> bool {
+        let n = isqrt(dist_sq(a, b)).min(DETOUR_REACH * SCALE / 2) / (SCALE / 2);
+        (1..=n).all(|k| {
+            let mut p = Vec2 { x: a.0, y: a.1 };
+            Skirmish::approach(&mut p, b, k * SCALE / 2);
+            self.at((p.x, p.y), c).next().is_none()
+        })
+    }
+
+    /// Rules 62 (#90): the way round *several* footprint boxes from `from` to `wp`, for a mover
+    /// [`Self::slide`] cannot take on because the next box shuts the way round the first. A*
+    /// over half-metre steps at most [`DETOUR_REACH`] steps away (footprints lie on that raster),
+    /// outside every box grown by `c` and, like every step, never from an open cell of `grid`
+    /// onto a blocked one. Ends where the straight line to `wp` is clear. Returns the corners to
+    /// drive to before `wp`, or `None` when these boxes leave no way.
+    fn detour(
+        self,
+        grid: &PathGrid,
+        base: &PathGrid,
+        from: (i64, i64),
+        wp: (i64, i64),
+        c: i64,
+    ) -> Option<Vec<(i64, i64)>> {
+        const STEP: i64 = SCALE / 2;
+        let side = 2 * DETOUR_REACH + 1;
+        let origin = (from.0.div_euclid(STEP) - DETOUR_REACH, from.1.div_euclid(STEP) - DETOUR_REACH);
+        let at = |i: i64| ((origin.0 + i % side) * STEP, (origin.1 + i / side) * STEP);
+        let on = |g: &PathGrid, p: (i64, i64)| {
+            let k = g.world_to_cell(p.0, p.1);
+            g.is_blocked(k.0, k.1)
+        };
+        // A mover on a cell structures block may go on over such cells, but never onto closed terrain.
+        let step = |a: (i64, i64), b: (i64, i64)| (on(grid, a) || !on(grid, b)) && (on(base, a) || !on(base, b));
+        let free = |p: (i64, i64)| {
+            p.0 >= 0 && p.1 >= 0 && p.0 <= self.size.0 && p.1 <= self.size.1 && self.at(p, c).next().is_none()
+        };
+        let may = |a: (i64, i64), b: (i64, i64)| free(b) && step(a, b);
+        // A box around `wp` itself does not count: the unit stops at its face.
+        let line = |a: (i64, i64), b: (i64, i64)| {
+            let len = isqrt(dist_sq(a, b));
+            let n = (len.min(DETOUR_REACH * STEP) / (STEP / 2)).max(1);
+            let mut q = a;
+            (1..=n).all(|k| {
+                let mut to = Vec2 { x: a.0, y: a.1 };
+                Skirmish::approach(&mut to, b, if k == n && len <= DETOUR_REACH * STEP { len } else { k * STEP / 2 });
+                let to = (to.x, to.y);
+                let own_box = self.at(to, c).all(|i| self.boxes[i].expanded(c).strictly_contains(wp.0, wp.1));
+                let ok = may(q, to) || (own_box && to != q && step(q, to));
+                q = to;
+                ok
+            })
+        };
+        let mut cost = vec![i64::MAX; (side * side) as usize];
+        let mut parent = vec![-1i64; cost.len()];
+        let mut open = BinaryHeap::new();
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let i = (DETOUR_REACH + dz) * side + DETOUR_REACH + dx;
+            if may(from, at(i)) {
+                let g = isqrt(dist_sq(from, at(i)));
+                cost[i as usize] = g;
+                open.push(Reverse((g + isqrt(dist_sq(at(i), wp)), i)));
+            }
+        }
+        let mut done = vec![false; cost.len()];
+        let end = loop {
+            let Reverse((_, i)) = open.pop()?;
+            if std::mem::replace(&mut done[i as usize], true) {
+                continue;
+            }
+            if line(at(i), wp) {
+                break i;
+            }
+            let (x, z) = (i % side, i / side);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                if x + dx < 0 || z + dz < 0 || x + dx >= side || z + dz >= side {
+                    continue;
+                }
+                let j = i + dz * side + dx;
+                if done[j as usize] || !may(at(i), at(j)) {
+                    continue;
+                }
+                if dx != 0 && dz != 0 && !(may(at(i), at(i + dx)) && may(at(i), at(i + dz * side))) {
+                    continue;
+                }
+                let g = cost[i as usize] + if dx != 0 && dz != 0 { STEP * 1_414 / 1_000 } else { STEP };
+                if g < cost[j as usize] {
+                    cost[j as usize] = g;
+                    parent[j as usize] = i;
+                    open.push(Reverse((g + isqrt(dist_sq(at(j), wp)), j)));
+                }
+            }
+        };
+        let mut all = vec![at(end)];
+        let mut i = end;
+        while parent[i as usize] >= 0 {
+            i = parent[i as usize];
+            all.push(at(i));
+        }
+        all.reverse();
+        // Keep the corners only: from each point the farthest one in a clear straight line.
+        let mut out = Vec::new();
+        let (mut p, mut k) = (from, 0);
+        while k < all.len() {
+            let j = (k..all.len()).rev().find(|&j| line(p, all[j])).unwrap_or(k);
+            p = all[j];
+            k = j + 1;
+            out.push(p);
+        }
+        out.retain(|&q| q != from);
+        Some(out)
+    }
 }
+
+/// Rules 62 (#90): how far (half-metre steps) [`ObstacleView::detour`] looks, 12 m each way.
+const DETOUR_REACH: i64 = 24;
+/// Rules 62 (#90): a unit shut in between footprints looks for a way round once in this many ticks.
+const DETOUR_EVERY: u64 = 10;
 
 /// Phase 60: axis-aligned rectangular structure box in milli-units (`[x0, x1] × [z0, z1]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6377,6 +6501,29 @@ impl Skirmish {
             "path={:?} path_goal={:?} path_snap={:?} cur_speed={} heading={}",
             u.path, u.path_goal, u.path_snap, u.cur_speed, u.heading_mrad
         );
+        out.push_str(&format!(" r={} stunned={} unpowered={}", u.radius, u.stunned, u.lay.field.unpowered));
+        for o in self.units.values().filter(|o| o.alive && o.id != id && o.carried_by.is_none()) {
+            let (dx, dz) = (o.pos.x - u.pos.x, o.pos.y - u.pos.y);
+            if dx.abs().max(dz.abs()) > 7 * SCALE {
+                continue;
+            }
+            let order = match o.orders.front() {
+                Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) => format!("move ({x}, {y})"),
+                Some(o) => format!("{o:?}").chars().take(14).collect(),
+                None => "idle".into(),
+            };
+            out.push_str(&format!(
+                "\n      near {} {} army={} at ({dx}, {dz}) d={} r={} {order}",
+                o.id,
+                o.type_id,
+                o.army,
+                isqrt((dx as i128).pow(2) + (dz as i128).pow(2)),
+                o.radius
+            ));
+        }
+        for i in self.obstacles_at((u.pos.x, u.pos.y), 3 * SCALE) {
+            out.push_str(&format!("\n      box {:?}", self.obstacles[i]));
+        }
         if let Some(layer) = Self::unit_layer(u) {
             let g = self.layer_grid(layer);
             let (cx, cz) = g.world_to_cell(u.pos.x, u.pos.y);
@@ -12007,7 +12154,29 @@ impl Skirmish {
                 near && within(at, goal, u.radius + o.radius) && finishing(o.id, o.radius)
             };
         });
+        if taken {
+            return true;
+        }
+        // Rules 62 (#90): a unit on its goal but for its own radius has arrived when one that is
+        // done touches it: that one yields only half the way, so the last centimetres never close.
+        if !within(pos, goal, u.radius) {
+            return false;
+        }
+        self.spatial.for_each_in_radius(pos.0, pos.1, hold_off(widest), |i| {
+            let o = &self.spatial_snap[i as usize];
+            if taken || o.id == id || o.army != u.army || o.is_struct || (o.domain == NavDomain::Air) != air {
+                return;
+            }
+            taken = within(pos, (o.x, o.y), hold_off(o.radius))
+                && self.units.get(&o.id).is_some_and(|o| o.orders.is_empty());
+        });
         taken
+    }
+
+    /// Rules 62 (#90): a follower or flow-field user on its way round footprints: `path_goal`
+    /// names a corner still ahead on its path instead of the path's end.
+    fn on_detour(u: &Unit) -> bool {
+        u.path_goal.is_some_and(|c| u.path.iter().rev().skip(1).any(|&p| p == c))
     }
 
     /// Phase 98: `to`, unless that steps from an open cell of `g` onto a blocked one: then the
@@ -12117,7 +12286,8 @@ impl Skirmish {
     /// (Phase 151: the unit brakes into a stop with `MaxBrake`).
     fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64), cap: i64, exit: GoalExit) -> bool {
         let (max_x, max_y) = self.size;
-        let grid = Self::unit_layer(&self.units[&id]).map(|l| Arc::clone(self.layer_grid(l)));
+        let layer = Self::unit_layer(&self.units[&id]);
+        let grid = layer.map(|l| Arc::clone(self.layer_grid(l)));
         let outside_pct = if self.units[&id].lay.field.unpowered {
             self.field_rule(self.units[&id].army).map(|r| r.outside_speed_pct).unwrap_or(50)
         } else {
@@ -12129,6 +12299,13 @@ impl Skirmish {
             grid: &self.base_grid,
             size: self.size,
         };
+        let base: Option<&PathGrid> = layer.map(|l| match l {
+            NavLayer::Land => &*self.base_grid,
+            NavLayer::Amphibious => &*self.base_amphib,
+            NavLayer::Naval => &*self.base_naval,
+            NavLayer::Hover => &*self.base_hover,
+        });
+        let look = (self.tick + id as u64).is_multiple_of(DETOUR_EVERY);
         let u = self.units.get_mut(&id).unwrap();
         u.moving = true;
         if (u.pos.x, u.pos.y) == goal {
@@ -12183,6 +12360,7 @@ impl Skirmish {
                     if reach > 0
                         && dist_sq(cur, w0) <= (reach as i128) * (reach as i128)
                         && formation::line_clear_wide(g, cur, w1, hpath::SMOOTH_MARGIN)
+                        && obs.clear_line(cur, w1, clearance)
                     {
                         u.path.pop_front();
                     }
@@ -12277,6 +12455,36 @@ impl Skirmish {
                     u.moving = false;
                     u.cur_speed = 0;
                     return true;
+                }
+                // Rules 62 (#90): shut in between several footprints.
+                if q == (before.x, before.y)
+                    && look
+                    && u.path.len() < 256
+                    && let (Some(g), Some(base)) = (&grid, base)
+                {
+                    let from = (before.x, before.y);
+                    match obs.detour(g, base, from, wp, clearance) {
+                        Some(way) => {
+                            // Followers and flow-field users get a new path every tick: the mark
+                            // keeps this one until its last corner ([`Self::on_detour`]).
+                            if u.path_goal.is_none() {
+                                u.path_goal = way.last().copied();
+                            }
+                            way.into_iter().rev().for_each(|p| u.path.push_front(p));
+                        }
+                        // No way at all to a goal this close: it is as near as it gets.
+                        None if wp == goal
+                            && u.path.len() <= 1
+                            && dist_sq(from, goal) <= (DETOUR_REACH * SCALE / 4).pow(2) as i128 =>
+                        {
+                            u.path.clear();
+                            u.path_goal = None;
+                            u.moving = false;
+                            u.cur_speed = 0;
+                            return true;
+                        }
+                        None => {}
+                    }
                 }
                 break;
             }
@@ -13679,6 +13887,9 @@ impl Skirmish {
                     FollowerLeg::Blocked => self.formation_detour(fid, layer, pos),
                 };
                 let u = self.units.get_mut(&id).unwrap();
+                if Self::on_detour(u) {
+                    continue;
+                }
                 u.path.clear();
                 u.path.extend(via);
                 u.path.push_back(target);
@@ -13690,11 +13901,22 @@ impl Skirmish {
             let grid = Arc::clone(self.layer_grid(layer));
             let gcell = grid.world_to_cell(goal.0, goal.1);
             let count = group_counts.get(&(layer, gcell.0, gcell.1)).copied().unwrap_or(0);
-            if count >= 6 {
+            // Rules 62 (#90): a field leads into a goal cell that was built over, where the last
+            // step is not allowed, and the whole group pushed at its edge for good. A* ends at the
+            // nearest open cell instead (a unit that has a target there stops in range of it).
+            let built_over = grid.is_blocked(gcell.0, gcell.1)
+                && matches!(
+                    self.units[&id].orders.front(),
+                    Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. } | UnitOrder::Patrol { .. })
+                );
+            if count >= 6 && !built_over {
                 let ff = self.flow_cache.get_or_compute(layer, &grid, goal, cur_tick);
                 let (cx, cz) = ff.world_to_cell(pos.0, pos.1);
                 // Off the field (blocked cell, other island): fall back to hierarchical A*.
                 if ff.cost[(cz * ff.width + cx) as usize] != u32::MAX {
+                    if Self::on_detour(&self.units[&id]) {
+                        continue;
+                    }
                     let wp = ff.next_waypoint(pos, goal);
                     let u = self.units.get_mut(&id).unwrap();
                     u.path.clear();

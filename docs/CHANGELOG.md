@@ -8,7 +8,15 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v61 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
+  archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building
+  instead of pushing at it for the rest of the game. A unit caught in the notch or the narrow lane
+  between several buildings looks for the way round all of them. Corners are no longer cut through a
+  building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived.
+
+### rules v61 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **The hard AI builds experimentals again when it out-earns the enemy** (#53; rules bump, replays of
   rules 60 play in the archived build `5b51f173`). Under rules 60 an experimental had to be paid for by
