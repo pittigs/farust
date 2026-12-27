@@ -373,20 +373,40 @@ impl Smart {
             let cap = v.w.options().unit_cap;
             let capped = cap > 0 && v.w.army_unit_count(self.army) * 100 >= cap * 85;
             let bar = if threat || capped || v.mass_float() { p.exp_income / 2 } else { p.exp_income };
-            if inc >= bar.max(1) && !attacked {
+            // Rules 60 (#53): the state of the war decides instead of the income, except where
+            // an experimental has to answer one or no more units fit.
+            let by_state = self.projects_by_state(&p);
+            let due = by_state || inc >= bar.max(1);
+            if due && !attacked {
                 let mobile_exp = |t: &UnitType| t.tier >= 4 && t.speed_per_tick > 0;
                 let alive =
                     v.w.units().filter(|u| u.army == self.army && cat.get(&u.type_id).is_some_and(mobile_exp)).count();
                 let building = (self.count_where(v, mobile_exp) as usize).saturating_sub(alive);
-                let parallel = 1 + usize::from(inc >= p.exp_income * 3);
+                // By state one at a time: the engineers finish a project before the next.
+                let parallel = 1 + usize::from(!by_state && inc >= p.exp_income * 3);
                 if alive + building < p.exp_max && building < parallel {
-                    self.strat.want_exp = self.choose_experimental(v);
+                    let forced = (threat || capped) && building == 0;
+                    self.strat.want_exp = self.choose_experimental(v).filter(|ty| {
+                        !by_state || forced || cat.get(ty).is_some_and(|t| self.project_room(v) >= t.cost_mass / SCALE)
+                    });
                 }
             }
         }
-        if p.nukes && has(v.w, &v.f.strat_missile) && inc >= p.nuke_income && !attacked {
-            let n = 1 + u32::from(inc >= p.nuke_income * 3);
-            if self.count_where(v, is_strat_silo) < n && self.can_build_now(v, &v.f.strat_missile) {
+        let silo_due = if self.projects_by_state(&p) {
+            self.silo_cost(v).is_some_and(|c| self.project_room(v) >= c)
+        } else {
+            inc >= p.nuke_income
+        };
+        if p.nukes && has(v.w, &v.f.strat_missile) && silo_due && !attacked {
+            // By state a second one waits until the first stands, then needs its own room.
+            let have = self.count_where(v, is_strat_silo);
+            let second = if self.projects_by_state(&p) {
+                v.w.units().any(|u| u.army == self.army && u.alive && cat.get(&u.type_id).is_some_and(is_strat_silo))
+            } else {
+                inc >= p.nuke_income * 3
+            };
+            let n = 1 + u32::from(second);
+            if have < n && self.can_build_now(v, &v.f.strat_missile) {
                 self.strat.want_nuke = n;
             }
         }
@@ -397,7 +417,11 @@ impl Smart {
                 self.strat.smd_urgent = true;
                 // Cover more clusters as income allows (an attacker aims around known cover).
                 (1 + (inc / p.nuke_income.max(1)) as u32).clamp(1, 3).max(1 + u32::from(silos_seen >= 2))
-            } else if p.smd_tick > 0 && self.nuke_possible(v) {
+            } else if p.smd_tick > 0
+                && self.nuke_possible(v)
+                && (!self.projects_by_state(&p)
+                    || cat.get(&v.f.strat_defense).is_some_and(|t| self.project_room(v) >= t.cost_mass / SCALE))
+            {
                 1
             } else {
                 0
@@ -429,6 +453,45 @@ impl Smart {
             let have = v.count(Role::EnergyStorage);
             v.want.estor = v.want.estor.max(have + more.min(4));
         }
+    }
+
+    /// Rules 60 (#53): whether experimentals, launchers and the engineers for them wait for the
+    /// state of the war (`proj_state`; it needs the need model's count of both armies).
+    fn projects_by_state(&self, p: &Profile) -> bool {
+        p.proj_state && self.needs.on
+    }
+
+    /// Rules 60 (#53): the mass (whole units) a project may take out of the war: what the own
+    /// army is worth more than the enemy army seen, plus the mass in store, less what the
+    /// projects under way still cost. While a project is paid for, an enemy of the same income
+    /// puts that much into its army, so a project that fits leaves the army no weaker than the
+    /// enemy's when it is done.
+    fn project_room(&self, v: &View) -> i64 {
+        let cat = v.w.catalog();
+        let sum = |m: &super::needs::ArmMass| super::needs::ARMY.iter().map(|&a| m[a]).sum::<i64>();
+        let project = |t: &UnitType| t.tier >= 4 || is_strat_silo(t) || is_arty(t) || t.ext.intercept_strategic;
+        let mut open: i64 =
+            self.strat.pending.iter().filter_map(|(t, _)| cat.get(t)).filter(|t| project(t)).map(|t| t.cost_mass).sum();
+        for b in v.w.units().filter(|u| u.army == self.army && u.alive && u.role.is_builder()) {
+            if let Some(j) = &b.build
+                && let Some(t) = cat.get(&j.unit_type).filter(|t| project(t))
+            {
+                open += t.cost_mass * (1_000 - j.progress_permille()) / 1_000;
+            }
+            for o in b.orders.iter().skip(usize::from(b.build.is_some())) {
+                if let UnitOrder::Build { unit_type, .. } = o
+                    && let Some(t) = cat.get(unit_type).filter(|t| project(t))
+                {
+                    open += t.cost_mass;
+                }
+            }
+        }
+        sum(&self.needs.alive) - sum(&self.needs.seen_mass) + (v.mass - open) / SCALE
+    }
+
+    /// The faction's launcher with its first missile (whole mass).
+    fn silo_cost(&self, v: &View) -> Option<i64> {
+        v.w.catalog().get(&v.f.strat_missile).map(|t| (t.cost_mass + t.missile_cost_mass) / SCALE)
     }
 
     /// SEB-38: before any launcher is seen, an anti-nuke is due once the scouted enemy could
@@ -580,10 +643,22 @@ impl Smart {
         if p.smd && self.strat.nuke_seen > 0 {
             bar = 0;
         }
-        if inc < bar {
+        let t3 = &v.f.t3_engineer;
+        let due = if self.projects_by_state(&p) && bar > 0 {
+            // Rules 60: the engineer is part of the cheapest project's price.
+            let cat = v.w.catalog();
+            let mass = |ty: &str| cat.get(ty).map(|t| t.cost_mass / SCALE);
+            let exp = mass(&v.f.experimental).filter(|_| p.exps);
+            let silo = self.silo_cost(v).filter(|_| p.nukes);
+            let tick = v.tick;
+            self.strat.enemy_exps.values().any(|(_, _, t)| tick < *t + EXP_MEMORY)
+                || exp.into_iter().chain(silo).min().is_some_and(|c| self.project_room(v) >= c + mass(t3).unwrap_or(0))
+        } else {
+            inc >= bar
+        };
+        if !due {
             return 0;
         }
-        let t3 = &v.f.t3_engineer;
         let have = v.engineers.iter().filter(|e| e.tier >= 3).count();
         let queued: usize = v
             .factories
@@ -628,7 +703,14 @@ impl Smart {
             self.mark(&[e.id], v.tick);
             return Some(true);
         }
-        if !is_idle(e) {
+        // Rules 60: whoever still helps a builder that has finished is free for the next project
+        // (an assist never ends on its own).
+        let done = |t: &UnitId| v.engineers.iter().any(|b| b.id == *t && b.build.is_none() && is_idle(b));
+        let free = match e.orders.front() {
+            Some(UnitOrder::Assist(t)) if self.projects_by_state(&v.p) => e.orders.len() == 1 && done(t),
+            _ => is_idle(e),
+        };
+        if !free {
             return None;
         }
         match self.strat_job(v, e, false) {
@@ -1091,6 +1173,11 @@ mod tests {
     /// a blue anti-nuke (`BSMD`, no ammo needed), a valuable blue structure (`BVAL`) and a red
     /// experimental (`REXP`).
     fn strat_world(seed: u64) -> Skirmish {
+        strat_world_with(seed, |_| {})
+    }
+
+    /// [`strat_world`] with a change to its catalog.
+    fn strat_world_with(seed: u64, change: impl FnOnce(&mut crate::skirmish::Catalog)) -> Skirmish {
         let mut cat = test_catalog();
         let mut nuke = cat.types["RP"].clone();
         nuke.id = "RNUKE".into();
@@ -1135,6 +1222,7 @@ mod tests {
         }
         cat.factions[0].strat_missile = "RNUKE".into();
         cat.factions[1].strat_defense = "BSMD".into();
+        change(&mut cat);
         Skirmish::new(
             cat,
             PathGrid::new(64, 64, 4 * U),
@@ -1296,6 +1384,53 @@ mod tests {
         };
         assert_eq!(run(true), (0, true, 1), "enemy T3 and an economy that pays a launcher: an anti-nuke");
         assert_eq!(run(false), (0, true, 0), "nothing scouted that could pay for a launcher: none yet");
+    }
+
+    /// Rules 60 (#53): what starts a launcher or an experimental in `hard` is the room the war
+    /// leaves (lead over the enemy army seen plus the mass in store), not the mass income.
+    #[test]
+    fn projects_start_by_the_state_of_the_war_not_by_income() {
+        use crate::skirmish_ai::needs;
+        let mut w = strat_world_with(12, |cat| {
+            let mut eng = cat.types["RENG"].clone();
+            eng.id = "RENG3".into();
+            eng.tier = 3;
+            cat.types.insert("RENG3".into(), eng);
+            cat.factions[0].experimental = "REXP".into();
+        });
+        w.spawn_unit(0, "RENG3", (56 * U, 56 * U)).unwrap();
+        w.rebuild_spatial();
+        let mass = |ty: &str| w.catalog().get(ty).unwrap().cost_mass / U;
+        let silo = mass("RNUKE") + 1;
+        // (launchers wanted, an experimental wanted) for an army worth `own` against `enemy` seen.
+        let run = |p: Profile, inc: i64, own: i64, enemy: i64, answer: bool| {
+            let mut ai = ScriptedAi::with_profile(0, p);
+            let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+            s.initialize(&w);
+            let f = w.faction(0).expect("faction").clone();
+            let mut v = s.view(&w, &f, p);
+            v.inc_m = inc * 100;
+            v.mass = 100 * U;
+            v.mass_cap = 10_000 * U;
+            s.needs.on = true;
+            s.needs.alive = [0; needs::ARMS];
+            s.needs.seen_mass = [0; needs::ARMS];
+            s.needs.alive[needs::LAND] = own;
+            s.needs.seen_mass[needs::LAND] = enemy;
+            if answer {
+                s.strat.enemy_exps.insert(UnitId::MAX, ((200 * U, 200 * U), 0, v.tick));
+            }
+            s.strat_plan(&mut v, &BaseThreat::default());
+            (s.strat.want_nuke, s.strat.want_exp.is_some())
+        };
+        let hard = Profile::of(Difficulty::Hard);
+        let price = silo.max(mass("REXP"));
+        assert_eq!(run(hard, 10, 1_000 + price, 1_000, false), (1, true), "a lead that pays for them, on any income");
+        assert_eq!(run(hard, 1_000, 1_000, 1_100, false), (0, false), "no lead: none, however large the income");
+        assert_eq!(run(hard, 1_000, 1_000, 1_100, true), (0, true), "an enemy experimental is answered");
+        let old = Profile { proj_state: false, ..hard };
+        assert_eq!(run(old, 1_000, 1_000, 1_100, false), (2, true), "switched off: the income decides");
+        assert_eq!(run(old, 10, 1_000 + price, 1_000, false), (0, false));
     }
 
     /// SEB-38: an experimental with nobody to escort it stays at the gather point instead of

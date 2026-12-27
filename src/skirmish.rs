@@ -1591,7 +1591,12 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      on the other side of the goal, walks there instead of waiting for the block. A unit
 ///      inside a building with neighbours on every side gets out at the nearest corner. Changes
 ///      most games.
-pub const RULES_VERSION: u32 = 59;
+/// Rules 60 (issue #53): the `hard` AI starts experimentals, missile launchers, the T3 engineers
+///      for them and a pre-emptive anti-nuke when its lead over the enemy army it has seen, plus
+///      the mass in store, pays for them, instead of from a fixed mass income; it builds the
+///      generator tier that covers its energy target for the least mass, and no second large one
+///      in an energy emergency the first one ends. Changes games with a hard or Nemesis AI.
+pub const RULES_VERSION: u32 = 60;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.

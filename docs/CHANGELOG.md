@@ -8,7 +8,18 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v59 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v60 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **The hard AI starts its big projects by the state of the war** (#53; rules bump, replays of rules
+  59 play in the archived build `98505de3`). Experimentals, missile launchers, the T3 engineers for
+  them and an anti-nuke before any launcher was seen used to start at a fixed mass income. Now they
+  wait until the army's lead over the enemy army it has seen, plus the mass in store, pays for them;
+  an enemy experimental and the unit limit are still reasons of their own. Generators are picked by
+  what covers the energy the army needs for the least mass. Hard is now about even with normal in the
+  Cybran mirror, and builds far fewer experimentals. Nemesis plays the same way, the Fortress is
+  unchanged.
+
+### rules v59 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Units no longer push or wait at the end of a move** (#90; rules bump, replays of rules 58 play
   in the archived build `0c5241a2`). A large ship or tank held off by the one already parked on its

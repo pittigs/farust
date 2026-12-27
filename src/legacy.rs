@@ -148,6 +148,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "0c5241a22dbc9a6b7445928631a4d0c3d02f6ab6",
         "FA's two formation presets, before units settle at a taken goal (rules 58)",
     ),
+    lb(
+        59,
+        "98505de3fbb00e39e5c792b4dd06eb4cd841fee4",
+        "units settle at a taken goal, before the hard AI times its projects by the war (rules 59)",
+    ),
 ];
 
 /// How a replay of `rules` is played.
