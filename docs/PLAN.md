@@ -21879,10 +21879,27 @@ return fire, attack-move, mask == `intel_visibility` over 150 random units),
    one of the four sides. With a neighbour on every side there was no way out and it stayed inside;
    `footprint_group_exit` takes the nearest free point around the whole group.
 
+The island test of #47 showed one more, in the AI: in a hunt whose last target only amphibious units
+can reach, the one amphibious unit took a free guard slot and never left. It is no longer a guard
+there.
+
 `choke_bench`'s watch also kept a finished unit's old position, so a unit that got a new order at the
 same place counted as stuck; it now forgets a unit as soon as its orders are done.
 
-SOAK_TABLE
+`move-soak`, 324 games each (SCMP_012, 013 and 016 with seeds 1-100, SCMP_007 and 009 with 1-12),
+rules 58 against 59:
+
+| | rules 58 | rules 59 |
+|---|---|---|
+| games with a stuck unit | 10 | 4 |
+| games with a unit inside a building | 0 | 0 |
+| games without a winner at 18 000 ticks | 49 | 48 |
+
+So the cases get rarer, they are not gone. Left over: three ships 2-5 m from a common goal, a hover
+unit 0.08 m and an engineer 0.02 m short of theirs, and a hover unit 19 m from its goal in the open.
+
+The coach suite's synthetic case 16 ends sooner now (06:28), its idle window starts at 04:00. The
+analysis stills show the new game.
 
 **Golden hashes** stay. Legacy entry for rules 58: `0c5241a2`.
 
