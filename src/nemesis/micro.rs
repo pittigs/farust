@@ -853,9 +853,9 @@ mod tests {
     #[test]
     fn learned_policy_plays_a_full_match_and_replays_from_its_header() {
         const TICKS: u64 = 7_000;
-        // A game in which the layer acts: rules 58 has it act in 30 of the 40 seeds
-        // 1350-1389, no longer in 1361, the seed used before.
-        const SEED: u64 = 1362;
+        // A game in which the layer acts: rules 62 has it act in 69 of the 100 seeds 1350-1449
+        // (rules 61: 70), no longer in 1362, the seed used before.
+        const SEED: u64 = 1361;
         let row = shipped_policy().rows.iter().find(|r| r.class == "kite").unwrap().clone();
         let model = super::super::build_model("Human", &[]);
         let ai = || ScriptedAi::with_difficulty(1, Difficulty::Nemesis).with_nemesis(model.clone(), None, 0).unwrap();

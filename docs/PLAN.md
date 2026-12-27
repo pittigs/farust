@@ -21941,6 +21941,57 @@ seen, so an AI that scouts badly thinks it is further ahead than it is.
 
 **Golden hashes** stay. Legacy entry for rules 59: `98505de3`.
 
+## Issue #90: units shut in between buildings (2026-12-27; rules 62, no protocol change)
+
+With more seeds `move-soak` found many more stuck units than the ones left after rules 59. The verbose
+output now lists each one's neighbours and footprint boxes; five causes:
+
+1. **A goal that was built over.** Six or more units bound for one cell use a flow field, which leads
+   into the goal cell even when a building stands on it. `guard_step` forbids that last step, so the
+   whole group pushed at the cell's edge (up to 21 units in one game, mostly at a factory's rally
+   point). Such a goal now goes to A*, which ends at the nearest open cell, as it always did for
+   fewer units.
+2. **Several footprints at once.** The 4 m grid only blocks the cells whose centre a building covers.
+   `ObstacleView::slide` steers round one box; with a second one across that way it stood still for
+   good. `ObstacleView::detour` now runs a small A* over half-metre steps, 12 m each way, at most
+   every tenth tick for such a unit. With no way at all to a goal within 6 m the unit has arrived.
+   Formation members and flow-field users keep the detour until its last corner (`on_detour`).
+3. **Rounded corners.** Rules 52 skips a corner when the grid cells beyond it are open, which cut back
+   into the box the corner led around. The line must now be clear of footprints too.
+4. **The last centimetres.** A unit on its goal but for its own radius, touched by an idle one, was
+   pushed back as fast as it closed in. It has arrived.
+5. **From a building onto closed terrain.** `guard_step` stops a step from an open cell onto a blocked
+   one. A unit beside a building stands on a cell the building blocks, so nothing stopped it from
+   going on from there onto closed terrain: driving, coasting or pushed. `guard_layer_step` checks
+   the terrain on its own as well (the assisting hover engineers on SCMP_007, seed 57).
+
+Two kinds of reports were no jams and are no longer counted: Lattice drones outside their army's
+control fields may not drive, and artillery that is set up stands still while it has a target, even
+with a move order (Phase 193, from FA's `WeaponUnpackLocksMotion`).
+
+Hard against hard, 18 000 ticks, both with the new count. The second set was not looked at while the
+fix was made:
+
+| | rules 61 | rules 62 |
+|---|---|---|
+| SCMP_012, 013, 016 seeds 1-100, SCMP_007, 009 seeds 1-40: games with a stuck unit | 13 / 380 | 0 / 380 |
+| SCMP_007, 009 seeds 41-90, 013 seeds 101-150, 016 seeds 101-160, 010, 015, 019, 023 seeds 1-25 | 20 / 310 | 0 / 310 |
+| games with a unit on forbidden ground (both sets) | 1 | 0 |
+| games without a winner (first / second set) | 57 / 59 | 35 / 58 |
+
+Strength and speed are unchanged: hard against normal, seeds 1-20, wins 21 / 40 (Cybran) and 33 / 40
+(UEF) on SCMP_009 and 25 / 40 and 35 / 40 on SCMP_016 (rules 61: 21, 36, 25, 34); 10 000 units on
+SCMP_001 run at 55 ticks/s on an Apple M2 before and after; the choke crowd takes 1 680 instead of
+1 691 ticks. Nemesis's micro layer acts in 69 of 100 synthetic games (before: 70).
+The Bloom test on FA data (Phase 124) saw no mutation in its four matches; over 256 other seeds
+the hard AI starts one in 123 matches (rules 60: 109, rules 61: 111), so the bar stays and the
+test plays up to 16 matches until it sees one.
+
+**Golden hashes**: `ai.hard52_vs_normal_4242` and `ai.hard_vs_normal_4242` re-pinned, the units of
+those games walk other ways between buildings; the rest stay. The two old-format fixtures of
+Phase 277 and the seed of the micro policy's full match are re-pinned as well. Legacy entry for
+rules 61: `a248da78`.
+
 ## Issue #90: units that never finish a move (2026-12-27; rules 59, no protocol change)
 
 `move-soak` still found units that pushed at their goal for good. Traced on real maps, four causes:

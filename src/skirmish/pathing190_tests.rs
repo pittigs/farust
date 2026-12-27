@@ -1589,3 +1589,97 @@ fn a_unit_between_adjoining_buildings_leaves_at_a_corner() {
     let cell = g.world_to_cell(p.x, p.y);
     assert!(!g.is_blocked(cell.0, cell.1) && dist_sq((p.x, p.y), at) < (3 * SCALE as i128).pow(2));
 }
+
+/// #90: a unit in the notch of two buildings gets out. The 4 m grid shows open cells straight to
+/// the goal, sliding along the first building ends at the second, and the unit stood there for
+/// good: the engineer on SCMP_007 (seed 12, tick 11900) with its goal in a yard between buildings.
+#[test]
+fn a_unit_in_the_notch_of_two_buildings_finds_the_way_round() {
+    let mut w = test_world(90);
+    w.catalog.types.get_mut("RP").unwrap().footprint_cells = (2, 2);
+    for p in [(78_000, 88_000), (81_000, 90_000), (80_000, 88_000), (81_000, 85_000), (74_000, 88_500)] {
+        let id = w.spawn_unit(0, "RP", p).unwrap();
+        w.units.get_mut(&id).unwrap().pos = Vec2 { x: p.0, y: p.1 };
+    }
+    w.rebuild_spatial();
+    w.sync_walls();
+    let (start, goal) = ((79_500, 89_500), (78_000, 86_000));
+    let id = w.spawn_unit(0, "RT", start).unwrap();
+    w.units.get_mut(&id).unwrap().pos = Vec2 { x: start.0, y: start.1 };
+    w.issue(0, Command::Move { units: vec![id], x: goal.0, y: goal.1, queue: false });
+    let done = (0..600).any(|_| {
+        w.step();
+        w.unit(id).unwrap().orders.is_empty()
+    });
+    let p = w.unit(id).unwrap().pos;
+    assert!(done && dist_sq((p.x, p.y), goal) < (SCALE as i128).pow(2), "at {p:?}, {}", w.path_debug(id));
+}
+
+/// #90: only a search that ran and found nothing says there is no way (the unit then counts as
+/// arrived up to 6 m short). In a gap that no raster line of the search passes it cannot start.
+#[test]
+fn a_detour_that_cannot_start_does_not_say_there_is_no_way() {
+    let w = test_world(90);
+    let detour = |boxes: &[RectBox]| {
+        let all: Vec<u32> = (0..boxes.len() as u32).collect();
+        let cells = (0..w.base_grid.width * w.base_grid.height).map(|k| (k, all.clone())).collect();
+        let obs = ObstacleView { boxes, cells: &cells, grid: &w.base_grid, size: w.size };
+        obs.detour(&w.base_grid, &w.base_grid, (80_200, 80_200), (80_200, 85_000), 500)
+    };
+    let rect = |x0, z0, x1, z1| RectBox { x0, z0, x1, z1 };
+    // Grown by 0.5 m the two leave a lane from x = 80.1 m to 80.3 m.
+    let lane = [rect(76_000, 78_000, 79_600, 84_000), rect(80_800, 78_000, 84_000, 84_000)];
+    assert_eq!(detour(&lane), Some(vec![]));
+    // A closed yard around the unit.
+    let yard = [
+        rect(76_000, 76_000, 78_000, 84_000),
+        rect(82_000, 76_000, 84_000, 84_000),
+        rect(76_000, 76_000, 84_000, 78_000),
+        rect(76_000, 82_000, 84_000, 84_000),
+    ];
+    assert_eq!(detour(&yard), None);
+    assert!(detour(&yard[..3]).is_some_and(|way| !way.is_empty()), "open to one side");
+}
+
+/// #90: a unit on a cell that a building closes does not get from there onto closed terrain, be it
+/// coasting, driving or pushed: the assisting hover engineer on SCMP_007 (seed 57, tick 9593).
+#[test]
+fn a_unit_beside_a_building_stays_off_closed_terrain() {
+    for how in ["coasting", "driving", "pushed"] {
+        let mut w = test_world(90);
+        // Cell 30 is closed by a building only, cell 31 by the terrain.
+        for x in [30, 31] {
+            Arc::make_mut(&mut w.grid).set_blocked(x, 30, true);
+        }
+        Arc::make_mut(&mut w.base_grid).set_blocked(31, 30, true);
+        let (at, goal) = ((123_900, 122_000), (130_000, 122_000));
+        let spawn = |w: &mut Skirmish, p: (i64, i64)| {
+            let id = w.spawn_unit(0, "RT", p).unwrap();
+            w.units.get_mut(&id).unwrap().pos = Vec2 { x: p.0, y: p.1 };
+            id
+        };
+        let id = spawn(&mut w, at);
+        if how == "pushed" {
+            spawn(&mut w, (at.0 - 300, at.1));
+            w.rebuild_spatial();
+        }
+        for _ in 0..20 {
+            let u = w.units.get_mut(&id).unwrap();
+            if how != "pushed" {
+                u.cur_speed = u.speed;
+                u.heading_init = true;
+                u.heading_mrad = combat::TWO_PI_MRAD / 4;
+            }
+            if how == "driving" {
+                u.path = [goal].into();
+                u.path_goal = Some(goal);
+                let cap = u.speed;
+                w.advance_along_path(id, goal, cap, GoalExit::Stop);
+            } else {
+                w.step();
+            }
+            let u = w.unit(id).unwrap();
+            assert_ne!(w.standing(u), Some(Standing::Terrain), "{how}: at {:?}", u.pos);
+        }
+    }
+}

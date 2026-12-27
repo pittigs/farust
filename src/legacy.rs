@@ -158,6 +158,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "5b51f173014f0213064b95871e18f71ad1817ab0",
         "the hard AI times its projects by the war, before a larger income allows experimentals (rules 60)",
     ),
+    lb(
+        61,
+        "a248da78b7a5d4d13a1b73e0e098c3abb6785012",
+        "a larger income allows the hard AI experimentals, before units find the way out between buildings (rules 61)",
+    ),
 ];
 
 /// How a replay of `rules` is played.
