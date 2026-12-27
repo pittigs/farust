@@ -103,7 +103,7 @@ fn right_of(d: (i64, i64)) -> (i64, i64) {
     (-d.1, d.0)
 }
 
-fn dot(a: (i64, i64), b: (i64, i64)) -> i64 {
+pub fn dot(a: (i64, i64), b: (i64, i64)) -> i64 {
     (((a.0 as i128) * (b.0 as i128) + (a.1 as i128) * (b.1 as i128)) / SCALE as i128) as i64
 }
 

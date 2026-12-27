@@ -484,6 +484,8 @@ pub fn synthetic_suite_cases() -> Vec<SuiteCase> {
                     // 10 s later than under rules 39: their factories pause on their own just
                     // before.)
                     (17, MistakeKind::MassOverflow1m) => inj.target_start_tick = 1950,
+                    // Rules 59 (units that never finished a move): case 16 ends at 06:28.
+                    (16, MistakeKind::IdleFactory2m) => inj.target_start_tick = 2400,
                     _ => {}
                 }
             }

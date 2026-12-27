@@ -463,7 +463,7 @@ pub struct SoakGame {
     pub winner: Option<u8>,
     pub hash: u64,
     pub hash_threads: Option<u64>,
-    /// Surface units that held the same `Move` order for 60 s without moving 2 m.
+    /// Surface units that held the same `Move` order for 60 s without finishing it or moving 2 m.
     pub stuck_units: usize,
     /// Samples (every 100 ticks) of surface units that do not stand on open ground, by cause.
     pub standing: BTreeMap<Standing, usize>,
@@ -519,7 +519,13 @@ fn soak_once(
             ai.think(&mut w);
         }
         w.step();
-        if threads > 1 || !w.tick().is_multiple_of(100) {
+        if threads > 1 {
+            continue;
+        }
+        // A unit that finished its move is not stuck, although the AI may give it the same one
+        // again before the next sample.
+        watch.retain(|id, _| w.unit(*id).is_some_and(|u| !u.orders.is_empty()));
+        if !w.tick().is_multiple_of(100) {
             continue;
         }
         let t = w.tick();

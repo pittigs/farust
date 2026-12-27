@@ -3829,7 +3829,11 @@ impl Smart {
             } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= self.nemesis_raid_start(p)
             {
                 Task::Raid
-            } else if n[slot(Task::Guard)] < guard_target {
+            } else if n[slot(Task::Guard)] < guard_target
+                && !(u.domain == NavDomain::Amphibious && hunt::sweeping(v.w) && self.water_locked(v))
+            {
+                // Rules 59: a unit that can cross to what is left of the enemy, when no land unit
+                // can, is no guard.
                 Task::Guard
             } else {
                 Task::Army
