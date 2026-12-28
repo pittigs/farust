@@ -152,11 +152,22 @@ of this issue (a 27 ms frame at 60 Hz is two refreshes late but was not counted)
   (none), with the same final state hash.
 * Bone buffer growth (GPU buffer reallocation when the animated unit count grows): not a hitch.
   Measured on an M2 in two 14-minute games with four AIs (500 and 668 units): four growths per
-  game, 256 → 4096 matrices, 0.04–0.08 ms each (issue #50).
+  game, 256 → 4096 matrices, 0.04–0.08 ms each (issue #50). The same on Windows (Adreno X1-85).
 * About 37 ms on a window resize or DPI change. On an M2 the targets are rebuilt in 0.2–1.0 ms
   for every size up to 3840x2160 (`play-perf --window-events` prints it per resize); the slow
-  frames after a resize there are the GPU drawing at 4K. The 37 ms on the RTX 5080 still have to
-  be split there.
+  frames after a resize there are the GPU drawing at 4K. Split on Windows (Snapdragon X Elite,
+  Adreno X1-85, DX12, high; timers in the real window, issue #50):
+  * The time is video memory. The allocator takes it in heaps of 256 MiB, and DX12 needs 17–31 ms
+    to create one and about 20 ms to free one. The first resize to 4K rebuilds the targets in 50 ms,
+    one that needs no new heap in 5–8 ms. No pipeline is created. One new heap would also explain
+    the 37 ms on the RTX 5080; that machine was not measured again.
+  * Left as it is: it only happens when the player resizes the window. Freeing the old targets
+    before the new ones are made saved 14 ms at the first 4K resize at high, but at medium
+    `play-perf` got about 10 ms slower per step, because a heap that could stay is freed and
+    created again.
+  * A resize nobody asked for did cost 42–44 ms before the first frame: events queued while the
+    match loaded (2314x1380, then 1280x720 twice) rebuilt the targets for sizes the window no
+    longer had. The window now asks for its current size and skips the rest: 0.5–0.7 ms.
 * A rejoin catch-up burst still runs in the frame (by design: a one-off re-simulation
   with its own budget).
 
