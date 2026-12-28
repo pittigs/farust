@@ -6117,14 +6117,19 @@ impl ApplicationHandler for PlayApp {
                 st.dirty_dynamic = true;
                 st.window.request_redraw();
             }
-            WindowEvent::Resized(new_size) => {
+            WindowEvent::Resized(_) => {
+                // Issue #50: the size the window has now, not the event's. Events queued while the
+                // match loaded name sizes it no longer has, and each cost a rebuild of the targets.
+                let new_size = st.window.inner_size();
                 // Phase 154: minimised windows report 0×0; nothing is presented until restored.
-                st.minimized = new_size.width == 0 || new_size.height == 0;
+                let restored = std::mem::replace(&mut st.minimized, new_size.width == 0 || new_size.height == 0);
                 if !st.minimized {
-                    st.config.width = new_size.width;
-                    st.config.height = new_size.height;
-                    st.surface.configure(&st.device, &st.config);
-                    st.resources.resize(&st.device, new_size.width, new_size.height);
+                    if restored || (st.config.width, st.config.height) != (new_size.width, new_size.height) {
+                        st.config.width = new_size.width;
+                        st.config.height = new_size.height;
+                        st.surface.configure(&st.device, &st.config);
+                        st.resources.resize(&st.device, new_size.width, new_size.height);
+                    }
                     st.camera.set_aspect(new_size.width, new_size.height);
                     // Window re-config: apply active shadow & HDR post settings live.
                     st.resources.set_shadow_quality(&st.device, crate::settings::shadow_quality());
