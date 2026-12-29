@@ -14752,12 +14752,27 @@ impl Skirmish {
         else {
             return;
         };
+        let shield_holder = self.shield_holder_for(target_id, t_army, tx, ty, shield_ids);
+        let mut remaining = damage;
+        if let Some(sid) = shield_holder {
+            remaining = self.charge_shield(sid, damage, attacker_army, (tx, ty, t_alt));
+        }
+        self.hurt_after_shield(target_id, remaining, attacker_army, attacker_unit, kind);
+    }
 
-        // Check active allied bubble shields covering (tx, ty) in deterministic ID order
-        // (Phase 18: personal shields only cover their owner).
-        // `shield_ids` (ascending) holds every live unit with a shield radius; callers build it
-        // once per phase since neither phase creates units or changes shield radii.
-        let shield_holder = shield_ids
+    /// Rules 63 (#125): the first active allied bubble shield covering
+    /// `target_id` (deterministic ID order; personal shields cover only their
+    /// owner). `shield_ids` (ascending) holds every live unit with a shield
+    /// radius; callers build it once per phase.
+    fn shield_holder_for(
+        &self,
+        target_id: UnitId,
+        t_army: ArmyId,
+        tx: i64,
+        ty: i64,
+        shield_ids: &[UnitId],
+    ) -> Option<UnitId> {
+        shield_ids
             .iter()
             .filter_map(|id| self.units.get(id))
             .find(|s| {
@@ -14770,28 +14785,79 @@ impl Skirmish {
                     && self.are_allies(s.army, t_army)
                     && dist_sq((s.pos.x, s.pos.y), (tx, ty)) <= (s.shield_radius as i128) * (s.shield_radius as i128)
             })
-            .map(|s| s.id);
+            .map(|s| s.id)
+    }
 
-        let mut remaining = damage;
-        if let Some(sid) = shield_holder
-            && let Some(sh) = self.units.get_mut(&sid)
-        {
-            let absorbed = sh.shield_hp.min(remaining);
-            sh.shield_hp -= absorbed;
-            // Phase 89: FA shields swallow the whole shot unless `PassOverkillDamage`.
-            remaining = if sh.shield_timing.pass_overkill { remaining - absorbed } else { 0 };
-            sh.shield_regen_wait = sh.shield_timing.regen_start_ticks;
-            if sh.shield_hp <= 0 {
-                sh.shield_hp = 0;
-                sh.shield_recharge_cd = sh.shield_timing.recharge_ticks.max(1);
-                sh.shield_refill = true;
-            }
-            let sh_army = sh.army;
-            let sh_pos = (tx, ty, t_alt + 2 * SCALE);
-            self.armies[attacker_army as usize].damage_dealt += absorbed;
-            self.emit_event(SimEvent::ShieldHit { pos: sh_pos, army: sh_army });
+    /// Rules 63 (#125): charge shield `sid` one hit of `damage`; returns what
+    /// reaches the units under it (0 unless the shield passes overkill).
+    fn charge_shield(&mut self, sid: UnitId, damage: i64, attacker_army: ArmyId, at: (i64, i64, i64)) -> i64 {
+        let Some(sh) = self.units.get_mut(&sid) else { return damage };
+        let absorbed = sh.shield_hp.min(damage);
+        sh.shield_hp -= absorbed;
+        // Phase 89: FA shields swallow the whole shot unless `PassOverkillDamage`.
+        let remaining = if sh.shield_timing.pass_overkill { damage - absorbed } else { 0 };
+        sh.shield_regen_wait = sh.shield_timing.regen_start_ticks;
+        if sh.shield_hp <= 0 {
+            sh.shield_hp = 0;
+            sh.shield_recharge_cd = sh.shield_timing.recharge_ticks.max(1);
+            sh.shield_refill = true;
         }
+        let sh_army = sh.army;
+        self.armies[attacker_army as usize].damage_dealt += absorbed;
+        self.emit_event(SimEvent::ShieldHit { pos: (at.0, at.1, at.2 + 2 * SCALE), army: sh_army });
+        remaining
+    }
 
+    /// Rules 63 (#125): one splash hit on `target_id`. A shield is charged
+    /// once per blast, not once per unit under it: `charged` (holder → what
+    /// reached its units) is shared by every hit of one blast, in ascending
+    /// target order, so the result does not depend on thread count. A
+    /// strategic missile (`bypass_shields`, FA `STRATEGIC` + `MISSILE`)
+    /// passes shields entirely.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_splash_hit(
+        &mut self,
+        target_id: UnitId,
+        damage: i64,
+        attacker_army: ArmyId,
+        attacker_unit: Option<UnitId>,
+        kind: DamageKind,
+        shield_ids: &[UnitId],
+        charged: &mut BTreeMap<UnitId, i64>,
+        bypass_shields: bool,
+    ) {
+        let Some((t_army, tx, ty, t_alt)) =
+            self.units.get(&target_id).filter(|t| t.alive).map(|t| (t.army, t.pos.x, t.pos.y, t.altitude))
+        else {
+            return;
+        };
+        let remaining = if bypass_shields {
+            damage
+        } else {
+            match self.shield_holder_for(target_id, t_army, tx, ty, shield_ids) {
+                Some(sid) => match charged.get(&sid) {
+                    Some(&r) => r,
+                    None => {
+                        let r = self.charge_shield(sid, damage, attacker_army, (tx, ty, t_alt));
+                        charged.insert(sid, r);
+                        r
+                    }
+                },
+                None => damage,
+            }
+        };
+        self.hurt_after_shield(target_id, remaining, attacker_army, attacker_unit, kind);
+    }
+
+    /// What reaches a unit after its shield: FA armour, node redirect, hp.
+    fn hurt_after_shield(
+        &mut self,
+        target_id: UnitId,
+        mut remaining: i64,
+        attacker_army: ArmyId,
+        attacker_unit: Option<UnitId>,
+        kind: DamageKind,
+    ) {
         // Phase 152: armour scales what gets past the shield (FA `armordefinition.lua`).
         if remaining > 0 && kind != DamageKind::Normal {
             let armor = self
