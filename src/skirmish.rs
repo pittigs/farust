@@ -9343,6 +9343,11 @@ impl Skirmish {
                     .find(|k| k.eq_ignore_ascii_case(&target_type))
                     .cloned()
                     .unwrap_or(target_type);
+                // Rules 63 (#123): upgrading into a build-restricted type is
+                // refused like building it (map scripts cap a mission's tier).
+                if !self.scripting && self.is_build_restricted(army, &resolved_id) {
+                    return false;
+                }
                 self.push_order(unit, UnitOrder::Upgrade(resolved_id), false);
                 true
             }
@@ -11593,6 +11598,15 @@ impl Skirmish {
             if let Some(UnitOrder::Upgrade(target_type)) = head.as_ref()
                 && !role.is_builder()
             {
+                // Rules 63 (#123): a restriction added after the order was queued
+                // still stops the upgrade (and cancels its job) before it completes.
+                if !self.scripting && self.is_build_restricted(army, target_type) {
+                    if self.units[&id].build.as_ref().is_some_and(|j| j.unit_type == *target_type) {
+                        self.cancel_build(id);
+                    }
+                    self.units.get_mut(&id).unwrap().orders.pop_front();
+                    continue;
+                }
                 // SEB-136: only an actual upgrade job may complete as one. A factory
                 // mid-production finishes its current unit first via the normal
                 // production path below (which starts nothing new while Upgrade heads
@@ -17909,6 +17923,31 @@ pub(crate) mod tests {
         let upg = w.unit(defender).unwrap();
         assert_eq!(upg.type_id, "RF2");
         assert_eq!(upg.tier, 2);
+    }
+
+    /// #123: a build restriction refuses an upgrade into the restricted type,
+    /// at order time and for an order queued before the restriction arrived.
+    #[test]
+    fn build_restriction_blocks_upgrades_at_order_and_execution() {
+        let mut w = test_world(21);
+        w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+        let fac = w.spawn_unit(0, "RF", (100 * SCALE, 100 * SCALE)).unwrap();
+        w.add_build_restriction(0, "RF2".into());
+        assert!(!w.apply_command_direct(0, Command::Upgrade { unit: fac, target_type: "RF2".into() }));
+        assert!(w.unit(fac).unwrap().orders.is_empty());
+        w.remove_build_restriction(0, "RF2");
+        assert!(w.apply_command_direct(0, Command::Upgrade { unit: fac, target_type: "RF2".into() }));
+        // The restriction lands while the upgrade is queued: it never completes.
+        w.add_build_restriction(0, "RF2".into());
+        w.run(400);
+        let u = w.unit(fac).unwrap();
+        assert_eq!(u.type_id, "RF", "queued upgrade into a restricted type is dropped");
+        assert!(u.orders.is_empty() && u.build.is_none());
+        // Lifting the restriction lets a fresh order through.
+        w.remove_build_restriction(0, "RF2");
+        assert!(w.apply_command_direct(0, Command::Upgrade { unit: fac, target_type: "RF2".into() }));
+        w.run(400);
+        assert_eq!(w.unit(fac).unwrap().type_id, "RF2");
     }
 
     /// SEB-136: a factory told to upgrade mid-production finishes its current unit
