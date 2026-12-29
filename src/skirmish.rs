@@ -14762,7 +14762,7 @@ impl Skirmish {
         else {
             return;
         };
-        let shield_holder = self.shield_holder_for(target_id, t_army, tx, ty, shield_ids);
+        let shield_holder = self.shield_holder_for(target_id, t_army, tx, ty, shield_ids, None);
         let mut remaining = damage;
         if let Some(sid) = shield_holder {
             remaining = self.charge_shield(sid, damage, attacker_army, (tx, ty, t_alt));
@@ -14773,7 +14773,8 @@ impl Skirmish {
     /// Rules 63 (#125): the first active allied bubble shield covering
     /// `target_id` (deterministic ID order; personal shields cover only their
     /// owner). `shield_ids` (ascending) holds every live unit with a shield
-    /// radius; callers build it once per phase.
+    /// radius; callers build it once per phase. A shield in `charged` took this very
+    /// blast and covers the units under it even if the blast broke it.
     fn shield_holder_for(
         &self,
         target_id: UnitId,
@@ -14781,6 +14782,7 @@ impl Skirmish {
         tx: i64,
         ty: i64,
         shield_ids: &[UnitId],
+        charged: Option<&BTreeMap<UnitId, i64>>,
     ) -> Option<UnitId> {
         shield_ids
             .iter()
@@ -14788,8 +14790,8 @@ impl Skirmish {
             .find(|s| {
                 s.alive
                     && s.shield_on
-                    && s.shield_hp > 0
-                    && s.shield_recharge_cd == 0
+                    && ((s.shield_hp > 0 && s.shield_recharge_cd == 0)
+                        || charged.is_some_and(|c| c.contains_key(&s.id)))
                     && s.shield_radius > 0
                     && (!s.shield_personal || s.id == target_id)
                     && self.are_allies(s.army, t_army)
@@ -14844,7 +14846,7 @@ impl Skirmish {
         let remaining = if bypass_shields {
             damage
         } else {
-            match self.shield_holder_for(target_id, t_army, tx, ty, shield_ids) {
+            match self.shield_holder_for(target_id, t_army, tx, ty, shield_ids, Some(charged)) {
                 Some(sid) => match charged.get(&sid) {
                     Some(&r) => r,
                     None => {
@@ -18089,6 +18091,28 @@ pub(crate) mod tests {
         for t in tanks {
             assert_eq!(w.unit(t).unwrap().hp, w.unit(t).unwrap().max_hp, "units under the shield are unhurt");
         }
+    }
+
+    /// #125: the blast that breaks a shield is still swallowed whole; the next one is not.
+    #[test]
+    fn a_shield_broken_by_a_splash_covers_everyone_in_that_blast() {
+        let mut w = test_world(33);
+        w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+        let sh = w.spawn_unit(1, "BSH", (100 * SCALE, 100 * SCALE)).unwrap();
+        let tanks: Vec<UnitId> =
+            (0..10).map(|i| w.spawn_unit(1, "BT", ((96 + i) * SCALE, 100 * SCALE)).unwrap()).collect();
+        w.units.get_mut(&sh).unwrap().shield_hp = 50 * SCALE;
+        let blast = |w: &mut Skirmish| {
+            let ids = w.shield_candidates();
+            let at = (100 * SCALE, 100 * SCALE);
+            w.splash_damage_kind(0, at, 6 * SCALE, 100 * SCALE, None, false, DamageKind::Normal, &ids);
+        };
+        let hurt = |w: &Skirmish| tanks.iter().filter(|t| w.unit(**t).is_none_or(|u| u.hp < u.max_hp)).count();
+        blast(&mut w);
+        assert_eq!(w.unit(sh).unwrap().shield_hp, 0);
+        assert_eq!(hurt(&w), 0, "the shell stopped at the shield");
+        blast(&mut w);
+        assert_eq!(hurt(&w), 10, "the shield is down now");
     }
 
     /// #125: a strategic missile passes a working shield (FA `STRATEGIC` +

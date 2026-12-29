@@ -22029,7 +22029,8 @@ rules 61: `a248da78`.
    strategic missile (`ShellClass::Nuke`) bypasses shields. Tests:
    `tests::one_splash_blast_charges_a_shield_once` (ten tanks, one 100-charge),
    `tests::strategic_missiles_pass_shields`, `tests::shield_splash_is_thread_count_independent`
-   (1 thread == 4 threads, same hash). Hard against normal measured before and after on
+   (1 thread == 4 threads, same hash). A shield the blast breaks still covers
+   everyone in it: `tests::a_shield_broken_by_a_splash_covers_everyone_in_that_blast`. Hard against normal measured before and after on
    the synthetic Rustborn world (seeds 1–6, 30 000-tick cap): hard wins 6 / 6 with
    identical finishing ticks both times, so no strength change in these games. On FA data
    the shield change will matter more; that measurement needs an FA install.
