@@ -9041,6 +9041,10 @@ impl Skirmish {
                 let g = group[i];
                 let mut more: Vec<UnitId> = self.units.get(&g).map(|u| u.cargo.clone()).unwrap_or_default();
                 more.extend(self.pods_of(g));
+                // Rules 63 (#122): aircraft docked at a staging platform (or in a
+                // carrier hangar) ride on `carried_by`, not in `cargo`; they go
+                // with their platform instead of being left behind.
+                more.extend(self.units.values().filter(|u| u.alive && u.carried_by == Some(g)).map(|u| u.id));
                 more.sort_unstable();
                 for c in more {
                     if !group.contains(&c) {
@@ -21786,6 +21790,56 @@ pub(crate) mod tests {
                 assert!(w.unit(c).is_some_and(|x| x.alive), "unit {} points at missing carrier {c}", u.id);
             }
         }
+    }
+
+    /// #122: aircraft docked at a staging platform go with it when it is
+    /// given away, captured, or shared on its owner's defeat.
+    #[test]
+    fn docked_aircraft_follow_their_platform() {
+        // Given away.
+        let mut w = carrier_world();
+        let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+        let f = w.spawn_unit(0, "RAIR", (60 * SCALE, 60 * SCALE)).unwrap();
+        dock(&mut w, f, st);
+        w.issue(0, Command::GiveUnits { units: vec![st], to: 1 });
+        w.step();
+        assert_eq!(w.unit(st).unwrap().army, 1);
+        assert_eq!(w.unit(f).unwrap().army, 1, "docked aircraft goes with its platform");
+        assert_eq!(w.unit(f).unwrap().carried_by, Some(st));
+
+        // Captured.
+        let mut w = carrier_world();
+        w.catalog.types.get_mut("BENG").unwrap().ext.can_capture = true;
+        let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+        let f = w.spawn_unit(0, "RAIR", (60 * SCALE, 60 * SCALE)).unwrap();
+        dock(&mut w, f, st);
+        let eng = w.spawn_unit(2, "BENG", (64 * SCALE, 60 * SCALE)).unwrap();
+        w.issue(2, Command::Capture { units: vec![eng], target: st, queue: false });
+        for _ in 0..200 {
+            w.step();
+            if w.unit(st).unwrap().army == 2 {
+                break;
+            }
+        }
+        assert_eq!(w.unit(st).unwrap().army, 2, "platform captured");
+        assert_eq!(w.unit(f).unwrap().army, 2, "docked aircraft goes with the captured platform");
+        assert_eq!(w.unit(f).unwrap().carried_by, Some(st));
+
+        // Full share on defeat.
+        let mut w = carrier_world();
+        w.set_options(GameOptions { share: ShareCondition::FullShare, ..GameOptions::default() });
+        let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
+        let f = w.spawn_unit(0, "RAIR", (60 * SCALE, 60 * SCALE)).unwrap();
+        dock(&mut w, f, st);
+        let acu = w.commander_of(0).unwrap().id;
+        w.kill_unit_for_test(acu);
+        w.run(3);
+        assert!(w.army(0).unwrap().defeated);
+        assert_eq!(w.unit(st).unwrap().army, 1);
+        let f = w.unit(f).expect("docked aircraft survives its platform's share");
+        assert_eq!(f.army, 1, "docked aircraft is shared, not destroyed");
+        assert_eq!(f.carried_by, Some(st));
+        assert_no_dangling_carriers(&w);
     }
 
     /// #121: units loaded in a transport that an ally gave you die with it
