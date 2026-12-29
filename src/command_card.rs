@@ -2347,11 +2347,20 @@ impl PlaySession {
         })
     }
 
+    /// Rules 63 (#123): why the upgrade button is off, when it is.
+    pub fn upgrade_restricted(&self) -> bool {
+        self.upgrade_target().is_some_and(|(t, _)| self.world.is_build_restricted(self.human_army, &t))
+    }
+
     pub fn trigger_upgrade(&mut self) {
         let Some((target, units)) = self.upgrade_target() else {
             self.status_banner = "Nothing upgradable selected".to_string();
             return;
         };
+        if self.world.is_build_restricted(self.human_army, &target) {
+            self.status_banner = format!("Cannot upgrade to {target}: build-restricted");
+            return;
+        }
         let n = units.len();
         for u in units {
             self.issue_local(Command::Upgrade { unit: u, target_type: target.clone() });
@@ -3654,6 +3663,24 @@ mod tests {
         assert!(s.attack_move_mode);
         s.trigger_order(OrderKind::Attack);
         assert!(!s.attack_move_mode, "second press cancels");
+    }
+
+    /// #123: the upgrade button reports a build-restricted target instead of
+    /// issuing an order the sim would refuse.
+    #[test]
+    fn upgrade_button_says_when_the_target_is_build_restricted() {
+        let mut w = test_world(7);
+        let fac = w.spawn_unit(0, "RF", (70 * SCALE, 50 * SCALE)).unwrap();
+        w.run(2);
+        let mut s = PlaySession::new(w, 0, false, 1);
+        s.selected = vec![fac];
+        assert!(!s.upgrade_restricted());
+        s.world.add_build_restriction(0, "RF2".into());
+        assert!(s.upgrade_restricted());
+        s.trigger_upgrade();
+        assert!(s.status_banner.contains("build-restricted"), "{}", s.status_banner);
+        s.step_sim();
+        assert!(s.world.unit(fac).unwrap().orders.is_empty(), "no upgrade order was issued");
     }
 
     /// SEB-6: the order bar shows the auto-refuel toggle only for own aircraft

@@ -5456,7 +5456,8 @@ fn draw_queue_panel(session: &PlaySession, q: &QueueLayout, b: &mut HudBufs) {
     if let Some((r, target)) = &q.upgrade {
         let tier = session.world.catalog().get(target).map(|t| t.tier).unwrap_or(0);
         let lbl = crate::loc::tr("hud.upgrade_to", "Upgrade > T{t}").replace("{t}", &tier.to_string());
-        b.button(*r, &lbl, session.ui.hud_hover == Some(HudAction::Upgrade), true);
+        // Rules 63 (#123): a build-restricted upgrade target dims the button.
+        b.button(*r, &lbl, session.ui.hud_hover == Some(HudAction::Upgrade), !session.upgrade_restricted());
     }
     if let Some((r, p)) = &q.upgrading {
         b.bg(*r, slot_bg);
@@ -5925,6 +5926,9 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             Some((_, t)) => {
                 let mut v = crate::command_card::item_tooltip(cat, t, session.card_build_rate());
                 v.insert(0, crate::loc::tr("tt.upgrade_to", "Upgrade selected to"));
+                if session.upgrade_restricted() {
+                    v.push(crate::loc::tr("tt.upgrade_restricted", "Unavailable: build-restricted"));
+                }
                 v
             }
             None => Vec::new(),
