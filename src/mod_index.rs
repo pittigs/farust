@@ -1692,6 +1692,7 @@ mod tests {
         let hs = Handshake {
             sim_data: Vec::new(),
             seatless: false,
+            ai_levels: Vec::new(),
             observers: 0,
             join_turn: 0,
             map_id: "LOOP".into(),

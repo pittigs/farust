@@ -3514,6 +3514,7 @@ fn skirmish_handshake(
     let mut hs = net::Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
         setups,

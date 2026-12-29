@@ -377,6 +377,7 @@ fn soak_handshake(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, pl
     Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
         setups: four_v_four(map, seed as usize),

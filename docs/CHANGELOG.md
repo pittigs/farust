@@ -8,8 +8,13 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v62 — current (protocol v38, replay header v12, save v3, settings schema 21)
 
+- **Rejoining players and viewers keep the match's AI levels** (#117; protocol v37 → v38, sim
+  rules unchanged). The lockstep handshake now carries the level of every AI army, so a player
+  who rejoins after a restart, a late observer, a broadcast viewer and a peer after a host
+  migration run the same AIs as the lobby started with instead of Normal ones (which desynced
+  them whenever an AI was not on Normal).
 - **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
   archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building
   instead of pushing at it for the rest of the game. A unit caught in the notch or the narrow lane

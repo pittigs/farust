@@ -204,6 +204,7 @@ pub fn tourney_handshake(
     Ok(Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
         map_id: m.map_id.clone(),
         seed: m.seed,
         setups,
