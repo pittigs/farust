@@ -163,6 +163,12 @@ const MOD_CHUNK_BYTES: usize = 512 * 1024;
 /// Phase 88: chunk index of the map bundle in the handshake sync stream (mods use 0..n).
 const MAP_CHUNK_INDEX: u32 = u32::MAX;
 const NET_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a waiting host gives a new connection to answer the handshake. The host serves one
+/// connection at a time, so a silent one holds up the others for this long. Clients hash their
+/// game data before they connect ([`warm_sim_data`]) and answer at once.
+const FIRST_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 15 });
+/// Largest `turn_ticks` a handshake may carry (this build plays [`TURN_TICKS`]).
+const MAX_TURN_TICKS: u64 = 60;
 const HISTORY_TURNS: usize = 4;
 const MSG_HANDSHAKE: u8 = 1;
 const MSG_TURN: u8 = 2;
@@ -548,8 +554,15 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     }
     let map_id = read_str(data, &mut pos)?;
     let seed = read_u64(data, &mut pos)?;
-    let turn_ticks = read_u64(data, &mut pos)?.max(1);
-    let input_delay = read_u64(data, &mut pos)?.max(1);
+    let turn_ticks = read_u64(data, &mut pos)?;
+    if !(1..=MAX_TURN_TICKS).contains(&turn_ticks) {
+        return Err(format!("handshake turn length {turn_ticks} outside 1..={MAX_TURN_TICKS} ticks"));
+    }
+    // The client builds this many packets before the first turn.
+    let input_delay = read_u64(data, &mut pos)?;
+    if !(MIN_INPUT_DELAY..=MAX_INPUT_DELAY).contains(&input_delay) {
+        return Err(format!("handshake input delay {input_delay} outside {MIN_INPUT_DELAY}..={MAX_INPUT_DELAY} turns"));
+    }
     let tick_limit = read_u64(data, &mut pos)?;
     let player_count = read_u8(data, &mut pos)? as usize;
     let assigned_army = read_u8(data, &mut pos)?;
@@ -727,6 +740,8 @@ fn host_send_handshake_and_sync(
     client_hs.mods = host_mods.iter().map(crate::mods::Mod::identity).collect();
     stream.write_frame(&encode_handshake(&client_hs))?;
     let req_raw = stream.read_frame().map_err(|e| format!("mod sync request read failed: {e}"))?;
+    // The peer answers: from here on the transfers get the full time.
+    stream.set_read_timeout(Some(NET_TIMEOUT));
     // Phase 157: the peer refused the match (different FA data, AI profiles, protocol).
     if req_raw.first() == Some(&MSG_MOD_SYNC_ACK)
         && let Ok(Err(reason)) = decode_mod_sync_ack(&req_raw)
@@ -864,7 +879,9 @@ fn accept_unless_closed(
         }
         match listener.accept() {
             Ok(accepted) => break Ok(Some(accepted)),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || connection_error(&e) => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
             Err(e) => break Err(format!("accept slot {slot} failed: {e}")),
         }
     };
@@ -921,26 +938,38 @@ fn accept_loop(
     }
 }
 
-/// Phase 157: [`host_send_handshake_and_sync`] that turns a refusing peer away: `Ok(false)`
-/// after logging the peer's reason and closing its connection, so the host keeps the slot
-/// open for the next player instead of aborting the match.
+/// [`host_send_handshake_and_sync`] for a host that waits for players: `false` after logging
+/// why and closing the connection when the peer refuses the match (Phase 157), hangs up, stays
+/// silent or sends something else. The slot stays open for the next player; one bad connection
+/// must not end the match for those who already joined.
 fn host_handshake_or_turn_away(
     stream: &mut PeerStream,
     hs: &Handshake,
     host_mods: &[crate::mods::Mod],
     peer: SocketAddr,
-) -> Result<bool, String> {
-    match host_send_handshake_and_sync(stream, hs, host_mods, None) {
-        Ok(()) => Ok(true),
-        Err(e) => match peer_refusal(&e) {
-            Some(reason) => {
-                eprintln!("  player from {peer} turned away: {reason}");
-                stream.shutdown();
-                Ok(false)
-            }
-            None => Err(e),
-        },
+) -> bool {
+    stream.set_read_timeout(Some(FIRST_REPLY_TIMEOUT));
+    let Err(e) = host_send_handshake_and_sync(stream, hs, host_mods, None) else {
+        return true;
+    };
+    match peer_refusal(&e) {
+        Some(reason) => eprintln!("  player from {peer} turned away: {reason}"),
+        None => eprintln!("  connection from {peer} dropped, still waiting for players: {e}"),
     }
+    stream.shutdown();
+    false
+}
+
+/// Accept errors that concern one connection, not the listener.
+fn connection_error(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted};
+    matches!(e.kind(), ConnectionAborted | ConnectionReset | Interrupted)
+}
+
+/// Hashes this install's game data before connecting (kept in memory): a slow disk takes longer
+/// than a waiting host's [`FIRST_REPLY_TIMEOUT`].
+fn warm_sim_data() {
+    let _ = crate::sim_data::fingerprint(&crate::map_pack::MapSyncCfg::user_default().game_dir);
 }
 
 fn send_chunks(
@@ -1826,7 +1855,7 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Udp(ch);
-            if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer)? {
+            if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer) {
                 continue;
             }
             on_join(army, peer);
@@ -1996,7 +2025,7 @@ impl LockstepHost {
                 let army = slot_army(slot, n);
                 let mut client_hs = hs.clone();
                 client_hs.assigned_army = army;
-                if !host_handshake_or_turn_away(&mut stream, &client_hs, &host_mods, peer)? {
+                if !host_handshake_or_turn_away(&mut stream, &client_hs, &host_mods, peer) {
                     continue;
                 }
                 on_join(army, peer, via);
@@ -2128,7 +2157,7 @@ impl LockstepHost {
                 let mut client_hs = hs.clone();
                 client_hs.assigned_army = army;
                 let mut ps = PeerStream::Tcp(stream);
-                if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer)? {
+                if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer) {
                     continue;
                 }
                 on_join(army, peer, relayed);
@@ -2217,7 +2246,11 @@ impl LockstepHost {
         let mut slot = usize::from(!hs.seatless);
         while slot < n + hs.observers {
             let (stream, peer) = match close {
-                None => listener.accept().map_err(|e| format!("accept slot {slot} failed: {e}"))?,
+                None => match listener.accept() {
+                    Ok(accepted) => accepted,
+                    Err(e) if connection_error(&e) => continue,
+                    Err(e) => return Err(format!("accept slot {slot} failed: {e}")),
+                },
                 Some(close) => match accept_unless_closed(&listener, close, &mut clients, slot)? {
                     Some(accepted) => accepted,
                     None => return Err(close.reason().unwrap_or_default()),
@@ -2230,7 +2263,7 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Tcp(stream);
-            if !host_handshake_or_turn_away(&mut ps, &client_hs, host_mods, peer)? {
+            if !host_handshake_or_turn_away(&mut ps, &client_hs, host_mods, peer) {
                 continue;
             }
             on_join(army, peer);
@@ -2497,16 +2530,19 @@ impl LockstepClient {
     }
 
     pub fn connect(addr: &str) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let stream = TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
         Self::from_stream(stream)
     }
 
     pub fn connect_udp(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let channel = UdpChannel::connect(addr, netem, timeout)?;
         Self::from_udp(channel)
     }
 
     pub fn connect_udp_retry(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             // One connection attempt gets the whole remaining time: it resends its SYN every
@@ -2545,6 +2581,7 @@ impl LockstepClient {
         netem: NetemConfig,
         timeout: Duration,
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             match crate::rendezvous::connect_via_code_udp_pref(
@@ -2593,6 +2630,7 @@ impl LockstepClient {
         pref: crate::rendezvous::PathPref,
         timeout: Duration,
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             match crate::rendezvous::connect_via_code_pref(rendezvous_addr, code, pref, Duration::from_millis(800)) {
@@ -2630,6 +2668,7 @@ impl LockstepClient {
     }
 
     pub fn connect_retry(addr: &str, timeout: Duration) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             match Self::connect(addr) {
@@ -3366,7 +3405,12 @@ impl LockstepCore {
         self.pending_handbacks.retain(|(t, _)| *t > bundle.turn);
         for a in due {
             self.shared_ais.retain(|x| x.army != a);
-            self.dropped.retain(|x| *x != a);
+            // Lost again at this very turn or in one already received: `receive` found the army
+            // still listed then, and its hash is missing from that bundle on.
+            let notice = (SYSTEM_SENDER, NetControl::Dropped(a));
+            if !std::iter::once(bundle).chain(&self.ready).any(|b| b.controls.contains(&notice)) {
+                self.dropped.retain(|x| *x != a);
+            }
             self.handbacks.push((tick, a));
             self.events.push(NetEvent::Rejoined { army: a, tick });
         }
@@ -5342,6 +5386,105 @@ pub(crate) mod tests {
         // Out-of-order bundles are protocol errors.
         let skip = TurnBundle { turn: 7, hashes: vec![], batches: vec![], controls: vec![] };
         assert!(core.receive(skip).is_err());
+    }
+
+    /// A player lost again at the turn of its hand-back (#118): before, at and right after it,
+    /// with the bundles executed one by one and with one bundle received ahead.
+    #[test]
+    fn a_drop_around_the_hand_back_turn_keeps_the_match_going() {
+        for (lost_again, ahead) in [(3, 0), (3, 1), (4, 0), (4, 1), (5, 1)] {
+            let mut w = world(&setups(2), 5);
+            let mut core = LockstepCore::new(&w, 1, 2, TURN_TICKS, 1 + ahead);
+            let mut mine: VecDeque<TurnPacket> = core.prime(&w).into();
+            let mut there = true;
+            let mut hashes = 0;
+            for turn in 0..10u64 {
+                while core.next_recv <= turn + ahead {
+                    let p = mine.pop_front().unwrap();
+                    let mut controls = Vec::new();
+                    match p.turn {
+                        0 => controls.push((SYSTEM_SENDER, NetControl::Dropped(0))),
+                        1 => controls.push((SYSTEM_SENDER, NetControl::Rejoined { army: 0, turn: 3 })),
+                        3 => there = true,
+                        _ => {}
+                    }
+                    if p.turn == lost_again {
+                        controls.push((SYSTEM_SENDER, NetControl::Dropped(0)));
+                    }
+                    if p.turn == 0 || p.turn == lost_again {
+                        there = false;
+                    }
+                    let hashes_of = if there { vec![(0, p.hash), (1, p.hash)] } else { vec![(1, p.hash)] };
+                    hashes += hashes_of.len();
+                    let b = TurnBundle { turn: p.turn, hashes: hashes_of, batches: vec![], controls };
+                    core.receive(b).unwrap_or_else(|d| panic!("lost at {lost_again}, ahead {ahead}: {d}"));
+                }
+                while core.next_exec <= turn {
+                    match core.tick(&mut w) {
+                        TickOutcome::Stepped(pkts) => mine.extend(pkts),
+                        _ => panic!("the bundle was buffered"),
+                    }
+                }
+            }
+            assert_eq!(hashes as u64, 10 + ahead + (lost_again - 3), "the scenario ran as written");
+            assert_eq!(core.dropped, vec![0]);
+            assert_eq!(core.shared_ais.iter().map(|a| a.army).collect::<Vec<_>>(), vec![0], "the AI plays on");
+        }
+    }
+
+    #[test]
+    fn a_handshake_with_absurd_turn_values_is_refused() {
+        let decoded = |turn_ticks, input_delay| {
+            let hs = Handshake { turn_ticks, input_delay, ..handshake(2, 2, 5, 90) };
+            decode_handshake(&encode_handshake(&hs))
+        };
+        for (t, d) in [(1, MIN_INPUT_DELAY), (TURN_TICKS, DEFAULT_INPUT_DELAY), (MAX_TURN_TICKS, MAX_INPUT_DELAY)] {
+            assert!(decoded(t, d).is_ok(), "{t} {d}");
+        }
+        for d in [0, MAX_INPUT_DELAY + 1, 1 << 30, u64::MAX] {
+            assert!(decoded(TURN_TICKS, d).unwrap_err().contains("input delay"), "{d}");
+        }
+        for t in [0, MAX_TURN_TICKS + 1, u64::MAX] {
+            assert!(decoded(t, 2).unwrap_err().contains("turn length"), "{t}");
+        }
+    }
+
+    /// Connections that hang up, send garbage or stay silent take no slot and end nothing (#116).
+    #[test]
+    fn bad_connections_do_not_end_hosting() {
+        let hs = handshake(2, 2, 7, 30);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).map(|h| h.clients.len())
+        });
+        drop(TcpStream::connect(addr).unwrap());
+        let mut garbage = TcpStream::connect(addr).unwrap();
+        garbage.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let silent = TcpStream::connect(addr).unwrap();
+        let t0 = Instant::now();
+        let (_c, got) = LockstepClient::connect_retry(&addr.to_string(), Duration::from_secs(40)).unwrap();
+        assert_eq!(got.assigned_army, 1);
+        assert!(t0.elapsed() < NET_TIMEOUT / 2, "a silent peer held the others up for {:?}", t0.elapsed());
+        assert_eq!(host.join().unwrap(), Ok(1));
+        drop((garbage, silent));
+    }
+
+    #[test]
+    fn an_aborted_udp_connection_does_not_end_hosting() {
+        let hs = handshake(2, 2, 7, 30);
+        let mux = UdpMux::bind("127.0.0.1:0", NetemConfig::default()).unwrap();
+        let addr = mux.local_addr().to_string();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            LockstepHost::accept_players_udp(mux, &hs_host, &mut |_, _| {}).map(|h| h.clients.len())
+        });
+        drop(UdpChannel::connect(&addr, NetemConfig::default(), Duration::from_secs(5)).unwrap());
+        let (_c, got) =
+            LockstepClient::connect_udp_retry(&addr, NetemConfig::default(), Duration::from_secs(40)).unwrap();
+        assert_eq!(got.assigned_army, 1);
+        assert_eq!(host.join().unwrap(), Ok(1));
     }
 
     /// Runs host + clients as threads over 127.0.0.1 and returns every final hash.

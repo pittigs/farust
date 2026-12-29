@@ -17,6 +17,12 @@ of every phase are in `docs/PLAN.md`.
   building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived. A unit
   beside a building no longer gets from there onto closed terrain.
 
+- **A bad connection no longer ends hosting** (#116). A connection that hangs up, sends garbage or stays
+  silent is closed after at most 15 seconds and the host goes on waiting for players; it used to end
+  the match for everyone who had joined.
+- **A player lost again just as the AI hands back** no longer stops the match with a false desync (#118).
+- **A host can no longer crash a joining player** with an absurd input delay or turn length (#119).
+
 ### rules v61 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **The hard AI builds experimentals again when it out-earns the enemy** (#53; rules bump, replays of
