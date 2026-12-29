@@ -1116,7 +1116,7 @@ impl MenuState {
         if opts.snapshot.is_none() {
             // An update the player confirmed last session is applied before anything else.
             if !cfg!(test)
-                && let Some(r) = crate::launcher::apply_staged_update(game_dir)
+                && let Some(r) = crate::launcher::apply_staged_update(crate::updater::install_dir().as_deref())
             {
                 match r {
                     Ok(m) => st.set_status(m, false),
@@ -4421,7 +4421,11 @@ impl MenuState {
     fn save_options(&mut self) -> Result<(), String> {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
-        let rendezvous = validate_host_addr(&self.draft.rendezvous_server)?;
+        // Blank is the default: the built-in servers.
+        let rendezvous = match self.draft.rendezvous_server.trim() {
+            "" => String::new(),
+            addr => validate_host_addr(addr)?,
+        };
         let telemetry_url = crate::telemetry::validate_telemetry_url(&self.draft.telemetry_url)?;
         let maps_dir = settings::validate_game_dir(&self.draft.maps_dir)?;
         let mods_dir = settings::validate_game_dir(&self.draft.mods_dir)?;
@@ -7421,6 +7425,13 @@ mod tests {
         assert!(!st.options.previewing);
         st.navigate(ScreenId::Options);
         assert_eq!(st.draft.music_volume, 33, "the unsaved change is gone");
+        // A blank server field means the built-in servers (the default) and saves too.
+        st.draft.rendezvous_server = "  ".into();
+        st.save_options().unwrap();
+        assert_eq!(st.settings.rendezvous_server, "");
+        // Untouched defaults save (#102).
+        st.draft = Settings::default();
+        st.save_options().unwrap();
         // Key bindings and the mod manager open their screens.
         st.options.tab = OptTab::Controls;
         let r = at(&st, &|a| *a == Action::Opt(OptRow::KeyBindings));
