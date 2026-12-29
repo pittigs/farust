@@ -680,6 +680,9 @@ impl NetLobbyState {
                 // Phase 157: the start handshake re-checks every peer's FA data.
                 sim_data: self.sim_data.clone(),
                 seatless: false,
+                // Protocol v38 (#117): rejoined/late/broadcast peers get the levels from
+                // the handshake, not only from this lobby state.
+                ai_levels: self.handshake_ai_levels().into_iter().map(|(_, d)| d).collect(),
             },
             peers,
         ))

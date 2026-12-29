@@ -452,6 +452,7 @@ pub(super) mod tests {
         Handshake {
             sim_data: Vec::new(),
             seatless: false,
+            ai_levels: Vec::new(),
             map_id: "LOOP".into(),
             seed,
             setups,

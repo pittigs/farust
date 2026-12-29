@@ -80,6 +80,7 @@ fn handshake(seed: u64, ticks: u64) -> Handshake {
     Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
         map_id: "RELAYBENCH".into(),
         seed,
         setups,

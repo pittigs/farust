@@ -8,7 +8,7 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v63 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v63 — current (protocol v38, replay header v12, save v3, settings schema 21)
 
 - **Six simulation fixes** (#120–#125; rules bump, replays of rules 62 play in the archived
   build `391d9dfc`). Tactical missile silos can no longer fire across the whole map: the
@@ -34,6 +34,11 @@ of every phase are in `docs/PLAN.md`.
   the match for everyone who had joined.
 - **A player lost again just as the AI hands back** no longer stops the match with a false desync (#118).
 - **A host can no longer crash a joining player** with an absurd input delay or turn length (#119).
+- **Rejoining players and viewers keep the match's AI levels** (#117; protocol v37 → v38, sim
+  rules unchanged). The lockstep handshake now carries the level of every AI army, so a player
+  who rejoins after a restart, a late observer, a broadcast viewer and a peer after a host
+  migration run the same AIs as the lobby started with instead of Normal ones (which desynced
+  them whenever an AI was not on Normal).
 
 ### rules v62 (protocol v37, replay header v12, save v3, settings schema 21)
 

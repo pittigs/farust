@@ -724,6 +724,7 @@ fn make_synthetic_handshake(
         game_mode: None,
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
     }
     .with_factions(catalog)
 }
