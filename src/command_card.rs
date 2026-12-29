@@ -2962,7 +2962,26 @@ impl PlaySession {
                 }
             }
             OrderKind::LaunchMissile => match self.selected_silos().first().copied() {
-                Some(unit) => (Some(Command::LaunchMissile { unit, x: p.0, y: p.1 }), "Missile launched".into()),
+                Some(unit) => {
+                    // Rules 63 (#120): say so instead of launching out of range.
+                    let in_range = self.world.unit(unit).is_some_and(|u| {
+                        let range = if u.role == Role::MissileSilo {
+                            self.world.catalog().get(&u.type_id).map_or(0, |t| t.missile_range)
+                        } else {
+                            u.enh.missile.as_ref().map_or(0, |m| m.range)
+                        };
+                        if range <= 0 {
+                            return true;
+                        }
+                        let (dx, dy) = ((u.pos.x - p.0) as i128, (u.pos.y - p.1) as i128);
+                        dx * dx + dy * dy <= (range as i128) * (range as i128)
+                    });
+                    if in_range {
+                        (Some(Command::LaunchMissile { unit, x: p.0, y: p.1 }), "Missile launched".into())
+                    } else {
+                        (None, "Missile target out of range".into())
+                    }
+                }
                 None => (None, "No loaded missile silo selected".into()),
             },
             OrderKind::Teleport => {

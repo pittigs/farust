@@ -9351,6 +9351,13 @@ impl Skirmish {
                 }
                 let p = self.clamp_cmd(x, y);
                 if u.role == Role::MissileSilo {
+                    // Rules 63 (#120): a silo fires only inside its blueprint range
+                    // (tactical launchers are short-ranged; strategic ones keep
+                    // their FA whole-map range through the same value).
+                    let range = self.catalog.get(&u.type_id).map_or(0, |t| t.missile_range);
+                    if range > 0 && dist_sq((u.pos.x, u.pos.y), p) > (range as i128) * (range as i128) {
+                        return false;
+                    }
                     if let Some(u_mut) = self.units.get_mut(&unit) {
                         u_mut.orders.push_back(UnitOrder::LaunchMissile { x: p.0, y: p.1 });
                     }
@@ -11513,7 +11520,14 @@ impl Skirmish {
                 && let Some(UnitOrder::LaunchMissile { x, y }) = head
             {
                 self.units.get_mut(&id).unwrap().orders.pop_front();
-                if silocnt > 0 {
+                // Rules 63 (#120): the range is checked again at launch, so a
+                // queued order cannot fire out of range (and spends no missile).
+                let out_of_range = role == Role::MissileSilo
+                    && self.catalog.get(&type_id).is_some_and(|t| {
+                        t.missile_range > 0
+                            && dist_sq(pos, (x, y)) > (t.missile_range as i128) * (t.missile_range as i128)
+                    });
+                if silocnt > 0 && !out_of_range {
                     self.units.get_mut(&id).unwrap().silo_missiles -= 1;
                     let ut = self.catalog.get(&type_id);
                     let emp_break = ut.is_some_and(|t| t.ext.layer.field.emp_shield_break);
