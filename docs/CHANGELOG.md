@@ -8,7 +8,22 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v63 — current (protocol v37, replay header v12, save v3, settings schema 21)
+
+- **Six simulation fixes** (#120–#125; rules bump, replays of rules 62 play in the archived
+  build `391d9dfc`). Tactical missile silos can no longer fire across the whole map: the
+  order and the launch both check the blueprint range, the refused order says the target is
+  out of range, and strategic silos keep their whole-map range. Units loaded in a transport
+  that is scrapped, reclaimed, or destroyed with its giver's defeated army die with it
+  instead of being stuck inside a carrier that no longer exists. Aircraft docked at a
+  staging platform or in a carrier go with it when it is given away, captured, or shared on
+  defeat. Upgrading into a type a map script has build-restricted is refused, for fresh and
+  queued orders alike, and the upgrade button shows why it is off. The Wreck Cannon's
+  ground fire pays its 50-mass scrap ammunition like its target fire. One splash shell now
+  charges a shield once, not once per unit under it, and strategic missiles pass shields
+  as in Forged Alliance. No golden hash moved.
+
+### rules v62 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
   archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building

@@ -21992,6 +21992,53 @@ those games walk other ways between buildings; the rest stay. The two old-format
 Phase 277 and the seed of the micro policy's full match are re-pinned as well. Legacy entry for
 rules 61: `a248da78`.
 
+## Issues #120–#125: six simulation fixes (2026-12-29; rules 63, no protocol change)
+
+1. **Tactical missiles without range (#120).** `Command::LaunchMissile` returned before the
+   range check for silos, so a tactical launcher hit anything on the map. Silos now check
+   their blueprint `missile_range` when ordered and again at launch (a stale queued order
+   is dropped and spends no missile); the map click says the target is out of range.
+   Strategic silos keep their FA range through the same value. Test:
+   `parity152_tests::tactical_silo_refuses_targets_out_of_range` (30 m silo refused at
+   166 m, fires in range, strategic silo fires across the map).
+2. **Units stuck in a removed transport (#121).** Scrapping, share-until-death and unit
+   reclaim set `alive = false` on the carrier and skipped its cargo. They now mark the
+   cargo dead (`doom_passengers`, hp 0), so the normal cleanup death path kills it.
+   Tests: `salvage_tests::scrapping_a_loaded_transport_kills_its_passengers`,
+   `tests::passengers_die_with_a_given_transport_when_the_giver_falls`; both assert no
+   living unit points at a missing carrier afterwards.
+3. **Docked aircraft (#122).** `transfer_units` followed only `cargo` and pod drones, so
+   aircraft docked at a staging platform (`carried_by`, no `cargo` entry) were left behind
+   and destroyed on their owner's defeat. The transfer group now also follows
+   `carried_by`, for giving, capturing and defeat shares alike. Test:
+   `tests::docked_aircraft_follow_their_platform` (all three cases).
+4. **Upgrades vs build restrictions (#123).** `Command::Upgrade` never called
+   `is_build_restricted`. The command refuses a restricted target, a queued upgrade is
+   dropped (job cancelled) when a restriction lands before it completes, and the upgrade
+   button dims with the reason in its tooltip and status line. Tests:
+   `tests::build_restriction_blocks_upgrades_at_order_and_execution`,
+   `command_card::tests::upgrade_button_says_when_the_target_is_build_restricted`.
+5. **Wreck Cannon free ground fire (#124).** `fire_at_ground` never paid scrap ammo (and
+   skipped the over-capacity fire-rate slowdown). It now shares target fire's rule. Test:
+   `salvage_tests::wreck_cannon_ground_fire_pays_scrap_ammo` (no mass: neither path
+   fires; with mass: ground fire burns 50 a shot).
+6. **Shields and nukes (#125).** Splash charged a covering shield once per unit under it,
+   and strategic missiles were absorbed like any shell. `apply_shield_and_damage_kind`
+   is split into shield lookup / charge / hurt; splash hits (`apply_splash_hit`) share one
+   charge per shield per blast (per ring for shells), in ascending id order, and a
+   strategic missile (`ShellClass::Nuke`) bypasses shields. Tests:
+   `tests::one_splash_blast_charges_a_shield_once` (ten tanks, one 100-charge),
+   `tests::strategic_missiles_pass_shields`, `tests::shield_splash_is_thread_count_independent`
+   (1 thread == 4 threads, same hash). Hard against normal measured before and after on
+   the synthetic Rustborn world (seeds 1–6, 30 000-tick cap): hard wins 6 / 6 with
+   identical finishing ticks both times, so no strength change in these games. On FA data
+   the shield change will matter more; that measurement needs an FA install.
+
+**Golden hashes**: no pin moved (the pinned test-catalog matches contain no out-of-range
+silo order, docked aircraft, restriction, scrap cannon or multi-unit shield splash), so
+only the `rules = 63` line changed. `sim.selftest_10k` stays `35db8f2bd7a6faf2`. Legacy
+entry for rules 62: `391d9dfc`. The balance samples' `base_rules` move to 63.
+
 ## Issue #90: units that never finish a move (2026-12-27; rules 59, no protocol change)
 
 `move-soak` still found units that pushed at their goal for good. Traced on real maps, four causes:
