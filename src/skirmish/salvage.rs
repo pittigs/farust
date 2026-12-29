@@ -617,6 +617,9 @@ impl Skirmish {
                 continue;
             };
             self.cancel_build(id);
+            // Rules 63 (#121): a scrapped carrier's passengers die with it
+            // through the normal death path, not left pointing at it.
+            self.doom_passengers(id);
             let wreck_mass = (cost_mass * scrap_pct / 100) + hold;
             if let Some(u) = self.units.get_mut(&id) {
                 u.alive = false;

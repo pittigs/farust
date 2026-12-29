@@ -354,6 +354,27 @@ fn scrapping_leaves_sixty_percent_and_building_near_wrecks_is_cheaper() {
     assert_eq!(w.wreck_discounted_mass(1, (255 * U, 250 * U), m), m, "FA armies pay full price");
 }
 
+/// #121: scrapping a loaded transport kills its passengers through the
+/// normal death path; nobody is left pointing at the removed carrier.
+#[test]
+fn scrapping_a_loaded_transport_kills_its_passengers() {
+    let mut w = rb_world(12);
+    run(&mut w, 1);
+    let tr = w.spawn_unit(0, "RUSTBORN_SKYHOOK_LIFTER", (250 * U, 250 * U)).unwrap();
+    let rider = w.spawn_unit(0, "RUSTBORN_CLANKER", (250 * U, 250 * U)).unwrap();
+    w.units.get_mut(&tr).unwrap().cargo.push(rider);
+    w.units.get_mut(&rider).unwrap().carried_by = Some(tr);
+    assert!(w.apply_command_direct(0, Command::ScrapUnit { units: vec![tr] }));
+    run(&mut w, 3);
+    assert!(w.unit(tr).is_none(), "transport scrapped");
+    assert!(w.unit(rider).is_none(), "passenger dies with its scrapped transport");
+    for u in w.units() {
+        if let Some(c) = u.carried_by {
+            assert!(w.unit(c).is_some_and(|x| x.alive), "unit {} points at missing carrier {c}", u.id);
+        }
+    }
+}
+
 #[test]
 fn junk_yard_pulps_mass_props_at_half_value() {
     let mut w = rb_world(8);

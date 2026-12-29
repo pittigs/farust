@@ -11903,13 +11903,18 @@ impl Skirmish {
                                         .get(&tid)
                                         .and_then(|t| self.catalog.get(&t.type_id))
                                         .map_or(SCALE, |t| t.cost_mass.max(SCALE));
-                                    let t = self.units.get_mut(&tid).unwrap();
+                                    let (max_hp, hp) = self.units.get(&tid).map(|t| (t.max_hp, t.hp)).unwrap_or((1, 0));
                                     let eff_gain = gain.min(free_hold);
-                                    let hp_loss = ((t.max_hp as i128 * eff_gain as i128) / cost as i128).max(1) as i64;
-                                    let taken = hp_loss.min(t.hp);
-                                    let value = ((cost as i128 * taken as i128) / t.max_hp.max(1) as i128) as i64;
+                                    let hp_loss = ((max_hp as i128 * eff_gain as i128) / cost as i128).max(1) as i64;
+                                    let taken = hp_loss.min(hp);
+                                    let value = ((cost as i128 * taken as i128) / max_hp.max(1) as i128) as i64;
+                                    let gone = hp - taken <= 0;
+                                    if gone {
+                                        // Rules 63 (#121): cargo dies with a reclaimed carrier.
+                                        self.doom_passengers(tid);
+                                    }
+                                    let t = self.units.get_mut(&tid).unwrap();
                                     t.hp -= taken;
-                                    let gone = t.hp <= 0;
                                     if gone {
                                         t.alive = false;
                                         t.hp = 0;
@@ -16845,6 +16850,22 @@ impl Skirmish {
         }
     }
 
+    /// Rules 63 (#121): mark the cargo of `carrier` dead (hp 0) so the normal
+    /// cleanup kills it, when the carrier itself is removed without damage
+    /// (scrapped, or destroyed with its defeated owner's army). Without this
+    /// the passengers stayed alive, pointing at a carrier that no longer
+    /// exists: unusable, yet still counting for the cap and for victory.
+    fn doom_passengers(&mut self, carrier: UnitId) {
+        let cargo = self.units.get(&carrier).map(|u| u.cargo.clone()).unwrap_or_default();
+        for c in cargo {
+            if let Some(p) = self.units.get_mut(&c)
+                && p.alive
+            {
+                p.hp = 0;
+            }
+        }
+    }
+
     fn step_cleanup(&mut self) {
         // Phase 18: passengers die with their transport (FA behaviour).
         let doomed: Vec<(Vec<UnitId>, Option<ArmyId>, Option<UnitId>)> = self
@@ -17145,6 +17166,20 @@ impl Skirmish {
                 }
             }
             self.armies[army as usize].defeated = true;
+            // Rules 63 (#121): passengers of a carrier removed here die with it
+            // through the normal path (hp 0; cleanup kills them next tick),
+            // instead of pointing at a carrier that no longer exists.
+            let removed: Vec<UnitId> = self
+                .units
+                .values()
+                .filter(|u| {
+                    u.alive && (u.army == army || (share == ShareCondition::UntilDeath && u.given_by == Some(army)))
+                })
+                .map(|u| u.id)
+                .collect();
+            for id in removed {
+                self.doom_passengers(id);
+            }
             for u in self.units.values_mut() {
                 if u.army == army && u.alive {
                     u.alive = false;
@@ -21715,6 +21750,65 @@ pub(crate) mod tests {
         w.issue(0, Command::GiveUnits { units: vec![t2], to: 1 });
         w.step();
         assert_eq!(w.unit(t2).unwrap().army, 0, "receiver at its unit cap");
+    }
+    fn carrier_world() -> Skirmish {
+        let mut c = test_catalog();
+        let mut st = ty("RSTAGE", Role::AirStaging, 500, 0, 0, 0);
+        st.ext.staging = Some(StagingSpec {
+            slots: 2,
+            refuel_multiplier: 2,
+            repair_permille: 100,
+            repair_energy: 5 * SCALE,
+            repair_mass: SCALE / 2,
+            scan_radius: 300 * SCALE,
+        });
+        c.types.insert("RSTAGE".into(), st);
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (70 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "C".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+        ];
+        Skirmish::new(c, PathGrid::new(64, 64, 4 * SCALE), (256 * SCALE, 256 * SCALE), vec![], &setups, 3).unwrap()
+    }
+
+    fn dock(w: &mut Skirmish, f: UnitId, st: UnitId) {
+        let pos = w.unit(st).unwrap().pos;
+        let u = w.units.get_mut(&f).unwrap();
+        u.carried_by = Some(st);
+        u.pos = pos;
+        u.orders.clear();
+        u.orders.push_back(UnitOrder::Dock(st));
+    }
+
+    fn assert_no_dangling_carriers(w: &Skirmish) {
+        for u in w.units() {
+            if let Some(c) = u.carried_by {
+                assert!(w.unit(c).is_some_and(|x| x.alive), "unit {} points at missing carrier {c}", u.id);
+            }
+        }
+    }
+
+    /// #121: units loaded in a transport that an ally gave you die with it
+    /// when the giver is defeated (share until death), instead of being
+    /// stuck inside a carrier that no longer exists.
+    #[test]
+    fn passengers_die_with_a_given_transport_when_the_giver_falls() {
+        let mut w = carrier_world();
+        w.set_options(GameOptions { share: ShareCondition::UntilDeath, ..GameOptions::default() });
+        let tr = w.spawn_unit(0, "RT", (64 * SCALE, 64 * SCALE)).unwrap();
+        w.issue(0, Command::GiveUnits { units: vec![tr], to: 1 });
+        w.step();
+        assert_eq!(w.unit(tr).unwrap().army, 1);
+        let rider = w.spawn_unit(1, "RT", (64 * SCALE, 64 * SCALE)).unwrap();
+        w.units.get_mut(&tr).unwrap().cargo.push(rider);
+        w.units.get_mut(&rider).unwrap().carried_by = Some(tr);
+        let acu = w.commander_of(0).unwrap().id;
+        w.kill_unit_for_test(acu);
+        w.run(4);
+        assert!(w.army(0).unwrap().defeated);
+        assert!(w.unit(tr).is_none(), "the given transport is destroyed with its giver");
+        assert!(w.unit(rider).is_none(), "its passenger dies with it, not stuck inside");
+        assert_no_dangling_carriers(&w);
     }
 }
 
