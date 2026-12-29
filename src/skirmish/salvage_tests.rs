@@ -375,6 +375,32 @@ fn scrapping_a_loaded_transport_kills_its_passengers() {
     }
 }
 
+/// #124: the Wreck Cannon pays its 50-mass scrap ammunition for ground fire
+/// exactly as for target fire; with nothing to pay with, neither fires.
+#[test]
+fn wreck_cannon_ground_fire_pays_scrap_ammo() {
+    let mut w = rb_world(12);
+    run(&mut w, 1);
+    let cannon = w.spawn_unit(0, "RUSTBORN_WRECK_CANNON", (200 * U, 200 * U)).unwrap();
+    let foe = w.spawn_unit(1, "URL0106", (230 * U, 200 * U)).unwrap();
+    w.armies[0].mass = 0;
+    w.units.get_mut(&cannon).unwrap().salv.hold = 0;
+    // Target fire without mass: no shot (the rule ground fire used to skip).
+    w.issue(0, Command::Attack { units: vec![cannon], target: foe, queue: false });
+    run(&mut w, 30);
+    assert_eq!(w.shots_fired(), 0, "target fire cannot pay");
+    // Ground fire without mass: also no shot.
+    w.issue(0, Command::AttackGround { units: vec![cannon], x: 230 * U, y: 200 * U, queue: false });
+    run(&mut w, 30);
+    assert_eq!(w.shots_fired(), 0, "ground fire cannot pay either");
+    // With mass in storage, ground fire pays 50 per shot from storage.
+    w.armies[0].mass = 500 * U;
+    w.armies[0].mass_cap = w.armies[0].mass_cap.max(500 * U);
+    run(&mut w, 30);
+    assert!(w.shots_fired() >= 1, "ground fire shoots once it can pay");
+    assert!(w.armies[0].mass <= 500 * U - 40 * U, "each shot burns 50 mass (income aside): {}", w.armies[0].mass);
+}
+
 #[test]
 fn junk_yard_pulps_mass_props_at_half_value() {
     let mut w = rb_world(8);

@@ -15624,8 +15624,17 @@ impl Skirmish {
             {
                 continue;
             }
+            // Rules 63 (#124): ground fire pays the same scrap ammunition and
+            // takes the same over-capacity slowdown as target fire.
+            if !self.try_pay_scrap_ammo(id) {
+                continue;
+            }
             let tick = self.tick;
-            let (shots, next_cd, next_idx) = w.burst_next();
+            let (shots, mut next_cd, next_idx) = w.burst_next();
+            if self.units[&id].lay.field.overcap {
+                let rof_pct = self.field_rule(army).map(|r| r.overcap_rof_pct).unwrap_or(50).max(1);
+                next_cd = ((i64::from(next_cd) * 100 + rof_pct - 1) / rof_pct).max(1) as u32;
+            }
             w.damage *= shots;
             let debt = if next_idx == 0 && w.energy_required > 0 {
                 AdjState::scale_weapon_energy(w.energy_required, self.units[&id].adj.energy_weapon_ppm)
