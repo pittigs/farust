@@ -273,11 +273,10 @@ impl MenuState {
         let (tx, rx) = mpsc::channel();
         // Unit tests stop before the download.
         if !cfg!(test) {
-            let game_dir = self.game_dir.clone();
             std::thread::Builder::new()
                 .name("update-download".into())
                 .spawn(move || {
-                    let _ = tx.send(crate::updater::stage(&plan, &game_dir));
+                    let _ = tx.send(crate::updater::stage(&plan, crate::updater::install_dir().as_deref()));
                 })
                 .ok();
         }

@@ -17,6 +17,14 @@ of every phase are in `docs/PLAN.md`.
   building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived. A unit
   beside a building no longer gets from there onto closed terrain.
 
+- **Options and keys can be saved on a fresh install** (#102). An empty server field, the default,
+  was refused as an invalid address; it means the built-in servers.
+- **Updates go into the game's own folder** (#103). The updater unpacked a new version into the Forged
+  Alliance folder and left the running game as it was. Copies from a package manager or a source
+  build are no longer updated from the menu: it says so before downloading anything.
+- **The privacy notice names the built-in server** (#115): when it is contacted, who runs it and how to
+  use another one.
+
 ### rules v61 (protocol v37, replay header v12, save v3, settings schema 21)
 
 - **The hard AI builds experimentals again when it out-earns the enemy** (#53; rules bump, replays of

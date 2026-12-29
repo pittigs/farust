@@ -7,8 +7,22 @@ public profiles, the mod index, friends & parties, and reports & blocks. Playing
 
 farust is free software; every rendezvous is run by **its operator** (the person or group who
 started `farust rendezvous`), who is the controller of the data it keeps. Ask them for access,
-correction or deletion. The game itself never contacts a rendezvous you did not configure
-(`settings.ini` `rendezvous_server`, the OPTIONS > NETWORK row or `--rendezvous`).
+correction or deletion.
+
+**The built-in server.** While you have set no server of your own, online features use the public
+server `play.frontierrift.eu:15050`. The farust project runs it; ask through
+[the issue tracker](https://github.com/pittigs/farust/issues) (it is public: leave out personal
+details). Starting the game and playing offline do not contact it. It is contacted when you
+
+- host or join with an invite code, or list or watch online matches;
+- join the ranked queue, or open the ladder or a player's profile;
+- open friends & party or tournaments, or browse, download or publish mods;
+- share or fetch a replay by code, or send a report;
+- open ONLINE > SERVERS or test the server in OPTIONS > NETWORK.
+
+To use another server, set it in OPTIONS > NETWORK (`rendezvous_server` in `settings.ini`),
+with `FARUST_RENDEZVOUS`, or with `--rendezvous` on the command line. The built-in server is then
+no longer used, except that ONLINE > SERVERS still asks it for its name while that page is open.
 
 ## What identifies you
 
