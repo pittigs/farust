@@ -1604,7 +1604,17 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      instead of pushing at its edge; a unit shut in by several footprints looks for the way
 ///      round all of them; rounding a corner no longer cuts through a footprint; a unit within its
 ///      radius of its goal that an idle one touches has arrived. Changes most games.
-pub const RULES_VERSION: u32 = 62;
+/// Rules 63 (issues #120–#125): tactical missile silos fire only inside their blueprint
+///      range (checked when ordered and again at launch; strategic silos keep their FA
+///      range); passengers of a transport removed without damage (scrapped, or destroyed
+///      with its defeated giver's army, or reclaimed) die with it through the normal death
+///      path; aircraft docked at a staging platform or carrier go with it when it is given
+///      away, captured or shared on defeat; upgrading into a build-restricted type is
+///      refused at order time and for queued upgrades, and the upgrade button says so;
+///      Wreck Cannon ground fire pays the same scrap ammunition (and over-capacity
+///      slowdown) as target fire; one splash blast charges a covering shield once, and
+///      strategic missiles pass shields. Changes games with any of these.
+pub const RULES_VERSION: u32 = 63;
 
 /// Rules 52: a unit turns on the spot (and stops at the corner) only when the path turns by more
 /// than this (120°); shallower corners are rounded at the speed [`Skirmish::turn_speed`] gives.
@@ -16664,6 +16674,11 @@ impl Skirmish {
                 cand.sort_unstable();
                 // Rules 53: the blast credits its shooter (veterancy), as a direct hit does.
                 let shooter = self.units.contains_key(&p.shooter).then_some(p.shooter);
+                // Rules 63 (#125): each ring charges a covering shield once
+                // for the whole blast; a strategic missile passes shields.
+                let mut charged_inner = BTreeMap::new();
+                let mut charged_outer = BTreeMap::new();
+                let bypass = p.is_nuke();
                 for &uid in &cand {
                     let Some((t_army, tx, ty, tr, t_alt, t_air)) = self
                         .units
@@ -16687,12 +16702,30 @@ impl Skirmish {
                     let reach = (r + tr) as i128;
                     let d2 = dist_sq(at, (tx, ty));
                     if d2 <= reach * reach {
-                        self.apply_shield_and_damage_kind(uid, p.damage, p.army, shooter, p.kind, &shield_ids);
+                        self.apply_splash_hit(
+                            uid,
+                            p.damage,
+                            p.army,
+                            shooter,
+                            p.kind,
+                            &shield_ids,
+                            &mut charged_inner,
+                            bypass,
+                        );
                     }
                     // Phase 152: the outer ring lands on top (FA nuke controllers: two `DamageArea`s).
                     let outer_reach = (p.outer.1 + tr) as i128;
                     if p.outer.0 > 0 && d2 <= outer_reach * outer_reach {
-                        self.apply_shield_and_damage_kind(uid, p.outer.0, p.army, shooter, p.kind, &shield_ids);
+                        self.apply_splash_hit(
+                            uid,
+                            p.outer.0,
+                            p.army,
+                            shooter,
+                            p.kind,
+                            &shield_ids,
+                            &mut charged_outer,
+                            bypass,
+                        );
                     }
                 }
             }
@@ -16836,6 +16869,8 @@ impl Skirmish {
     }
 
     /// [`Self::splash_damage`] with an FA damage type (armour scales it).
+    /// Rules 63 (#125): one blast charges each covering shield once, however
+    /// many units stand under it.
     #[allow(clippy::too_many_arguments)]
     fn splash_damage_kind(
         &mut self,
@@ -16867,8 +16902,9 @@ impl Skirmish {
             })
             .map(|u| u.id)
             .collect();
+        let mut charged = BTreeMap::new();
         for uid in hits {
-            self.apply_shield_and_damage_kind(uid, damage, army, attacker, kind, shield_ids);
+            self.apply_splash_hit(uid, damage, army, attacker, kind, shield_ids, &mut charged, false);
         }
     }
 
@@ -18023,6 +18059,99 @@ pub(crate) mod tests {
         assert!(w.apply_command_direct(0, Command::Upgrade { unit: fac, target_type: "RF2".into() }));
         w.run(400);
         assert_eq!(w.unit(fac).unwrap().type_id, "RF2");
+    }
+
+    /// #125: one splash blast charges a covering shield once, however many
+    /// units stand under it (FA absorbs one hit per projectile).
+    #[test]
+    fn one_splash_blast_charges_a_shield_once() {
+        let mut w = test_world(31);
+        w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+        let sh = w.spawn_unit(1, "BSH", (100 * SCALE, 100 * SCALE)).unwrap();
+        let mut tanks = Vec::new();
+        for i in 0..10 {
+            tanks.push(w.spawn_unit(1, "BT", ((96 + i) * SCALE, 100 * SCALE)).unwrap());
+        }
+        let shield0 = w.unit(sh).unwrap().shield_hp;
+        assert!(shield0 > 0);
+        let shield_ids = w.shield_candidates();
+        w.splash_damage_kind(
+            0,
+            (100 * SCALE, 100 * SCALE),
+            6 * SCALE,
+            100 * SCALE,
+            None,
+            false,
+            DamageKind::Normal,
+            &shield_ids,
+        );
+        assert_eq!(w.unit(sh).unwrap().shield_hp, shield0 - 100 * SCALE, "one blast, one shield charge");
+        for t in tanks {
+            assert_eq!(w.unit(t).unwrap().hp, w.unit(t).unwrap().max_hp, "units under the shield are unhurt");
+        }
+    }
+
+    /// #125: a strategic missile passes a working shield (FA `STRATEGIC` +
+    /// `MISSILE`) and damages the units under it; the shield is not charged.
+    #[test]
+    fn strategic_missiles_pass_shields() {
+        let mut c = test_catalog();
+        let mut strat = ty("SSILO", Role::MissileSilo, 500, 0, 0, 0);
+        strat.tier = 3;
+        strat.missile_damage = 6_000 * SCALE;
+        strat.missile_splash = 4 * SCALE;
+        strat.missile_range = 1_024 * SCALE;
+        c.types.insert("SSILO".into(), strat);
+        let mut w = Skirmish::new(
+            c,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            Vec::new(),
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (10 * SCALE, 10 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (246 * SCALE, 246 * SCALE), team: 1 },
+            ],
+            5,
+        )
+        .unwrap();
+        w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+        let silo = w.spawn_unit(0, "SSILO", (50 * SCALE, 50 * SCALE)).unwrap();
+        w.units.get_mut(&silo).unwrap().silo_missiles = 1;
+        let sh = w.spawn_unit(1, "BSH", (100 * SCALE, 100 * SCALE)).unwrap();
+        let tank = w.spawn_unit(1, "BT", (102 * SCALE, 100 * SCALE)).unwrap();
+        let shield0 = w.unit(sh).unwrap().shield_hp;
+        assert!(w.apply_command_direct(0, Command::LaunchMissile { unit: silo, x: 100 * SCALE, y: 100 * SCALE }));
+        for _ in 0..2_000 {
+            w.step();
+            if w.unit(tank).is_none() {
+                break;
+            }
+        }
+        assert!(w.unit(tank).is_none(), "the nuke kills the tank under the shield");
+        assert!(w.unit(sh).is_none_or(|s| s.shield_hp == shield0), "the shield was never charged");
+    }
+
+    /// #125: the shield result is the same on one and on many threads.
+    #[test]
+    fn shield_splash_is_thread_count_independent() {
+        let run_with = |threads: usize| {
+            let mut w = test_world(32);
+            w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+            if threads > 1 {
+                w.set_worker_pool(Some(std::sync::Arc::new(crate::jobs::WorkerPool::new(threads))));
+            }
+            let _sh = w.spawn_unit(1, "BSH", (100 * SCALE, 100 * SCALE)).unwrap();
+            for i in 0..10 {
+                w.spawn_unit(1, "BT", ((96 + i) * SCALE, 100 * SCALE)).unwrap();
+            }
+            let arty = w.spawn_unit(0, "RA", (78 * SCALE, 100 * SCALE)).unwrap();
+            let target = w.spawn_unit(1, "BT", (102 * SCALE, 100 * SCALE)).unwrap();
+            w.rebuild_spatial();
+            w.issue(0, Command::Attack { units: vec![arty], target, queue: false });
+            w.run(200);
+            w.hash_hex()
+        };
+        assert_eq!(run_with(1), run_with(4));
     }
 
     /// SEB-136: a factory told to upgrade mid-production finishes its current unit
@@ -21869,6 +21998,7 @@ pub(crate) mod tests {
         w.step();
         assert_eq!(w.unit(t2).unwrap().army, 0, "receiver at its unit cap");
     }
+
     fn carrier_world() -> Skirmish {
         let mut c = test_catalog();
         let mut st = ty("RSTAGE", Role::AirStaging, 500, 0, 0, 0);
