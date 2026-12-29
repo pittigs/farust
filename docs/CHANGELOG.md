@@ -22,6 +22,18 @@ of every phase are in `docs/PLAN.md`.
   ground fire pays its 50-mass scrap ammunition like its target fire. One splash shell now
   charges a shield once, not once per unit under it, and strategic missiles pass shields
   as in Forged Alliance. No golden hash moved.
+- **Options and keys can be saved on a fresh install** (#102). An empty server field, the default,
+  was refused as an invalid address; it means the built-in servers.
+- **Updates go into the game's own folder** (#103). The updater unpacked a new version into the Forged
+  Alliance folder and left the running game as it was. Copies from a package manager or a source
+  build are no longer updated from the menu: it says so before downloading anything.
+- **The privacy notice names the built-in server** (#115): when it is contacted, who runs it and how to
+  use another one.
+- **A bad connection no longer ends hosting** (#116). A connection that hangs up, sends garbage or stays
+  silent is closed after at most 15 seconds and the host goes on waiting for players; it used to end
+  the match for everyone who had joined.
+- **A player lost again just as the AI hands back** no longer stops the match with a false desync (#118).
+- **A host can no longer crash a joining player** with an absurd input delay or turn length (#119).
 
 ### rules v62 (protocol v37, replay header v12, save v3, settings schema 21)
 
@@ -31,14 +43,6 @@ of every phase are in `docs/PLAN.md`.
   between several buildings looks for the way round all of them. Corners are no longer cut through a
   building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived. A unit
   beside a building no longer gets from there onto closed terrain.
-
-- **Options and keys can be saved on a fresh install** (#102). An empty server field, the default,
-  was refused as an invalid address; it means the built-in servers.
-- **Updates go into the game's own folder** (#103). The updater unpacked a new version into the Forged
-  Alliance folder and left the running game as it was. Copies from a package manager or a source
-  build are no longer updated from the menu: it says so before downloading anything.
-- **The privacy notice names the built-in server** (#115): when it is contacted, who runs it and how to
-  use another one.
 
 ### rules v61 (protocol v37, replay header v12, save v3, settings schema 21)
 
