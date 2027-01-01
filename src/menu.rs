@@ -4421,7 +4421,7 @@ impl MenuState {
     fn save_options(&mut self) -> Result<(), String> {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
-        let rendezvous = validate_host_addr(&self.draft.rendezvous_server)?;
+        let rendezvous = settings::validate_rendezvous_server(&self.draft.rendezvous_server)?;
         let telemetry_url = crate::telemetry::validate_telemetry_url(&self.draft.telemetry_url)?;
         let maps_dir = settings::validate_game_dir(&self.draft.maps_dir)?;
         let mods_dir = settings::validate_game_dir(&self.draft.mods_dir)?;
@@ -7421,6 +7421,32 @@ mod tests {
         let r = at(&st, &|a| *a == Action::Opt(OptRow::KeyBindings));
         st.click(size.0, size.1, r.center().0, r.center().1);
         assert_eq!(st.screen, ScreenId::Keys);
+    }
+
+    /// #102: Options and Keys save from untouched defaults, where the rendezvous server is empty
+    /// (= the built-in list), and again after DEFAULTS.
+    #[test]
+    fn options_and_keys_save_on_a_fresh_install() {
+        let (h, z) = (800.0, Rect::new(0.0, 0.0, 0.0, 0.0));
+        let dir = temp_root("fresh-save");
+        let ini = dir.0.join("settings.ini");
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.settings = Settings::default();
+        st.settings_file = Some(ini.clone());
+        assert!(st.settings.rendezvous_server.is_empty());
+        for (screen, volume) in [(ScreenId::Options, 31), (ScreenId::Keys, 32)] {
+            st.navigate(screen);
+            st.draft.music_volume = volume;
+            assert!(matches!(st.activate(h, z, Action::SaveOptions, 0.0), MenuEvent::SettingsChanged), "{}", st.status);
+            assert_eq!(Settings::load_from(&ini).0.music_volume, volume);
+        }
+        st.navigate(ScreenId::Options);
+        st.activate(h, z, Action::ResetOptions, 0.0);
+        if st.kit.dialog.is_some() {
+            st.dialog_choose(h, 0);
+        }
+        assert!(matches!(st.activate(h, z, Action::SaveOptions, 0.0), MenuEvent::SettingsChanged), "{}", st.status);
+        assert_eq!(Settings::load_from(&ini).0.rendezvous_server, "");
     }
 
     fn temp_root(tag: &str) -> crate::map_pack::TempDir {

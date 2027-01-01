@@ -5,7 +5,8 @@ data, licensed GPL-3.0-or-later. Players know the game as **Frontier Rift**; far
 engine, crate, binary and repository name (player-facing text says Frontier Rift, code and
 commands say farust). This guide gets you from a fresh checkout to a green test
 run, then explains the rules a change has to follow. The code map is in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the phased roadmap is
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); open work is in
+[GitHub issues](https://github.com/pittigs/farust/issues), with the history of the phases in
 [docs/PLAN.md](docs/PLAN.md); small starter tasks are in
 [docs/GOOD-FIRST-ISSUES.md](docs/GOOD-FIRST-ISSUES.md).
 
@@ -166,7 +167,7 @@ outcome of existing replays and breaks lockstep with older builds. Such a change
    the legacy entry for the previous version is missing. `shader.*` pins may change in a
    render-only commit. After a bump, the test `golden::tests` fails until the script has
    recorded the new rules version — run it even when no hash moved.
-5. **Say so** in the commit message and in the phase's entry of `docs/PLAN.md` (old and new
+5. **Say so** in the commit message and in an entry of `docs/PLAN.md` (old and new
    hashes).
 6. **Re-check the balance patches** made for the old rules: `base_rules` in
    `balance/samples/*/patch.toml` and `balance/seasons/sample-season.toml` must name the new
@@ -211,8 +212,8 @@ The command must be the first line of the comment. It is handled by
   default test command green, `sim-run` golden unchanged (or re-baselined as in §5).
 - Pull requests target `main`. Describe what changed, how you tested it (commands
   and results), and what is still open. Screenshots for visual changes.
-- Roadmap work updates its phase heading and status in `docs/PLAN.md` honestly: what is
-  verified, what is not.
+- Open work lives in issues, not in `docs/PLAN.md`. If a change has results worth keeping, add
+  an entry at the end of that file and say honestly what is verified and what is not.
 - Never commit Forged Alliance files, extracted assets or renders made from them.
   Original assets under `content/` must be our own work under a licence we can ship.
 - By contributing you agree that your contribution is licensed GPL-3.0-or-later.
