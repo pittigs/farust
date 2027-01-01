@@ -1,4 +1,4 @@
-# Unit movement smoothness (SEB-134, SEB-55 / P98): findings
+# Unit movement smoothness: findings
 
 Status: **implemented in rules 52** (string-pulled paths, rounded corners with angle-based speed,
 standing units still pivot on the spot; see "Rules 52" at the end). Soft separation was not
@@ -15,7 +15,7 @@ changed. The findings below are the analysis it was built from, as written befor
 2. **"One block per command"**: the order is satisfied cell by cell; the heading, the corner
    speed cap and the brake horizon (`stop_distance`) are re-derived at each waypoint, so the speed
    profile has a dip at every corner of the grid path rather than one smooth arc.
-3. **Soft separation (SEB-55).** Separation is a push applied after movement (Phase 98
+3. **Soft separation.** Separation is a push applied after movement (Phase 98
    "Congestion": standing units yield ×2, movers ×½, no forward push). FA blueprints carry no
    separation parameters (collision is engine-side), so a stronger collision would be invented
    numbers; the formation presets of `lua/formations.lua` are a separate 6–10 h port.
