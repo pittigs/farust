@@ -208,6 +208,7 @@ pub fn handshake_refused(err: &str) -> bool {
         || err.starts_with("unexpected greeting")
         || err.starts_with("income multiplier mismatch")
         || err.starts_with("handshake out of range")
+        || err.starts_with("handshake gives army")
 }
 
 /// Phase 45: `--rejoin observer` request byte.
@@ -5820,7 +5821,8 @@ pub(crate) mod tests {
             vec![(2, Difficulty::Hard19)],
         ] {
             hs.ai_levels = bad;
-            assert!(decode_handshake(&encode_handshake(&hs)).unwrap_err().contains("AI level"), "{:?}", hs.ai_levels);
+            let err = decode_handshake(&encode_handshake(&hs)).unwrap_err();
+            assert!(err.contains("AI level") && handshake_refused(&err), "{:?}: {err}", hs.ai_levels);
         }
     }
 
