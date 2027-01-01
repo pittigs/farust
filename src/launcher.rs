@@ -113,8 +113,8 @@ impl Launcher {
 /// and staged in an earlier session, before anything else runs. `None` = nothing was staged;
 /// `Some(Ok(msg))` = installed; `Some(Err(msg))` = refused (wrong checksum, not newer) or failed,
 /// the staged file is dropped. The launcher shows the message as its notice.
-pub fn apply_staged_update(game_dir: &Path) -> Option<Result<String, String>> {
-    crate::updater::apply_pending(game_dir)
+pub fn apply_staged_update() -> Option<Result<String, String>> {
+    crate::updater::apply_pending()
 }
 
 /// Turns what a child left behind into a report.
@@ -193,10 +193,10 @@ mod tests {
             format!("tag=v9.0.0\nfile=frontier-rift-9.0.0-windows-x86_64.zip\nkind=zip\nsha256={}\n", "1".repeat(64)),
         )
         .unwrap();
-        let e = apply_staged_update(&game).unwrap().unwrap_err();
+        let e = crate::updater::apply_pending_in(&game).unwrap().unwrap_err();
         assert!(e.contains("checksum"), "{e}");
         assert_eq!(std::fs::read(game.join("farust.exe")).unwrap(), b"old exe", "nothing replaced");
-        assert!(apply_staged_update(&game).is_none());
+        assert!(crate::updater::apply_pending_in(&game).is_none());
     }
 
     use super::*;

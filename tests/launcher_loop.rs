@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../src/sha256.rs"]
+#[allow(dead_code)]
+mod sha256;
 #[path = "../src/test_support/skip.rs"]
 mod skip;
 
@@ -98,6 +101,71 @@ fn cycles(lines: &[String]) -> Vec<&String> {
 
 fn lobby_count(lines: &[String]) -> usize {
     lines.iter().filter(|l| l.as_str() == "lobby: ready").count()
+}
+
+/// Every file below `dir` with its content.
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(snapshot(&p));
+        } else {
+            out.insert(p.clone(), std::fs::read(&p).unwrap());
+        }
+    }
+    out
+}
+
+/// #103: a staged update goes into the folder the program runs from. The Forged Alliance folder
+/// is only read, also when something that looks like a staged update lies in it.
+#[test]
+fn an_update_goes_into_the_programs_folder_not_the_game_install() {
+    use std::io::Write;
+    if !have_farust("an_update_goes_into_the_programs_folder_not_the_game_install") {
+        return;
+    }
+    let dir = scratch("update");
+    let (app, fa) = (dir.join("app"), dir.join("fa"));
+    std::fs::create_dir_all(app.join("content/farust-content")).unwrap();
+    std::fs::write(app.join("FIRST-RUN.txt"), b"old notes").unwrap();
+    let exe = app.join(farust().file_name().unwrap());
+    std::fs::copy(farust(), &exe).unwrap();
+    std::fs::create_dir_all(fa.join("gamedata")).unwrap();
+    std::fs::write(fa.join("gamedata/units.scd"), b"fa data").unwrap();
+
+    let mut zip_bytes = Vec::new();
+    {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("frontier-rift-999/FIRST-RUN.txt", o).unwrap();
+        w.write_all(b"new notes").unwrap();
+        w.finish().unwrap();
+    }
+    let name = "frontier-rift-999.0.0-windows-x86_64.zip";
+    let ini = format!("tag=v999.0.0\nfile={name}\nkind=zip\nsha256={}\n", sha256::hex(&sha256::digest(&zip_bytes)));
+    for d in [&app, &fa] {
+        std::fs::create_dir_all(d.join("update")).unwrap();
+        std::fs::write(d.join("update").join(name), &zip_bytes).unwrap();
+        std::fs::write(d.join("update/pending.ini"), &ini).unwrap();
+    }
+    let before = snapshot(&fa);
+    std::fs::write(dir.join("script.toml"), "work_dir = \"work\"\n").unwrap();
+    let run = || {
+        let mut c = Command::new(&exe);
+        c.arg("launcher-script").arg("--script").arg(dir.join("script.toml")).arg(&fa).env_remove("APPIMAGE");
+        let out = c.output().expect("the copied program runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let first = run();
+    assert!(first.contains("update applied: Updated to 999.0.0"), "{first}");
+    assert_eq!(std::fs::read(app.join("FIRST-RUN.txt")).unwrap(), b"new notes");
+    assert!(!app.join("update/pending.ini").exists());
+    let second = run();
+    assert!(!second.contains("launcher: update"), "applied once only: {second}");
+    assert_eq!(snapshot(&fa), before, "the Forged Alliance folder is only read");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
