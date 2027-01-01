@@ -6,6 +6,47 @@ install and runs a deterministic, multicore-capable RTS. No game assets in git.
 Game dir: discovered automatically (Steam libraries, GOG, retail; `farust platform`),
 override with `FA_PATH`.
 
+## Where the work is now
+
+Open work lives in [GitHub issues](https://github.com/pittigs/farust/issues), not in this file:
+
+| What | Where |
+|---|---|
+| Before 1.0.0 | [#143](https://github.com/pittigs/farust/issues/143) |
+| After 1.0.0, in a suggested order | [#144](https://github.com/pittigs/farust/issues/144) |
+| Small tasks for a first contribution | [#142](https://github.com/pittigs/farust/issues/142) |
+
+Everything below is **history**: what was planned, built and measured, phase by phase.
+
+- A status in a heading is from the time it was written. "Planned" does not mean that
+  somebody is working on it, or that it is still missing.
+- New work gets an issue, not a phase. Results worth keeping (measurements, re-pinned
+  hashes, why a rule changed) are still added at the end of this file.
+- Keys like `SEB-123` are from a tracker that no longer exists. They only help to find the
+  matching entry here from a comment in the code.
+
+Planned phases that continue in an issue:
+
+| Phase | Issue |
+|---|---|
+| 222 Layers | [#42](https://github.com/pittigs/farust/issues/42) |
+| 226 Transports | [#130](https://github.com/pittigs/farust/issues/130) |
+| 227 Orders (parts of it) | [#126](https://github.com/pittigs/farust/issues/126), [#128](https://github.com/pittigs/farust/issues/128), [#129](https://github.com/pittigs/farust/issues/129) |
+| 229 Easy and normal AI | [#131](https://github.com/pittigs/farust/issues/131) |
+| 233, 269 AI in teams | [#132](https://github.com/pittigs/farust/issues/132) |
+| 237, 238 Balance | [#135](https://github.com/pittigs/farust/issues/135) |
+| 245, 278 Public server | [#140](https://github.com/pittigs/farust/issues/140) |
+| 246 Packages | [#139](https://github.com/pittigs/farust/issues/139) |
+| 247 Performance on other machines | [#137](https://github.com/pittigs/farust/issues/137) |
+| 252 Several army groups | [#134](https://github.com/pittigs/farust/issues/134) |
+| 253 Commander upgrades | [#133](https://github.com/pittigs/farust/issues/133) |
+| 279 Robustness (recovery from a desync) | [#136](https://github.com/pittigs/farust/issues/136) |
+| 66, 121, 240–243, 249 Release | [#143](https://github.com/pittigs/farust/issues/143) |
+
+Other phases still marked "planned" have no issue and are not scheduled: 223–225, 230–232,
+234–236, 239, 244, 254, 268, 270, 271, 275 and the server performance part of 277. Check
+against `main` before you take one up, then open an issue for it.
+
 ## Principles
 
 1. Data first: parse original formats before writing gameplay.
@@ -11535,7 +11576,7 @@ script feeding such a value into the game could desync players. Rules bump 32 �
   - Lua 5.0's `math.asin`, `math.acos`, `math.log10`, `math.frexp` and `math.ldexp` are still
     not provided by the VM. Adding them would go through `det_math`.
 
-### Phase 183 — Hard AI re-tune on the current map pool (partial 2026-12-12: the expansion deadlock is fixed and shipped; exit not met — 46.7 % vs `hard52` on held-out seeds; the re-tuned candidate is not shipped; rules 34, no rules change)
+### Phase 183 — Hard AI re-tune on the current map pool (overtaken by the later AI work, rules 55 to 62; partial 2026-12-12: the expansion deadlock is fixed and shipped; exit not met — 46.7 % vs `hard52` on held-out seeds; the re-tuned candidate is not shipped; rules 34, no rules change)
 Phase 118 found that the tuned hard AI scores only 25 % against its `hard52` anchor on the
 Phase 124 maps: the Phase 79 tuning predates the current map pool and rules. The owner
 decided on 2026-12-12 to re-tune it now.
@@ -21293,7 +21334,7 @@ and tooling only; `RULES_VERSION` untouched). `farust weapon-fire coverage --che
 
 Measure first, as always: Phase 273 produces the numbers the other phases are judged by.
 
-#### Phase 273 — Threat model and load numbers (planned; audit, no behaviour change)
+#### Phase 273 — Threat model and load numbers (done 2026-12-14, entry further down; audit, no behaviour change)
 - `docs/THREAT-MODEL.md`: every message a stranger can send to the rendezvous, relay, replay
   store, mod index and matchmaking; for each its size limit, rate limit, memory held, and
   what a hostile sender can make the server do. Same for what a hostile server or peer can
@@ -21304,7 +21345,7 @@ Measure first, as always: Phase 273 produces the numbers the other phases are ju
 - Fuzz coverage per message decoder (which have a target, how long they ran).
 - Exit: the table, the numbers and a ranked list of findings; nothing fixed in this phase.
 
-#### Phase 274 — Hardening I: connections and limits (planned; server, protocol bump if needed)
+#### Phase 274 — Hardening I: connections and limits (done 2026-12-14, entry further down; server)
 - A cap on connections in total and per address, bounded worker pool instead of a thread per
   connection, handshake and idle timeouts on every path, a rate limit for every message
   class (not only lobby creation), bounded memory per client, UDP replies never larger than
@@ -21325,7 +21366,7 @@ Measure first, as always: Phase 273 produces the numbers the other phases are ju
 - Exit: a restore from backup is rehearsed; a tampered server is refused by the client; a
   killed container mid-write loses at most the write in flight.
 
-#### Phase 276 — One server for every version (planned; server and client)
+#### Phase 276 — One server for every version (done 2026-12-14, entry further down; server and client)
 - The rendezvous no longer has to be the players' build: a lobby carries its rules and
   protocol version and the server only brings like to like; the server refuses clearly when
   it is too old for something, with the reason shown in the network page.
@@ -21335,7 +21376,10 @@ Measure first, as always: Phase 273 produces the numbers the other phases are ju
   the server at the same time without meeting each other; a fresh install reaches the
   server with no setting changed.
 
-#### Phase 277 — Server performance (planned; server)
+#### Phase 277 (first use of the number) — Server performance (planned; server)
+Not the Phase 277 that shipped: the number was used again for the income multipliers, and
+"Phase 277" in the code means those. `docs/THREAT-MODEL.md` means this one.
+
 - From Phase 273's profile: the relay path without copies, matchmaking and lobby listing
   without scans under a global lock, metrics that cost nothing when not scraped.
 - Exit: 1 000 concurrent lobbies and 200 relayed matches on one core within 512 MiB; relay
@@ -22300,7 +22344,7 @@ scouts. `sim.selftest_10k` stays 35db8f2bd7a6faf2. Legacy entry for rules 54: `f
 Perf: `scripts/perf-gate.sh` sim-profile median 1 177 -> 1 186 ticks/s, `ai.decide` 0.0162 ->
 0.0163 ms/tick; `perf-budget-gate.sh` PASS (all scenes within +-5 %).
 
-## Phase 277 — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
+## Phase 277 (second use of the number) — Income multipliers (done 2026-12-20; protocol 36, replay header v12, rules unchanged)
 
 A game option that multiplies INCOME only, mass and energy separately: `GameOptions::mass_income_mult`
 and `energy_income_mult`, whole numbers 1..=4, default 1 (off). `--mass-income-mult N` and

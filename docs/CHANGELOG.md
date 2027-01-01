@@ -10,14 +10,16 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
 
-- **The privacy notice names the built-in public server** (#115): which actions contact it, who runs it
-  and how to use another one.
+- **Options and Keys can be saved on a fresh install** (#102). An empty server field, which stands for the
+  built-in servers, was refused, and so was everything else on the page.
 - **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
   archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building
   instead of pushing at it for the rest of the game. A unit caught in the notch or the narrow lane
   between several buildings looks for the way round all of them. Corners are no longer cut through a
   building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived. A unit
   beside a building no longer gets from there onto closed terrain.
+- **The privacy notice names the built-in public server** (#115): which actions contact it, who runs it
+  and how to use another one.
 
 ### rules v61 (protocol v37, replay header v12, save v3, settings schema 21)
 
@@ -113,7 +115,7 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v55 (protocol v37, replay header v12, save v3, settings schema 21)
 
-- **The AI scouts on purpose** (SEB-143; AI only, rules bump; replays of rules 54 play in the
+- **The AI scouts on purpose** (AI only, rules bump; replays of rules 54 play in the
   archived build `fd49d1d9`). A push whose units shoot farther than they see (artillery)
   takes a land scout along as its eyes. In supremacy and annihilation the AI attacks what it
   knows of, splits its army once it clearly outguns everything it remembers of the enemy,
@@ -129,12 +131,12 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v54 (protocol v37, replay header v12, save v3, settings schema 21)
 
-- **Weapons need intel to pick a target** (SEB-139, playtest: "artillery fires without
+- **Weapons need intel to pick a target** (playtest: "artillery fires without
   vision"; rules bump; replays of rules 53 play in the archived build `d57d96d9`). As in FA, a
   weapon acquires an enemy on its own only when your army or an ally sees it or has it on radar
   or sonar. Artillery and long-range units need a scout or radar; stealth and cloak now protect
   against them. Attack orders, ground fire and missile launches work as before.
-- **Seraphim SCU Overcharge** (SEB-46). The SCU's Overcharge enhancement unlocks the OC order
+- **Seraphim SCU Overcharge**. The SCU's Overcharge enhancement unlocks the OC order
   (12 000 damage, radius 2.5, range 25, 5 000 energy), as in FA.
 - AI-vs-AI games run about a fifth longer; details and the measured numbers in `docs/PLAN.md`.
 
@@ -151,7 +153,7 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v52 (protocol v37, replay header v12, save v3, settings schema 21)
 
-- **Smooth movement and real anti-air shots** (SEB-134, SEB-55, SEB-132; rules bump; replays
+- **Smooth movement and real anti-air shots** (rules bump; replays
   of rules 51 play in the archived build `da236617`). Ground units follow string-pulled
   paths and turn only at real corners; a corner is rounded at the unit's turning radius and
   costs speed by its angle instead of a stop at every cell. A unit that stands still still
@@ -163,7 +165,7 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v51 (protocol v35, replay header v11, save v3, settings schema 21)
 
-- **Sim-leftovers batch** (SEB-5/7/8/9/10/11/33/46/54/56/60/136; rules bump; replays of
+- **Sim-leftovers batch** (rules bump; replays of
   rules 50 play in the archived build `b74d88b2`). Turrets respect their yaw limits and
   fixed weapons their hull facing; units prefer the targets their blueprints name; tanks
   hold still to shoot and aircraft dive and hover as in FA; fabricators toggle production;
@@ -176,12 +178,12 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v50 (protocol v35, replay header v11, save v3, settings schema 21)
 
-- **Fix: flak no longer damages the ground** (SEB-3; rules bump; replays of rules 49 play in
+- **Fix: flak no longer damages the ground** (rules bump; replays of rules 49 play in
   the archived build `923e491`). The blast of an area shell fired at an aircraft (T2 flak,
   and any other splash weapon while it shoots at air; nukes excepted) damages only air
   units. Before, it also hit every enemy surface unit and structure under the burst and
   left a scorch mark on the terrain. Airbursts leave no ground scorch now.
-- **Anti-air reads as anti-air** (SEB-2; UI only). Anti-air units without their own icon
+- **Anti-air reads as anti-air** (UI only). Anti-air units without their own icon
   show an `AA` tile with their tier pips instead of `DF`, and the range ring of a unit that
   can only shoot at air is sky blue instead of the red of ground fire.
 
