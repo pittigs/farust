@@ -2,7 +2,7 @@
 # (github-label-sync / EndBug/label-sync: name, color without '#', description).
 # Prepared only: nothing creates these labels automatically. A maintainer can apply them with
 #   npx github-label-sync --access-token <token> --labels docs/good-first-issue-labels.yml --allow-added-labels pittigs/farust
-# (--allow-added-labels keeps labels that already exist). docs/GOOD-FIRST-ISSUES.md uses them.
+# (--allow-added-labels keeps labels that already exist).
 
 - name: good first issue
   color: 7057ff
