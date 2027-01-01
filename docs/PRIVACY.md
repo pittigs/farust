@@ -7,7 +7,7 @@ public profiles, the mod index, friends & parties, and reports & blocks. Playing
 
 farust is free software; every rendezvous is run by **its operator** (the person or group who
 started `farust rendezvous`), who is the controller of the data it keeps. Ask them for access,
-correction or deletion.
+correction or deletion. For the built-in public server that is the maintainer, see the next section.
 
 ## Which server the game contacts
 
