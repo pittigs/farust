@@ -10,6 +10,8 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
 
+- **Options and Keys can be saved on a fresh install** (#102). An empty server field, which stands for the
+  built-in servers, was refused, and so was everything else on the page.
 - **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
   archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building
   instead of pushing at it for the rest of the game. A unit caught in the notch or the narrow lane
