@@ -583,6 +583,7 @@ end
     let mut hs = Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
         map_id: map.map_id.clone(),
         seed: 9001,
         setups: base_setups,

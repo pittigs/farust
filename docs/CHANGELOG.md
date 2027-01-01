@@ -8,8 +8,11 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v62 — current (protocol v38, replay header v12, save v3, settings schema 21)
 
+- **Players who rejoin, late observers and viewers of a broadcast stay in sync** when an AI plays on another
+  level than Normal (#117). The AI levels now travel with the match itself, not only through the lobby.
+  Protocol v38: both sides need this version to play together.
 - **Hosting survives failed connections** (#116). A connection that hangs up, sends garbage or stays silent
   no longer ends hosting for everyone; the slot stays open for the next player.
 - **A player lost again right at their return** no longer ends the match with a false desync (#118). The AI
