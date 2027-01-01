@@ -43,9 +43,9 @@ supervisor (`farust dedicated`).
 | D3 | Player names: how are they protected? | **Key per install, name bound to the key on first use (trust on first use), plus a recovery key file.** No accounts, no passwords on the server. | Accounts with passwords (more to run and to secure). |
 | D4 | When is the first public release? | Needed before the updater finds anything. Owner's explicit OK required (the standing rule forbids draft releases and tags without asking). | — |
 | D5 | Where does the dedicated server run? | Decide after phase 6 proves the path. kokuria is a shared machine (touch only farust); a separate machine is cleaner. | — |
-| D6 | SEB-138: direct traffic or relay? | **Relay through the server when a rendezvous is used**, direct only for LAN or when the owner picks it. The dedicated server makes this the default path anyway. | Keep direct-first and document it. |
+| D6 | Direct traffic or relay? | **Relay through the server when a rendezvous is used**, direct only for LAN or when the owner picks it. The dedicated server makes this the default path anyway. | Keep direct-first and document it. |
 
-**D6 implemented (SEB-138):** `rendezvous::connect_via_code[_udp]` relay by default (no hole punch, no
+**D6 implemented:** `rendezvous::connect_via_code[_udp]` relay by default (no hole punch, no
 host address tried); `FARUST_DIRECT=1` or `PathPref::Direct` (`ClientOptions::direct` for the lobby)
 restores direct-first. Explicit `host:port` joins and LAN stay direct. Test:
 `rendezvous_mode_relays_by_default_and_makes_no_direct_connection`.

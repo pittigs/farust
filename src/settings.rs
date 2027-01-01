@@ -874,6 +874,11 @@ pub fn validate_host_addr(v: &str) -> Result<String, String> {
     }
 }
 
+/// The `rendezvous_server` setting: a `HOST:PORT`, or empty for the built-in server list.
+pub fn validate_rendezvous_server(v: &str) -> Result<String, String> {
+    if v.trim().is_empty() { Ok(String::new()) } else { validate_host_addr(v) }
+}
+
 pub fn faction_index(key: &str) -> Option<usize> {
     FACTION_KEYS.iter().position(|k| k.eq_ignore_ascii_case(key.trim()))
 }
@@ -954,9 +959,7 @@ impl Settings {
             }
             "ui_font" => self.ui_font = UiFont::parse(v).ok_or_else(|| format!("'{v}' is not noto/fa"))?,
             "language" => self.language = validate_language(v)?,
-            "rendezvous_server" => {
-                self.rendezvous_server = if v.trim().is_empty() { String::new() } else { validate_host_addr(v)? }
-            }
+            "rendezvous_server" => self.rendezvous_server = validate_rendezvous_server(v)?,
             "colorblind" => self.colorblind = parse_bool(v)?,
             "mouse_swap" => self.mouse_swap = parse_bool(v)?,
             "subtitles" => self.subtitles = parse_bool(v)?,
