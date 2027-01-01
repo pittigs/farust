@@ -42,7 +42,7 @@ Forged Alliance (see [Getting the game data in](../README.md#getting-the-game-da
 
 ## Design and planning
 
-- [PLAN.md](PLAN.md) — the phased roadmap with each phase's exit check and honest status.
+- [PLAN.md](PLAN.md) — history of the phases with each one's exit check and status; open work is in [GitHub issues](https://github.com/pittigs/farust/issues).
 - [HISTORY.md](HISTORY.md) — the README's former step-by-step build notes (historical).
 - [UI-PARITY.md](UI-PARITY.md) — checklist of Forged Alliance's in-match interface behaviour (Phase 100).
 - [REFERENCE-SHOTS.md](REFERENCE-SHOTS.md) — FA reference screenshots for side-by-side comparison (Phase 148).

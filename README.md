@@ -174,12 +174,13 @@ playtest report. Every key can be remapped in Options → Keys.
 
 ## Project status
 
-Development follows a phased roadmap in [docs/PLAN.md](docs/PLAN.md); each phase lists its
-exit check and whether it was met. The player-facing history is
+Open work is tracked in [GitHub issues](https://github.com/pittigs/farust/issues).
+[docs/PLAN.md](docs/PLAN.md) is the history of the phases so far, each with its exit check and
+whether it was met. The player-facing history is
 [docs/CHANGELOG.md](docs/CHANGELOG.md), grouped by **sim rules version** (the number every
 replay and save records; replays from older rules play in an archived build via
 `farust legacy`). Current focus: FA parity details, the content factions' balance, the
-Nemesis AI, and contributor tooling. Known gaps are tracked per phase in the plan and in
+Nemesis AI, and contributor tooling. Known gaps are in the issues and in
 [docs/HUD-ISSUES.md](docs/HUD-ISSUES.md) / [docs/AUDIO-ISSUES.md](docs/AUDIO-ISSUES.md).
 
 ## Documentation
@@ -195,7 +196,7 @@ Nemesis AI, and contributor tooling. Known gaps are tracked per phase in the pla
 | [docs/FACTIONS.md](docs/FACTIONS.md), [content/farust-content/](content/farust-content/README.md), [examples/mods/](examples/mods/) | Content factions, the original-asset package, mod examples |
 | [docs/modding/](docs/modding/README.md) | The modding guide and SDK reference (mdBook site: `mdbook build docs/modding`) |
 | [docs/TWO-MACHINES.md](docs/TWO-MACHINES.md), [docs/STEAM.md](docs/STEAM.md) | Multiplayer across machines, the optional Steam build |
-| [docs/PLAN.md](docs/PLAN.md), [docs/CHANGELOG.md](docs/CHANGELOG.md), [docs/HISTORY.md](docs/HISTORY.md) | Roadmap, changelog, the README's former step-by-step notes |
+| [docs/PLAN.md](docs/PLAN.md), [docs/CHANGELOG.md](docs/CHANGELOG.md), [docs/HISTORY.md](docs/HISTORY.md) | Phase history, changelog, the README's former step-by-step notes |
 
 ## Contributing
 
