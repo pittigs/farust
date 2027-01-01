@@ -3335,6 +3335,8 @@ impl LockstepCore {
         for (from, c) in &bundle.controls {
             match c {
                 NetControl::Dropped(a) if *from == SYSTEM_SENDER => {
+                    // Lost again before an announced return (host migration): it does not happen.
+                    self.returning.retain(|(_, x)| x != a);
                     if !self.absent.contains(a) {
                         self.absent.push(*a);
                     }
@@ -3484,7 +3486,9 @@ impl LockstepCore {
                 NetControl::Dropped(a) if from == SYSTEM_SENDER => {
                     let a = *a;
                     let fresh = world.army(a).is_some() && !self.shared_ais.iter().any(|x| x.army == a);
-                    // #118: lost again in the turn of its return, which took it off the list.
+                    // #118: lost again before its return, which then does not happen, or in the turn
+                    // of its return, which took it off the list.
+                    self.pending_handbacks.retain(|(_, x)| *x != a);
                     if !self.dropped.contains(&a) {
                         self.dropped.push(a);
                     }
@@ -5820,12 +5824,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// #118: a player lost again in the very turn of its return (or shortly after, while later
-    /// bundles already arrived) goes back to the AI, and the match goes on.
+    /// #118: a player lost again before its announced return, in the very turn of it or shortly
+    /// after (while later bundles already arrived) stays with the AI, and the match goes on.
     #[test]
     fn a_second_drop_around_the_return_keeps_the_match_running() {
         let back = 14;
-        for lost_again in [back, back + 1, back + 2, back + 6] {
+        for lost_again in [back - 2, back - 1, back, back + 1, back + 2, back + 6] {
             let hs = handshake(2, 2, 4242, 0);
             let mut w = world(&hs.setups, hs.seed);
             let mut core = LockstepCore::from_handshake(&w, &hs);
@@ -5855,7 +5859,7 @@ pub(crate) mod tests {
             }
             assert_eq!(core.shared_ai_armies(), vec![1], "lost again at {lost_again}");
             assert_eq!(core.dropped, vec![1], "lost again at {lost_again}");
-            assert_eq!(core.handbacks().len(), 1, "lost again at {lost_again}");
+            assert_eq!(core.handbacks().len(), usize::from(lost_again >= back), "lost again at {lost_again}");
         }
     }
 
