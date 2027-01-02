@@ -1251,6 +1251,31 @@ impl Settings {
         std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
     }
 
+    /// The settings stored at `path`; `None` without a file. Unlike [`Self::load_from`] it does not
+    /// turn an unreadable file into defaults, so a caller never saves those over it.
+    pub fn stored_at(path: &Path) -> Result<Option<Self>, String> {
+        match read_settings_text(path) {
+            Ok((text, _)) => Ok(Some(Self::parse(&text).0)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+
+    /// Writes to `path` only the [`KEYS`] in which `self` differs from `before`: whatever else
+    /// was stored since `before` was read (last setup, seen hints) stays. Key and pad bindings
+    /// are not compared.
+    pub fn save_changes_to(&self, before: &Self, path: &Path) -> Result<(), String> {
+        let Some(mut stored) = Self::stored_at(path)? else {
+            return self.save_to(path);
+        };
+        for k in KEYS {
+            if let Some(v) = self.get(k).filter(|v| before.get(k).as_ref() != Some(v)) {
+                stored.set(k, &v)?;
+            }
+        }
+        stored.save_to(path)
+    }
+
     #[allow(dead_code)]
     pub fn faction_key(&self) -> &'static str {
         FACTION_KEYS[self.default_faction.min(FACTION_KEYS.len() - 1)]
@@ -2125,6 +2150,28 @@ pub fn effective_rendezvous_list(override_s: Option<&Settings>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #105: options saved in a match change nothing else in the file.
+    #[test]
+    fn saving_changes_keeps_everything_else_in_the_file() {
+        let ini = std::env::temp_dir().join(format!("farust-105-changes-{}.ini", std::process::id()));
+        let before = Settings::default();
+        // Stored since `before` was read.
+        let stored = Settings { player_name: "Later".into(), music_volume: 12, ..Settings::default() };
+        stored.save_to(&ini).unwrap();
+        let after = Settings { master_volume: 33, ..before.clone() };
+        after.save_changes_to(&before, &ini).unwrap();
+        assert_eq!(Settings::load_from(&ini).0, Settings { master_volume: 33, ..stored });
+        std::fs::remove_file(&ini).unwrap();
+        // Without a file all of them are written.
+        after.save_changes_to(&before, &ini).unwrap();
+        assert_eq!(Settings::load_from(&ini).0, after);
+        // An unreadable file is left alone.
+        std::fs::remove_file(&ini).unwrap();
+        std::fs::create_dir(&ini).unwrap();
+        assert!(after.save_changes_to(&before, &ini).is_err());
+        std::fs::remove_dir(&ini).unwrap();
+    }
 
     /// Tests must not reach the public server: the built-in default list loses it in a test
     /// build, and what is left is loopback.

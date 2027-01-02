@@ -22,6 +22,9 @@ of every phase are in `docs/PLAN.md`.
   ground fire pays its 50-mass scrap ammunition like its target fire. One splash shell now
   charges a shield once, not once per unit under it, and strategic missiles pass shields
   as in Forged Alliance. No golden hash moved.
+- **Options changed during a match are kept** (#105). The menu held on to its older copy and wrote it back at
+  its next save; first-time hints came back the same way. Saving in a match now writes only the options that
+  were changed there, so `FARUST_*` variables no longer end up in `settings.ini`.
 
 ### rules v62 (protocol v38, replay header v12, save v3, settings schema 21)
 

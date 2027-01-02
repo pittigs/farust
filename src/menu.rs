@@ -4418,6 +4418,28 @@ impl MenuState {
 
     // ---- Phase 23 / 174 Keys screen: see `keys_screen.rs` ---------------------------
 
+    /// #105: takes over what a match stored in `settings.ini` (options of the pause menu, seen
+    /// hints), or the next save here would write the older copy back.
+    fn reload_settings(&mut self) {
+        let Some(path) = &self.settings_file else { return };
+        match Settings::stored_at(path) {
+            Ok(Some(s)) => {
+                self.settings = s.clone();
+                self.draft = s;
+            }
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("settings: {e}");
+                return;
+            }
+        }
+        #[cfg(not(test))]
+        {
+            settings::set_active(Some(self.settings.clone()));
+            crate::loc::set_language(&settings::language());
+        }
+    }
+
     fn save_options(&mut self) -> Result<(), String> {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
@@ -4820,6 +4842,7 @@ impl ShellApp {
 
     /// Leaves a finished / abandoned match: campaign operations go to the debrief.
     fn handle_play_exit(&mut self, event_loop: &ActiveEventLoop, exit: PlayExit) {
+        self.state.reload_settings();
         if std::mem::take(&mut self.campaign_match)
             && let ActiveMode::Match(ref play) = self.active
         {
@@ -7454,6 +7477,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         crate::map_pack::TempDir(p)
+    }
+
+    /// #105: what a match stored survives the next save of the menu, and an unreadable or
+    /// missing file does not reset the menu's settings.
+    #[test]
+    fn settings_stored_by_a_match_survive_the_next_menu_save() {
+        let (h, z) = (800.0, Rect::new(0.0, 0.0, 0.0, 0.0));
+        let dir = temp_root("match-settings");
+        let ini = dir.0.join("settings.ini");
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.settings = Settings { player_name: "Before".into(), ..Settings::default() };
+        st.settings_file = Some(ini.clone());
+        st.reload_settings();
+        assert_eq!(st.settings.player_name, "Before", "no file yet");
+        st.settings.save_to(&ini).unwrap();
+        // The match: one option and a hint.
+        let after = Settings { master_volume: 33, hints_seen: "stall".into(), ..st.settings.clone() };
+        after.save_changes_to(&st.settings, &ini).unwrap();
+        st.reload_settings();
+        st.navigate(ScreenId::Options);
+        st.draft.music_volume = 31;
+        assert!(matches!(st.activate(h, z, Action::SaveOptions, 0.0), MenuEvent::SettingsChanged), "{}", st.status);
+        let s = Settings::load_from(&ini).0;
+        assert_eq!((s.master_volume, s.music_volume, s.player_name.as_str()), (33, 31, "Before"));
+        assert_eq!(s.hints_seen, after.hints_seen);
     }
 
     /// Phase 92 exit: a clean profile reaches a started skirmish in <= 5 clicks with the

@@ -812,9 +812,10 @@ pub struct PlaySession {
 }
 
 impl PlaySession {
-    /// SEB-50: open the in-match options panel; the draft starts from live settings.
+    /// SEB-50: open the in-match options panel; the draft starts from the active settings
+    /// without `FARUST_*` overrides, which must not end up in the file (#105).
     pub fn open_options(&mut self) {
-        let live = crate::settings::effective();
+        let live = crate::settings::input_settings();
         self.menu = hud::MatchMenu::Options(Box::new(hud::MatchOptions {
             tab: crate::options_rows::OptTab::Graphics,
             draft: live.clone(),
@@ -829,7 +830,8 @@ impl PlaySession {
         #[cfg(not(test))]
         {
             crate::settings::set_active(Some(draft.clone()));
-            crate::loc::set_language(&draft.language);
+            // Not the draft's: `FARUST_LANG` still wins.
+            crate::loc::set_language(&crate::settings::language());
         }
         #[cfg(test)]
         let _ = draft;
@@ -857,17 +859,17 @@ impl PlaySession {
         }
     }
 
-    /// SEB-50: SAVE & APPLY in a match: keep the draft on disk, stay on the live
+    /// SEB-50: SAVE & APPLY in a match: keep the changed rows on disk, stay on the live
     /// values, back to the pause panel.
     pub fn options_save(&mut self) {
-        let draft = match &self.menu {
-            hud::MatchMenu::Options(o) => o.draft.clone(),
+        let (draft, before) = match &self.menu {
+            hud::MatchMenu::Options(o) => (o.draft.clone(), o.snapshot.clone()),
             _ => return,
         };
         #[cfg(not(test))]
         {
             if let Some(p) = crate::settings::settings_path()
-                && let Err(e) = draft.save_to(&p)
+                && let Err(e) = draft.save_changes_to(&before, &p)
             {
                 self.status_banner = e;
                 return;
@@ -876,7 +878,7 @@ impl PlaySession {
             crate::telemetry::spawn_flush_if_enabled();
         }
         #[cfg(test)]
-        let _ = draft;
+        let _ = (draft, before);
         self.menu = hud::MatchMenu::Pause;
         self.status_banner = crate::loc::tr("ui.toast.saved", "Settings saved and applied");
     }
