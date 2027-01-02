@@ -169,7 +169,8 @@ const MAP_CHUNK_INDEX: u32 = u32::MAX;
 const NET_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a waiting host gives a new connection to answer the handshake. The accept loops serve
 /// one connection at a time, so a silent one (a port scan, a health check) holds up the players
-/// behind it for this long. A client that only needs longer knocks again.
+/// behind it for this long. Clients hash their game data before they connect ([`warm_sim_data`]),
+/// so they answer at once; one that needs longer knocks again.
 const HANDSHAKE_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 const HISTORY_TURNS: usize = 4;
 const MSG_HANDSHAKE: u8 = 1;
@@ -902,7 +903,7 @@ fn accept_unless_closed(
             clients.clear();
             break Ok(None);
         }
-        match listener.accept() {
+        match accept_next(|| listener.accept()) {
             Ok(accepted) => break Ok(Some(accepted)),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => break Err(format!("accept slot {slot} failed: {e}")),
@@ -915,6 +916,24 @@ fn accept_unless_closed(
         let _ = s.set_nonblocking(false);
     }
     result
+}
+
+/// The next connection from `accept`. A connection that was gone again before it was accepted is
+/// skipped: that error is about the one connection, not about the listener (#116).
+fn accept_next<T>(mut accept: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted};
+    loop {
+        match accept() {
+            Err(e) if matches!(e.kind(), ConnectionAborted | ConnectionReset | Interrupted) => {}
+            other => return other,
+        }
+    }
+}
+
+/// Hashes this install's game data before connecting (kept in memory): on a slow disk that takes
+/// longer than a waiting host's [`HANDSHAKE_REPLY_TIMEOUT`].
+fn warm_sim_data() {
+    let _ = crate::sim_data::fingerprint(&crate::map_pack::MapSyncCfg::user_default().game_dir);
 }
 
 /// Hands every connection of a non-blocking `listener` to `on_conn` (as a blocking socket) until
@@ -2262,7 +2281,7 @@ impl LockstepHost {
         let mut slot = usize::from(!hs.seatless);
         while slot < n + hs.observers {
             let (stream, peer) = match close {
-                None => listener.accept().map_err(|e| format!("accept slot {slot} failed: {e}"))?,
+                None => accept_next(|| listener.accept()).map_err(|e| format!("accept slot {slot} failed: {e}"))?,
                 Some(close) => match accept_unless_closed(&listener, close, &mut clients, slot)? {
                     Some(accepted) => accepted,
                     None => return Err(close.reason().unwrap_or_default()),
@@ -2542,16 +2561,19 @@ impl LockstepClient {
     }
 
     pub fn connect(addr: &str) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let stream = TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
         Self::from_stream(stream)
     }
 
     pub fn connect_udp(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let channel = UdpChannel::connect(addr, netem, timeout)?;
         Self::from_udp(channel)
     }
 
     pub fn connect_udp_retry(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             // One connection attempt gets the whole remaining time: it resends its SYN every
@@ -2590,6 +2612,7 @@ impl LockstepClient {
         netem: NetemConfig,
         timeout: Duration,
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             match crate::rendezvous::connect_via_code_udp_pref(
@@ -2638,6 +2661,7 @@ impl LockstepClient {
         pref: crate::rendezvous::PathPref,
         timeout: Duration,
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             match crate::rendezvous::connect_via_code_pref(rendezvous_addr, code, pref, Duration::from_millis(800)) {
@@ -2675,6 +2699,7 @@ impl LockstepClient {
     }
 
     pub fn connect_retry(addr: &str, timeout: Duration) -> Result<(Self, Handshake), String> {
+        warm_sim_data();
         let t0 = Instant::now();
         loop {
             match Self::connect(addr) {
@@ -4902,6 +4927,20 @@ pub(crate) mod tests {
         );
         assert_eq!(got, 1);
         assert!(errors.is_empty());
+    }
+
+    /// #116: a connection aborted before it was accepted is skipped; a real listener error is not.
+    #[test]
+    fn an_aborted_connection_does_not_fail_the_accept() {
+        use std::io::{Error, ErrorKind};
+        let run = |mut results: VecDeque<Result<u8, ErrorKind>>| {
+            let r = accept_next(|| results.pop_front().unwrap().map_err(Error::from)).map_err(|e| e.kind());
+            (r, results.len())
+        };
+        let gone = [ErrorKind::ConnectionAborted, ErrorKind::ConnectionReset, ErrorKind::Interrupted].map(Err);
+        assert_eq!(run(gone.into_iter().chain([Ok(7), Ok(8)]).collect()), (Ok(7), 1));
+        assert_eq!(run([Err(ErrorKind::WouldBlock), Ok(7)].into()), (Err(ErrorKind::WouldBlock), 1));
+        assert_eq!(run([Err(ErrorKind::Other), Ok(7)].into()), (Err(ErrorKind::Other), 1));
     }
 
     /// SEB-67: the post-game drain answers usage errors synchronously and leaves

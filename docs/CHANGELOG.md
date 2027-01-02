@@ -16,7 +16,8 @@ of every phase are in `docs/PLAN.md`.
 - **Options and Keys can be saved on a fresh install** (#102). An empty server field, which stands for the
   built-in servers, was refused, and so was everything else on the page.
 - **Hosting survives failed connections** (#116). A connection that hangs up, sends garbage or stays silent
-  no longer ends hosting for everyone; the slot stays open for the next player.
+  no longer ends hosting for everyone; the slot stays open for the next player. Players read their game data
+  before they connect, so a slow disk does not cost them their place.
 - **A player lost again right at their return** no longer ends the match with a false desync (#118). The AI
   takes over again.
 - **A host can no longer crash a joining player** with an absurd input delay or turn length (#119).
