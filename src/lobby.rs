@@ -968,6 +968,24 @@ impl LobbyState {
         }
     }
 
+    /// #111: takes over a fresh scan of the map folders; the selected map, the slots and the
+    /// recently played times stay.
+    pub fn replace_maps(&mut self, mut maps: Vec<LobbyMap>) {
+        if maps.is_empty() {
+            return;
+        }
+        for m in &mut maps {
+            if let Some(old) = self.maps.iter().find(|o| o.id == m.id) {
+                m.meta.last_played = old.meta.last_played;
+            }
+        }
+        let id = self.map().id.clone();
+        self.maps = maps;
+        self.previews.clear();
+        self.select_map(self.maps.iter().position(|m| m.id == id).unwrap_or(0));
+        self.ensure_visible();
+    }
+
     /// Keyboard navigation of the map list (steps within the visible browser order).
     pub fn select_relative(&mut self, delta: i64) {
         let vis = self.visible_maps();
@@ -1500,8 +1518,8 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::SelectMap(_) => {}
         }
     }
-    // Phase 176: BACK and FACTIONS sit left of the status (two 160 px buttons).
-    c.footer_status_between(&f, 344.0, 230.0, &state.status, if state.status_err { theme::bad() } else { theme::DIM });
+    // Phase 176: BACK, FACTIONS and EDIT MAP sit left of the status (three 160 px buttons).
+    c.footer_status_between(&f, 516.0, 230.0, &state.status, if state.status_err { theme::bad() } else { theme::DIM });
 }
 
 /// Phase 191: `(display name, package)` of a faction key this game may not have loaded: the

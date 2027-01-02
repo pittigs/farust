@@ -86,7 +86,7 @@ farust mod sandbox my_mod UNIT --enhance A,B --vs URL0107x4   # headless ability
 farust modding-ref --check                                # generated modding reference up to date?
 farust maps                                               # stock + user maps
 farust mapgen --seed 42 --size 10 --players 4 --style lakes
-farust map-editor SCMP_001 --out MY_MAP                   # interactive map editor
+farust map-editor SCMP_001 --out MY_MAP                   # interactive map editor (also Library -> Maps -> Edit map)
 farust map-edit SCMP_001 MY_MAP --raise 512,512,60,12 --add-mass 512,512
 farust map-lint MY_MAP ; farust mission-lint FILE.farust-mission
 farust asset import model.glb --package content/farust-content --id my_unit   # original assets

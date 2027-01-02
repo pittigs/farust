@@ -28,6 +28,7 @@ use crate::scene::{
     self, GpuVertex, LoadedScene, build_map_scene_from_parts, build_terrain_and_overlay_meshes_opts, load_map_props,
 };
 use crate::scmap::{BrushMode, ScMap, ScMapProp};
+use crate::ui_kit::widgets::Dialog;
 use crate::ui_kit::{self, Align, Canvas, Fonts, ImageStore, Rect, UiRenderer, WState, body, bold, hit_test, theme};
 use crate::viewer::{self, GpuSceneResources, create_attachment};
 
@@ -759,6 +760,38 @@ pub enum EditorAction {
     CycleProp,
     FocusSaveId,
     Save,
+    /// Answers to [`quit_dialog`]: save and close, close, go on.
+    QuitSave,
+    QuitDiscard,
+    QuitCancel,
+}
+
+/// Buttons of [`quit_dialog`], in its order.
+const QUIT_ACTIONS: [EditorAction; 3] = [EditorAction::QuitSave, EditorAction::QuitDiscard, EditorAction::QuitCancel];
+
+/// #111: asked before unsaved changes are dropped.
+fn quit_dialog(save_id: &str) -> Dialog {
+    Dialog {
+        title: "UNSAVED CHANGES".into(),
+        body: format!("This map has unsaved changes. Save them as '{save_id}' before closing?"),
+        buttons: vec!["SAVE".into(), "DISCARD".into(), "KEEP EDITING".into()],
+        primary: 0,
+    }
+}
+
+/// The id the editor saves under unless another is given: a map of the player's own folder keeps
+/// its id, any other one gets a copy, `<ID>_EDIT`, `<ID>_EDIT2`, ..., that does not replace an
+/// earlier one. A generated map is copied too, because peers rebuild it from its id.
+fn default_save_id(dest_root: &Path, src_dir: &Path, src_id: &str) -> String {
+    let own = std::fs::canonicalize(src_dir)
+        .is_ok_and(|d| std::fs::canonicalize(dest_root.join(src_id)).is_ok_and(|own| own == d));
+    if own && crate::mapgen::Spec::from_map_id(src_id).is_none() {
+        return src_id.to_string();
+    }
+    (1u32..)
+        .map(|n| if n == 1 { format!("{src_id}_EDIT") } else { format!("{src_id}_EDIT{n}") })
+        .find(|id| !dest_root.join(id).exists())
+        .expect("a free number")
 }
 
 pub struct EditorState {
@@ -778,6 +811,10 @@ pub struct EditorState {
     pub overlay_dirty: bool,
     pub props_dirty: bool,
     pub unsaved_changes: usize,
+    /// [`quit_dialog`] is open and takes all input.
+    pub confirm_quit: bool,
+    /// The window closes.
+    pub quit: bool,
 }
 
 impl EditorState {
@@ -804,7 +841,17 @@ impl EditorState {
             overlay_dirty: false,
             props_dirty: false,
             unsaved_changes: 0,
+            confirm_quit: false,
+            quit: false,
         }
+    }
+
+    /// Closes the editor, or asks first when there are unsaved changes.
+    pub fn request_quit(&mut self) {
+        self.confirm_quit = self.unsaved_changes > 0;
+        self.quit = !self.confirm_quit;
+        self.dragging_mass = None;
+        self.save_id_focused = false;
     }
 
     pub fn active_start_label(&self) -> &str {
@@ -860,6 +907,14 @@ impl EditorState {
                 self.status_error = false;
             }
             EditorAction::FocusSaveId => {}
+            EditorAction::QuitSave => {
+                self.confirm_quit = false;
+                self.apply_action(EditorAction::Save, dest_root, game_dir);
+                // A failed save stays open and shows the reason.
+                self.quit = self.unsaved_changes == 0;
+            }
+            EditorAction::QuitDiscard => self.quit = true,
+            EditorAction::QuitCancel => self.confirm_quit = false,
             EditorAction::Save => {
                 let id = self.save_id.trim().to_string();
                 match self.doc.save_as(dest_root, &id, None, Some(game_dir)) {
@@ -1162,6 +1217,12 @@ impl EditorState {
             );
         }
 
+        if self.confirm_quit {
+            let d = quit_dialog(self.save_id.trim());
+            c.dialog(&d, None);
+            let (_, buttons) = d.layout(c.fonts, c.w, c.h);
+            hits = buttons.into_iter().zip(QUIT_ACTIONS).collect();
+        }
         (bar, hits)
     }
 
@@ -1339,7 +1400,14 @@ pub fn cmd_map_editor(args: &[String]) -> Result<(), String> {
     let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
     let title = format!("{} Map Editor — {}", crate::GAME_NAME, doc.src_id);
     let scene = build_map_scene_from_parts(&game_dir, title, &doc.scmap, Some(&doc.markers), aspect);
-    let state = EditorState::new(doc, out_id);
+    let out_id = match out_id {
+        Some(id) => id,
+        None => {
+            let src_dir = scenario::find_map(&game_dir, map_name)?.dir;
+            default_save_id(&scenario::farust_maps_dir(), &src_dir, &doc.src_id)
+        }
+    };
+    let state = EditorState::new(doc, Some(out_id));
 
     if let Some(out_path) = snapshot {
         let gpu = render_editor_snapshot(&game_dir, &scene, &state, size.0, size.1, &out_path)?;
@@ -1490,7 +1558,11 @@ fn run_editor_window(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
+    let mut builder = EventLoop::builder();
+    // The default macOS menu quits on Cmd+Q without asking the window; the editor handles the key.
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut builder, false);
+    let event_loop = builder.build().map_err(|e| format!("failed to create event loop: {e}"))?;
     let mut app = MapEditorApp {
         game_dir,
         dest_root: scenario::farust_maps_dir(),
@@ -1516,6 +1588,37 @@ fn run_editor_window(
 }
 
 impl MapEditorApp {
+    /// Input while [`quit_dialog`] is open: its buttons, Enter (save) and Esc (go on).
+    fn quit_dialog_input(&mut self, event: &WindowEvent) {
+        let action = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x as f32, position.y as f32);
+                None
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                hit_test(&self.toolbar_hits, self.cursor.0, self.cursor.1).filter(|a| QUIT_ACTIONS.contains(a))
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => Some(EditorAction::QuitSave),
+                    PhysicalKey::Code(KeyCode::Escape) => Some(EditorAction::QuitCancel),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(a) = action {
+            self.editor.apply_action(a, &self.dest_root, &self.game_dir);
+        }
+    }
+
+    /// Closes the window or opens the question; a drag in progress ends.
+    fn request_quit(&mut self) {
+        self.editor.request_quit();
+        (self.lmb_down, self.rmb_down, self.mmb_down) = (false, false, false);
+        self.last_drag_cursor = None;
+    }
+
     fn init_window(&mut self, event_loop: &ActiveEventLoop) -> Result<EditorGpu, String> {
         let attrs = Window::default_attributes()
             .with_title(self.scene.title.clone())
@@ -1624,8 +1727,33 @@ impl ApplicationHandler for MapEditorApp {
         if self.gpu.is_none() {
             return;
         }
+        if self.editor.confirm_quit
+            && matches!(
+                event,
+                WindowEvent::CursorMoved { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::CloseRequested
+            )
+        {
+            self.quit_dialog_input(&event);
+            if self.editor.quit {
+                event_loop.exit();
+            }
+            if let Some(gpu) = &self.gpu {
+                gpu.window.request_redraw();
+            }
+            return;
+        }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.request_quit();
+                if self.editor.quit {
+                    event_loop.exit();
+                }
+                self.gpu.as_ref().unwrap().window.request_redraw();
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m,
             WindowEvent::Resized(new_size) => {
                 let gpu = self.gpu.as_mut().unwrap();
@@ -1746,6 +1874,18 @@ impl ApplicationHandler for MapEditorApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let cmd_q = cfg!(target_os = "macos")
+                    && self.modifiers.state().super_key()
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyQ);
+                let esc = event.physical_key == PhysicalKey::Code(KeyCode::Escape) && !event.repeat;
+                if cmd_q || (esc && !self.editor.save_id_focused) {
+                    self.request_quit();
+                    if self.editor.quit {
+                        event_loop.exit();
+                    }
+                    self.gpu.as_ref().unwrap().window.request_redraw();
+                    return;
+                }
                 if self.editor.save_id_focused {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape | KeyCode::Enter) => {
@@ -1775,10 +1915,6 @@ impl ApplicationHandler for MapEditorApp {
                 let ctrl = self.modifiers.state().control_key();
                 let mut cam_changed = false;
                 match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape) => {
-                        event_loop.exit();
-                        return;
-                    }
                     PhysicalKey::Code(KeyCode::KeyS) if ctrl => {
                         self.editor.apply_action(EditorAction::Save, &self.dest_root, &self.game_dir);
                     }
@@ -2050,6 +2186,61 @@ mod tests {
         let reloaded_scmap = ScMap::parse_file(listed[0].scmap_path.as_deref().unwrap()).expect("reparse scmap");
         assert_eq!(reloaded_scmap.heightmap, doc.scmap.heightmap);
         assert!(reloaded_scmap.sample_height(128.0, 128.0) > 25.0);
+    }
+
+    /// #111: unsaved changes are only dropped when the player says so.
+    #[test]
+    fn closing_asks_before_unsaved_changes_are_dropped() {
+        let game = TempDirGuard::new("quit_game");
+        let out = TempDirGuard::new("quit_out");
+        write_synthetic_map_dir(&game.0, "ED_001");
+        let open = || EditorState::new(MapDocument::load(&game.0, "ED_001").unwrap(), Some("ED_001_EDIT".into()));
+        let mut st = open();
+        st.request_quit();
+        assert!(st.quit && !st.confirm_quit, "nothing to lose");
+
+        let mut st = open();
+        st.on_left_press([128.0, 20.0, 128.0]);
+        st.request_quit();
+        assert!(st.confirm_quit && !st.quit);
+        // The toolbar is out of reach; the dialog's buttons lie side by side.
+        let (fonts, images) = (Fonts::fallback(), ImageStore::default());
+        let (_, hits) = st.build_toolbar(&mut Canvas::new(640.0, 480.0, &fonts, &images, None));
+        assert_eq!(hits.iter().map(|h| h.1).collect::<Vec<_>>(), QUIT_ACTIONS);
+        assert!(hits.windows(2).all(|p| p[0].0.right() <= p[1].0.x));
+
+        st.apply_action(EditorAction::QuitCancel, &out.0, &game.0);
+        assert!(!st.confirm_quit && !st.quit && st.unsaved_changes > 0);
+        // A save that fails keeps the editor open.
+        st.request_quit();
+        st.save_id = "not valid".into();
+        st.apply_action(EditorAction::QuitSave, &out.0, &game.0);
+        assert!(!st.quit && st.status_error && st.unsaved_changes > 0);
+        st.save_id = "ED_001_EDIT".into();
+        st.request_quit();
+        st.apply_action(EditorAction::QuitSave, &out.0, &game.0);
+        assert!(st.quit, "{}", st.status);
+        assert!(out.0.join("ED_001_EDIT/ED_001_EDIT.scmap").is_file());
+
+        let mut st = open();
+        st.on_left_press([128.0, 20.0, 128.0]);
+        st.request_quit();
+        st.apply_action(EditorAction::QuitDiscard, &out.0, &game.0);
+        assert!(st.quit);
+    }
+
+    #[test]
+    fn the_default_save_id_never_replaces_another_map() {
+        let t = TempDirGuard::new("save_id");
+        let (stock, own) = (t.0.join("stock"), t.0.join("own"));
+        for d in [stock.join("M_1"), own.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        assert_eq!(default_save_id(&own, &stock.join("M_1"), "M_1"), "M_1_EDIT");
+        std::fs::create_dir_all(own.join("M_1_EDIT")).unwrap();
+        assert_eq!(default_save_id(&own, &stock.join("M_1"), "M_1"), "M_1_EDIT2");
+        // Editing the copy again saves into it.
+        assert_eq!(default_save_id(&own, &own.join("M_1_EDIT"), "M_1_EDIT"), "M_1_EDIT");
     }
 
     #[test]

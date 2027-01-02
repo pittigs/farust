@@ -625,6 +625,8 @@ enum Action {
     ChallengeBack,
     /// Phase 128: faction select screen (open from Main/Skirmish, row select, pick, tutorial, back).
     OpenFactions(ScreenId),
+    /// #111: open the selected map in the map editor.
+    EditMap,
     FactionSelect(usize),
     FactionChooseForSkirmish,
     FactionPlayTutorial,
@@ -906,6 +908,8 @@ struct MenuState {
     options: options_screen::OptionsState,
     /// Where Options / the wizard save `settings.ini` (`None` in unit tests).
     settings_file: Option<PathBuf>,
+    /// #111: the running map editor.
+    map_editor: Option<std::process::Child>,
     /// Phase 96: update check, patch notes scroll and the legacy replay worker.
     update: patch_notes_screen::UpdatePage,
     /// Phase 86: Steam lobbies / friends / presence (feature `steam`).
@@ -1095,6 +1099,7 @@ impl MenuState {
             first_run: first_run_screens::FirstRunState::new(game_dir),
             options: options_screen::OptionsState::default(),
             settings_file: if cfg!(test) { None } else { settings::settings_path() },
+            map_editor: None,
             update: patch_notes_screen::UpdatePage::default(),
             steam: steam_screen::SteamUi::default(),
             challenges: challenge_screens::ChallengePage::new(&settings.player_name, !cfg!(test)),
@@ -2052,6 +2057,7 @@ impl MenuState {
             })
             .collect();
         out.push((f.footer_button(1, false, 160.0), Action::OpenFactions(ScreenId::Skirmish)));
+        out.push((f.footer_button(2, false, 160.0), Action::EditMap));
         // Extra cyclers placed neatly in the info block above the seed bar
         let c = Frame::new(w, h).content;
         let list_w = (c.w * 0.32).clamp(300.0, 430.0);
@@ -2153,6 +2159,7 @@ impl MenuState {
                     let lbl = crate::loc::tr("ui.factions", "FACTIONS");
                     c.button(r, &lbl, st);
                 }
+                Action::EditMap => c.button(r, &crate::loc::tr("ui.lobby.edit_map", "EDIT MAP"), st),
                 Action::Focus(FocusField::LobbySearch) => {
                     let f = FocusField::LobbySearch;
                     let edit = (self.focus == f && self.kit.edit_field == f).then_some(&self.kit.edit);
@@ -3928,6 +3935,11 @@ impl MenuState {
             | Action::AnalysisWatch
             | Action::AnalysisBack => return self.analysis_click(act),
             Action::StartTutorial => return MenuEvent::StartTutorial,
+            Action::EditMap => {
+                if let Some(lob) = &self.lobby {
+                    return MenuEvent::EditMap(lob.map().id.clone());
+                }
+            }
             Action::RunFirstRun => self.start_first_run(true),
             Action::FrNext
             | Action::FrBack
@@ -4418,21 +4430,78 @@ impl MenuState {
 
     // ---- Phase 23 / 174 Keys screen: see `keys_screen.rs` ---------------------------
 
+    /// #111: starts the map editor for map `id`. Its own process, because a process can only
+    /// run one window loop; the menu stays usable.
+    fn open_map_editor(&mut self, id: &str) {
+        let tr = crate::loc::tr;
+        if self.map_editor.is_some() {
+            self.editor_status(tr("ui.lobby.editor_open", "The map editor is already open"), true);
+            return;
+        }
+        let child = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("map-editor").arg(id).arg(&self.game_dir).spawn());
+        match child {
+            Ok(c) => {
+                self.map_editor = Some(c);
+                let text = tr("ui.lobby.editor_started", "Opening {id} in the map editor").replace("{id}", id);
+                self.editor_status(text, false);
+            }
+            Err(e) => self.editor_failed(&e.to_string()),
+        }
+    }
+
+    fn editor_failed(&mut self, e: &str) {
+        let text = crate::loc::tr("ui.lobby.editor_failed", "The map editor failed: {e}").replace("{e}", e);
+        self.editor_status(text, true);
+    }
+
+    /// The Skirmish footer shows the map list's status, not the menu's.
+    fn editor_status(&mut self, text: String, err: bool) {
+        if let Some(lob) = &mut self.lobby {
+            lob.status = text;
+            lob.status_err = err;
+        }
+    }
+
+    /// Lists the maps again once the editor was closed. `true` = redraw.
+    fn poll_map_editor(&mut self) -> bool {
+        let Some(child) = &mut self.map_editor else { return false };
+        let end = match child.try_wait() {
+            Ok(None) => return false,
+            Ok(Some(s)) if s.success() => Ok(()),
+            Ok(Some(s)) => Err(s.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        self.map_editor = None;
+        if let Some(lob) = &mut self.lobby
+            && let Ok(maps) = lobby::scan_maps(&self.game_dir)
+        {
+            lob.replace_maps(maps);
+            self.map_count = lob.maps.len();
+        }
+        self.ensure_lobby_preview_image();
+        match end {
+            Ok(()) => {
+                let hint =
+                    crate::loc::tr("ui.lobby.hint2", "Pick a map, set slots and teams - Enter starts - Esc goes back");
+                self.editor_status(hint, false);
+            }
+            Err(e) => self.editor_failed(&e),
+        }
+        true
+    }
+
     /// #105: takes over what a match stored in `settings.ini` (options of the pause menu, seen
     /// hints), or the next save here would write the older copy back.
     fn reload_settings(&mut self) {
         let Some(path) = &self.settings_file else { return };
-        match Settings::stored_at(path) {
-            Ok(Some(s)) => {
-                self.settings = s.clone();
-                self.draft = s;
-            }
+        let stored = match Settings::stored_at(path) {
+            Ok(Some(s)) => s,
             Ok(None) => return,
-            Err(e) => {
-                eprintln!("settings: {e}");
-                return;
-            }
-        }
+            Err(e) => return eprintln!("settings: {e}"),
+        };
+        self.settings = stored.clone();
+        self.draft = stored;
         #[cfg(not(test))]
         {
             settings::set_active(Some(self.settings.clone()));
@@ -4713,6 +4782,8 @@ enum MenuEvent {
     PlayFactionStinger(String),
     /// Phase 169: Continue loads the quicksave.
     LoadSave(PathBuf),
+    /// #111: open this map in the map editor, a program of its own.
+    EditMap(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -4969,6 +5040,7 @@ impl ShellApp {
         match ev {
             MenuEvent::None => {}
             MenuEvent::Quit => event_loop.exit(),
+            MenuEvent::EditMap(id) => self.state.open_map_editor(&id),
             MenuEvent::GameDirChanged => {
                 if let ActiveMode::Menu(Some(ref mut gpu)) = self.active {
                     gpu.reload_fonts(&self.state.fonts);
@@ -5296,6 +5368,7 @@ impl ApplicationHandler for ShellApp {
                 Err(e) => self.state.set_status(format!("Watch error: {e}"), true),
             }
         }
+        let editor_dirty = self.state.poll_map_editor();
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
         let (first_run_dirty, ev) = self.state.poll_first_run();
@@ -5342,6 +5415,7 @@ impl ApplicationHandler for ShellApp {
                 || servers_dirty
                 || friends_dirty
                 || watch_dirty
+                || editor_dirty
                 || browser_dirty
                 || mod_browser_dirty
                 || first_run_dirty
@@ -7477,6 +7551,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         crate::map_pack::TempDir(p)
+    }
+
+    /// #111: the map list has an entry for the editor; after it was closed the list is read again
+    /// and the setup stays.
+    #[test]
+    fn the_map_list_opens_the_editor_and_shows_the_saved_map() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        let maps = vec![
+            crate::lobby::LobbyMap::stub("M0", "Zero", (256, 256), 2),
+            crate::lobby::LobbyMap::stub("M1", "One", (256, 256), 4),
+        ];
+        st.lobby = Some(LobbyState::with_maps(Path::new("/nonexistent"), maps, "M1", 7, "Tester", 0));
+        st.navigate(ScreenId::Skirmish);
+        let id = st.lobby.as_ref().unwrap().map().id.clone();
+        for (w, h) in [(800.0, 600.0), (1280.0, 800.0)] {
+            let ws = st.widgets(w, h);
+            let r = ws.iter().find(|(_, a)| *a == Action::EditMap).unwrap().0;
+            assert!(
+                ws.iter().all(|(o, a)| *a == Action::EditMap || o.y != r.y || o.right() <= r.x || o.x >= r.right())
+            );
+            assert!(matches!(st.click(w, h, r.center().0, r.center().1), MenuEvent::EditMap(m) if m == id));
+        }
+        // Its messages are on the line this screen shows, right of the button.
+        st.editor_failed("boom");
+        assert!(st.lobby.as_ref().unwrap().status.contains("boom"));
+        let lob = st.lobby.as_mut().unwrap();
+        lob.slots[1].team = 5;
+        let mut maps = lob.maps.clone();
+        maps.insert(0, crate::lobby::LobbyMap::stub("AAA_EDIT", "Edited", (256, 256), 2));
+        lob.replace_maps(maps);
+        assert_eq!((lob.map().id.as_str(), lob.slots[1].team), (id.as_str(), 5));
+        assert!(lob.maps.iter().any(|m| m.id == "AAA_EDIT"));
     }
 
     /// #105: what a match stored survives the next save of the menu, and an unreadable or

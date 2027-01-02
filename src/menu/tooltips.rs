@@ -111,6 +111,7 @@ impl MenuState {
             }
             Action::ChallengeRetry => plain(("tt.retry", "Play it again")),
             Action::OpenFactions(_) => plain(("tt.factions", "The factions: units, strengths and play style")),
+            Action::EditMap => plain(("tt.edit_map", "Open this map in the map editor")),
             Action::FactionChooseForSkirmish => plain(("tt.faction_choose", "Play a skirmish with this faction")),
             Action::FactionPlayTutorial => plain(("tt.faction_tutorial", "Play the tutorial with this faction")),
 
