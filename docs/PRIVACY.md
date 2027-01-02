@@ -7,8 +7,34 @@ public profiles, the mod index, friends & parties, and reports & blocks. Playing
 
 farust is free software; every rendezvous is run by **its operator** (the person or group who
 started `farust rendezvous`), who is the controller of the data it keeps. Ask them for access,
-correction or deletion. The game itself never contacts a rendezvous you did not configure
-(`settings.ini` `rendezvous_server`, the OPTIONS > NETWORK row or `--rendezvous`).
+correction or deletion. For the built-in public server that is the maintainer, see the next section.
+
+## Which server the game contacts
+
+Unless you set another one, online features use the **built-in public server**
+`play.frontierrift.eu:15050`. It is run by the maintainer of this project, the owner of
+<https://github.com/pittigs/farust>, and can be reached through the
+[issues](https://github.com/pittigs/farust/issues) there. Issues are public, so leave personal details
+out of them.
+
+The game contacts the server only when you use an online feature, not at start-up and not for
+offline play:
+
+- hosting with an invite code, joining by code, and playing a match through the relay
+- opening the lobby browser, the ranked queue or ladder, tournaments, the online mod browser, the live
+  match list, the server list or your profile, and searching there
+- opening FRIENDS: if your player name is a valid online name, this signs you in
+- sharing or fetching a replay, and broadcasting or watching a live match
+- reporting or blocking a player
+- the `farust` commands for the same features
+
+Each contact shows the server your IP address; what else it sees and keeps is described below.
+
+**To use another server**, enter its `HOST:PORT` in OPTIONS > NETWORK, pick one under ONLINE > SERVERS,
+set `rendezvous_server` in `settings.ini` or the `FARUST_RENDEZVOUS` variable, or pass `--rendezvous` to
+a command. An empty setting means the built-in server, and so does `127.0.0.1:15050`, the old default;
+for a server on your own computer write `localhost:15050`. With another server set, opening
+OPTIONS > NETWORK checks whether it can be reached.
 
 ## What identifies you
 

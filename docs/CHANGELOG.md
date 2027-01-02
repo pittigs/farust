@@ -18,6 +18,8 @@ of every phase are in `docs/PLAN.md`.
   between several buildings looks for the way round all of them. Corners are no longer cut through a
   building, and a unit that an idle neighbour holds a few centimetres off its goal has arrived. A unit
   beside a building no longer gets from there onto closed terrain.
+- **The privacy notice names the built-in public server** (#115): which actions contact it, who runs it
+  and how to use another one.
 
 ### rules v61 (protocol v37, replay header v12, save v3, settings schema 21)
 
