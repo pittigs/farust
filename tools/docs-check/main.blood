@@ -1,0 +1,49 @@
+/// Command line: `docs-check [--forbid TEXT] FILE...`
+namespace docs_check
+
+/// Finds dead links in Markdown files. Run it in the top folder of the repository.
+@derive(cli.Command)
+pub struct Args {
+    @cli.Command(short: "f", help: "Also report lines that contain this text (can be repeated)")
+    forbid: Vec<str>,
+    @cli.Command(positional: true, help: "Markdown files")
+    files: Vec<str>,
+}
+
+pub fn render(finding: Finding) -> str {
+    let text = match finding.problem {
+        .Missing { target } => "no such file: $target",
+        .NoAnchor { target } => "no such heading: $target",
+        .Unreadable { target } => "cannot read the linked file: $target",
+        .Forbidden { text } => "contains $text",
+    }
+    "${finding.file}:${finding.line}: $text\n"
+}
+
+/// Exit code 0: no findings, 1: findings, 2: bad usage or unreadable file.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = try { cli.parse<Args>(std.os.args())? } catch { u => return cli.report(u) }
+    if args.files.is_empty() {
+        std.sys.Stdio.eprintln("no files given, see --help")
+        return 2
+    }
+    let found: u64 = 0
+    for path in args.files {
+        let findings = try { check(path, args.forbid)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("$path: cannot be read")
+                return 2
+            },
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("$path: not valid UTF-8 (byte $at)")
+                return 2
+            },
+        }
+        found += findings.len()
+        for finding in findings {
+            try { std.sys.Stdio.write_out(render(finding))? } catch { std.sys.IoError { .. } => return 2 }
+        }
+    }
+    std.sys.Stdio.eprintln("${args.files.len()} files, $found findings")
+    if found == 0 { 0 } else { 1 }
+}

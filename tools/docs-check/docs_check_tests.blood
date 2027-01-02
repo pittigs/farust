@@ -1,0 +1,62 @@
+namespace docs_check
+
+fn targets(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in links(text) { out.push(l.target.clone()) }
+    out
+}
+
+test "links of a line" {
+    assert links("a\n[x](a.md) and [`y`](b.md#c)\n")
+        == [Link { line: 2, target: "a.md" }, Link { line: 2, target: "b.md#c" }]
+    assert targets("![i](a.png \"Title\") [s](<with space.md>) [p](x_(1).md)") == ["a.png", "with space.md", "x_(1).md"]
+    assert targets("<img src=\"b.png\" width=\"6\"><a href=\"c.md\">") == ["b.png", "c.md"]
+    assert targets("[open](a.md") == ["a.md"]
+}
+
+test "code has no links" {
+    assert targets("`[x](a.md)` ``[`](b.md)`` [y](c.md)") == ["c.md"]
+    assert targets("a ` b [y](c.md)") == ["c.md"]
+    assert targets("```sh\n[x](a.md)\n```\n[y](b.md)") == ["b.md"]
+    assert targets("````\n```\n[x](a.md)\n````\n~~~\n[z](z.md)\n```\n~~~\n[y](b.md)") == ["b.md"]
+}
+
+test "anchors like GitHub" {
+    assert slug(" Getting the game data in") == "getting-the-game-data-in"
+    assert slug("1.0.0 — `farust` & [link](a.md)!") == "100--farust--link"
+    assert slug("Größe_x") == "größe_x"
+    // As rendered by GitHub, which keeps the variation selector of an emoji.
+    assert slug("Über uns") == "über-uns"
+    assert slug("🚀 Start ⚠️") == "-start-\u{fe0f}"
+    assert slug("ÄÖÜ × ²½ ª") == "äöü---ª"
+    let known = anchors("# A b\n## A b\n```\n# no\n```\n#no\n<a id=\"own\"></a>\n")
+    assert known.contains("a-b") && known.contains("a-b-1") && known.contains("own")
+    assert !known.contains("no")
+}
+
+test "paths" {
+    assert resolve("docs/a.md", "../README.md") == "README.md"
+    assert resolve("docs/a.md", "/src/main.rs") == "src/main.rs"
+    assert resolve("README.md", "docs/a.md") == "docs/a.md"
+    assert is_external("https://a.test") && is_external("mailto:a@b.test") && is_external("//a.test")
+    assert !is_external("a.md") && !is_external("a/b:c.md") && !is_external("#a")
+}
+
+test "findings in files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("bad.md", [0xffu8])?
+        std.sys.Fs.write("c.md", b"[1](bad.md) [2](bad.md#x)\n")?
+        let bad = check("c.md", [])?
+        assert bad.len() == 1
+        assert bad[0].problem == .Unreadable { target: "bad.md#x" }
+        std.sys.Fs.make_dir_all("docs")?
+        std.sys.Fs.write("docs/b c.md", b"# Here\n")?
+        std.sys.Fs.write("docs/a.md", b"# Top\n[1](b%20c.md#here) [2](#top) [3](/docs/a.md)\n[4](gone.md)\n[5](b%20c.md#there) OLD-1\n[6](#nope)\n")?
+        let got = check("docs/a.md", ["OLD-"])?
+        assert got.len() == 4
+        assert got[0] == Finding { file: "docs/a.md", line: 3, problem: .Missing { target: "gone.md" } }
+        assert got[1] == Finding { file: "docs/a.md", line: 4, problem: .NoAnchor { target: "b%20c.md#there" } }
+        assert got[2] == Finding { file: "docs/a.md", line: 4, problem: .Forbidden { text: "OLD-" } }
+        assert got[3] == Finding { file: "docs/a.md", line: 5, problem: .NoAnchor { target: "#nope" } }
+    }
+}

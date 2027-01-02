@@ -84,6 +84,7 @@ Windows (PowerShell): `$env:FA_PATH="C:\nonexistent"; cargo test --release --loc
 | Perf gate (sim ticks/s vs. base) | `scripts/perf-gate.sh` |
 | Multi-scene perf & memory budget gate | `scripts/perf-budget-gate.sh` (baseline refresh: `scripts/perf-budget-rebaseline.sh`; bisect: `scripts/perf-bisect.sh`; details: [docs/PERF-BUDGET.md](docs/PERF-BUDGET.md)) |
 | Cold start to menu (≤ 5 s budget) | `cargo run --release --locked -- cold-start --window --runs 5` (`--headless` without display/GPU) |
+| Dead links in the docs (optional, needs the Blood compiler) | [tools/docs-check](tools/docs-check/README.md) |
 
 The first build takes a few minutes. `cargo test --release` then compiles the crate once
 more in test mode (another ~2 minutes) before running ~1080 tests, which takes about 2
