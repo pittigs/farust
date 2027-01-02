@@ -139,6 +139,45 @@ fn overcharge_impacts_and_missile_launches_carry_type_and_army() {
     assert_eq!(launches, vec![(1, s, false)]);
 }
 
+/// #120: a tactical silo fires only inside its blueprint range, at order time
+/// and again at launch; a strategic silo keeps its whole-map range.
+#[test]
+fn tactical_silo_refuses_targets_out_of_range() {
+    let mut c = test_catalog();
+    let mut tac = ty("TSILO", Role::MissileSilo, 500, 0, 0, 0);
+    tac.missile_damage = 6_000 * SCALE;
+    tac.missile_splash = 4 * SCALE;
+    tac.missile_range = 30 * SCALE;
+    c.types.insert("TSILO".into(), tac);
+    let mut strat = ty("SSILO", Role::MissileSilo, 500, 0, 0, 0);
+    strat.tier = 3;
+    strat.missile_damage = 6_000 * SCALE;
+    strat.missile_splash = 4 * SCALE;
+    strat.missile_range = 1_024 * SCALE;
+    c.types.insert("SSILO".into(), strat);
+    let mut w = world_with(c);
+    let s = w.spawn_unit(0, "TSILO", (50 * SCALE, 50 * SCALE)).unwrap();
+    w.units.get_mut(&s).unwrap().silo_missiles = 2;
+    // About 166 m away with a 30 m range: refused, nothing queued.
+    assert!(!w.apply_command_direct(0, Command::LaunchMissile { unit: s, x: 166 * SCALE, y: 50 * SCALE }));
+    assert!(w.unit(s).unwrap().orders.is_empty());
+    // Inside the range: accepted and fired.
+    assert!(w.apply_command_direct(0, Command::LaunchMissile { unit: s, x: 70 * SCALE, y: 50 * SCALE }));
+    w.step();
+    assert_eq!(w.unit(s).unwrap().silo_missiles, 1);
+    // A queued out-of-range order (queued before, or by a script) spends no missile.
+    w.units.get_mut(&s).unwrap().orders.push_back(UnitOrder::LaunchMissile { x: 200 * SCALE, y: 50 * SCALE });
+    w.step();
+    assert_eq!(w.unit(s).unwrap().silo_missiles, 1, "no launch out of range");
+    assert!(w.unit(s).unwrap().orders.is_empty(), "the stale order is dropped");
+    // Strategic silos keep their FA range.
+    let n = w.spawn_unit(0, "SSILO", (50 * SCALE, 100 * SCALE)).unwrap();
+    w.units.get_mut(&n).unwrap().silo_missiles = 1;
+    assert!(w.apply_command_direct(0, Command::LaunchMissile { unit: n, x: 220 * SCALE, y: 100 * SCALE }));
+    w.step();
+    assert_eq!(w.unit(n).unwrap().silo_missiles, 0);
+}
+
 fn world_with(c: Catalog) -> Skirmish {
     let mut w = Skirmish::new(
         c,

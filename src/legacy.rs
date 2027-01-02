@@ -163,6 +163,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "a248da78b7a5d4d13a1b73e0e098c3abb6785012",
         "a larger income allows the hard AI experimentals, before units find the way out between buildings (rules 61)",
     ),
+    lb(
+        62,
+        "391d9dfcfb5925ef1a19413a887a4d7a6f69925e",
+        "units find the way out between buildings, before the six sim fixes of issues 120-125 (rules 62)",
+    ),
 ];
 
 /// How a replay of `rules` is played.
