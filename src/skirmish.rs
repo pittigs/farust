@@ -9079,6 +9079,10 @@ impl Skirmish {
                     u.orders.clear();
                     u.path.clear();
                     u.path_goal = None;
+                } else if matches!(u.orders.front(), Some(UnitOrder::Dock(_))) {
+                    // Rules 63 (#122): a docked aircraft stays docked; what it was to do next
+                    // was the old owner's order.
+                    u.orders.truncate(1);
                 }
                 u.production.clear();
                 u.repeat_queue = false;
@@ -22082,8 +22086,11 @@ pub(crate) mod tests {
         let f = w.spawn_unit(0, "RAIR", (60 * SCALE, 60 * SCALE)).unwrap();
         dock(&mut w, f, st);
         let eng = w.spawn_unit(2, "BENG", (64 * SCALE, 60 * SCALE)).unwrap();
+        // Still in repair before it goes on to attack the one who captures it.
+        w.units.get_mut(&f).unwrap().orders.push_back(UnitOrder::Attack(eng));
         w.issue(2, Command::Capture { units: vec![eng], target: st, queue: false });
         for _ in 0..200 {
+            w.units.get_mut(&f).unwrap().hp = SCALE;
             w.step();
             if w.unit(st).unwrap().army == 2 {
                 break;
@@ -22091,6 +22098,7 @@ pub(crate) mod tests {
         }
         assert_eq!(w.unit(st).unwrap().army, 2, "platform captured");
         assert_eq!(w.unit(f).unwrap().army, 2, "docked aircraft goes with the captured platform");
+        assert_eq!(w.unit(f).unwrap().orders, [UnitOrder::Dock(st)], "the old owner's queued orders are gone");
         assert_eq!(w.unit(f).unwrap().carried_by, Some(st));
 
         // Full share on defeat.

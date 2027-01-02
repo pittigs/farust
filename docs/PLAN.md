@@ -22054,7 +22054,8 @@ rules 61: `a248da78`.
 3. **Docked aircraft (#122).** `transfer_units` followed only `cargo` and pod drones, so
    aircraft docked at a staging platform (`carried_by`, no `cargo` entry) were left behind
    and destroyed on their owner's defeat. The transfer group now also follows
-   `carried_by`, for giving, capturing and defeat shares alike. Test:
+   `carried_by`, for giving, capturing and defeat shares alike. Orders the old owner had
+   queued behind the docking are dropped. Test:
    `tests::docked_aircraft_follow_their_platform` (all three cases).
 4. **Upgrades vs build restrictions (#123).** `Command::Upgrade` never called
    `is_build_restricted`. The command refuses a restricted target, a queued upgrade is
