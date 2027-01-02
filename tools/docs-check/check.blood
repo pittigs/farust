@@ -1,0 +1,82 @@
+/// Checks the links of Markdown files against the files on disk.
+namespace docs_check
+
+@derive(Eq, Show)
+pub enum Problem {
+    /// The linked file or folder does not exist.
+    Missing { target: str },
+    /// The file exists but has no such heading.
+    NoAnchor { target: str },
+    /// The line contains a text given with `--forbid`.
+    Forbidden { text: str },
+}
+
+@derive(Eq, Show)
+pub struct Finding { file: str, line: u64, problem: Problem }
+
+/// Checks one Markdown file. Paths are relative to the current folder, which is also what a link
+/// that starts with `/` refers to.
+pub fn check(path: str, forbid: Vec<str>) -> Vec<Finding>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed }
+{
+    let out: Vec<Finding> = []
+    let text = std.sys.Fs.read_text(path)?
+    for link in links(text) {
+        if is_external(link.target) { continue }
+        if check_target(path, text, link.target)? is .Some(problem) {
+            out.push(Finding { file: path.clone(), line: link.line, problem })
+        }
+    }
+    let line: u64 = 0
+    for raw in text.lines() {
+        line += 1
+        for word in forbid {
+            if raw.contains(word) {
+                out.push(Finding { file: path.clone(), line, problem: .Forbidden { text: word.clone() } })
+            }
+        }
+    }
+    out.sort_by { a, b => a.line.cmp(b.line) }
+    out
+}
+
+fn check_target(path: str, text: str, target: str) -> Option<Problem>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed }
+{
+    let hash = target.find("#") ?? target.len()
+    let anchor = if hash < target.len() { target[hash + 1..target.len()].clone() } else { "" }
+    let file = resolve(path, unescape(target[0..hash].clone()))
+    if hash > 0 && !std.sys.Fs.exists(file)? { return .Some(.Missing { target: target.clone() }) }
+    if anchor.is_empty() || (hash > 0 && !file.ends_with(".md")) { return .None }
+    let known = if hash == 0 { anchors(text) } else { anchors(std.sys.Fs.read_text(file)?) }
+    if known.contains(unescape(anchor)) { .None } else { .Some(.NoAnchor { target: target.clone() }) }
+}
+
+/// The path `target` means in the file `from`.
+pub fn resolve(from: str, target: str) -> str {
+    if target.starts_with("/") { return std.path.normalize(target[1..target.len()].clone()).clone() }
+    // Empty for a file in the top folder.
+    let folder = std.path.parent(from) ?? ""
+    if folder.is_empty() { return std.path.normalize(target).clone() }
+    std.path.normalize("$folder/$target")
+}
+
+/// Web and mail addresses: `scheme:...` or `//host`. They are not checked.
+pub fn is_external(target: str) -> bool {
+    if target.starts_with("//") { return true }
+    let colon = target.find(":") ?? return false
+    for i in 0..colon {
+        let b = target.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.') { return false }
+    }
+    colon > 1
+}
+
+/// `%20` and the like as the character they stand for; a broken escape stays as it is.
+fn unescape(s: str) -> str {
+    let out = ""
+    try {
+        std.url.decode_segment(s, mut out)?
+        out
+    } catch { std.Malformed { .. } => s.clone() }
+}
