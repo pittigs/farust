@@ -5,14 +5,17 @@
 //! The *check* (GitHub API request, semver comparison, notice) is [`crate::update_check`];
 //! this module starts where a [`ReleaseInfo`] says a newer build exists.
 //!
-//! Flow: [`stage`] (worker thread, after the player clicks UPDATE) → `<game>/update/<asset>` +
+//! "The game" is always the folder of the running program ([`install_dir`]), never the Forged
+//! Alliance install, which is only read (#103).
+//!
+//! Flow: [`stage`] (worker thread, after the player clicks UPDATE) → `<program>/update/<asset>` +
 //! `pending.ini` → [`apply_pending`] on the **next start**, before the menu opens:
 //!
-//! - `.zip` (Windows portable): extracted over the game directory; a running `*.exe` is
+//! - `.zip` (Windows portable): extracted over the program's folder; a running `*.exe` is
 //!   renamed to `*.exe.old` first (Windows allows renaming a running exe, not overwriting it),
 //!   so the new exe runs from the start after.
 //! - `.tar.gz` (Linux, macOS arm64): extracted with the system `tar`, unlink-first, over the
-//!   game directory.
+//!   program's folder.
 //! - `.AppImage`: copied over the running `$APPIMAGE` file.
 //! - `.msi`: only downloaded and verified (installing needs elevation); the player runs it.
 //!
@@ -166,10 +169,33 @@ pub struct Staged {
     pub kind: Kind,
 }
 
-/// Where staged files go: next to the game, else the per-user data directory (a read-only
-/// game directory, e.g. inside an AppImage).
-fn stage_dirs(game_dir: &Path) -> [PathBuf; 2] {
-    [game_dir.join("update"), crate::update_check::default_cache_dir().join("staged")]
+/// The unpacked release folder `exe` runs from: the archives (`packaging/package.sh`,
+/// `packaging/windows/package.ps1`) put the program at their top, next to `FIRST-RUN.txt` and
+/// `content/`. `None` for anything else (a distribution package in `/usr/bin`, a cargo build),
+/// which must not get an archive unpacked over it.
+fn portable_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    (dir.join("FIRST-RUN.txt").is_file() && dir.join("content/farust-content").is_dir()).then(|| dir.to_path_buf())
+}
+
+/// The folder an update of the running program belongs in. An AppImage is replaced as a file, so
+/// there it only decides where the download waits.
+fn install_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+    // Not on Windows, where the canonical form is a verbatim path many programs cannot read.
+    let exe = if cfg!(windows) { exe } else { exe.canonicalize().unwrap_or(exe) };
+    if std::env::var_os("APPIMAGE").is_some() {
+        return exe.parent().map(Path::to_path_buf).ok_or_else(|| "cannot find this program's folder".into());
+    }
+    portable_dir(&exe).ok_or_else(|| {
+        "this copy was not unpacked from a release archive; update it the way it was installed".to_string()
+    })
+}
+
+/// Where staged files go: next to the program, else the per-user data directory (a read-only
+/// folder, e.g. inside an AppImage).
+fn stage_dirs(install: &Path) -> [PathBuf; 2] {
+    [install.join("update"), crate::update_check::default_cache_dir().join("staged")]
 }
 
 fn hash_file(path: &Path) -> Result<[u8; 32], String> {
@@ -228,10 +254,11 @@ fn stage_checked(plan: &Plan, dir: &Path, trusted: bool) -> Result<Staged, Strin
     Ok(Staged { tag: plan.tag.clone(), file: dest, kind })
 }
 
-/// [`stage_into`] the first writable stage directory for `game_dir`.
-pub fn stage(plan: &Plan, game_dir: &Path) -> Result<Staged, String> {
+/// [`stage_into`] the first writable stage directory of the running program.
+pub fn stage(plan: &Plan) -> Result<Staged, String> {
+    let install = install_dir()?;
     // A real failure (network, checksum) is not retried in the second directory.
-    match stage_dirs(game_dir).into_iter().find(|d| std::fs::create_dir_all(d).is_ok()) {
+    match stage_dirs(&install).into_iter().find(|d| std::fs::create_dir_all(d).is_ok()) {
         Some(dir) => stage_into(plan, &dir),
         None => Err("cannot write next to the game or into the user data directory".into()),
     }
@@ -270,9 +297,14 @@ fn clear_pending(dir: &Path, file: &Path) {
 /// Applies the update staged by an earlier run, if any (call before the menu opens; nothing
 /// happens without a `pending.ini`). `Some(Ok(msg))` = installed, `Some(Err(msg))` = refused or
 /// failed (the staged file is dropped so the next start does not repeat it).
-pub fn apply_pending(game_dir: &Path) -> Option<Result<String, String>> {
-    cleanup_old_exes(game_dir);
-    for dir in stage_dirs(game_dir) {
+pub fn apply_pending() -> Option<Result<String, String>> {
+    apply_pending_in(&install_dir().ok()?)
+}
+
+/// [`apply_pending`] for the program folder `install`.
+pub(crate) fn apply_pending_in(install: &Path) -> Option<Result<String, String>> {
+    cleanup_old_exes(install);
+    for dir in stage_dirs(install) {
         let Some((tag, file, kind, want)) = read_pending(&dir) else { continue };
         let result = (|| {
             if hash_file(&file)? != want {
@@ -282,7 +314,7 @@ pub fn apply_pending(game_dir: &Path) -> Option<Result<String, String>> {
             if Semver::parse(&tag).is_some_and(|v| v <= Semver::current()) {
                 return Err(format!("staged update {tag} is not newer than this build; discarded"));
             }
-            apply_file(&file, kind, game_dir, &tag)
+            apply_file(&file, kind, install, &tag)
         })();
         clear_pending(&dir, &file);
         return Some(result);
@@ -290,11 +322,11 @@ pub fn apply_pending(game_dir: &Path) -> Option<Result<String, String>> {
     None
 }
 
-fn apply_file(file: &Path, kind: Kind, game_dir: &Path, tag: &str) -> Result<String, String> {
+fn apply_file(file: &Path, kind: Kind, install: &Path, tag: &str) -> Result<String, String> {
     let v = display_version(tag);
     match kind {
         Kind::Zip => {
-            extract_zip(file, game_dir)?;
+            extract_zip(file, install)?;
             Ok(format!("Updated to {v}; restart to use it"))
         }
         Kind::TarGz => {
@@ -302,7 +334,7 @@ fn apply_file(file: &Path, kind: Kind, game_dir: &Path, tag: &str) -> Result<Str
                 .arg("-xzf")
                 .arg(file)
                 .arg("-C")
-                .arg(game_dir)
+                .arg(install)
                 .args(["--strip-components=1", "-U"])
                 .output()
                 .map_err(|e| format!("tar not available ({e})"))?;
@@ -328,8 +360,8 @@ fn apply_file(file: &Path, kind: Kind, game_dir: &Path, tag: &str) -> Result<Str
 }
 
 /// Leftovers of a previous update (`*.exe.old`).
-fn cleanup_old_exes(game_dir: &Path) {
-    let Ok(rd) = std::fs::read_dir(game_dir) else { return };
+fn cleanup_old_exes(install: &Path) {
+    let Ok(rd) = std::fs::read_dir(install) else { return };
     for e in rd.flatten() {
         if e.file_name().to_string_lossy().ends_with(".exe.old") {
             let _ = std::fs::remove_file(e.path());
@@ -568,6 +600,17 @@ mod tests {
     }
 
     #[test]
+    fn only_an_unpacked_release_folder_is_updated_in_place() {
+        let dir = temp("layout");
+        let exe = dir.join("farust");
+        assert_eq!(portable_dir(&exe), None, "a bare folder such as /usr/bin or target/release");
+        std::fs::write(dir.join("FIRST-RUN.txt"), b"hi").unwrap();
+        assert_eq!(portable_dir(&exe), None);
+        std::fs::create_dir_all(dir.join("content/farust-content")).unwrap();
+        assert_eq!(portable_dir(&exe), Some(dir));
+    }
+
+    #[test]
     fn apply_pending_rechecks_the_hash_and_drops_bad_stages() {
         let game = temp("apply");
         let stage = game.join("update");
@@ -578,10 +621,10 @@ mod tests {
             format!("tag=v9.0.0\nfile=frontier-rift-9.0.0-windows-x86_64.zip\nkind=zip\nsha256={}\n", "1".repeat(64)),
         )
         .unwrap();
-        let r = apply_pending(&game).unwrap();
+        let r = apply_pending_in(&game).unwrap();
         assert!(r.unwrap_err().contains("checksum"));
         assert!(!stage.join(PENDING_FILE).exists() && !stage.join("frontier-rift-9.0.0-windows-x86_64.zip").exists());
-        assert!(apply_pending(&game).is_none(), "nothing pending any more");
+        assert!(apply_pending_in(&game).is_none(), "nothing pending any more");
     }
 
     #[test]
@@ -604,10 +647,10 @@ mod tests {
         stage_checked(&p, &game.join("update"), true).unwrap();
         assert_eq!(std::fs::read(game.join("farust.exe")).unwrap(), b"old exe");
         // Session 2 (next start): the staged update is applied.
-        let r = apply_pending(&game).expect("a pending update").expect("applied");
+        let r = apply_pending_in(&game).expect("a pending update").expect("applied");
         assert!(r.contains("Updated to 9.0.0"), "{r}");
         assert_eq!(std::fs::read(game.join("farust.exe")).unwrap(), b"new exe");
         assert_eq!(std::fs::read(game.join("farust.exe.old")).unwrap(), b"old exe");
-        assert!(apply_pending(&game).is_none(), "applied once only");
+        assert!(apply_pending_in(&game).is_none(), "applied once only");
     }
 }

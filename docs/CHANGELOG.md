@@ -10,6 +10,9 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
 
+- **Updates go into the game's own folder** (#103). The updater unpacked the new version into the Forged
+  Alliance install, so the old version kept running and the update was offered again. Copies that were not
+  unpacked from a release archive, such as distribution packages, are left to the way they were installed.
 - **Options and Keys can be saved on a fresh install** (#102). An empty server field, which stands for the
   built-in servers, was refused, and so was everything else on the page.
 - **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
