@@ -7,6 +7,8 @@ pub enum Problem {
     Missing { target: str },
     /// The file exists but has no such heading.
     NoAnchor { target: str },
+    /// The linked Markdown file exists but cannot be read as UTF-8 text.
+    Unreadable { target: str },
     /// The line contains a text given with `--forbid`.
     Forbidden { text: str },
 }
@@ -41,14 +43,20 @@ pub fn check(path: str, forbid: Vec<str>) -> Vec<Finding>
 }
 
 fn check_target(path: str, text: str, target: str) -> Option<Problem>
-    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed }
+    needs { std.sys.Fs } fails { std.sys.IoError }
 {
     let hash = target.find("#") ?? target.len()
     let anchor = if hash < target.len() { target[hash + 1..target.len()].clone() } else { "" }
     let file = resolve(path, unescape(target[0..hash].clone()))
     if hash > 0 && !std.sys.Fs.exists(file)? { return .Some(.Missing { target: target.clone() }) }
     if anchor.is_empty() || (hash > 0 && !file.ends_with(".md")) { return .None }
-    let known = if hash == 0 { anchors(text) } else { anchors(std.sys.Fs.read_text(file)?) }
+    let known = if hash == 0 { anchors(text) } else {
+        // The linked file's problem, not this one's.
+        try { anchors(std.sys.Fs.read_text(file)?) } catch {
+            std.sys.IoError { .. } => return .Some(.Unreadable { target: target.clone() }),
+            std.Malformed { .. } => return .Some(.Unreadable { target: target.clone() }),
+        }
+    }
     if known.contains(unescape(anchor)) { .None } else { .Some(.NoAnchor { target: target.clone() }) }
 }
 

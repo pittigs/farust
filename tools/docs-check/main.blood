@@ -14,6 +14,7 @@ pub fn render(finding: Finding) -> str {
     let text = match finding.problem {
         .Missing { target } => "no such file: $target",
         .NoAnchor { target } => "no such heading: $target",
+        .Unreadable { target } => "cannot read the linked file: $target",
         .Forbidden { text } => "contains $text",
     }
     "${finding.file}:${finding.line}: $text\n"

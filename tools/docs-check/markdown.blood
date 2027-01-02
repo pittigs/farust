@@ -77,14 +77,15 @@ pub fn slug(heading: str) -> str {
             out.push_char(c)
         }
     }
-    std.text.ascii_lower_str(out)
+    std.text.lower(out)
 }
 
 /// Punctuation and symbols outside ASCII that appear in headings: Latin-1 signs, `×`, dashes and
-/// quotes, arrows and mathematical signs.
+/// quotes, arrows, mathematical signs and emoji.
 fn is_symbol(code: u32) -> bool {
     (code >= 0x80 && code < 0xc0 && code != 0xaa && code != 0xb5 && code != 0xba)
         || code == 0xd7 || code == 0xf7 || (code >= 0x2000 && code < 0x2070) || (code >= 0x2190 && code < 0x2c00)
+        || (code >= 0x1f000 && code < 0x20000)
 }
 
 /// `[text](target)` as `text`.

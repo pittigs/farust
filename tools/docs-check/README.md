@@ -6,6 +6,7 @@ Finds dead links in the Markdown files of this repository:
 |---|---|
 | `no such file` | the linked file or folder does not exist |
 | `no such heading` | the file exists, but GitHub makes no such anchor for it |
+| `cannot read the linked file` | the linked Markdown file is not readable as UTF-8 text |
 | `contains TEXT` | the line has a text given with `--forbid` |
 
 It reads `[text](target)`, `src="..."` and `href="..."` outside of code. A target that starts with `/` counts
@@ -27,6 +28,7 @@ git ls-files -z '*.md' ':!docs/PLAN.md' | xargs -0 tools/docs-check/docs-check -
 ```
 
 Exit code: `0` without findings, `1` with findings, `2` for wrong usage or an unreadable file.
+`xargs` turns any of these but `0` into `123`.
 
 ## Change
 

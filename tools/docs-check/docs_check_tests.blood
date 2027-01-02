@@ -25,6 +25,10 @@ test "anchors like GitHub" {
     assert slug(" Getting the game data in") == "getting-the-game-data-in"
     assert slug("1.0.0 — `farust` & [link](a.md)!") == "100--farust--link"
     assert slug("Größe_x") == "größe_x"
+    // As rendered by GitHub, which keeps the variation selector of an emoji.
+    assert slug("Über uns") == "über-uns"
+    assert slug("🚀 Start ⚠️") == "-start-\u{fe0f}"
+    assert slug("ÄÖÜ × ²½ ª") == "äöü---ª"
     let known = anchors("# A b\n## A b\n```\n# no\n```\n#no\n<a id=\"own\"></a>\n")
     assert known.contains("a-b") && known.contains("a-b-1") && known.contains("own")
     assert !known.contains("no")
@@ -40,6 +44,11 @@ test "paths" {
 
 test "findings in files" {
     provide { std.sys.MemFs } {
+        std.sys.Fs.write("bad.md", [0xffu8])?
+        std.sys.Fs.write("c.md", b"[1](bad.md) [2](bad.md#x)\n")?
+        let bad = check("c.md", [])?
+        assert bad.len() == 1
+        assert bad[0].problem == .Unreadable { target: "bad.md#x" }
         std.sys.Fs.make_dir_all("docs")?
         std.sys.Fs.write("docs/b c.md", b"# Here\n")?
         std.sys.Fs.write("docs/a.md", b"# Top\n[1](b%20c.md#here) [2](#top) [3](/docs/a.md)\n[4](gone.md)\n[5](b%20c.md#there) OLD-1\n[6](#nope)\n")?
