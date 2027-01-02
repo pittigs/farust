@@ -8,7 +8,7 @@ of every phase are in `docs/PLAN.md`.
 
 ## 1.0.0
 
-### rules v62 — current (protocol v37, replay header v12, save v3, settings schema 21)
+### rules v62 — current (protocol v38, replay header v12, save v3, settings schema 21)
 
 - **Updates go into the game's own folder** (#103). The updater unpacked the new version into the Forged
   Alliance install, so the old version kept running and the update was offered again. Copies that were not
@@ -20,6 +20,9 @@ of every phase are in `docs/PLAN.md`.
 - **A player lost again right at their return** no longer ends the match with a false desync (#118). The AI
   takes over again.
 - **A host can no longer crash a joining player** with an absurd input delay or turn length (#119).
+- **Players who rejoin, late observers and viewers of a broadcast stay in sync** when an AI plays on another
+  level than Normal (#117). The AI levels now travel with the match itself, not only through the lobby.
+  Protocol v38: both sides need this version to play together.
 - **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
   archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building
   instead of pushing at it for the rest of the game. A unit caught in the notch or the narrow lane

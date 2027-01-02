@@ -10,7 +10,7 @@
 //!
 //! ```toml
 //! format = 1
-//! protocol = 37
+//! protocol = 38
 //! role = "host"                      # host | join
 //! map = "SCMP_001"
 //! seed = 42
@@ -41,7 +41,7 @@
 //!
 //! ```toml
 //! format = 1
-//! protocol = 37
+//! protocol = 38
 //! status = "finished"                # finished | killed | error | quit
 //! final_hash = "35db8f2bd7a6faf2"    # optional: absent when the match never ran
 //! ticks = 1800

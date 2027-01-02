@@ -680,6 +680,7 @@ impl NetLobbyState {
                 // Phase 157: the start handshake re-checks every peer's FA data.
                 sim_data: self.sim_data.clone(),
                 seatless: false,
+                ai_levels: self.handshake_ai_levels(),
             },
             peers,
         ))
@@ -1243,7 +1244,7 @@ impl NetHostLaunch {
     /// ([`crate::net::coop_handshake`]), the peers keep their seat order.
     pub fn into_coop_transport(
         self,
-        hs: Handshake,
+        mut hs: Handshake,
         progress: &[(u8, crate::map_pack::HostSyncProgress)],
     ) -> Result<(Handshake, LockstepHost), String> {
         self.state.start_check()?;
@@ -1251,6 +1252,8 @@ impl NetHostLaunch {
         if armies.len() != hs.player_count {
             return Err(format!("{} players seated, the operation needs {}", armies.len(), hs.player_count));
         }
+        hs.ai_levels = self.state.handshake_ai_levels();
+        hs.ai_levels.retain(|(a, _)| (hs.player_count..hs.setups.len()).contains(&(*a as usize)));
         self.into_transport_with(hs, armies, progress)
     }
 
@@ -3162,8 +3165,7 @@ mod tests {
             &hs,
         )
         .unwrap();
-        let mut core = crate::net::LockstepCore::from_handshake(&w, &hs);
-        core.set_ai_levels(&host_levels);
+        let core = crate::net::LockstepCore::from_handshake(&w, &hs);
         let ai_army = host_levels[0].0;
         assert_eq!(core.shared_ai_difficulty(ai_army), Some(crate::skirmish_ai::Difficulty::Hard));
     }

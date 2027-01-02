@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 use crate::play::PlaySession;
 use crate::replay::{decode_command, encode_command, read_i64, read_str, read_u8, read_u32, read_u64, write_str};
 use crate::skirmish::{ArmyId, ArmySetup, Command, Skirmish};
-use crate::skirmish_ai::ScriptedAi;
+use crate::skirmish_ai::{Difficulty, ScriptedAi};
 use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMux};
 
 mod broadcast;
@@ -147,7 +147,9 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// seatless match has no host army: clients take armies `0..player_count`, the server's own
 /// peer is the observer [`SERVER_ARMY`] (empty turns, hashes still checked), and nobody may
 /// change the game speed. Sim rules unchanged.
-pub const PROTOCOL_VERSION: u32 = 37;
+/// v38 (#117): the handshake ends with the level of every AI army, so peers who join without the
+/// lobby state play the same AIs. Sim rules unchanged.
+pub const PROTOCOL_VERSION: u32 = 38;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -206,6 +208,7 @@ pub fn handshake_refused(err: &str) -> bool {
         || err.starts_with("unexpected greeting")
         || err.starts_with("income multiplier mismatch")
         || err.starts_with("handshake out of range")
+        || err.starts_with("handshake gives army")
 }
 
 /// Phase 45: `--rejoin observer` request byte.
@@ -258,6 +261,10 @@ pub struct Handshake {
     /// (an observer), clients take armies `0..player_count`, and army 0 has no host
     /// privileges (nobody changes the game speed).
     pub seatless: bool,
+    /// Protocol v38: the level of every AI army the lobby set one for (the others play their
+    /// default). Everybody who builds the match from a handshake needs it, also those who never
+    /// saw the lobby: a restarted player, a late observer, a viewer of the broadcast.
+    pub ai_levels: Vec<(ArmyId, Difficulty)>,
 }
 
 impl Handshake {
@@ -541,6 +548,12 @@ pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     crate::sim_data::encode_wire(&mut out, &h.sim_data);
     // Protocol v37: seatless dedicated server.
     out.push(h.seatless as u8);
+    // Protocol v38: AI levels, as `Difficulty::ALL` indices.
+    out.push(h.ai_levels.len() as u8);
+    for (army, level) in &h.ai_levels {
+        out.push(*army);
+        out.push(Difficulty::ALL.iter().position(|d| d == level).map_or(u8::MAX, |i| i as u8));
+    }
     out
 }
 
@@ -622,9 +635,20 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
+    let n = read_u8(data, &mut pos)? as usize;
+    let mut ai_levels: Vec<(ArmyId, Difficulty)> = Vec::new();
+    for _ in 0..n {
+        let (army, level) = (read_u8(data, &mut pos)?, read_u8(data, &mut pos)?);
+        let is_ai = (player_count..setups.len()).contains(&(army as usize));
+        if !is_ai || ai_levels.iter().any(|(a, _)| *a == army) || !Difficulty::SHARED_LEVELS.contains(&level) {
+            return Err(format!("handshake gives army {army} the unknown AI level {level}"));
+        }
+        ai_levels.push((army, Difficulty::ALL[level as usize]));
+    }
     Ok(Handshake {
         sim_data,
         seatless,
+        ai_levels,
         factions,
         map_hash,
         map_dir: None,
@@ -3162,6 +3186,7 @@ impl LockstepCore {
         let mut core = Self::new(world, hs.assigned_army, hs.player_count, hs.turn_ticks, hs.input_delay);
         core.map_id = hs.map_id.clone();
         core.seatless = hs.seatless;
+        core.set_ai_levels(&hs.ai_levels);
         core
     }
 
@@ -3170,10 +3195,10 @@ impl LockstepCore {
         self.shared_ais.iter().map(|a| a.army).collect()
     }
 
-    /// Phase 171: per-army AI levels from the lobby (replaces shared AIs with
+    /// Phase 171: per-army AI levels from the handshake (replaces shared AIs with
     /// `ScriptedAi::with_difficulty`; deterministic on every peer because all peers
-    /// derive it from the same mirrored lobby state). No sim-rules change.
-    pub fn set_ai_levels(&mut self, levels: &[(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)]) {
+    /// gets the same handshake). No sim-rules change.
+    fn set_ai_levels(&mut self, levels: &[(ArmyId, Difficulty)]) {
         for ai in &mut self.shared_ais {
             if let Some((_, d)) = levels.iter().find(|(a, _)| *a == ai.army) {
                 *ai = crate::skirmish_ai::ScriptedAi::with_difficulty(ai.army, *d);
@@ -4011,18 +4036,7 @@ pub(crate) fn drain_moderation_commands(s: &mut PlaySession, context: crate::ren
 impl NetHandle {
     /// Primes the first `input_delay` turns and starts the worker.
     pub fn start(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>) -> Result<Self, String> {
-        Self::start_with_levels(world, hs, transport, &[])
-    }
-
-    /// Phase 171: [`Self::start`] with per-army AI levels from the lobby.
-    pub fn start_with_levels(
-        world: &Skirmish,
-        hs: &Handshake,
-        transport: Box<dyn TurnTransport>,
-        levels: &[(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)],
-    ) -> Result<Self, String> {
         let mut core = LockstepCore::from_handshake(world, hs);
-        core.set_ai_levels(levels);
         let link = transport.link_status();
         let pings = transport.ping_board();
         let bridge = AsyncLockstepBridge::spawn(transport);
@@ -4680,6 +4694,7 @@ pub fn coop_handshake(
     Ok(Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
         setups,
@@ -4716,6 +4731,7 @@ fn fuzz_handshake() -> Handshake {
     Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: vec![(3, Difficulty::Hard)],
         map_id: "SCMP_001".into(),
         seed: 4242,
         setups,
@@ -5101,6 +5117,7 @@ pub(crate) mod tests {
         Handshake {
             sim_data: Vec::new(),
             seatless: false,
+            ai_levels: Vec::new(),
             observers: 0,
             join_turn: 0,
             map_id: "LOOP".into(),
@@ -5566,7 +5583,19 @@ pub(crate) mod tests {
         host_wait_at: Option<u64>,
         late_observer: bool,
     ) -> (Vec<(ArmyId, u64, u64)>, Vec<(u64, ArmyId)>) {
-        let hs = handshake(players, players, 4242, ticks);
+        run_rejoin_hs(handshake(players, players, 4242, ticks), grace, leave_at, host_wait_at, late_observer)
+    }
+
+    /// [`run_rejoin`] for a given handshake.
+    #[allow(clippy::type_complexity)]
+    fn run_rejoin_hs(
+        hs: Handshake,
+        grace: Duration,
+        leave_at: u64,
+        host_wait_at: Option<u64>,
+        late_observer: bool,
+    ) -> (Vec<(ArmyId, u64, u64)>, Vec<(u64, ArmyId)>) {
+        let players = hs.player_count;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let spare = listener.try_clone().unwrap();
@@ -5757,6 +5786,44 @@ pub(crate) mod tests {
         assert_eq!(handbacks.len(), 1, "{handbacks:?}");
         assert_eq!(handbacks[0].1, 2);
         assert!(handbacks[0].0 >= 450 && handbacks[0].0 < limit, "{handbacks:?}");
+    }
+
+    /// #117: who joins from the handshake alone (a restarted player, a late observer) plays the
+    /// same AI levels as those who came through the lobby.
+    #[test]
+    fn rejoining_a_match_with_a_hard_ai_stays_in_sync() {
+        let ticks = 900;
+        let mut hs = handshake(3, 4, 4242, ticks);
+        hs.ai_levels = vec![(3, Difficulty::Hard)];
+        let w = world(&hs.setups, hs.seed);
+        assert_eq!(LockstepCore::from_handshake(&w, &hs).shared_ai_difficulty(3), Some(Difficulty::Hard));
+        let (peers, handbacks) = run_rejoin_hs(hs, Duration::ZERO, 150, Some(450), true);
+        let mut armies: Vec<ArmyId> = peers.iter().map(|p| p.0).collect();
+        armies.sort();
+        assert_eq!(armies, vec![0, 1, 2, OBSERVER_ARMY_BASE], "{peers:?}");
+        for &(army, h, tick) in &peers {
+            assert_eq!((h, tick), (peers[0].1, ticks), "army {army} agrees with the host");
+        }
+        assert_eq!(handbacks.len(), 1, "{handbacks:?}");
+    }
+
+    /// #117: levels round-trip; levels for players, double or unknown ones are refused.
+    #[test]
+    fn handshake_ai_levels_round_trip_and_are_checked() {
+        let mut hs = handshake(2, 4, 7, 30);
+        hs.ai_levels = vec![(2, Difficulty::Fortress), (3, Difficulty::Easy)];
+        assert_eq!(decode_handshake(&encode_handshake(&hs)).unwrap(), hs);
+        for bad in [
+            vec![(1, Difficulty::Hard)],
+            vec![(4, Difficulty::Hard)],
+            vec![(2, Difficulty::Hard), (2, Difficulty::Easy)],
+            vec![(2, Difficulty::Nemesis)],
+            vec![(2, Difficulty::Hard19)],
+        ] {
+            hs.ai_levels = bad;
+            let err = decode_handshake(&encode_handshake(&hs)).unwrap_err();
+            assert!(err.contains("AI level") && handshake_refused(&err), "{:?}: {err}", hs.ai_levels);
+        }
     }
 
     /// #118: a player lost again before its announced return, in the very turn of it or shortly
@@ -5986,7 +6053,8 @@ pub(crate) mod tests {
     #[test]
     fn fortress_ai_slot_stays_in_lockstep() {
         use crate::skirmish_ai::Difficulty;
-        let hs = handshake(2, 4, 42, 0);
+        let mut hs = handshake(2, 4, 42, 0);
+        hs.ai_levels = vec![(2, Difficulty::Fortress), (3, Difficulty::Hard)];
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let hs_host = hs.clone();
@@ -5994,12 +6062,9 @@ pub(crate) mod tests {
             std::thread::spawn(move || LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap());
         let (client, hs_c) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
         let host = host_t.join().unwrap();
-        let levels = [(2, Difficulty::Fortress), (3, Difficulty::Hard)];
         let core_for = |hs: &Handshake| {
             let w = world(&hs.setups, hs.seed);
-            let mut core = LockstepCore::from_handshake(&w, hs);
-            core.set_ai_levels(&levels);
-            core
+            LockstepCore::from_handshake(&w, hs)
         };
         let mut peers = vec![
             (world(&hs.setups, hs.seed), AsyncLockstepBridge::spawn(Box::new(host)), core_for(&hs)),

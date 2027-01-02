@@ -1486,6 +1486,7 @@ mod tests {
         let hs = Handshake {
             sim_data: Vec::new(),
             seatless: false,
+            ai_levels: Vec::new(),
             map_id: "LOOP".into(),
             seed: 8686,
             setups,

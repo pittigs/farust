@@ -62,6 +62,7 @@ pub fn match_handshake(
     Ok(Handshake {
         sim_data: Vec::new(),
         seatless: false,
+        ai_levels: Vec::new(),
         map_id: a.map_id.clone(),
         seed: a.seed,
         setups,

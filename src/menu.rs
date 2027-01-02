@@ -5113,8 +5113,7 @@ impl ShellApp {
                 ClientPoll::Launch(hs, transport) => {
                     // Phase 64: the match client reconnects by itself the way it joined.
                     let resilient = crate::net::RejoiningClient::new(*transport, client.reconnect.clone());
-                    let levels = client.state.as_ref().map(|s| s.handshake_ai_levels()).unwrap_or_default();
-                    client_launch = Some((hs, resilient, levels));
+                    client_launch = Some((hs, resilient));
                     dirty = true;
                 }
                 ClientPoll::Closed(e) => {
@@ -5186,7 +5185,7 @@ impl ShellApp {
             }
             return true;
         }
-        if let Some((hs, transport, ai_levels)) = client_launch {
+        if let Some((hs, transport)) = client_launch {
             self.state.mp_session = MpSession::None;
             let coop_op = crate::net::handshake_mission(&hs).ok().flatten().map(|m| m.map);
             // SEB-45: the host's custom mission travels in the handshake; adopt it for the
@@ -5203,7 +5202,6 @@ impl ShellApp {
                 hs,
                 transport,
                 &self.state.settings,
-                &ai_levels,
                 self.state.mp_client_broadcast,
             ) {
                 Ok((sess, map, meshes)) => {
@@ -6324,7 +6322,6 @@ struct HostLaunchData {
     host: crate::net::LockstepHost,
     map: MapContext,
     catalog: Catalog,
-    ai_levels: Vec<(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)>,
 }
 
 /// SEB-45: starts the launch worker (see [`HostLaunchWork`]).
@@ -6378,7 +6375,6 @@ fn host_launch_worker(
         None => Catalog::load(&game_dir)?,
     };
     let map = MapContext::load(&game_dir, &launch.state.map_id)?;
-    let ai_levels = launch.state.handshake_ai_levels();
     let (hs, host) = match &coop {
         // Phase 70: the operation's own armies and script; the seats are armies 0..players.
         Some(l) => {
@@ -6387,7 +6383,7 @@ fn host_launch_worker(
         }
         None => launch.into_transport_on(&map, &catalog, slots)?,
     };
-    Ok(HostLaunchData { hs, host, map, catalog, ai_levels })
+    Ok(HostLaunchData { hs, host, map, catalog })
 }
 
 fn start_net_host_match(
@@ -6396,7 +6392,7 @@ fn start_net_host_match(
     settings: &Settings,
     bcast: HostBroadcast,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let HostLaunchData { hs, mut host, map, catalog, ai_levels } = data;
+    let HostLaunchData { hs, mut host, map, catalog } = data;
     // Phase 64: the lobby listener / invite code keep accepting rejoins during the match.
     host.enable_rejoin(None, &hs, std::time::Duration::from_secs(20))?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
@@ -6417,7 +6413,7 @@ fn start_net_host_match(
     } else {
         Box::new(host)
     };
-    NetHandle::start_with_levels(&session.world, &hs, transport, &ai_levels)?.attach(&mut session);
+    NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -6432,7 +6428,6 @@ fn start_net_client_match(
     hs: crate::net::Handshake,
     client: crate::net::RejoiningClient,
     settings: &Settings,
-    ai_levels: &[(crate::skirmish::ArmyId, Difficulty)],
     broadcast: bool,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = crate::net::load_handshake_catalog(game_dir, &hs)?;
@@ -6465,7 +6460,7 @@ fn start_net_client_match(
     } else {
         Box::new(client)
     };
-    NetHandle::start_with_levels(&session.world, &hs, transport, ai_levels)?.attach(&mut session);
+    NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
