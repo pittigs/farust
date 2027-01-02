@@ -76,6 +76,8 @@ pub const TURN_TICKS: u64 = 3;
 pub const DEFAULT_INPUT_DELAY: u64 = 2;
 pub const MIN_INPUT_DELAY: u64 = 1;
 pub const MAX_INPUT_DELAY: u64 = 8;
+/// Longest turn a handshake may ask for (3 s; the game uses [`TURN_TICKS`]).
+pub const MAX_TURN_TICKS: u64 = 30;
 pub const ADAPTIVE_MIN_DELAY: u64 = 2;
 pub const ADAPTIVE_MAX_DELAY: u64 = 8;
 const ADAPTIVE_EVAL_INTERVAL: u64 = 8;
@@ -163,6 +165,10 @@ const MOD_CHUNK_BYTES: usize = 512 * 1024;
 /// Phase 88: chunk index of the map bundle in the handshake sync stream (mods use 0..n).
 const MAP_CHUNK_INDEX: u32 = u32::MAX;
 const NET_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a waiting host gives a new connection to answer the handshake. The accept loops serve
+/// one connection at a time, so a silent one (a port scan, a health check) holds up the players
+/// behind it for this long. A client that only needs longer knocks again.
+const HANDSHAKE_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 const HISTORY_TURNS: usize = 4;
 const MSG_HANDSHAKE: u8 = 1;
 const MSG_TURN: u8 = 2;
@@ -199,6 +205,7 @@ pub fn handshake_refused(err: &str) -> bool {
         || err.starts_with("unexpected lobby message type")
         || err.starts_with("unexpected greeting")
         || err.starts_with("income multiplier mismatch")
+        || err.starts_with("handshake out of range")
 }
 
 /// Phase 45: `--rejoin observer` request byte.
@@ -548,8 +555,15 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     }
     let map_id = read_str(data, &mut pos)?;
     let seed = read_u64(data, &mut pos)?;
-    let turn_ticks = read_u64(data, &mut pos)?.max(1);
-    let input_delay = read_u64(data, &mut pos)?.max(1);
+    let turn_ticks = read_u64(data, &mut pos)?;
+    let input_delay = read_u64(data, &mut pos)?;
+    // #119: `LockstepCore::prime` builds `input_delay` packets, so a host must not choose freely.
+    if !(1..=MAX_TURN_TICKS).contains(&turn_ticks) || !(MIN_INPUT_DELAY..=MAX_INPUT_DELAY).contains(&input_delay) {
+        return Err(format!(
+            "handshake out of range: {turn_ticks} ticks per turn (1..={MAX_TURN_TICKS}), \
+             input delay {input_delay} (1..={MAX_INPUT_DELAY})"
+        ));
+    }
     let tick_limit = read_u64(data, &mut pos)?;
     let player_count = read_u8(data, &mut pos)? as usize;
     let assigned_army = read_u8(data, &mut pos)?;
@@ -737,6 +751,8 @@ fn host_send_handshake_and_sync(
     if missing.is_empty() && !want_map {
         return Ok(());
     }
+    // The peer answered; installing what it asked for may take it longer.
+    stream.set_read_timeout(Some(NET_TIMEOUT));
     let report = |slot: HostSyncSlot<'_>, what: &str, done: usize, total: usize| {
         if let Some(s) = slot
             && let Ok(mut g) = s.lock()
@@ -921,25 +937,30 @@ fn accept_loop(
     }
 }
 
-/// Phase 157: [`host_send_handshake_and_sync`] that turns a refusing peer away: `Ok(false)`
-/// after logging the peer's reason and closing its connection, so the host keeps the slot
-/// open for the next player instead of aborting the match.
+/// Phase 157: [`host_send_handshake_and_sync`] that turns a peer away when its handshake fails
+/// (it refused the match, hung up, sent garbage or stayed silent): `false` after logging why and
+/// closing its connection, so the host keeps the slot open for the next player. #116: no peer's
+/// failure ends hosting.
 fn host_handshake_or_turn_away(
     stream: &mut PeerStream,
     hs: &Handshake,
     host_mods: &[crate::mods::Mod],
     peer: SocketAddr,
-) -> Result<bool, String> {
+) -> bool {
+    stream.set_read_timeout(Some(HANDSHAKE_REPLY_TIMEOUT));
     match host_send_handshake_and_sync(stream, hs, host_mods, None) {
-        Ok(()) => Ok(true),
-        Err(e) => match peer_refusal(&e) {
-            Some(reason) => {
-                eprintln!("  player from {peer} turned away: {reason}");
-                stream.shutdown();
-                Ok(false)
+        Ok(()) => {
+            stream.set_read_timeout(Some(NET_TIMEOUT));
+            true
+        }
+        Err(e) => {
+            match peer_refusal(&e) {
+                Some(reason) => eprintln!("  player from {peer} turned away: {reason}"),
+                None => eprintln!("  connection from {peer} closed, still waiting for players: {e}"),
             }
-            None => Err(e),
-        },
+            stream.shutdown();
+            false
+        }
     }
 }
 
@@ -1826,7 +1847,7 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Udp(ch);
-            if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer)? {
+            if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer) {
                 continue;
             }
             on_join(army, peer);
@@ -1996,7 +2017,7 @@ impl LockstepHost {
                 let army = slot_army(slot, n);
                 let mut client_hs = hs.clone();
                 client_hs.assigned_army = army;
-                if !host_handshake_or_turn_away(&mut stream, &client_hs, &host_mods, peer)? {
+                if !host_handshake_or_turn_away(&mut stream, &client_hs, &host_mods, peer) {
                     continue;
                 }
                 on_join(army, peer, via);
@@ -2128,7 +2149,7 @@ impl LockstepHost {
                 let mut client_hs = hs.clone();
                 client_hs.assigned_army = army;
                 let mut ps = PeerStream::Tcp(stream);
-                if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer)? {
+                if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer) {
                     continue;
                 }
                 on_join(army, peer, relayed);
@@ -2230,7 +2251,7 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Tcp(stream);
-            if !host_handshake_or_turn_away(&mut ps, &client_hs, host_mods, peer)? {
+            if !host_handshake_or_turn_away(&mut ps, &client_hs, host_mods, peer) {
                 continue;
             }
             on_join(army, peer);
@@ -3037,6 +3058,11 @@ pub struct LockstepCore {
     outbox_controls: Vec<NetControl>,
     teams: Vec<u8>,
     dropped: Vec<ArmyId>,
+    /// #118: armies without a player in the bundles *received* so far. Bundles arrive turns before
+    /// they are applied, so this runs ahead of `dropped`, which follows the applied turns.
+    absent: Vec<ArmyId>,
+    /// #118: `(turn, army)` of announced returns whose turn has not been received yet.
+    returning: Vec<(u64, ArmyId)>,
     paused: bool,
     turn_paused: bool,
     speed: u32,
@@ -3109,6 +3135,8 @@ impl LockstepCore {
             outbox_controls: Vec::new(),
             teams: world.armies().iter().map(|a| a.team).collect(),
             dropped: Vec::new(),
+            absent: Vec::new(),
+            returning: Vec::new(),
             paused: false,
             turn_paused: false,
             speed: 1,
@@ -3270,12 +3298,34 @@ impl LockstepCore {
 
     /// Verifies a received bundle against the hash this peer submitted for that turn.
     pub fn receive(&mut self, bundle: TurnBundle) -> Result<(), Box<DesyncReport>> {
-        // Disconnect notices first: a dropped army's hash is absent from this very bundle.
+        // Returns due at this turn, then disconnect notices: a returning army's hash is in this very
+        // bundle, a dropped one's is absent from it (also when it is lost again at its return).
+        let absent = &mut self.absent;
+        self.returning.retain(|(t, a)| {
+            let due = *t <= bundle.turn;
+            if due {
+                absent.retain(|x| x != a);
+            }
+            !due
+        });
         for (from, c) in &bundle.controls {
-            if let (SYSTEM_SENDER, NetControl::Dropped(a)) = (*from, c)
-                && !self.dropped.contains(a)
-            {
-                self.dropped.push(*a);
+            match c {
+                NetControl::Dropped(a) if *from == SYSTEM_SENDER => {
+                    // Lost again before an announced return (host migration): it does not happen.
+                    self.returning.retain(|(_, x)| x != a);
+                    if !self.absent.contains(a) {
+                        self.absent.push(*a);
+                    }
+                    if !self.dropped.contains(a) {
+                        self.dropped.push(*a);
+                    }
+                }
+                NetControl::Rejoined { army, turn }
+                    if *from == SYSTEM_SENDER && *turn > bundle.turn && self.absent.contains(army) =>
+                {
+                    self.returning.push((*turn, *army));
+                }
+                _ => {}
             }
         }
         let expected = self.next_recv;
@@ -3286,7 +3336,7 @@ impl LockstepCore {
         let mut mismatches: Vec<(ArmyId, u64)> =
             bundle.hashes.iter().filter(|(a, h)| *a != self.local_army && *h != local_hash).copied().collect();
         let own_ok = bundle.hashes.iter().all(|(a, h)| *a != self.local_army || *h == local_hash);
-        let present = bundle.hashes.len() + self.dropped.len() >= self.player_count;
+        let present = bundle.hashes.len() + self.absent.len() >= self.player_count;
         if bundle.turn != expected || sent_idx.is_none() || !own_ok || !present {
             mismatches.push((255, bundle.turn));
             let summary = format!(
@@ -3412,6 +3462,12 @@ impl LockstepCore {
                 NetControl::Dropped(a) if from == SYSTEM_SENDER => {
                     let a = *a;
                     let fresh = world.army(a).is_some() && !self.shared_ais.iter().any(|x| x.army == a);
+                    // #118: lost again before its return, which then does not happen, or in the turn
+                    // of its return, which took it off the list.
+                    self.pending_handbacks.retain(|(_, x)| *x != a);
+                    if !self.dropped.contains(&a) {
+                        self.dropped.push(a);
+                    }
                     if fresh {
                         self.shared_ais.push(ScriptedAi::new(a));
                         self.shared_ais.sort_by_key(|x| x.army);
@@ -4746,7 +4802,17 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
     history.extend_from_slice(&77u64.to_le_bytes());
     vec![
         Target::new("net.handshake", vec![encode_handshake(&fuzz_handshake()), encode_handshake(&hs_coop)], |d| {
-            Outcome::encoded(decode_handshake(d), encode_handshake)
+            let hs = decode_handshake(d);
+            // #119: a handshake that decodes must also be safe to start a match with.
+            if let Ok(hs) = &hs {
+                static WORLD: std::sync::OnceLock<Skirmish> = std::sync::OnceLock::new();
+                let w = WORLD.get_or_init(|| {
+                    crate::balance_patch::synthetic_world(crate::choke_bench::choke_catalog(), 0, 1, 4242)
+                        .expect("synthetic world")
+                });
+                LockstepCore::new(w, 1, hs.player_count, hs.turn_ticks, hs.input_delay).prime(w);
+            }
+            Outcome::encoded(hs, encode_handshake)
         }),
         Target::new("net.turn", turns, |d| Outcome::encoded(decode_turn(d), encode_turn))
             .with_generator(|rng| encode_turn(&fuzz_turn(rng))),
@@ -5691,6 +5757,92 @@ pub(crate) mod tests {
         assert_eq!(handbacks.len(), 1, "{handbacks:?}");
         assert_eq!(handbacks[0].1, 2);
         assert!(handbacks[0].0 >= 450 && handbacks[0].0 < limit, "{handbacks:?}");
+    }
+
+    /// #118: a player lost again before its announced return, in the very turn of it or shortly
+    /// after (while later bundles already arrived) stays with the AI, and the match goes on.
+    #[test]
+    fn a_second_drop_around_the_return_keeps_the_match_running() {
+        let back = 14;
+        for lost_again in [back - 2, back - 1, back, back + 1, back + 2, back + 6] {
+            let hs = handshake(2, 2, 4242, 0);
+            let mut w = world(&hs.setups, hs.seed);
+            let mut core = LockstepCore::from_handshake(&w, &hs);
+            let mut pkts = VecDeque::from(core.prime(&w));
+            for _ in 0..40 * TURN_TICKS {
+                // Bundles arrive as early as possible: `input_delay` turns before they are applied.
+                while let Some(p) = pkts.pop_front() {
+                    let t = p.turn;
+                    let mut hashes = vec![(0, p.hash)];
+                    if t < 5 || (back..lost_again).contains(&t) {
+                        hashes.push((1, p.hash));
+                    }
+                    let mut controls = Vec::new();
+                    if t == 5 || t == lost_again {
+                        controls.push((SYSTEM_SENDER, NetControl::Dropped(1)));
+                    }
+                    if t == back - 3 {
+                        controls.push((SYSTEM_SENDER, NetControl::Rejoined { army: 1, turn: back }));
+                    }
+                    let b = TurnBundle { turn: t, hashes, batches: vec![(0, p.commands)], controls };
+                    core.receive(b).unwrap_or_else(|r| panic!("lost again at {lost_again}: {}", r.summary));
+                }
+                match core.tick(&mut w) {
+                    TickOutcome::Stepped(p) | TickOutcome::Paused(p) => pkts.extend(p),
+                    TickOutcome::Stalled => panic!("stalled at tick {}", w.tick()),
+                }
+            }
+            assert_eq!(core.shared_ai_armies(), vec![1], "lost again at {lost_again}");
+            assert_eq!(core.dropped, vec![1], "lost again at {lost_again}");
+            assert_eq!(core.handbacks().len(), usize::from(lost_again >= back), "lost again at {lost_again}");
+        }
+    }
+
+    /// #116: connections that hang up, send garbage or stay silent do not end hosting; the next
+    /// real player still gets the slot, and who already joined stays.
+    #[test]
+    fn failed_handshakes_keep_the_slot_open() {
+        let hs = handshake(3, 3, 7, 30);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let host = std::thread::spawn(move || {
+            let mut joined = Vec::new();
+            let r = LockstepHost::accept_players_with_mods(listener, &hs, &[], &mut |a, _| joined.push(a));
+            r.map(|h| (h, joined))
+        });
+        let join = |addr: &str| LockstepClient::connect_retry(addr, Duration::from_secs(20)).unwrap();
+        let first = join(&addr);
+        drop(TcpStream::connect(&addr).unwrap());
+        let mut garbage = TcpStream::connect(&addr).unwrap();
+        garbage.write_all(&[0xff; 64]).unwrap();
+        let silent = TcpStream::connect(&addr).unwrap();
+        let t0 = Instant::now();
+        let second = join(&addr);
+        let (_host, joined) = host.join().unwrap().expect("hosting goes on");
+        assert_eq!(joined, vec![1, 2]);
+        assert_eq!((first.1.assigned_army, second.1.assigned_army), (1, 2));
+        assert!(t0.elapsed() < Duration::from_secs(15), "a silent peer held the slot for {:?}", t0.elapsed());
+        drop(silent);
+    }
+
+    /// #119: a host cannot make a client build an endless number of first packets.
+    #[test]
+    fn handshake_timing_out_of_range_is_refused() {
+        let good = handshake(2, 2, 7, 30);
+        for (turn_ticks, input_delay, ok) in [
+            (1, MIN_INPUT_DELAY, true),
+            (MAX_TURN_TICKS, MAX_INPUT_DELAY, true),
+            (TURN_TICKS, MAX_INPUT_DELAY + 1, false),
+            (TURN_TICKS, u64::MAX, false),
+            (TURN_TICKS, 0, false),
+            (MAX_TURN_TICKS + 1, DEFAULT_INPUT_DELAY, false),
+            (u64::MAX, DEFAULT_INPUT_DELAY, false),
+            (0, DEFAULT_INPUT_DELAY, false),
+        ] {
+            let hs = Handshake { turn_ticks, input_delay, ..good.clone() };
+            let r = decode_handshake(&encode_handshake(&hs));
+            assert_eq!(r.is_ok(), ok, "turn {turn_ticks}, delay {input_delay}: {r:?}");
+        }
     }
 
     #[test]

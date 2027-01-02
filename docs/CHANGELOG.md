@@ -15,6 +15,11 @@ of every phase are in `docs/PLAN.md`.
   unpacked from a release archive, such as distribution packages, are left to the way they were installed.
 - **Options and Keys can be saved on a fresh install** (#102). An empty server field, which stands for the
   built-in servers, was refused, and so was everything else on the page.
+- **Hosting survives failed connections** (#116). A connection that hangs up, sends garbage or stays silent
+  no longer ends hosting for everyone; the slot stays open for the next player.
+- **A player lost again right at their return** no longer ends the match with a false desync (#118). The AI
+  takes over again.
+- **A host can no longer crash a joining player** with an absurd input delay or turn length (#119).
 - **Units find their way out between buildings** (#90; rules bump, replays of rules 61 play in the
   archived build `a248da78`). A group whose goal was built over in the meantime stops beside the building
   instead of pushing at it for the rest of the game. A unit caught in the notch or the narrow lane
